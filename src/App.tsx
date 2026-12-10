@@ -1,63 +1,66 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   api,
   maskUser,
+  KIND_LABEL,
   type Account,
   type AccountResult,
   type AppConfig,
   type LastRun,
   type RunRecord,
+  type Schedule,
+  type Status,
+  type TaskConfig,
+  type TaskKind,
 } from "./api";
+import TaskCard, { STEP_LIMIT } from "./TaskCard";
 import "./App.css";
 
 const DEFAULT_CFG: AppConfig = {
+  schema: 2,
   accounts: [],
-  min_step: 18000,
-  max_step: 25000,
-  run_times: ["08:30", "12:39", "22:49"],
+  tasks: [],
   sleep_gap_secs: 15,
-  verify: true,
   autostart: true,
-  jitter_mins: 10,
-  weekdays: [0, 1, 2, 3, 4, 5, 6],
 };
 
-const STEP_LIMIT = 100_000;
 const GAP_LIMIT = 3600;
-const JITTER_LIMIT = 30;
-const TIME_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
-const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
 
-/** 保存前统一规范化：区间顺序、数值范围。与后端 config::sanitize 保持一致。 */
+/** 保存前统一规范化：与后端 config::sanitize 保持同一口径，避免界面显示与磁盘不一致 */
 function normalizeConfig(input: AppConfig): AppConfig {
-  const clampStep = (v: number) => {
-    const n = Number.isFinite(v) ? Math.round(v) : 0;
-    return Math.max(0, Math.min(STEP_LIMIT, n));
+  const clamp = (v: number, lo: number, hi: number, fallback: number) => {
+    const n = Number.isFinite(v) ? Math.round(v) : fallback;
+    return Math.max(lo, Math.min(hi, n));
   };
-  const a = clampStep(input.min_step);
-  const b = clampStep(input.max_step);
-  const gap = Number.isFinite(input.sleep_gap_secs)
-    ? Math.round(input.sleep_gap_secs)
-    : 0;
-  const jitter = Number.isFinite(input.jitter_mins)
-    ? Math.round(input.jitter_mins)
-    : 0;
-  const days = Array.from(
-    new Set((input.weekdays ?? []).filter((d) => d >= 0 && d <= 6))
-  ).sort((x, y) => x - y);
+  const tasks = input.tasks.map((t) => {
+    const a = clamp(t.min_step, 0, STEP_LIMIT, 18000);
+    const b = clamp(t.max_step, 0, STEP_LIMIT, 25000);
+    const days = Array.from(
+      new Set((t.schedule.weekdays ?? []).filter((d) => d >= 0 && d <= 6))
+    ).sort((x, y) => x - y);
+    return {
+      ...t,
+      min_step: Math.min(a, b),
+      max_step: Math.max(a, b),
+      schedule: {
+        ...t.schedule,
+        jitter_mins: clamp(t.schedule.jitter_mins, 0, 30, 0),
+        // 一天都不选等于永不执行，退回每天——与后端 sanitize 口径一致
+        weekdays: days.length > 0 ? days : [0, 1, 2, 3, 4, 5, 6],
+      },
+    };
+  });
   return {
     ...input,
-    min_step: Math.min(a, b),
-    max_step: Math.max(a, b),
-    sleep_gap_secs: Math.max(0, Math.min(GAP_LIMIT, gap)),
-    jitter_mins: Math.max(0, Math.min(JITTER_LIMIT, jitter)),
-    // 一天都不选等于永不执行，退回每天——与后端 sanitize 口径一致
-    weekdays: days.length > 0 ? days : [0, 1, 2, 3, 4, 5, 6],
+    tasks,
+    sleep_gap_secs: clamp(input.sleep_gap_secs, 0, GAP_LIMIT, 15),
   };
 }
 
 interface LiveResult {
+  task_id: string;
+  task_name?: string;
   trigger: string;
   success: number;
   failed: number;
@@ -68,15 +71,14 @@ interface LiveResult {
 export default function App() {
   const [cfg, setCfg] = useState<AppConfig>(DEFAULT_CFG);
   const [logs, setLogs] = useState<RunRecord[]>([]);
-  const [nextRun, setNextRun] = useState("计算中…");
+  const [status, setStatus] = useState<Status | null>(null);
   const [last, setLast] = useState<LastRun | null>(null);
   const [running, setRunning] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [newUser, setNewUser] = useState("");
   const [newPwd, setNewPwd] = useState("");
   const [showAdd, setShowAdd] = useState(false);
-  const [draftTimes, setDraftTimes] = useState("08:30, 12:39, 22:49");
-  const [intervalHours, setIntervalHours] = useState(4);
+  const [showAddTask, setShowAddTask] = useState(false);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -86,7 +88,7 @@ export default function App() {
   const refreshStatus = useCallback(async () => {
     try {
       const s = await api.getStatus();
-      setNextRun(s.next_run);
+      setStatus(s);
       setLast(s.last);
     } catch (e) {
       notify(`读取状态失败: ${e}`);
@@ -103,9 +105,7 @@ export default function App() {
 
   const loadAll = useCallback(async () => {
     try {
-      const c = await api.getConfig();
-      setCfg(c);
-      setDraftTimes(c.run_times.join(", "));
+      setCfg(await api.getConfig());
     } catch (e) {
       notify(`读取配置失败: ${e}`);
     }
@@ -119,8 +119,11 @@ export default function App() {
     const offDone = listen("run-complete", (event) => {
       setRunning(false);
       const p = event.payload as LiveResult;
+      const who = p.task_name ? `「${p.task_name}」` : "";
       notify(
-        `执行完成：成功 ${p.success} / 失败 ${p.failed}${p.message ? ` · ${p.message}` : ""}`
+        `${who}执行完成：成功 ${p.success} / 失败 ${p.failed}${
+          p.message ? ` · ${p.message}` : ""
+        }`
       );
       refreshStatus();
       refreshLogs();
@@ -139,7 +142,7 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [refreshStatus]);
 
-  // 保存配置（改动即存，时间点用草稿）
+  /** 保存配置。失败要回滚界面，否则显示与磁盘不一致 */
   async function persist(next: AppConfig) {
     const safe = normalizeConfig(next);
     setCfg(safe);
@@ -148,21 +151,43 @@ export default function App() {
       await refreshStatus();
     } catch (e) {
       notify(`保存失败: ${e}`);
-      // 后端拒绝时把界面回滚到磁盘上的真实状态，避免显示与实际不一致
       await loadAll();
     }
   }
 
+  function patchTask(id: string, patch: Partial<TaskConfig>) {
+    setCfg((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+    }));
+  }
+
+  function patchSchedule(id: string, patch: Partial<Schedule>) {
+    setCfg((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) =>
+        t.id === id ? { ...t, schedule: { ...t.schedule, ...patch } } : t
+      ),
+    }));
+  }
+
+  function commitCfg() {
+    // 用函数式读取最新状态：onBlur 与 onChange 可能在同一帧内连续触发
+    setCfg((cur) => {
+      persist(cur);
+      return cur;
+    });
+  }
+
   function updateAccount(user: string, patch: Partial<Account>) {
-    const next = {
-      ...cfg,
-      accounts: cfg.accounts.map((a) => (a.user === user ? { ...a, ...patch } : a)),
-    };
-    setCfg(next);
+    setCfg((prev) => ({
+      ...prev,
+      accounts: prev.accounts.map((a) => (a.user === user ? { ...a, ...patch } : a)),
+    }));
   }
 
   function commitAccountEdit() {
-    persist(cfg);
+    commitCfg();
   }
 
   /** 密码单向下行：输入新值才提交，空值表示不修改 */
@@ -177,14 +202,6 @@ export default function App() {
       notify(`密码保存失败: ${e}`);
       await loadAll();
     }
-  }
-
-  /** 输入框读数：清空或非法时保留原值，避免存入 NaN / 0 */
-  function readNumber(raw: string, fallback: number): number {
-    // Number("") 是 0 而不是 NaN，直接判断会让「清空输入框」变成「设为 0」
-    if (raw.trim() === "") return fallback;
-    const v = Number(raw);
-    return Number.isFinite(v) ? v : fallback;
   }
 
   async function addAccount() {
@@ -225,27 +242,40 @@ export default function App() {
     }
   }
 
-  function commitTimes() {
-    const raw = draftTimes
-      .split(/[,，\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const bad = raw.filter((t) => !TIME_RE.test(t));
-    if (bad.length > 0) {
-      notify(`时间格式不对：${bad.join("、")}（要用 HH:MM，例如 08:30）`);
-      return;
+  async function addTask(kind: TaskKind) {
+    try {
+      const id = await api.addTask("", kind);
+      await loadAll();
+      setShowAddTask(false);
+      notify(`已添加「${KIND_LABEL[kind]}」任务`);
+      return id;
+    } catch (e) {
+      notify(`添加任务失败: ${e}`);
     }
-    const times = Array.from(new Set(raw.map((t) => t.padStart(5, "0")))).sort();
-    setDraftTimes(times.join(", "));
-    persist({ ...cfg, run_times: times });
-    notify(
-      times.length > 0
-        ? `执行时间已更新为 ${times.join(" / ")}`
-        : "已清空执行时间，不会自动执行"
-    );
   }
 
-  async function doRun() {
+  async function removeTask(t: TaskConfig) {
+    try {
+      await api.removeTask(t.id);
+      await loadAll();
+      notify(`已删除「${t.name}」`);
+    } catch (e) {
+      notify(`删除失败: ${e}`);
+    }
+  }
+
+  async function runTask(t: TaskConfig) {
+    if (running) return;
+    setRunning(true);
+    try {
+      await api.runTask(t.id);
+    } catch (e) {
+      setRunning(false);
+      notify(`触发失败: ${e}`);
+    }
+  }
+
+  async function doRunAll() {
     if (running) return;
     setRunning(true);
     try {
@@ -269,33 +299,6 @@ export default function App() {
     }
   }
 
-  /** 星期多选：至少留一天，否则定时永远不会触发 */
-  async function toggleWeekday(d: number) {
-    const has = cfg.weekdays.includes(d);
-    const next = has
-      ? cfg.weekdays.filter((x) => x !== d)
-      : [...cfg.weekdays, d].sort((a, b) => a - b);
-    if (next.length === 0) {
-      notify("至少要选一天，否则不会自动执行");
-      return;
-    }
-    await persist({ ...cfg, weekdays: next });
-  }
-
-  /** 按「每 N 小时」把 08:00–22:00 铺成时间点，省得手打一串 */
-  async function fillInterval() {
-    const step = intervalHours * 60;
-    const out: string[] = [];
-    for (let m = 8 * 60; m <= 22 * 60; m += step) {
-      out.push(
-        `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`
-      );
-    }
-    setDraftTimes(out.join(", "));
-    await persist({ ...cfg, run_times: out });
-    notify(`已按每 ${intervalHours} 小时填充 ${out.length} 个时间点`);
-  }
-
   async function doClearLogs() {
     try {
       await api.clearLogs();
@@ -308,25 +311,29 @@ export default function App() {
     }
   }
 
-  const enabledCount = cfg.accounts.filter((a) => a.enabled).length;
+  const enabledAccounts = cfg.accounts.filter((a) => a.enabled).length;
+  const enabledTasks = cfg.tasks.filter((t) => t.enabled && t.schedule.times.length > 0);
+  const statusOf = useMemo(() => {
+    const m = new Map<string, Status["tasks"][number]>();
+    for (const t of status?.tasks ?? []) m.set(t.task_id, t);
+    return m;
+  }, [status]);
 
   return (
     <div className="app">
       <header className="topbar">
         <div className="brand">
-          <span className="brand-mark">S</span>
+          <span className="brand-mark">T</span>
           <div>
-            <h1>stepbot</h1>
-            <p>本地 Zepp Life 自动刷步</p>
+            <h1>TimerBox</h1>
+            <p>本地定时任务 · 目前支持刷步</p>
           </div>
         </div>
         <div className="status-chips">
-          <span className="chip chip-cyan" title="下次自动执行">
-            <span className="dot" /> 下次 {nextRun}
+          <span className="chip chip-cyan" title="全部任务里最近的一次执行">
+            <span className="dot" /> 下次 {status?.next_run ?? "计算中…"}
           </span>
-          <span className="chip">
-            {enabledCount} 个账号启用
-          </span>
+          <span className="chip">{enabledTasks.length} 个任务 · {enabledAccounts} 个账号</span>
         </div>
       </header>
 
@@ -338,18 +345,102 @@ export default function App() {
               <span className={last.failed === 0 ? "ok" : "warn"}>
                 成功 {last.success} / 失败 {last.failed}
               </span>
-              <span className="muted"> · {last.trigger} · {last.time}</span>
+              <span className="muted">
+                {" "}· {last.task_name || "刷步"} · {last.trigger} · {last.time}
+              </span>
             </div>
           ) : (
             <div className="hero-value muted">尚未执行过</div>
           )}
         </div>
-        <button className="btn btn-primary" onClick={doRun} disabled={running || enabledCount === 0}>
-          {running ? <><span className="spinner" /> 执行中…</> : "立即刷一次"}
+        <button
+          className="btn btn-primary"
+          onClick={doRunAll}
+          disabled={running || enabledAccounts === 0 || enabledTasks.length === 0}
+        >
+          {running ? (
+            <>
+              <span className="spinner" /> 执行中…
+            </>
+          ) : (
+            "全部执行一次"
+          )}
         </button>
       </section>
 
       <div className="grid">
+        <section className="card">
+          <div className="card-head">
+            <h2>任务</h2>
+            <button className="btn btn-ghost" onClick={() => setShowAddTask((v) => !v)}>
+              {showAddTask ? "取消" : "+ 添加"}
+            </button>
+          </div>
+
+          {showAddTask && (
+            <div className="add-form">
+              <div className="kind-picker">
+                {(Object.keys(KIND_LABEL) as TaskKind[]).map((k) => (
+                  <button key={k} className="btn btn-ghost" onClick={() => addTask(k)}>
+                    {KIND_LABEL[k]}
+                  </button>
+                ))}
+              </div>
+              <p className="hint">签到等更多任务类型会在后续版本加入。</p>
+            </div>
+          )}
+
+          <div className="task-list">
+            {cfg.tasks.length === 0 && (
+              <div className="empty">还没有任务，点「+ 添加」开始。</div>
+            )}
+            {cfg.tasks.map((t) => (
+              <TaskCard
+                key={t.id}
+                task={t}
+                status={statusOf.get(t.id)}
+                running={running}
+                accountCount={enabledAccounts}
+                onChange={(patch) => patchTask(t.id, patch)}
+                onCommit={commitCfg}
+                onChangeSchedule={(patch) => patchSchedule(t.id, patch)}
+                onRun={() => runTask(t)}
+                onRemove={() => removeTask(t)}
+                onNotify={notify}
+              />
+            ))}
+          </div>
+
+          <div className="toggle-row">
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={cfg.autostart}
+                onChange={(e) => toggleAutostart(e.target.checked)}
+              />
+              <span className="track" />
+            </label>
+            <span>开机自启动（重启后定时才会继续）</span>
+          </div>
+
+          <label className="field">
+            <span>任务内账号间隔（秒）· 降低 429 概率</span>
+            <input
+              type="number"
+              min={0}
+              max={GAP_LIMIT}
+              value={cfg.sleep_gap_secs}
+              onBlur={commitAccountEdit}
+              onChange={(e) =>
+                setCfg({
+                  ...cfg,
+                  sleep_gap_secs: Number(e.target.value === "" ? cfg.sleep_gap_secs : e.target.value) || 0,
+                })
+              }
+            />
+          </label>
+        </section>
+
         <section className="card">
           <div className="card-head">
             <h2>账号</h2>
@@ -372,7 +463,9 @@ export default function App() {
                 onChange={(e) => setNewPwd(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && addAccount()}
               />
-              <button className="btn btn-primary" onClick={addAccount}>保存</button>
+              <button className="btn btn-primary" onClick={addAccount}>
+                保存
+              </button>
             </div>
           )}
 
@@ -402,142 +495,19 @@ export default function App() {
                     onBlur={() => savePassword(a.user)}
                   />
                 </div>
-                <button className="icon-btn" title="移除账号" onClick={() => removeAccount(a.user)}>
+                <button
+                  className="icon-btn"
+                  title="移除账号"
+                  onClick={() => removeAccount(a.user)}
+                >
                   ×
                 </button>
               </div>
             ))}
           </div>
-          <p className="hint">账号需在 Zepp Life 中绑定微信/支付宝，否则脚本成功但步数不同步。</p>
-        </section>
-
-        <section className="card">
-          <div className="card-head"><h2>执行设置</h2></div>
-
-          <label className="field">
-            <span>每日执行时间（北京时间，逗号分隔）</span>
-            <div className="field-row">
-              <input value={draftTimes} onChange={(e) => setDraftTimes(e.target.value)} />
-              <button className="btn btn-ghost" onClick={commitTimes}>应用</button>
-            </div>
-          </label>
-
-          <div className="field">
-            <span>生效星期</span>
-            <div className="week-row">
-              {WEEK_LABELS.map((label, d) => (
-                <button
-                  key={d}
-                  className={`week-pill ${cfg.weekdays.includes(d) ? "on" : ""}`}
-                  onClick={() => toggleWeekday(d)}
-                  title={`周${label}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="field">
-            <span>按间隔快速填充</span>
-            <div className="field-row">
-              <select
-                value={intervalHours}
-                onChange={(e) => setIntervalHours(Number(e.target.value))}
-              >
-                {[2, 3, 4, 6].map((h) => (
-                  <option key={h} value={h}>每 {h} 小时</option>
-                ))}
-              </select>
-              <button className="btn btn-ghost" onClick={fillInterval}>填充 08:00–22:00</button>
-            </div>
-          </div>
-
-          <div className="field-grid">
-            <label className="field">
-              <span>定时抖动（分钟，0=准点）</span>
-              <input
-                type="number"
-                min={0}
-                max={JITTER_LIMIT}
-                value={cfg.jitter_mins}
-                onBlur={commitAccountEdit}
-                onChange={(e) =>
-                  setCfg({
-                    ...cfg,
-                    jitter_mins: readNumber(e.target.value, cfg.jitter_mins),
-                  })
-                }
-              />
-            </label>
-            <label className="field">
-              <span>账号间隔（秒）· 降低 429 概率</span>
-              <input
-                type="number"
-                value={cfg.sleep_gap_secs}
-                onBlur={commitAccountEdit}
-                onChange={(e) =>
-                  setCfg({
-                    ...cfg,
-                    sleep_gap_secs: readNumber(e.target.value, cfg.sleep_gap_secs),
-                  })
-                }
-              />
-            </label>
-          </div>
-
-          <div className="field-grid">
-            <label className="field">
-              <span>最小步数</span>
-              <input
-                type="number"
-                value={cfg.min_step}
-                onBlur={commitAccountEdit}
-                onChange={(e) =>
-                  setCfg({ ...cfg, min_step: readNumber(e.target.value, cfg.min_step) })
-                }
-              />
-            </label>
-            <label className="field">
-              <span>最大步数</span>
-              <input
-                type="number"
-                value={cfg.max_step}
-                onBlur={commitAccountEdit}
-                onChange={(e) =>
-                  setCfg({ ...cfg, max_step: readNumber(e.target.value, cfg.max_step) })
-                }
-              />
-            </label>
-          </div>
-
-          <div className="toggle-row">
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={cfg.verify}
-                onChange={(e) => persist({ ...cfg, verify: e.target.checked })}
-              />
-              <span className="track" />
-            </label>
-            <span>写入后回读校验（推荐开启）</span>
-          </div>
-
-          <div className="toggle-row">
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={cfg.autostart}
-                onChange={(e) => toggleAutostart(e.target.checked)}
-              />
-              <span className="track" />
-            </label>
-            <span>开机自启动（重启后定时才会继续）</span>
-          </div>
-
           <p className="hint">
-            步数按时辰放缩（下限 0.6 倍，保证全天过 1w），22 点后满值。
-            错过执行点（关机/休眠）后启动会补跑一次；整轮失败按 30 / 60 分钟各重试一次。
+            账号需在 Zepp Life 中绑定微信/支付宝，否则脚本成功但步数不同步。
+            删除账号会同时清掉它的登录 token 缓存。
           </p>
         </section>
       </div>
@@ -545,7 +515,9 @@ export default function App() {
       <section className="card">
         <div className="card-head">
           <h2>执行日志</h2>
-          <button className="btn btn-ghost" onClick={doClearLogs}>清空</button>
+          <button className="btn btn-ghost" onClick={doClearLogs}>
+            清空
+          </button>
         </div>
         <div className="log-list">
           {logs.length === 0 && <div className="empty">暂无记录。</div>}
@@ -555,8 +527,14 @@ export default function App() {
                 <span className={rec.failed === 0 ? "ok" : "warn"}>
                   {rec.failed === 0 ? "成功" : "部分失败"}
                 </span>
-                <span className="muted">{rec.trigger} · {rec.time}</span>
-                <span className="log-count">{rec.success}/{rec.results.length}</span>
+                {/* 旧日志没有 task_name，显示为空时退回「刷步」，不显示空白 */}
+                <span className="log-task">{rec.task_name || "刷步"}</span>
+                <span className="muted">
+                  {rec.trigger} · {rec.time}
+                </span>
+                <span className="log-count">
+                  {rec.success}/{rec.results.length}
+                </span>
               </div>
               {rec.results.map((r, i) => (
                 <div className="log-row" key={i}>

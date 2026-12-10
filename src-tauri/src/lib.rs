@@ -1,10 +1,14 @@
-//! stepbot 库入口：装配 Tauri 应用、系统托盘、插件与命令。
+//! TimerBox 库入口：装配 Tauri 应用、系统托盘、插件与命令。
+//!
+//! 从旧名 stepbot 升级过来时要处理两件事（详见 `migrate`）：数据目录搬家、
+//! 清掉旧自启注册表项。两者都在 setup 的最前面完成，早于读配置。
 
 pub mod app_state;
 pub mod atomic;
 pub mod commands;
 pub mod config;
 pub mod marker;
+pub mod migrate;
 pub mod notify;
 pub mod run_log;
 pub mod runner;
@@ -21,10 +25,15 @@ use tauri::{Manager, WindowEvent};
 
 use app_state::AppState;
 
+/// 展示名，统一从这里取，避免窗口/托盘/通知各写一遍导致不一致。
+pub const APP_NAME: &str = "TimerBox";
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // 单实例必须最先注册：第二次启动时直接唤起已有窗口并退出新进程
+        // 单实例必须最先注册：第二次启动时直接唤起已有窗口并退出新进程。
+        // 互斥锁的键是 identifier，所以改 identifier 后新旧版本能同时运行 ——
+        // 这正是必须清掉旧自启项的原因。
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // 第二个进程被拦截后会走到这里，把已有窗口拉回前台
             match app.get_webview_window("main") {
@@ -49,11 +58,24 @@ pub fn run() {
             let handle = app.handle().clone();
             // 必须用 local 数据目录：`app_data_dir()` 在 Windows 指向 Roaming，
             // 而实际配置在 %LOCALAPPDATA%\<identifier> —— 用错会让软件读到空配置，
-            // 表现为账号列表为空、定时按默认时间跑、刷步一次都不执行。
+            // 表现为账号列表为空、定时按默认时间跑、一次都不执行。
             let data_dir = app
                 .path()
                 .app_local_data_dir()
                 .expect("无法解析应用数据目录");
+
+            // 改名迁移：必须在 config::load 之前，否则读到的是空配置
+            let report = migrate::migrate_data_dir(&data_dir);
+            if report.did_migrate() {
+                eprintln!(
+                    "[migrate] 已从 {} 迁移: {}",
+                    report.from.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+                    report.copied.join(", ")
+                );
+            }
+            // 旧 productName 的自启项留着会让旧版和新版开机同时启动、各写一份数据
+            migrate::remove_legacy_autostart();
+
             let cfg = config::load(&data_dir);
             let want_autostart = cfg.autostart;
             let state = AppState::new(data_dir.clone(), cfg);
@@ -76,17 +98,17 @@ pub fn run() {
 
             // 托盘菜单
             let show = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
-            let run = MenuItem::with_id(app, "run", "立即刷一次", true, None::<&str>)?;
+            let run = MenuItem::with_id(app, "run", "立即执行全部任务", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
-            let quit = MenuItem::with_id(app, "quit", "退出 stepbot", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "退出 TimerBox", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &run, &sep, &quit])?;
 
             let icon = app.default_window_icon().expect("缺少默认窗口图标").clone();
             let _tray = TrayIconBuilder::with_id("main-tray")
                 .icon(icon)
                 .menu(&menu)
-                .title("stepbot")
-                .tooltip("stepbot · 本地刷步数")
+                .title(APP_NAME)
+                .tooltip("TimerBox · 本地定时任务")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
@@ -99,7 +121,7 @@ pub fn run() {
                         // 菜单回调在 Tauri 主事件循环线程同步执行，直接跑会把窗口冻住
                         // 几十秒（账号间隔 + 网络重试）。必须挪到独立线程。
                         let app = app.clone();
-                        std::thread::spawn(move || commands::trigger_run(&app, "托盘"));
+                        std::thread::spawn(move || commands::trigger_all(&app, "托盘"));
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -138,6 +160,7 @@ pub fn run() {
             commands::get_config,
             commands::save_config,
             commands::run_now,
+            commands::run_task,
             commands::get_status,
             commands::get_logs,
             commands::clear_logs,
@@ -145,6 +168,8 @@ pub fn run() {
             commands::remove_account,
             commands::set_password,
             commands::set_account_enabled,
+            commands::add_task,
+            commands::remove_task,
             commands::get_autostart,
             commands::set_autostart,
         ])

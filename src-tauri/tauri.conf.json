@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "stepbot",
-  "version": "0.1.0",
-  "identifier": "com.stepbot.app",
+  "productName": "TimerBox",
+  "version": "0.2.0",
+  "identifier": "com.timerbox.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,9 +12,9 @@
   "app": {
     "windows": [
       {
-        "title": "stepbot",
+        "title": "TimerBox",
         "width": 980,
-        "height": 720,
+        "height": 760,
         "minWidth": 720,
         "minHeight": 560
       }

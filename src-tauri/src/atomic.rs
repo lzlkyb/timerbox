@@ -56,7 +56,7 @@ mod tests {
     use super::*;
 
     fn tmp_dir() -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("stepbot_atomic_{}", uuid::Uuid::new_v4()));
+        let d = std::env::temp_dir().join(format!("timerbox_atomic_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&d).unwrap();
         d
     }

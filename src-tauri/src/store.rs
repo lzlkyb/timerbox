@@ -10,6 +10,10 @@ use rand::RngCore;
 type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 
+/// 加密密钥。**不要改这个值**：改了等于把磁盘上已存的密码/token 全部变成
+/// 解不开的乱码（`config.dat` 会被判为损坏而隔离，账号丢失）。
+/// 字符串里保留 "stepbot" 是历史遗留——它是密钥材料，不是品牌名，
+/// 改名时不需要（也绝不能）跟着改。
 const APP_KEY: &[u8; 16] = b"stepbot_local_k1";
 
 /// 明文 -> base64(IV || 密文)
@@ -51,7 +55,7 @@ mod tests {
 
     #[test]
     fn roundtrip() {
-        let plain = b"hello stepbot \xe4\xb8\xad\xe6\x96\x87";
+        let plain = b"hello timerbox \xe4\xb8\xad\xe6\x96\x87";
         let enc = encrypt(plain).unwrap();
         assert_ne!(enc.as_bytes(), plain);
         assert_eq!(decrypt(&enc).unwrap(), plain);

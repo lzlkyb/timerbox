@@ -43,11 +43,19 @@ fn pick_step(lo: u32, hi: u32, verify: bool, app_token: &str, user_id: &str) -> 
     }
 }
 
+/// 单次刷步的参数。从全局配置里拆出来：任务化之后这些值属于任务，不属于应用。
+#[derive(Debug, Clone, Copy)]
+pub struct StepParams {
+    pub min_step: u32,
+    pub max_step: u32,
+    pub verify: bool,
+}
+
 /// 对单个账号刷一次。优先用缓存 token，失效则完整登录重试一次。
-fn run_account(account: &Account, cfg: &AppConfig, tokens: &mut TokenMap) -> AccountResult {
+fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> AccountResult {
     let started = Instant::now();
     let masked = config::mask_user(&account.user);
-    let (lo, hi) = step_range(cfg.min_step, cfg.max_step);
+    let (lo, hi) = step_range(p.min_step, p.max_step);
 
     let cached = tokens.get(&account.user).cloned();
     let mut from_cache = false;
@@ -89,14 +97,14 @@ fn run_account(account: &Account, cfg: &AppConfig, tokens: &mut TokenMap) -> Acc
     }
 
     let dev = dev.unwrap();
-    let step = pick_step(lo, hi, cfg.verify, &app_token, &user_id);
+    let step = pick_step(lo, hi, p.verify, &app_token, &user_id);
 
     if let Err(e) = submit::post_step(step, &app_token, &user_id, &dev.device_id) {
         // 缓存 token 提交失败：清缓存、重新登录重试一次
         if from_cache {
             token_cache::invalidate(tokens, &account.user);
             tokens.remove(&account.user);
-            return retry_fresh(account, cfg, tokens, started, &masked, lo, hi);
+            return retry_fresh(account, p, tokens, started, &masked, lo, hi);
         }
         return fail(&masked, started, &format!("提交步数失败: {}", e), from_cache);
     }
@@ -117,7 +125,7 @@ fn run_account(account: &Account, cfg: &AppConfig, tokens: &mut TokenMap) -> Acc
         },
     );
 
-    let cloud = if cfg.verify {
+    let cloud = if p.verify {
         submit::read_today_steps(&tokens[&account.user].app_token, &user_id).ok().flatten()
     } else {
         None
@@ -147,7 +155,7 @@ fn run_account(account: &Account, cfg: &AppConfig, tokens: &mut TokenMap) -> Acc
 /// 缓存 token 提交失败后的重新登录重试。
 fn retry_fresh(
     account: &Account,
-    cfg: &AppConfig,
+    p: StepParams,
     tokens: &mut TokenMap,
     started: Instant,
     masked: &str,
@@ -163,7 +171,7 @@ fn retry_fresh(
         Ok(None) => return fail(masked, started, "账号未绑定任何设备", false),
         Err(e) => return fail(masked, started, &format!("查询设备失败: {}", e), false),
     };
-    let step = pick_step(lo, hi, cfg.verify, &t.app_token, &t.user_id);
+    let step = pick_step(lo, hi, p.verify, &t.app_token, &t.user_id);
     if let Err(e) = submit::post_step(step, &t.app_token, &t.user_id, &dev.device_id) {
         return fail(masked, started, &format!("提交步数失败: {}", e), false);
     }
@@ -181,7 +189,7 @@ fn retry_fresh(
             saved_at: now,
         },
     );
-    let cloud = if cfg.verify {
+    let cloud = if p.verify {
         submit::read_today_steps(&t.app_token, &t.user_id).ok().flatten()
     } else {
         None
@@ -212,7 +220,7 @@ fn fail(masked: &str, started: Instant, message: &str, from_cache: bool) -> Acco
 }
 
 /// 跑全部启用账号；账号之间间隔 sleep_gap_secs 降低 429 概率。
-pub fn run_all(config: &AppConfig, data_dir: &Path) -> Vec<AccountResult> {
+pub fn run_all(config: &AppConfig, p: StepParams, data_dir: &Path) -> Vec<AccountResult> {
     let mut tokens = token_cache::load(data_dir);
     let enabled: Vec<&Account> = config.accounts.iter().filter(|a| a.enabled).collect();
     let mut results = Vec::new();
@@ -221,7 +229,7 @@ pub fn run_all(config: &AppConfig, data_dir: &Path) -> Vec<AccountResult> {
         if i > 0 && config.sleep_gap_secs > 0 {
             thread::sleep(Duration::from_secs(config.sleep_gap_secs));
         }
-        let r = run_account(account, config, &mut tokens);
+        let r = run_account(account, p, &mut tokens);
         results.push(r);
     }
 

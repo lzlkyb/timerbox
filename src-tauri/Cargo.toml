@@ -1,8 +1,8 @@
 [package]
-name = "stepbot"
-version = "0.1.0"
-description = "本地自动刷步数工具（Zepp Life）"
-authors = ["stepbot"]
+name = "timerbox"
+version = "0.2.0"
+description = "本地定时任务工具（TimerBox）"
+authors = ["TimerBox"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -11,8 +11,19 @@ edition = "2024"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "stepbot_lib"
+name = "timerbox_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+# 旧的 stepbot 名字不再保留为第二个 target：同一个 main.rs 挂两个 bin
+# 会让 cargo 报 "file present in multiple build targets"，也会让启动路径
+# 出现两个 exe（自启注册表究竟指哪个变得不确定）。改名就彻底改。
+[[bin]]
+name = "timerbox"
+path = "src/main.rs"
+
+[[bin]]
+name = "phase1"
+path = "src/bin/phase1.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -39,6 +50,10 @@ uuid = { version = "1", features = ["v4"] }
 regex = "1"
 anyhow = "1"
 percent-encoding = "2"
+
+# 仅 Windows：清理改名前的旧自启注册表项（注册表项名 = 旧 productName）
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

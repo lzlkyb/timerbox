@@ -2,7 +2,7 @@
 //! 用法（在 src-tauri 目录下）：
 //!   cargo run --bin phase1 -- --user 账号 --pwd 密码 [--min 18000] [--max 25000]
 
-use stepbot_lib::zepp;
+use timerbox_lib::zepp;
 
 fn arg(args: &[String], key: &str) -> Option<String> {
     args.iter()
@@ -18,7 +18,7 @@ fn main() -> anyhow::Result<()> {
     let min_step: u32 = arg(&args, "--min").and_then(|s| s.parse().ok()).unwrap_or(18000);
     let max_step: u32 = arg(&args, "--max").and_then(|s| s.parse().ok()).unwrap_or(25000);
 
-    println!("=== stepbot Phase 1 原型 ===");
+    println!("=== TimerBox Phase 1 原型 ===");
     println!("账号: {}", mask(&user));
     let (lo, hi) = zepp::step_range(min_step, max_step);
     println!("本时段步数区间: {} ~ {}", lo, hi);

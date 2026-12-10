@@ -94,6 +94,7 @@ body {
   border: 1px solid rgba(148, 163, 184, 0.20);
 }
 .btn-ghost:hover { background: rgba(148, 163, 184, 0.18); }
+.btn-sm { padding: 5px 10px; font-size: 12px; min-width: 0; }
 .icon-btn {
   border: none; background: transparent; color: #7b86a8;
   font-size: 20px; line-height: 1; cursor: pointer; padding: 4px 8px; border-radius: 6px;
@@ -200,11 +201,46 @@ select:focus { border-color: #6366f1; box-shadow: 0 0 0 2px rgba(99, 102, 241, 0
 .log-item { border-radius: 10px; padding: 10px 12px; background: rgba(11, 16, 32, 0.5); border: 1px solid rgba(148, 163, 184, 0.10); }
 .log-head { display: flex; align-items: center; gap: 10px; font-size: 12px; margin-bottom: 7px; }
 .log-head > .muted { flex: 1; }
+.log-task {
+  font-size: 11px; font-weight: 700; color: #cbd5f5;
+  padding: 1px 7px; border-radius: 6px;
+  background: rgba(99, 102, 241, 0.18);
+  border: 1px solid rgba(99, 102, 241, 0.30);
+}
 .log-count { font-weight: 700; color: #cbd5f5; }
 .log-row { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 3px 0; color: #c2ccea; }
 .log-user { min-width: 96px; color: #93a0c4; }
 .log-msg { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag { font-size: 10px; padding: 1px 6px; border-radius: 6px; background: rgba(34, 211, 238, 0.14); color: #7de3f0; }
+.tag-warn { background: rgba(251, 191, 36, 0.16); color: #fbbf24; }
+
+/* 任务列表 */
+.task-list { display: grid; gap: 10px; margin-bottom: 14px; }
+.task {
+  border-radius: 12px; padding: 11px 12px;
+  background: rgba(148, 163, 184, 0.055);
+  border: 1px solid rgba(148, 163, 184, 0.13);
+  transition: border-color .15s, background .15s;
+}
+.task:hover { border-color: rgba(99, 102, 241, 0.34); }
+.task.disabled { opacity: .55; }
+.task-head { display: flex; align-items: center; gap: 10px; }
+.task-main { flex: 1; min-width: 0; }
+.task-title { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; }
+.task-name {
+  width: auto; min-width: 60px; max-width: 190px;
+  padding: 2px 6px; font-size: 13px; font-weight: 700;
+  background: transparent; border: 1px solid transparent;
+}
+.task-name:hover { border-color: rgba(148, 163, 184, 0.22); }
+.task-name:focus { background: rgba(11, 16, 32, 0.7); border-color: #6366f1; }
+.task-meta { display: flex; align-items: center; gap: 10px; font-size: 11.5px; flex-wrap: wrap; }
+.task-next { color: #7de3f0; font-weight: 600; }
+.task-body {
+  margin-top: 12px; padding-top: 12px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+.kind-picker { display: flex; gap: 8px; flex-wrap: wrap; }
 
 /* 提示条 */
 .toast {

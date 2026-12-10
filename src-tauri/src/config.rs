@@ -1,19 +1,30 @@
-//! 应用配置：账号列表、步数区间、执行时间点、间隔。
+//! 应用配置：账号列表、任务列表（每个任务自带时间表与参数）、全局间隔与自启。
 //! 落盘为加密 JSON（config.dat）；密码不明文。
+//!
+//! 从 v1（只有刷步、时间表在顶层）升级到 v2（多任务）时，旧字段不会直接丢弃：
+//! `load()` 里通过 [`migrate_legacy`] 把顶层 `run_times/weekdays/jitter_mins/...`
+//! 合成为一条 `zepp-step` 任务。是否迁移由 `schema` 版本号判定，
+//! 不能靠「tasks 是否为空」——用户可能主动删光任务，那样会被误判成旧配置而复活一条。
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::store;
 
+/// 当前配置格式版本。v1 没有这个字段（缺省 0）。
+pub const SCHEMA_VERSION: u32 = 2;
 /// 单个执行写入的步数上限：超过这个值没有现实意义，也容易触发云端异常。
 pub const MAX_STEP_LIMIT: u32 = 100_000;
 /// 账号间隔上限（秒）：避免误填把一次执行拖成几小时。
 pub const MAX_GAP_SECS: u64 = 3_600;
 /// 时间抖动上限（分钟）：再大就会和下一个执行点重叠，失去"准点"意义。
 pub const MAX_JITTER_MINS: u32 = 30;
+
+/// 刷步任务的固定 id：旧版配置迁移后用它，marker 的旧格式也归到它名下。
+pub const ZEPP_STEP_ID: &str = "zepp-step";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -24,39 +35,128 @@ pub struct Account {
     pub enabled: bool,
 }
 
-fn default_true() -> bool {
-    true
+/// 单个任务的时间表。从 v1 的全局配置下放到任务级：
+/// 刷步一天三次、签到一天两次，混在一张表里根本无法表达。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    /// 本地时间执行点，如 ["08:30","12:39","22:49"]
+    #[serde(default = "default_times")]
+    pub times: Vec<String>,
+    /// 允许自动执行的星期（0=周日 … 6=周六）
+    #[serde(default = "default_weekdays")]
+    pub weekdays: Vec<u32>,
+    /// 定时触发的随机延迟上限（分钟）。只往后抖，不会提前触发，0 = 准点。
+    #[serde(default = "default_jitter")]
+    pub jitter_mins: u32,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            times: default_times(),
+            weekdays: default_weekdays(),
+            jitter_mins: default_jitter(),
+        }
+    }
+}
+
+/// 任务类型 + 该类型专属的参数。
+/// 新增任务类型只需在这里加一个变体，并在执行层（`commands::dispatch`）加一条分支；
+/// 调度、日志、UI 骨架都不用改。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum TaskSpec {
+    /// 刷步：往 Zepp Life 写当日步数
+    ZeppStep {
+        #[serde(default = "default_min")]
+        min_step: u32,
+        #[serde(default = "default_max")]
+        max_step: u32,
+        /// 是否写入云端后回读校验
+        #[serde(default = "default_true")]
+        verify: bool,
+    },
+}
+
+impl TaskSpec {
+    /// 面向用户的类型名，用于日志/任务列表展示。
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::ZeppStep { .. } => "刷步",
+        }
+    }
+
+    pub fn kind_id(&self) -> &'static str {
+        match self {
+            Self::ZeppStep { .. } => ZEPP_STEP_ID,
+        }
+    }
+
+    /// 步数区间（仅刷步任务有意义）。
+    pub fn step_range(&self) -> Option<(u32, u32, bool)> {
+        match self {
+            Self::ZeppStep {
+                min_step,
+                max_step,
+                verify,
+            } => Some((*min_step, *max_step, *verify)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskConfig {
+    /// 稳定标识：marker、日志、重试状态都按它索引，改了等于换了一个任务
+    pub id: String,
+    /// 展示名，可改
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub schedule: Schedule,
+    #[serde(flatten)]
+    pub spec: TaskSpec,
+}
+
+impl TaskConfig {
+    /// 默认的刷步任务：与 v1 的默认值一致，避免升级后行为突变。
+    pub fn default_zepp_step() -> Self {
+        Self {
+            id: ZEPP_STEP_ID.into(),
+            name: "刷步".into(),
+            enabled: true,
+            schedule: Schedule::default(),
+            spec: TaskSpec::ZeppStep {
+                min_step: default_min(),
+                max_step: default_max(),
+                verify: true,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
+    /// 配置格式版本；写入时总是当前版本
+    #[serde(default)]
+    pub schema: u32,
     #[serde(default)]
     pub accounts: Vec<Account>,
-    #[serde(default = "default_min")]
-    pub min_step: u32,
-    #[serde(default = "default_max")]
-    pub max_step: u32,
-    /// 北京时间执行点，如 ["08:30","12:39","22:49"]
-    #[serde(default = "default_times")]
-    pub run_times: Vec<String>,
-    /// 多账号之间的登录间隔秒数，降低 429 概率
+    /// 任务列表。空列表是合法状态（用户主动删光 = 什么都不做）
+    #[serde(default)]
+    pub tasks: Vec<TaskConfig>,
+    /// 多账号之间的登录间隔秒数，降低 429 概率（全局，因为账号是共享的）
     #[serde(default = "default_gap")]
     pub sleep_gap_secs: u64,
-    /// 是否写入云端后回读校验
-    #[serde(default = "default_true")]
-    pub verify: bool,
     /// 开机自启。由软件维护（每次启动按此值写/清注册表），
     /// 不直接读注册表是因为 exe 路径会随 debug→release 变化，需要能自愈。
     #[serde(default = "default_true")]
     pub autostart: bool,
-    /// 定时触发的随机延迟上限（分钟）。只往后抖，不会提前触发，0 = 准点。
-    #[serde(default = "default_jitter")]
-    pub jitter_mins: u32,
-    /// 允许自动执行的星期（0=周日 … 6=周六）。空或含越界值由 sanitize 兜底。
-    #[serde(default = "default_weekdays")]
-    pub weekdays: Vec<u32>,
 }
 
+fn default_true() -> bool {
+    true
+}
 fn default_min() -> u32 {
     18000
 }
@@ -79,15 +179,11 @@ fn default_weekdays() -> Vec<u32> {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            schema: SCHEMA_VERSION,
             accounts: Vec::new(),
-            min_step: default_min(),
-            max_step: default_max(),
-            run_times: default_times(),
+            tasks: vec![TaskConfig::default_zepp_step()],
             sleep_gap_secs: default_gap(),
-            verify: true,
             autostart: true,
-            jitter_mins: default_jitter(),
-            weekdays: default_weekdays(),
         }
     }
 }
@@ -113,9 +209,11 @@ pub fn load(data_dir: &Path) -> AppConfig {
         Err(_) => return AppConfig::default(),
     };
     let text = String::from_utf8_lossy(&raw);
-    let parsed = store::decrypt(&text)
-        .ok()
-        .and_then(|plain| serde_json::from_slice::<AppConfig>(&plain).ok());
+    let parsed = store::decrypt(&text).ok().and_then(|plain| {
+        let mut val: serde_json::Value = serde_json::from_slice(&plain).ok()?;
+        migrate_legacy(&mut val);
+        serde_json::from_value::<AppConfig>(val).ok()
+    });
     match parsed {
         Some(cfg) => cfg,
         None => {
@@ -123,6 +221,84 @@ pub fn load(data_dir: &Path) -> AppConfig {
             AppConfig::default()
         }
     }
+}
+
+/// 把 v1 的顶层时间表迁移成一条 `zepp-step` 任务。
+///
+/// 只在 `schema < 2`（即升级前的旧文件）时执行。识别方式必须是版本号而不是
+/// 「tasks 是否为空」：用户清空所有任务后保存，`tasks: []` 是真实意图，
+/// 若按空列表判定迁移，下次启动会凭空复活一个任务。
+fn migrate_legacy(val: &mut serde_json::Value) {
+    let Some(obj) = val.as_object_mut() else { return };
+    let schema = obj.get("schema").and_then(|v| v.as_u64()).unwrap_or(0);
+    if schema >= u64::from(SCHEMA_VERSION) {
+        return;
+    }
+
+    // v1 的字段名。读完后从 JSON 里摘掉，避免新旧两份并存产生歧义。
+    let times = take_str_list(obj, "run_times").unwrap_or_else(default_times);
+    let weekdays = take_u32_list(obj, "weekdays").unwrap_or_else(default_weekdays);
+    let jitter = take_u32(obj, "jitter_mins").unwrap_or_else(default_jitter);
+    let min_step = take_u32(obj, "min_step").unwrap_or_else(default_min);
+    let max_step = take_u32(obj, "max_step").unwrap_or_else(default_max);
+    let verify = obj
+        .remove("verify")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    let task = TaskConfig {
+        id: ZEPP_STEP_ID.into(),
+        name: "刷步".into(),
+        enabled: true,
+        schedule: Schedule {
+            times,
+            weekdays,
+            jitter_mins: jitter,
+        },
+        spec: TaskSpec::ZeppStep {
+            min_step,
+            max_step,
+            verify,
+        },
+    };
+    let tasks = obj
+        .entry("tasks")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    if let Some(arr) = tasks.as_array_mut() {
+        // 旧文件不该有 tasks；万一有（手工改过），保留原有内容并把迁移结果补在后面
+        let exists = arr
+            .iter()
+            .any(|t| t.get("id").and_then(|v| v.as_str()) == Some(ZEPP_STEP_ID));
+        if !exists && let Ok(v) = serde_json::to_value(&task) {
+            arr.push(v);
+        }
+    }
+    obj.insert("schema".into(), serde_json::json!(SCHEMA_VERSION));
+}
+
+fn take_str_list(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str) -> Option<Vec<String>> {
+    let arr = obj.remove(key)?;
+    let arr = arr.as_array()?;
+    let out: Vec<String> = arr
+        .iter()
+        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+        .collect();
+    Some(out)
+}
+
+fn take_u32_list(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str) -> Option<Vec<u32>> {
+    let arr = obj.remove(key)?;
+    let arr = arr.as_array()?;
+    let out: Vec<u32> = arr
+        .iter()
+        .filter_map(|v| v.as_u64().map(|n| n as u32))
+        .collect();
+    Some(out)
+}
+
+fn take_u32(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str) -> Option<u32> {
+    let v = obj.remove(key)?;
+    v.as_u64().map(|n| n as u32)
 }
 
 /// 把无法解析的文件改名留档（保留原始密文，便于人工恢复）。
@@ -138,38 +314,74 @@ fn quarantine(path: &std::path::Path, prefix: &str) {
     let _ = fs::rename(path, bak);
 }
 
-/// 保存前规范化：区间顺序、数值范围、时间点格式、账号去重。
+/// 保存前规范化：账号去重、每个任务的时间表与参数范围、任务 id 唯一。
 /// 校验失败返回面向用户的错误文案。
 pub fn sanitize(cfg: &mut AppConfig) -> Result<(), String> {
-    if cfg.min_step > cfg.max_step {
-        std::mem::swap(&mut cfg.min_step, &mut cfg.max_step);
-    }
-    cfg.min_step = cfg.min_step.min(MAX_STEP_LIMIT);
-    cfg.max_step = cfg.max_step.min(MAX_STEP_LIMIT);
+    cfg.schema = SCHEMA_VERSION;
     cfg.sleep_gap_secs = cfg.sleep_gap_secs.min(MAX_GAP_SECS);
-    cfg.jitter_mins = cfg.jitter_mins.min(MAX_JITTER_MINS);
-    // 越界星期直接剔除；全被剔光时退回"每天"，否则会永久不执行且看不出原因
-    cfg.weekdays.retain(|d| *d <= 6);
-    cfg.weekdays.sort_unstable();
-    cfg.weekdays.dedup();
-    if cfg.weekdays.is_empty() {
-        cfg.weekdays = default_weekdays();
-    }
 
-    let before = cfg.run_times.len();
-    cfg.run_times
-        .retain(|t| crate::scheduler::parse_hhmm(t).is_some());
-    if before > 0 && cfg.run_times.is_empty() {
-        return Err("执行时间格式不正确，请用 HH:MM，例如 08:30".into());
-    }
-    cfg.run_times.sort();
-    cfg.run_times.dedup();
-
-    let mut seen = std::collections::HashSet::new();
+    let mut seen_users = HashSet::new();
     for a in &mut cfg.accounts {
         a.user = crate::zepp::auth::normalize_user(&a.user);
     }
-    cfg.accounts.retain(|a| seen.insert(a.user.clone()));
+    cfg.accounts.retain(|a| seen_users.insert(a.user.clone()));
+
+    // 同一个 id 只保留第一个：id 是 marker/日志的主键，重复会让两边互相覆盖
+    let mut seen_ids = HashSet::new();
+    cfg.tasks.retain(|t| seen_ids.insert(t.id.clone()));
+    for t in &mut cfg.tasks {
+        sanitize_task(t)?;
+    }
+    Ok(())
+}
+
+fn sanitize_task(t: &mut TaskConfig) -> Result<(), String> {
+    t.id = t.id.trim().to_string();
+    if t.id.is_empty() {
+        // 没有 id 就无法持久化状态，退回类型 id（同类任务只有一个时才安全）
+        t.id = t.spec.kind_id().to_string();
+    }
+    t.name = t.name.trim().to_string();
+    if t.name.is_empty() {
+        t.name = t.spec.label().to_string();
+    }
+
+    // 越界星期直接剔除；全被剔光时退回"每天"，否则会永久不执行且看不出原因
+    t.schedule.weekdays.retain(|d| *d <= 6);
+    t.schedule.weekdays.sort_unstable();
+    t.schedule.weekdays.dedup();
+    if t.schedule.weekdays.is_empty() {
+        t.schedule.weekdays = default_weekdays();
+    }
+
+    let before = t.schedule.times.len();
+    t.schedule
+        .times
+        .retain(|s| crate::scheduler::parse_hhmm(s).is_some());
+    if before > 0 && t.schedule.times.is_empty() {
+        return Err(format!(
+            "「{}」的执行时间格式不正确，请用 HH:MM，例如 08:30",
+            t.name
+        ));
+    }
+    t.schedule.times.sort();
+    t.schedule.times.dedup();
+
+    t.schedule.jitter_mins = t.schedule.jitter_mins.min(MAX_JITTER_MINS);
+
+    match &mut t.spec {
+        TaskSpec::ZeppStep {
+            min_step,
+            max_step,
+            ..
+        } => {
+            if *min_step > *max_step {
+                std::mem::swap(min_step, max_step);
+            }
+            *min_step = (*min_step).min(MAX_STEP_LIMIT);
+            *max_step = (*max_step).min(MAX_STEP_LIMIT);
+        }
+    }
     Ok(())
 }
 
@@ -201,12 +413,23 @@ pub fn mask_user(user: &str) -> String {
 mod tests {
     use super::*;
 
+    /// 走一遍真实的「解密 -> 迁移 -> 反序列化」路径，而不是直接 from_slice，
+    /// 否则迁移逻辑写得对不对根本测不到。
+    fn load_from_json(json: &str) -> AppConfig {
+        let mut val: serde_json::Value = serde_json::from_str(json).unwrap();
+        migrate_legacy(&mut val);
+        serde_json::from_value(val).unwrap()
+    }
+
     #[test]
     fn defaults_are_reasonable() {
         let c = AppConfig::default();
-        assert_eq!(c.run_times.len(), 3);
-        assert_eq!(c.min_step, 18000);
-        assert!(c.verify);
+        assert_eq!(c.tasks.len(), 1);
+        let (lo, hi, verify) = c.tasks[0].spec.step_range().unwrap();
+        assert_eq!((lo, hi), (18000, 25000));
+        assert!(verify);
+        assert!(c.autostart);
+        assert_eq!(c.tasks[0].schedule.times.len(), 3);
     }
 
     #[test]
@@ -218,42 +441,139 @@ mod tests {
     }
 
     #[test]
+    fn legacy_config_migrates_to_one_zepp_task_with_exact_times() {
+        // v1 落盘的真实形状：没有 schema，时间表在顶层。
+        // 迁移必须一字不差地把时间/星期/抖动/步数带进新任务，
+        // 否则升级后第一件事就是「执行时间变了、步数区间变了」。
+        let json = r#"{"accounts":[{"user":"a@b.c","password":"p"}],
+            "min_step":20000,"max_step":26000,"run_times":["07:15","21:05"],
+            "sleep_gap_secs":20,"verify":false,"autostart":false,
+            "jitter_mins":25,"weekdays":[1,3,5]}"#;
+        let c = load_from_json(json);
+
+        assert_eq!(c.schema, SCHEMA_VERSION);
+        assert_eq!(c.tasks.len(), 1, "旧配置应恰好迁移出一条任务");
+        let t = &c.tasks[0];
+        assert_eq!(t.id, ZEPP_STEP_ID);
+        assert_eq!(t.schedule.times, vec!["07:15".to_string(), "21:05".to_string()]);
+        assert_eq!(t.schedule.weekdays, vec![1, 3, 5]);
+        assert_eq!(t.schedule.jitter_mins, 25);
+        assert_eq!(t.spec.step_range(), Some((20000, 26000, false)));
+        assert!(!c.autostart, "自启开关不能因为迁移而丢");
+        assert_eq!(c.sleep_gap_secs, 20);
+        assert_eq!(c.accounts.len(), 1, "账号不能因为迁移而丢");
+    }
+
+    #[test]
+    fn legacy_config_without_times_gets_defaults() {
+        let c = load_from_json(r#"{"accounts":[]}"#);
+        assert_eq!(c.tasks.len(), 1);
+        assert_eq!(c.tasks[0].schedule.times.len(), 3);
+    }
+
+    #[test]
+    fn new_config_with_no_tasks_does_not_resurrect_one() {
+        // 关键回归：用户主动删光任务后保存，重启不能凭空多出一条刷步任务。
+        // 判定依据必须是 schema 版本，不能是「tasks 为空」。
+        let json = r#"{"schema":2,"accounts":[],"tasks":[],"sleep_gap_secs":15,"autostart":true}"#;
+        let c = load_from_json(json);
+        assert!(c.tasks.is_empty(), "删光的任务不能被迁移逻辑复活");
+    }
+
+    #[test]
+    fn legacy_migration_keeps_existing_tasks() {
+        // 手工改过的旧文件里可能已经有 tasks；迁移只能"补"，不能覆盖
+        let json = r#"{"run_times":["09:00"],"tasks":[{"id":"custom","name":"签到","enabled":true,
+            "schedule":{"times":["10:00"],"weekdays":[1],"jitter_mins":0},
+            "kind":"zepp-step","min_step":1,"max_step":2,"verify":true}]}"#;
+        let c = load_from_json(json);
+        assert_eq!(c.tasks.len(), 2, "原有任务要保留");
+        assert!(c.tasks.iter().any(|t| t.id == "custom"));
+        assert!(c.tasks.iter().any(|t| t.id == ZEPP_STEP_ID));
+    }
+
+    #[test]
+    fn task_spec_roundtrips_through_flatten() {
+        // TaskSpec 用 #[serde(flatten)] 平铺成 kind + 参数，
+        // 这个组合在 serde 里容易踩坑，必须有往返测试兜住
+        let t = TaskConfig::default_zepp_step();
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains("\"kind\":\"zepp-step\""));
+        let back: TaskConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, t);
+    }
+
+    #[test]
     fn sanitize_swaps_reversed_range_and_clamps() {
         let mut c = AppConfig {
-            min_step: 30_000,
-            max_step: 25_000,
             sleep_gap_secs: 99_999,
             ..Default::default()
         };
+        // TaskSpec 目前只有一个变体，所以这里是确定的解构而不是 if let；
+        // 将来加变体时 clippy 会提醒改成 match
+        let TaskSpec::ZeppStep {
+            min_step, max_step, ..
+        } = &mut c.tasks[0].spec;
+        *min_step = 30_000;
+        *max_step = 25_000;
         sanitize(&mut c).unwrap();
-        assert!(c.min_step <= c.max_step, "反向区间应被纠正");
-        assert_eq!((c.min_step, c.max_step), (25_000, 30_000));
         assert_eq!(c.sleep_gap_secs, MAX_GAP_SECS);
+        assert_eq!(c.tasks[0].spec.step_range(), Some((25_000, 30_000, true)));
     }
 
     #[test]
     fn sanitize_rejects_all_invalid_times() {
-        let mut c = AppConfig {
-            run_times: vec!["abc".into(), "25:00".into()],
-            ..Default::default()
-        };
+        let mut c = AppConfig::default();
+        c.tasks[0].schedule.times = vec!["abc".into(), "25:00".into()];
         assert!(sanitize(&mut c).is_err(), "全非法时间应报错而不是静默清空");
     }
 
     #[test]
     fn sanitize_drops_only_invalid_times_and_dedups_accounts() {
-        let mut c = AppConfig {
-            run_times: vec!["08:30".into(), "abc".into(), "08:30".into()],
-            accounts: vec![
-                Account { user: "13800138000".into(), password: "a".into(), enabled: true },
-                Account { user: "+8613800138000".into(), password: "b".into(), enabled: true },
-            ],
-            ..Default::default()
-        };
+        let mut c = AppConfig::default();
+        c.tasks[0].schedule.times = vec!["08:30".into(), "abc".into(), "08:30".into()];
+        c.accounts = vec![
+            Account { user: "13800138000".into(), password: "a".into(), enabled: true },
+            Account { user: "+8613800138000".into(), password: "b".into(), enabled: true },
+        ];
         sanitize(&mut c).unwrap();
-        assert_eq!(c.run_times, vec!["08:30".to_string()]);
+        assert_eq!(c.tasks[0].schedule.times, vec!["08:30".to_string()]);
         assert_eq!(c.accounts.len(), 1, "同一手机号的不同写法应去重");
         assert_eq!(c.accounts[0].user, "+8613800138000");
+    }
+
+    #[test]
+    fn sanitize_clamps_jitter_and_falls_back_to_all_weekdays() {
+        // 抖动超过上限会越过下一个执行点；星期全非法会让调度永久不触发，
+        // 两者都必须在保存这一层被挡住，不能指望前端。
+        let mut c = AppConfig::default();
+        c.tasks[0].schedule.jitter_mins = 9_999;
+        c.tasks[0].schedule.weekdays = vec![9, 42];
+        sanitize(&mut c).unwrap();
+        assert_eq!(c.tasks[0].schedule.jitter_mins, MAX_JITTER_MINS);
+        assert_eq!(c.tasks[0].schedule.weekdays, vec![0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn sanitize_dedups_weekdays_and_task_ids() {
+        let mut c = AppConfig::default();
+        c.tasks[0].schedule.weekdays = vec![5, 1, 5, 3];
+        let mut dup = c.tasks[0].clone();
+        dup.name = "重复任务".into();
+        c.tasks.push(dup);
+        sanitize(&mut c).unwrap();
+        assert_eq!(c.tasks[0].schedule.weekdays, vec![1, 3, 5]);
+        assert_eq!(c.tasks.len(), 1, "同 id 任务必须去重，否则 marker 互相覆盖");
+    }
+
+    #[test]
+    fn sanitize_fills_blank_name_and_id() {
+        let mut c = AppConfig::default();
+        c.tasks[0].id = "  ".into();
+        c.tasks[0].name = "  ".into();
+        sanitize(&mut c).unwrap();
+        assert_eq!(c.tasks[0].id, ZEPP_STEP_ID);
+        assert_eq!(c.tasks[0].name, "刷步");
     }
 
     #[test]
@@ -290,44 +610,6 @@ mod tests {
         };
         merge_missing_passwords(&mut target, &source);
         assert_eq!(target.accounts[0].password, "", "新账号没有旧值可补，保持空");
-    }
-
-    #[test]
-    fn sanitize_clamps_jitter_and_falls_back_to_all_weekdays() {
-        // 抖动超过上限会越过下一个执行点；星期全非法会让调度永久不触发，
-        // 两者都必须在保存这一层被挡住，不能指望前端。
-        let mut c = AppConfig {
-            jitter_mins: 9_999,
-            weekdays: vec![9, 42],
-            ..Default::default()
-        };
-        sanitize(&mut c).unwrap();
-        assert_eq!(c.jitter_mins, MAX_JITTER_MINS);
-        assert_eq!(c.weekdays, vec![0, 1, 2, 3, 4, 5, 6], "非法星期应退回每天");
-    }
-
-    #[test]
-    fn sanitize_dedups_weekdays() {
-        let mut c = AppConfig {
-            weekdays: vec![5, 1, 5, 3],
-            ..Default::default()
-        };
-        sanitize(&mut c).unwrap();
-        assert_eq!(c.weekdays, vec![1, 3, 5]);
-    }
-
-    #[test]
-    fn old_config_without_new_fields_gets_defaults() {
-        // 升级前落盘的配置没有 autostart/jitter_mins/weekdays，
-        // 缺 serde default 会导致整份配置解析失败并被隔离成 .corrupt，账号全丢。
-        let json = br#"{"accounts":[{"user":"a@b.c","password":"p"}],
-            "min_step":18000,"max_step":25000,"run_times":["08:30"],
-            "sleep_gap_secs":15,"verify":true}"#;
-        let c: AppConfig = serde_json::from_slice(json).expect("旧配置必须能解析");
-        assert!(c.autostart, "老配置默认开启自启");
-        assert_eq!(c.jitter_mins, 10);
-        assert_eq!(c.weekdays.len(), 7);
-        assert_eq!(c.accounts.len(), 1, "账号不能因为新增字段而丢失");
     }
 
     #[test]
