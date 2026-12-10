@@ -1,4 +1,5 @@
 import { useState } from "react";
+import TimePicker from "./TimePicker";
 import {
   KIND_LABEL,
   type Schedule,
@@ -7,7 +8,6 @@ import {
   specOf,
 } from "./api";
 
-const TIME_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
 const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
 const STEP_LIMIT = 100_000;
 const JITTER_LIMIT = 30;
@@ -47,29 +47,13 @@ export default function TaskCard({
   onNotify,
 }: Props) {
   const [open, setOpen] = useState(false);
-  const [draftTimes, setDraftTimes] = useState(task.schedule.times.join(", "));
   const [intervalHours, setIntervalHours] = useState(4);
   const spec = specOf(task);
 
-  function commitTimes() {
-    const raw = draftTimes
-      .split(/[,，\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const bad = raw.filter((t) => !TIME_RE.test(t));
-    if (bad.length > 0) {
-      onNotify(`时间格式不对：${bad.join("、")}（要用 HH:MM，例如 08:30）`);
-      return;
-    }
-    const times = Array.from(new Set(raw.map((t) => t.padStart(5, "0")))).sort();
-    setDraftTimes(times.join(", "));
+  /** 时间点由 TimePicker 直接给出合法值，这里只负责落库，不再做字符串解析 */
+  function setTimes(times: string[]) {
     onChangeSchedule({ times });
     onCommit();
-    onNotify(
-      times.length > 0
-        ? `「${task.name}」执行时间已更新为 ${times.join(" / ")}`
-        : `「${task.name}」已清空执行时间，不会自动执行`
-    );
   }
 
   function toggleWeekday(d: number) {
@@ -93,8 +77,7 @@ export default function TaskCard({
         `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`
       );
     }
-    setDraftTimes(out.join(", "));
-    onChangeSchedule({ times: out });
+    setTimes(out);
     onNotify(`已按每 ${intervalHours} 小时填充 ${out.length} 个时间点`);
   }
 
@@ -159,15 +142,14 @@ export default function TaskCard({
 
       {open && (
         <div className="task-body">
-          <label className="field">
-            <span>执行时间（本地时间，逗号分隔）</span>
-            <div className="field-row">
-              <input value={draftTimes} onChange={(e) => setDraftTimes(e.target.value)} />
-              <button className="btn btn-ghost" onClick={commitTimes}>
-                应用
-              </button>
-            </div>
-          </label>
+          <div className="field">
+            <span>执行时间</span>
+            <TimePicker
+              times={task.schedule.times}
+              onChange={setTimes}
+              onNotify={onNotify}
+            />
+          </div>
 
           <div className="field">
             <span>生效星期</span>

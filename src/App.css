@@ -242,6 +242,32 @@ select:focus { border-color: #6366f1; box-shadow: 0 0 0 2px rgba(99, 102, 241, 0
 }
 .kind-picker { display: flex; gap: 8px; flex-wrap: wrap; }
 
+/* 时间点选择器 */
+.time-picker { display: grid; gap: 9px; }
+.time-add-row { display: flex; align-items: center; gap: 6px; }
+.time-select {
+  flex: 0 0 auto; width: 68px; min-width: 0;
+  padding: 7px 8px; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.time-colon { font-weight: 700; color: #93a0c4; margin: 0 -1px; }
+.time-add-row .btn { flex: 0 0 auto; white-space: nowrap; }
+.time-chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 28px; align-items: center; }
+.time-chip {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 3px 4px 3px 9px; border-radius: 7px;
+  font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: #dbe6ff;
+  background: rgba(99, 102, 241, 0.20);
+  border: 1px solid rgba(99, 102, 241, 0.34);
+}
+.time-chip-x {
+  border: none; background: transparent; cursor: pointer;
+  color: #93a0c4; font-size: 15px; line-height: 1;
+  padding: 0 3px; border-radius: 4px;
+}
+.time-chip-x:hover { color: #f87171; background: rgba(248, 113, 113, 0.16); }
+.empty-inline { font-size: 11.5px; color: #6f7a9c; }
+
 /* 提示条 */
 .toast {
   position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
