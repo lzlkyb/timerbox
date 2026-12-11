@@ -461,4 +461,24 @@ mod tests {
         );
         assert!(body.contains("custom"), "自定义端点必须跳过派生与排序");
     }
+
+    /// 守卫：`dangerousInsecureTransportProtocol` 是为了让本地假服务器（http）能联调才打开的，
+    /// 它会把插件自带的「端点必须 https」拦截关掉。那道门必须在这里补回来 ——
+    /// 否则将来有人把清单地址写成 `http://` 不会有任何报错，用户就在明文通道上取清单。
+    #[test]
+    fn configured_endpoints_must_be_https() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).expect("配置解析失败");
+        let urls = conf["plugins"]["updater"]["endpoints"]
+            .as_array()
+            .expect("缺少 plugins.updater.endpoints");
+        assert!(!urls.is_empty(), "至少要有一个清单端点");
+        for url in urls {
+            let raw = url.as_str().expect("端点必须是字符串");
+            assert!(
+                raw.starts_with("https://"),
+                "生产清单端点必须是 https（当前 {raw}）"
+            );
+        }
+    }
 }
