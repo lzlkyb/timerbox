@@ -17,8 +17,6 @@
 
 use std::time::Instant;
 
-use tauri::Manager;
-
 use crate::update::{cache, race, sources, transfer};
 
 /// 走完整链路并把每一步的结果打到 stdout。
@@ -39,7 +37,7 @@ async fn run_async(app: &tauri::AppHandle) -> i32 {
     // ---- 1. 清单检查 ----
     print!("[1/5] 检查清单 ... ");
     let started = Instant::now();
-    let (updates, custom) = match sources::check_all_with_origin(app).await {
+    let (updates, custom) = match sources::check_for_verification(app).await {
         Ok(v) => v,
         Err((msg, kind)) => {
             println!("❌ {kind}: {msg}");
@@ -76,8 +74,21 @@ async fn run_async(app: &tauri::AppHandle) -> i32 {
 
     // ---- 3. 竞速下载 ----
     print!("[3/5] 竞速下载 + 验签 ... ");
-    let dir = app.state::<crate::app_state::AppState>().data_dir.clone();
-    let partial = cache::partial_path(&dir);
+    // 诊断绝不能清掉用户真正的待安装包；使用独立临时目录并在所有返回路径清理。
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("timerbox-channel-{}", uuid::Uuid::new_v4())));
+    let dir = &scratch.0;
+    if let Err(error) = std::fs::create_dir_all(dir) {
+        println!("无法创建诊断目录: {error}");
+        return 1;
+    }
+    let partial = cache::partial_path(dir);
     let race_sources: Vec<transfer::Source> = candidates
         .iter()
         .map(|u| {
@@ -143,7 +154,7 @@ async fn run_async(app: &tauri::AppHandle) -> i32 {
     // ---- 4. 落缓存 ----
     print!("[4/5] 写入缓存 ... ");
     let update = candidates[index].clone();
-    let package = cache::package_path(&dir);
+    let package = cache::package_path(dir);
     if let Err(e) = cache::persist_package(&package, &update.version, &update.signature, &bytes) {
         println!("❌ {e}");
         return 1;

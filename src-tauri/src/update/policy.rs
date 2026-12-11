@@ -7,24 +7,33 @@
 //!
 //! ## 判定原则：fail-open
 //!
-//! **只有明确拿到一份结构合法、语义自洽的策略时才可能锁界面。** 网络失败、文件缺失、
-//! 字段非法、`min > latest`（发版时手滑）一律判「不强制」。
+//! **只有明确拿到一份结构合法、语义自洽、签名有效的策略时才可能锁界面。**
+//! 网络失败、文件缺失、字段非法、`min > latest`（发版时手滑）、签名不对、
+//! 时间戳过期或落在未来，一律判「不强制」。
 //!
 //! 理由：一次 CDN 抖动或一次配置写错就让所有用户打不开软件，风险远大于有人靠断网
 //! 绕过。这不是 DRM——本地软件挡不住决心，改 hosts、断网、装旧包都能绕过。它的作用
 //! 是「正常路径下无法忽略」。
 //!
-//! ## 本地缓存必须有 TTL
+//! ## 多源并发，按 `updatedAt` 选最新
+//!
+//! 只按源顺序取第一个有效策略是不够的：Gitee 镜像可能还在传上一版策略，而 GitHub
+//! 已经撤销了强制。串行拿到旧的那份，会把已经该放行的用户继续锁住。所以所有源并发
+//! 拉取，校验通过后按 `updatedAt` 取最新；时间戳相同保留源优先级。
+//!
+//! ## 本地缓存必须有 TTL，且要重新验签
 //!
 //! 发布方撤销强制（`enforced: false`）后，网络受限的用户（公司白名单、代理只放行
 //! 特定域）会一直读到旧缓存 ⇒ **永久锁死**，而遮罩上「立即更新」走的是同一条网络，
 //! 也救不回来。`graceUntil` 只管「何时开始锁」，管不到「何时停止锁」，TTL 是唯一
-//! 能自愈的出口。
+//! 能自愈的出口。缓存保存原始正文与签名，读回时重新验签，避免本地文件被改成
+//! 「永久强制」。
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::prelude::*;
+use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
 
 use super::sources::{GITEE_REPOSITORY, GITHUB_REPOSITORY};
@@ -33,13 +42,16 @@ const POLICY_FILE: &str = "update-policy.json";
 const CACHE_FILE: &str = "update-policy-cache.json";
 /// 拉取时限。它在启动路径上，不能等太久。
 const FETCH_DEADLINE: Duration = Duration::from_secs(8);
+/// 单个源的上限。失效的优先源不能一直拦截后面已经拿到的结果。
+const REQUEST_DEADLINE: Duration = Duration::from_secs(4);
 /// 本地缓存有效期。过期即视为没有缓存（fail-open）。
 const CACHE_TTL_DAYS: i64 = 7;
-/// 认得的策略版本。将来改结构时递增，旧客户端会把新文件判为 invalid（fail-open）。
 const SUPPORTED_SCHEMA: u32 = 1;
-/// 签名前缀，用于区分「策略文件」与其它被签名的内容。
 const POLICY_PREFIX: &str = "TimerBox update policy v1\n";
 const MAX_POLICY_BYTES: usize = 32 * 1024;
+/// `updatedAt` 允许比本机时间快多少。系统时钟差几分钟很常见，超过这个值就当成
+/// 可疑内容（fail-open），不给「把时间调到未来绕过 TTL」留口子。
+const FUTURE_SKEW_SECS: i64 = 5 * 60;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,30 +79,37 @@ pub struct UpdatePolicy {
 /// 判定结果。`Required` 才允许锁界面。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// 不需要更新，或策略不成立
     NotRequired,
-    /// 必须更新才能继续使用
     Required { message: String, min: String },
 }
 
-/// 策略自洽性校验。任何一条不满足都判 invalid（fail-open）。
-fn validate(policy: &UpdatePolicy) -> Result<(), String> {
-    if policy.schema != SUPPORTED_SCHEMA {
-        return Err(format!(
-            "策略版本不支持: {}（本客户端认 {}）",
-            policy.schema, SUPPORTED_SCHEMA
-        ));
+/// 一次判定的完整结果，`source` 只用于日志与排查。
+#[derive(Debug, Clone)]
+pub struct Resolution {
+    pub verdict: Verdict,
+    pub source: &'static str,
+    pub current: String,
+    pub latest: Option<String>,
+}
+
+impl Resolution {
+    fn not_required(source: &'static str, current: &str, latest: Option<String>) -> Self {
+        Self {
+            verdict: Verdict::NotRequired,
+            source,
+            current: current.into(),
+            latest,
+        }
     }
-    let min = super::sources::version_cmp(&policy.min_supported_version, &policy.latest_version);
-    if min == std::cmp::Ordering::Greater {
-        // min > latest：发布侧手滑，锁了会造成「升到最新也满足不了最低要求」的死锁
-        return Err(format!(
-            "策略自相矛盾：最低版本 {} 高于最新版本 {}",
-            policy.min_supported_version, policy.latest_version
-        ));
-    }
-    let _ = (&GITHUB_REPOSITORY, &GITEE_REPOSITORY);
-    Ok(())
+}
+
+/// 本地缓存：保存原始正文与签名，读回时重新验签。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CachedPolicy {
+    fetched_at: String,
+    body: String,
+    signature: String,
 }
 
 fn now_ts() -> i64 {
@@ -103,12 +122,85 @@ fn parse_rfc3339(s: &str) -> Option<i64> {
         .map(|d| d.timestamp())
 }
 
+/// 严格解析 `x.y.z` / `vX.Y.Z`。非三段数字一律返回 None（策略作废，fail-open）。
+fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
+    let s = raw.trim();
+    let s = s
+        .strip_prefix('v')
+        .or_else(|| s.strip_prefix('V'))
+        .unwrap_or(s);
+    let mut parts = s.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// 策略自洽性校验。任何一条不满足都判 invalid（fail-open）。
+fn validate_at(policy: &UpdatePolicy, now: i64) -> Result<(), String> {
+    if policy.schema != SUPPORTED_SCHEMA {
+        return Err(format!(
+            "策略版本不支持: {}（本客户端认 {}）",
+            policy.schema, SUPPORTED_SCHEMA
+        ));
+    }
+    let Some(min) = parse_version(&policy.min_supported_version) else {
+        return Err(format!("最低版本号非法: {}", policy.min_supported_version));
+    };
+    let Some(latest) = parse_version(&policy.latest_version) else {
+        return Err(format!("最新版本号非法: {}", policy.latest_version));
+    };
+    if min > latest {
+        // min > latest：发布侧手滑，锁了会造成「升到最新也满足不了最低要求」的死锁
+        return Err(format!(
+            "策略自相矛盾：最低版本 {} 高于最新版本 {}",
+            policy.min_supported_version, policy.latest_version
+        ));
+    }
+
+    let updated = match policy.updated_at.as_deref() {
+        Some(raw) => {
+            Some(parse_rfc3339(raw).ok_or_else(|| format!("updatedAt 不是合法时间: {raw}"))?)
+        }
+        None => None,
+    };
+    if let Some(updated) = updated
+        && updated > now + FUTURE_SKEW_SECS
+    {
+        return Err("updatedAt 落在未来，拒绝该策略".into());
+    }
+    if let Some(raw) = policy.grace_until.as_deref() {
+        let grace = parse_rfc3339(raw).ok_or_else(|| format!("graceUntil 非法: {raw}"))?;
+        if let Some(updated) = updated
+            && grace < updated
+        {
+            return Err("graceUntil 早于 updatedAt，策略不合法".into());
+        }
+    }
+    if let Some(raw) = policy.expires_at.as_deref() {
+        let expires = parse_rfc3339(raw).ok_or_else(|| format!("expiresAt 非法: {raw}"))?;
+        if let Some(updated) = updated
+            && expires <= updated
+        {
+            return Err("expiresAt 不晚于 updatedAt，策略不合法".into());
+        }
+    }
+    Ok(())
+}
+
 /// 判定客户端是否必须更新。
 ///
 /// 全部前置条件都满足才返回 `Required`：schema 合法、enforced、过了 graceUntil、
 /// 当前版本低于 min、未过期。
 pub fn judge(policy: &UpdatePolicy, current: &str) -> Verdict {
-    if validate(policy).is_err() {
+    judge_at(policy, current, now_ts())
+}
+
+fn judge_at(policy: &UpdatePolicy, current: &str, now: i64) -> Verdict {
+    if validate_at(policy, now).is_err() {
         return Verdict::NotRequired;
     }
     if !policy.enforced {
@@ -117,21 +209,24 @@ pub fn judge(policy: &UpdatePolicy, current: &str) -> Verdict {
     // 缓冲期：只提示不锁
     if let Some(g) = &policy.grace_until
         && let Some(ts) = parse_rfc3339(g)
-        && now_ts() < ts
+        && now < ts
     {
         return Verdict::NotRequired;
     }
     // 过期 = 策略失效（防止旧策略永久锁死）
     if let Some(e) = &policy.expires_at
         && let Some(ts) = parse_rfc3339(e)
-        && now_ts() > ts
+        && now > ts
     {
         return Verdict::NotRequired;
     }
-    // 当前版本已经够新，不锁
-    if super::sources::version_cmp(current, &policy.min_supported_version)
-        != std::cmp::Ordering::Less
-    {
+    let Some(cur) = parse_version(current) else {
+        return Verdict::NotRequired;
+    };
+    let Some(min) = parse_version(&policy.min_supported_version) else {
+        return Verdict::NotRequired;
+    };
+    if cur >= min {
         return Verdict::NotRequired;
     }
     Verdict::Required {
@@ -143,37 +238,58 @@ pub fn judge(policy: &UpdatePolicy, current: &str) -> Verdict {
     }
 }
 
+fn policy_timestamp(policy: &UpdatePolicy) -> Option<i64> {
+    policy.updated_at.as_deref().and_then(parse_rfc3339)
+}
+
+/// 相同时间戳保留已有候选（即源列表里的更高优先级），避免镜像旧策略盖回新策略。
+fn prefer_policy(candidate: &UpdatePolicy, current: &UpdatePolicy) -> bool {
+    match (policy_timestamp(candidate), policy_timestamp(current)) {
+        (Some(a), Some(b)) => a > b,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 fn cache_path(data_dir: &Path) -> PathBuf {
     data_dir.join(CACHE_FILE)
 }
 
-/// 读缓存。超过 TTL 或解析失败都返回 None（fail-open）。
-fn read_cache(data_dir: &Path) -> Option<UpdatePolicy> {
+/// 缓存是否仍在有效期内。时间戳解析失败或落在未来都视为过期（fail-open）。
+fn cache_is_fresh(fetched_at: &str, now: i64) -> bool {
+    let Some(at) = parse_rfc3339(fetched_at) else {
+        return false;
+    };
+    let age = now - at;
+    (0..=CACHE_TTL_DAYS * 86_400).contains(&age)
+}
+
+fn read_cache(data_dir: &Path, app: &tauri::AppHandle, now: i64) -> Option<UpdatePolicy> {
     let text = std::fs::read_to_string(cache_path(data_dir)).ok()?;
-    let policy: UpdatePolicy = serde_json::from_str(&text).ok()?;
-    // 用文件修改时间判 TTL，而不是策略里的字段：字段可能被写坏或省略
-    let modified = std::fs::metadata(cache_path(data_dir))
-        .ok()?
-        .modified()
-        .ok()?;
-    let age = std::time::SystemTime::now()
-        .duration_since(modified)
-        .unwrap_or_default();
-    if age.as_secs() > (CACHE_TTL_DAYS as u64) * 86_400 {
+    let cached: CachedPolicy = serde_json::from_str(&text).ok()?;
+    if !cache_is_fresh(&cached.fetched_at, now) {
         return None;
     }
+    verify_signature(app, cached.body.as_bytes(), &cached.signature).ok()?;
+    let policy: UpdatePolicy = serde_json::from_str(&cached.body).ok()?;
+    validate_at(&policy, now).ok()?;
     Some(policy)
 }
 
-fn write_cache(data_dir: &Path, policy: &UpdatePolicy) -> Result<(), String> {
-    let text = serde_json::to_string(policy).map_err(|e| e.to_string())?;
-    crate::atomic::write(&cache_path(data_dir), text.as_bytes()).map_err(|e| e.to_string())
+fn write_cache(data_dir: &Path, body: &str, signature: &str) -> Result<(), String> {
+    let payload = serde_json::to_vec(&CachedPolicy {
+        fetched_at: chrono::Local::now().to_rfc3339(),
+        body: body.to_string(),
+        signature: signature.to_string(),
+    })
+    .map_err(|e| e.to_string())?;
+    crate::atomic::write(&cache_path(data_dir), &payload).map_err(|e| e.to_string())
 }
 
 /// minisign 公钥校验。
 ///
 /// 策略文件与安装包用同一把公钥签名（都从 `tauri.conf.json` 的 `plugins.updater.pubkey`
-/// 读）。签名校验失败 = 内容来源不可信，直接判 invalid。
+/// 读）。签名覆盖「前缀 + 正文」，前缀用于区分不同用途的签名内容。
 fn verify_signature(app: &tauri::AppHandle, body: &[u8], signature: &str) -> Result<(), String> {
     let pubkey_b64 = app
         .config()
@@ -182,6 +298,11 @@ fn verify_signature(app: &tauri::AppHandle, body: &[u8], signature: &str) -> Res
         .get("updater")
         .and_then(|u| u["pubkey"].as_str())
         .ok_or("未配置更新公钥")?;
+    verify_with_pubkey(pubkey_b64, body, signature)
+}
+
+/// 纯函数形式的验签，便于用本地生成的策略文件做回归测试。
+fn verify_with_pubkey(pubkey_b64: &str, body: &[u8], signature: &str) -> Result<(), String> {
     let pubkey_text = String::from_utf8(
         BASE64_STANDARD
             .decode(pubkey_b64)
@@ -199,7 +320,6 @@ fn verify_signature(app: &tauri::AppHandle, body: &[u8], signature: &str) -> Res
     let sig =
         minisign_verify::Signature::decode(&sig_text).map_err(|e| format!("签名解析失败: {e}"))?;
 
-    // 签名覆盖的是「前缀 + 正文」，前缀用于区分不同用途的签名内容
     let mut signed = POLICY_PREFIX.as_bytes().to_vec();
     signed.extend_from_slice(body);
     pubkey
@@ -216,197 +336,172 @@ fn policy_url_from_manifest(manifest: &str) -> Option<String> {
     base.join(POLICY_FILE).ok().map(|u| u.to_string())
 }
 
-/// 从远端拉一份策略。失败不抛错，返回 None 让调用方走缓存或 fail-open。
-async fn fetch_remote(app: &tauri::AppHandle) -> Option<UpdatePolicy> {
-    let client = reqwest::Client::builder()
-        .timeout(FETCH_DEADLINE)
-        .build()
-        .ok()?;
-
-    // 与更新源同样的优先级：Gitee 在前，GitHub 兜底
+/// 候选策略地址。顺序只用于同时间戳时的优先级；真正的选择在 `prefer_policy`。
+fn policy_endpoints() -> Vec<String> {
     let mut urls = Vec::new();
+
+    // 本地联调：环境变量给的是**完整的清单 URL**（…/updater.json），
+    // 策略文件与它同目录，所以要先取父路径再拼文件名。
+    // 两次踩坑：先拼成 `/updater.json/update-policy.json`（把文件名当目录），
+    // 改后又拼成 `/updater.json` + `update-policy.json` 粘连（少了分隔符）。
+    if let Ok(custom) = std::env::var("TIMERBOX_UPDATE_ENDPOINT")
+        && !custom.trim().is_empty()
+    {
+        // 与清单相同的完整自定义源集合，非法地址也不能悄悄退回生产策略。
+        return custom
+            .split(',')
+            .filter_map(|entry| policy_url_from_manifest(entry.trim()))
+            .collect();
+    }
     if !GITEE_REPOSITORY.is_empty() {
         urls.push(format!(
             "https://gitee.com/{GITEE_REPOSITORY}/raw/releases/latest/{POLICY_FILE}"
         ));
     }
-    urls.push(format!(
-        "https://github.com/{GITHUB_REPOSITORY}/releases/latest/download/{POLICY_FILE}"
-    ));
-    // 本地联调：环境变量给的是**完整的清单 URL**（…/updater.json），
-    // 策略文件与它同目录，所以要先取父路径再拼文件名。
-    // 两次踩坑：先拼成 `/updater.json/update-policy.json`（把文件名当目录），
-    // 改后又拼成 `/updater.json` + `update-policy.json` 粘连（少了分隔符）。
-    // 一律用 Url::join 做相对解析，把「路径怎么拼」交给标准库。
-    if let Ok(custom) = std::env::var("TIMERBOX_UPDATE_ENDPOINT")
-        && let Some(first) = custom.split(',').next()
-        && let Some(policy_url) = policy_url_from_manifest(first.trim())
-    {
-        urls.insert(0, policy_url);
+    if !GITHUB_REPOSITORY.is_empty() {
+        let github = format!(
+            "https://github.com/{GITHUB_REPOSITORY}/releases/latest/download/{POLICY_FILE}"
+        );
+        // gh-proxy 是国内直连 GitHub 的兜底；它的地址形状是「前缀 + 完整 GitHub URL」。
+        urls.push(format!("https://gh-proxy.com/{github}"));
+        urls.push(github);
     }
+    let mut seen = std::collections::HashSet::new();
+    urls.retain(|u| seen.insert(u.clone()));
+    urls
+}
 
-    let mut fallback: Option<UpdatePolicy> = None;
-    for url in urls {
-        let Ok(resp) = client.get(&url).send().await else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
-        }
-        let Ok(body) = resp.bytes().await else {
-            continue;
-        };
-        if body.len() > MAX_POLICY_BYTES {
-            log::warn!("策略文件过大（{} 字节），忽略", body.len());
-            continue;
-        }
-        // 未签名的策略一律不接受：`enforced` 能锁住界面，不能让任意中间人决定
-        let signature = {
-            let Ok(sig_resp) = client.get(format!("{url}.sig")).send().await else {
-                continue;
-            };
-            if !sig_resp.status().is_success() {
-                continue;
-            }
-            let Ok(sig) = sig_resp.text().await else {
-                continue;
-            };
-            sig.trim().to_string()
-        };
-        if verify_signature(app, &body, &signature).is_err() {
-            log::warn!("策略签名无效，忽略该源: {url}");
-            continue;
-        }
-        let Ok(policy) = serde_json::from_slice::<UpdatePolicy>(&body) else {
-            continue;
-        };
-        if validate(&policy).is_ok() {
-            return Some(policy);
-        }
-        // 校验不过也留作兜底：调用方会因为 validate 失败而 fail-open
-        fallback = Some(policy);
+async fn fetch_limited(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?;
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_POLICY_BYTES as u64)
+    {
+        return Err("策略文件超过长度上限".into());
     }
-    fallback
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if chunk.len() > MAX_POLICY_BYTES.saturating_sub(body.len()) {
+            return Err("策略文件超过长度上限".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// 从一个源拉取策略：正文 + 同名 `.sig`，两者都成功才算这个源有效。
+async fn fetch_one(
+    client: &reqwest::Client,
+    app: &tauri::AppHandle,
+    url: &str,
+    now: i64,
+) -> Result<(UpdatePolicy, String, String), String> {
+    let body = fetch_limited(client, url).await?;
+    let signature = String::from_utf8(fetch_limited(client, &format!("{url}.sig")).await?)
+        .map_err(|e| format!("签名不是 UTF-8: {e}"))?
+        .trim()
+        .to_string();
+    if signature.is_empty() {
+        return Err("策略签名为空".into());
+    }
+    verify_signature(app, &body, &signature)?;
+    let text = std::str::from_utf8(&body).map_err(|e| format!("策略不是 UTF-8: {e}"))?;
+    let policy: UpdatePolicy =
+        serde_json::from_str(text).map_err(|e| format!("策略 JSON 解析失败: {e}"))?;
+    validate_at(&policy, now)?;
+    Ok((policy, text.to_string(), signature))
+}
+
+/// 并发拉取，等待各源在各自超时内返回，再按 `updatedAt` 选最新有效策略。
+///
+/// 某个源太慢不会拖垮其他源：每个请求有独立 timeout，整体再由 `resolve` 包一层
+/// 8 秒兜底。
+async fn fetch_remote(app: &tauri::AppHandle) -> Option<(UpdatePolicy, String, String)> {
+    let client = reqwest::Client::builder()
+        .timeout(REQUEST_DEADLINE)
+        .build()
+        .ok()?;
+    let now = now_ts();
+    let endpoints = policy_endpoints();
+    let requests = endpoints.iter().map(|url| {
+        let client = client.clone();
+        let app = app.clone();
+        let url = url.clone();
+        async move {
+            tokio::time::timeout(REQUEST_DEADLINE, fetch_one(&client, &app, &url, now))
+                .await
+                .map_err(|_| format!("拉取超时: {url}"))
+                .and_then(|result| result)
+        }
+    });
+    let results = join_all(requests).await;
+    let mut best: Option<(UpdatePolicy, String, String)> = None;
+    for (index, result) in results.into_iter().enumerate() {
+        match result {
+            Ok(candidate) => {
+                if best
+                    .as_ref()
+                    .is_none_or(|(current, _, _)| prefer_policy(&candidate.0, current))
+                {
+                    log::info!("[UpdatePolicy] 采用源 {}: {}", index + 1, endpoints[index]);
+                    best = Some(candidate);
+                }
+            }
+            Err(error) => log::warn!("[UpdatePolicy] 源 {} 不可用: {}", index + 1, error),
+        }
+    }
+    best
 }
 
 /// 计算当前生效的策略判定。
 ///
 /// 顺序：远端 → 缓存 → 不强制。远端成功就刷新缓存；远端失败才读缓存
-/// （已下发的强制策略在断网期间继续生效）。
-pub async fn resolve(app: &tauri::AppHandle, data_dir: &Path, current: &str) -> Verdict {
-    if let Some(policy) = fetch_remote(app).await {
-        if validate(&policy).is_ok()
-            && let Err(e) = write_cache(data_dir, &policy)
+/// （已下发的强制策略在断网期间继续生效）。缓存也失效时明确放行。
+pub async fn resolve(app: &tauri::AppHandle, data_dir: &Path, current: &str) -> Resolution {
+    let now = now_ts();
+    let cached = read_cache(data_dir, app, now);
+    let fetched = tokio::time::timeout(FETCH_DEADLINE, fetch_remote(app)).await;
+    if let Ok(Some((policy, body, signature))) = fetched {
+        if let Some(cached) = cached
+            .as_ref()
+            .filter(|cached| prefer_policy(cached, &policy))
         {
-            log::warn!("策略缓存写入失败: {e}");
+            return Resolution {
+                verdict: judge_at(cached, current, now),
+                source: "cache-newer",
+                current: current.into(),
+                latest: Some(cached.latest_version.clone()),
+            };
         }
-        return judge(&policy, current);
+        if let Err(e) = write_cache(data_dir, &body, &signature) {
+            log::warn!("[UpdatePolicy] 缓存写入失败（不影响本次判定）: {e}");
+        }
+        let latest = Some(policy.latest_version.clone());
+        return Resolution {
+            verdict: judge_at(&policy, current, now),
+            source: "network",
+            current: current.into(),
+            latest,
+        };
     }
-    if let Some(policy) = read_cache(data_dir) {
-        return judge(&policy, current);
+    if let Some(policy) = cached {
+        let latest = Some(policy.latest_version.clone());
+        return Resolution {
+            verdict: judge_at(&policy, current, now),
+            source: "cache",
+            current: current.into(),
+            latest,
+        };
     }
-    Verdict::NotRequired
+    Resolution::not_required("network-miss", current, None)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn policy(min: &str, latest: &str, enforced: bool) -> UpdatePolicy {
-        UpdatePolicy {
-            schema: SUPPORTED_SCHEMA,
-            latest_version: latest.into(),
-            min_supported_version: min.into(),
-            enforced,
-            grace_until: None,
-            message: None,
-            updated_at: None,
-            expires_at: None,
-        }
-    }
-
-    #[test]
-    fn old_client_is_required_to_update() {
-        let v = judge(&policy("0.3.0", "0.3.0", true), "0.2.0");
-        assert!(matches!(v, Verdict::Required { .. }));
-    }
-
-    #[test]
-    fn up_to_date_client_is_not_blocked() {
-        let v = judge(&policy("0.3.0", "0.3.0", true), "0.3.0");
-        assert_eq!(v, Verdict::NotRequired);
-        // 版本更高当然也不锁
-        assert_eq!(
-            judge(&policy("0.3.0", "0.3.0", true), "0.4.0"),
-            Verdict::NotRequired
-        );
-    }
-
-    #[test]
-    fn disabled_policy_never_blocks() {
-        assert_eq!(
-            judge(&policy("9.9.9", "9.9.9", false), "0.1.0"),
-            Verdict::NotRequired
-        );
-    }
-
-    #[test]
-    fn contradictory_policy_fails_open() {
-        // min > latest 是发版手滑，锁住会导致「升到最新也不满足」，必须放行
-        assert_eq!(
-            judge(&policy("0.5.0", "0.3.0", true), "0.1.0"),
-            Verdict::NotRequired
-        );
-    }
-
-    #[test]
-    fn unknown_schema_fails_open() {
-        let mut p = policy("9.9.9", "9.9.9", true);
-        p.schema = 99;
-        assert_eq!(judge(&p, "0.1.0"), Verdict::NotRequired);
-    }
-
-    #[test]
-    fn grace_period_defers_blocking() {
-        let mut p = policy("9.9.9", "9.9.9", true);
-        // 未来时间 → 还在缓冲期
-        p.grace_until = Some("2099-01-01T00:00:00Z".into());
-        assert_eq!(judge(&p, "0.1.0"), Verdict::NotRequired);
-
-        // 过去时间 → 缓冲期已过
-        p.grace_until = Some("2000-01-01T00:00:00Z".into());
-        assert!(matches!(judge(&p, "0.1.0"), Verdict::Required { .. }));
-    }
-
-    #[test]
-    fn expired_policy_self_heals() {
-        // 撤销强制的唯一自愈出口：过期即失效
-        let mut p = policy("9.9.9", "9.9.9", true);
-        p.expires_at = Some("2000-01-01T00:00:00Z".into());
-        assert_eq!(judge(&p, "0.1.0"), Verdict::NotRequired);
-    }
-
-    #[test]
-    fn policy_url_is_sibling_of_manifest() {
-        // 踩过两次的换算：必须与 updater.json 同目录，且不能粘连文件名
-        assert_eq!(
-            policy_url_from_manifest("http://127.0.0.1:8899/updater.json").as_deref(),
-            Some("http://127.0.0.1:8899/update-policy.json")
-        );
-        assert_eq!(
-            policy_url_from_manifest("https://example.com/a/b/updater.json").as_deref(),
-            Some("https://example.com/a/b/update-policy.json")
-        );
-        // 非法 URL 不 panic，返回 None 走后续源
-        assert_eq!(policy_url_from_manifest("not-a-url"), None);
-    }
-
-    #[test]
-    fn malformed_dates_do_not_block() {
-        // 时间格式错 → 该条件视为不成立（fail-open），不能因此锁死
-        let mut p = policy("9.9.9", "9.9.9", true);
-        p.grace_until = Some("不是时间".into());
-        p.expires_at = Some("也不是".into());
-        assert!(matches!(judge(&p, "0.1.0"), Verdict::Required { .. }));
-    }
-}
+#[path = "policy_tests.rs"]
+mod tests;

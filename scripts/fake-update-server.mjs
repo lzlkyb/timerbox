@@ -133,13 +133,14 @@ function makePolicy(minVersion, enforced) {
     // 给足有效期，否则一小时后测试就失效
     expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
   };
-  const body = Buffer.from(`${POLICY_PREFIX}${JSON.stringify(policy)}`, "utf8");
+  // 签名对象必须与服务端返回的正文完全一致：先定 pretty 正文，再签「前缀+正文」，
+  // 不能签 compact JSON 却返回 pretty JSON，否则客户端验签必然失败。
+  const policyBody = `${JSON.stringify(policy, null, 2)}\n`;
   const bodyPath = join(dir, "update-policy.raw");
-  writeFileSync(bodyPath, body);
+  writeFileSync(bodyPath, Buffer.from(`${POLICY_PREFIX}${policyBody}`, "utf8"));
 
-  // 策略签名覆盖「前缀 + 正文」，所以先把拼接后的内容落盘再签
   const signature = sign(bodyPath);
-  writeFileSync(join(dir, "update-policy.json"), JSON.stringify(policy, null, 2));
+  writeFileSync(join(dir, "update-policy.json"), policyBody);
   writeFileSync(join(dir, "update-policy.json.sig"), signature);
 
   console.log(`✅ 已生成策略 min=${minVersion} enforced=${enforced}`);

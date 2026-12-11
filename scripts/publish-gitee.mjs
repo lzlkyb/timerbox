@@ -41,6 +41,9 @@ const REPO = process.env.GITEE_REPO || "timerbox";
 /** 清单落在哪个分支、哪个路径 —— 必须与 tauri.conf.json / sources.rs 里的地址一致 */
 const MANIFEST_BRANCH = "releases";
 const MANIFEST_PATH = "latest/updater-gitee.json";
+/** 策略与清单同目录：客户端用 `manifestUrl.join("update-policy.json")` 推导 */
+const POLICY_PATH = "latest/update-policy.json";
+const POLICY_SIG_PATH = "latest/update-policy.json.sig";
 
 const API = `https://gitee.com/api/v5/repos/${OWNER}/${REPO}`;
 const downloadBase = `https://gitee.com/${OWNER}/${REPO}/releases/download`;
@@ -85,8 +88,20 @@ function readGithubManifest() {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
+function readPolicy() {
+  const file = join(root, "dist", "update-policy.json");
+  const sig = `${file}.sig`;
+  if (!existsSync(file)) die(`找不到 ${file}：先跑 scripts/generate-update-policy.mjs`);
+  if (!existsSync(sig)) die(`找不到 ${sig}：策略必须带签名才能发布`);
+  const body = readFileSync(file, "utf8");
+  const signature = readFileSync(sig, "utf8").trim();
+  if (!signature) die(`${sig} 内容为空`);
+  return { file, sig, signature };
+}
+
 function main() {
   const gh = readGithubManifest();
+  const policy = readPolicy();
   if (gh.version !== version) {
     die(`清单版本 ${gh.version} 与 tauri.conf.json 的 ${version} 不一致`);
   }
@@ -120,10 +135,10 @@ function main() {
     return;
   }
   if (!token) die("--push 需要 GITEE_TOKEN 环境变量");
-  return pushAll({ installer, fileName, manifestPath: out });
+  return pushAll({ installer, fileName, manifestPath: out, policy });
 }
 
-async function pushAll({ installer, fileName, manifestPath }) {
+async function pushAll({ installer, fileName, manifestPath, policy }) {
   // 1. release 是否已存在
   const releases = await api("/releases", { method: "GET" });
   let release = (releases || []).find((r) => r.tag_name === tag);
@@ -145,12 +160,9 @@ async function pushAll({ installer, fileName, manifestPath }) {
 
   // 2. 上传安装包（已存在同名附件就跳过，脚本可重复跑）
   const assets = await api(`/releases/${release.id}/attach_files`, { method: "GET" });
-  const uploaded = (assets || []).some((a) => a.name === fileName || a.name === `${fileName}.sig`);
-  if (uploaded) {
-    console.log(`已存在附件 ${fileName}，跳过上传`);
-  } else {
-    const sigPath = `${installer}.sig`;
-    for (const file of [installer, sigPath]) {
+  // 附件分别判断：只上传了 exe 或 sig 时重跑必须补齐另一份。
+  for (const file of [installer, `${installer}.sig`]) {
+      if ((assets || []).some((asset) => asset.name === basename(file))) continue;
       if (!existsSync(file)) die(`找不到附件 ${file}`);
       const form = new FormData();
       form.set("access_token", token);
@@ -161,31 +173,42 @@ async function pushAll({ installer, fileName, manifestPath }) {
       });
       const text = await res.text();
       if (!res.ok) die(`上传 ${basename(file)} 失败：${res.status}\n${text.slice(0, 400)}`);
-      console.log(`✅ 已上传 ${basename(file)}`);
-    }
+      console.log(`已上传 ${basename(file)}`);
   }
 
-  // 3. 分支上的清单文件：先确保分支存在，再 upsert
+  // 3. 分支上的文件：先确保分支存在，再逐个 upsert。
+  // 策略必须和清单同批更新：只换清单会让客户端读到上一版的强制范围。
   await ensureBranch();
-  const existing = await api(`/contents/${MANIFEST_PATH}?ref=${MANIFEST_BRANCH}`, {
+  await upsertContent(MANIFEST_PATH, readFileSync(manifestPath), `chore(release): ${tag} 更新清单`);
+  await upsertContent(POLICY_PATH, readFileSync(policy.file), `chore(release): ${tag} 更新策略`);
+  await upsertContent(
+    POLICY_SIG_PATH,
+    Buffer.from(`${policy.signature}\n`, "utf8"),
+    `chore(release): ${tag} 更新策略签名`,
+  );
+
+  console.log(`\n清单地址：https://gitee.com/${OWNER}/${REPO}/raw/${MANIFEST_BRANCH}/${MANIFEST_PATH}`);
+  console.log(`策略地址：https://gitee.com/${OWNER}/${REPO}/raw/${MANIFEST_BRANCH}/${POLICY_PATH}`);
+}
+
+async function upsertContent(remotePath, bytes, message) {
+  const existing = await api(`/contents/${remotePath}?ref=${MANIFEST_BRANCH}`, {
     method: "GET",
     allow404: true,
   });
   const body = {
     access_token: token,
-    content: readFileSync(manifestPath).toString("base64"),
-    message: `chore(release): ${tag} 更新清单`,
+    content: bytes.toString("base64"),
+    message,
     branch: MANIFEST_BRANCH,
   };
   if (existing?.sha) {
-    await api(`/contents/${MANIFEST_PATH}`, { method: "PUT", body: { ...body, sha: existing.sha } });
-    console.log(`✅ 已更新 ${MANIFEST_BRANCH}:${MANIFEST_PATH}`);
+    await api(`/contents/${remotePath}`, { method: "PUT", body: { ...body, sha: existing.sha } });
+    console.log(`✅ 已更新 ${MANIFEST_BRANCH}:${remotePath}`);
   } else {
-    await api(`/contents/${MANIFEST_PATH}`, { method: "POST", body });
-    console.log(`✅ 已创建 ${MANIFEST_BRANCH}:${MANIFEST_PATH}`);
+    await api(`/contents/${remotePath}`, { method: "POST", body });
+    console.log(`✅ 已创建 ${MANIFEST_BRANCH}:${remotePath}`);
   }
-
-  console.log(`\n清单地址：https://gitee.com/${OWNER}/${REPO}/raw/${MANIFEST_BRANCH}/${MANIFEST_PATH}`);
 }
 
 async function ensureBranch() {
@@ -198,4 +221,4 @@ async function ensureBranch() {
   console.log(`✅ 已创建分支 ${MANIFEST_BRANCH}`);
 }
 
-main();
+main()?.catch((error) => die(error.message));

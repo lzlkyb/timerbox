@@ -43,8 +43,16 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// 检查过程的错误，带一个分类码供前端做不同提示。
 pub type CheckError = (String, &'static str);
 
-fn updater(app: &tauri::AppHandle, endpoint: Option<Url>) -> Result<Updater, String> {
+fn updater(
+    app: &tauri::AppHandle,
+    endpoint: Option<Url>,
+    verify_current: bool,
+) -> Result<Updater, String> {
     let mut builder = app.updater_builder().timeout(CHECK_TIMEOUT);
+    // 只供不安装的诊断路径验当前发布包；不伪造清单版本，不跳过任何签名检查。
+    if verify_current {
+        builder = builder.version_comparator(|_, _| true);
+    }
     if let Some(endpoint) = endpoint {
         builder = builder
             .endpoints(vec![endpoint])
@@ -150,6 +158,19 @@ pub async fn check_all(app: &tauri::AppHandle) -> Result<Vec<Update>, CheckError
 pub async fn check_all_with_origin(
     app: &tauri::AppHandle,
 ) -> Result<(Vec<Update>, bool), CheckError> {
+    check_all_inner(app, false).await
+}
+
+pub(super) async fn check_for_verification(
+    app: &tauri::AppHandle,
+) -> Result<(Vec<Update>, bool), CheckError> {
+    check_all_inner(app, true).await
+}
+
+async fn check_all_inner(
+    app: &tauri::AppHandle,
+    verify_current: bool,
+) -> Result<(Vec<Update>, bool), CheckError> {
     let (endpoints, custom) = manifest_endpoints(app).map_err(|e| (e, "config"))?;
 
     // 并发而不是串行：串行会让最慢的源决定总时长，而清单检查在启动路径上
@@ -158,7 +179,7 @@ pub async fn check_all_with_origin(
         .map(|endpoint| {
             let app = app.clone();
             async move {
-                let u = updater(&app, Some(endpoint)).map_err(|e| (e, "config"))?;
+                let u = updater(&app, Some(endpoint), verify_current).map_err(|e| (e, "config"))?;
                 u.check().await.map_err(|e| (e.to_string(), classify(&e)))
             }
         })

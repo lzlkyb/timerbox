@@ -223,6 +223,22 @@ pub fn read_metadata(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_reader(file.take(1024 * 1024)).ok()
 }
 
+/// 清理没有清单的孤包与续传残片。
+///
+/// 只删「无法重建 `Update`」的残骸：没有 manifest 就验不了签、也算不出下载地址，
+/// 留着只占空间。启动时调用一次；正在下载时有单飞闸拦着，不会误删 `.part`。
+pub fn cleanup_orphans(data_dir: &Path) {
+    let package = package_path(data_dir);
+    let manifest = package.with_file_name(MANIFEST_FILE);
+    if manifest.exists() {
+        return;
+    }
+    let _ = std::fs::remove_file(&package);
+    let _ = std::fs::remove_file(package.with_extension("tmp"));
+    // `.part` 不删：它带包身份前缀，下次同版本下载还能续传；无清单只会让它
+    // 暂不可验证，不等于内容已经失效。
+}
+
 /// 清掉包、清单与续传缓存。安装开始后或确认缓存无用（版本更旧）时调用。
 pub fn clear(path: &Path) {
     let _ = std::fs::remove_file(path);
@@ -300,6 +316,26 @@ mod tests {
         // 小块必须成功；上限判断在写盘之前就把关（否则会先写满磁盘再报错）
         assert!(persist_package(&path, "0.2.0", "s", &[0u8; 8]).is_ok());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn orphan_cleanup_preserves_resumable_partial_and_valid_manifest() {
+        let dir = temp_dir("orphans");
+        let package = package_path(&dir);
+        let partial = partial_path(&dir);
+        std::fs::write(&package, b"orphan").unwrap();
+        std::fs::write(&partial, b"partial").unwrap();
+        cleanup_orphans(&dir);
+        assert!(!package.exists());
+        assert!(partial.exists(), "无清单不能成为删除续传文件的理由");
+        std::fs::write(package.with_file_name(MANIFEST_FILE), b"{}").unwrap();
+        std::fs::write(&package, b"staged").unwrap();
+        cleanup_orphans(&dir);
+        assert!(package.exists(), "已下载包必须留给恢复逻辑验签");
+        clear(&package);
+        assert!(!package.exists());
+        assert!(!partial.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

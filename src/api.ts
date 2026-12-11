@@ -147,8 +147,8 @@ export const api = {
   installUpdate: (force: boolean) => invoke<void>("install_update", { force }),
   cancelDownload: () => invoke<void>("cancel_download"),
   getUpdateState: () => invoke<UpdateState>("get_update_state"),
-  getUpdatePolicy: () =>
-    invoke<{ message: string; min: string } | null>("update_policy_verdict"),
+  getUpdatePolicy: () => invoke<ForceUpdatePolicy | null>("update_policy_verdict"),
+  quitApp: () => invoke<void>("quit_app"),
 };
 
 /** 账号脱敏展示：按字符切，中文/emoji 不会切在半个字符上 */
@@ -181,6 +181,15 @@ export interface UpdateInfo {
   date: string | null;
 }
 
+/** 后端强制更新判定；非 null 即当前版本低于最低支持版本。 */
+export interface ForceUpdatePolicy {
+  message: string;
+  min: string;
+  currentVersion?: string;
+  /** network / cache，仅排查用 */
+  source?: string;
+}
+
 /** 后端序列化为 camelCase，字段名必须完全一致，否则会静默变成 undefined。 */
 export interface UpdateState {
   phase: UpdatePhase;
@@ -200,6 +209,8 @@ export function updateErrorHint(kind: string | null): string {
       return "连接超时，请检查网络后重试";
     case "network":
       return "网络不可达，请检查网络或代理设置";
+    case "http":
+      return "更新服务器返回异常，请稍后重试或打开发布页手动下载";
     case "manifest":
       return "更新清单格式异常，可能是发布侧配置问题";
     case "signature":
@@ -212,6 +223,8 @@ export function updateErrorHint(kind: string | null): string {
       return "更新包大小异常，请稍后重试或手动下载";
     case "download":
       return "下载失败，可重试";
+    case "install":
+      return "安装器启动失败，已保留安装包，请重试或打开发布页手动安装";
     default:
       return "更新失败，请稍后重试";
   }

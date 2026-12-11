@@ -254,6 +254,7 @@ pub fn run() {
             update::cancel_download,
             update::get_update_state,
             update::update_policy_verdict,
+            update::quit_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

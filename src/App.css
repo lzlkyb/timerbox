@@ -409,16 +409,48 @@ select:focus { border-color: var(--accent); box-shadow: var(--focus-ring); }
   white-space: pre-wrap;
   word-break: break-word;
 }
+.update-notes-view {
+  margin: 0 0 14px;
+  max-height: 220px;
+  overflow: auto;
+}
+.update-notes-empty { font-size: var(--fs-sm); margin: 0 0 14px; }
+.notes-summary {
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  border-radius: var(--r-md);
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+.notes-summary-label {
+  display: block;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--accent-ink);
+  margin-bottom: 4px;
+}
+.notes-summary p { margin: 0; font-size: var(--fs-sm); line-height: 1.65; color: var(--text-2); }
+.notes-cat {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-3);
+  padding: 9px 11px;
+  margin-bottom: 8px;
+}
+.notes-cat-title { font-size: var(--fs-sm); font-weight: 700; color: var(--text-2); }
+.notes-cat ul { margin: 5px 0 0; padding-left: 18px; }
+.notes-cat li { font-size: var(--fs-sm); line-height: 1.6; color: var(--text-3); margin: 2px 0; }
+.notes-cat strong, .notes-summary strong { color: var(--text); font-weight: 700; }
+.update-checked { font-size: var(--fs-xs); color: var(--text-4); margin: 12px 0 0; }
 .update-progress {
   position: relative;
-  height: 8px;
   border-radius: var(--r-pill);
   background: var(--surface-4);
   overflow: hidden;
   margin: 12px 0 6px;
 }
 .update-bar {
-  height: 100%;
+  height: 8px;
   border-radius: var(--r-pill);
   background: var(--grad-brand);
   transition: width 0.2s ease;
@@ -436,7 +468,7 @@ select:focus { border-color: var(--accent); box-shadow: var(--focus-ring); }
   .update-bar.indeterminate { animation: none; width: 100%; opacity: 0.5; }
   .update-bar { transition: none; }
 }
-.update-size { font-size: var(--fs-xs); color: var(--text-3); }
+.update-size { display: block; padding-top: 6px; font-size: var(--fs-xs); color: var(--text-3); background: var(--surface-elevated); }
 /* 「安装包已在本地」：重启后从缓存恢复时显示，说明不必再等下载 */
 .update-cached { font-size: var(--fs-sm); margin: 4px 0 12px; }
 .update-error {
@@ -461,7 +493,7 @@ select:focus { border-color: var(--accent); box-shadow: var(--focus-ring); }
 }
 .update-warn strong { color: var(--warn); }
 .update-warn p { margin: 4px 0 0; }
-.update-actions { display: flex; gap: 10px; margin-top: 14px; }
+.update-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 .btn-danger {
   background: var(--danger-soft);
   border: 1px solid var(--danger-line);
@@ -490,6 +522,8 @@ select:focus { border-color: var(--accent); box-shadow: var(--focus-ring); }
 }
 .update-gate-card {
   width: min(460px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
   padding: 26px;
   border-radius: var(--r-2xl);
   border: 1px solid var(--border-strong);

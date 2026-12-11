@@ -1,0 +1,154 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api, type UpdateState } from "./api";
+import { useUpdate } from "./useUpdate";
+import UpdatePanel from "./UpdatePanel";
+
+const mocks = vi.hoisted(() => ({
+  handlers: new Map<string, (event: { payload: unknown }) => void>(),
+  invoke: vi.fn(),
+  openUrl: vi.fn(),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: mocks.openUrl }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    mocks.handlers.set(name, handler);
+    return () => { mocks.handlers.delete(name); };
+  }),
+}));
+
+const idle: UpdateState = {
+  phase: "idle", info: null, downloaded: 0, total: 0, cached: false,
+  error: null, errorKind: null,
+};
+const available: UpdateState = {
+  ...idle, phase: "available",
+  info: { version: "0.3.0", currentVersion: "0.2.0", body: "修复更新", date: null },
+};
+let host: HTMLDivElement;
+let root: Root;
+let controller: ReturnType<typeof useUpdate>;
+function Harness() {
+  controller = useUpdate(vi.fn());
+  return <UpdatePanel update={controller} />;
+}
+async function emit(state: UpdateState) {
+  await act(async () => { mocks.handlers.get("update:state")!({ payload: state }); });
+}
+async function click(text: string) {
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
+  expect(button, `找不到按钮：${text}`).toBeDefined();
+  await act(async () => { button!.click(); });
+}
+async function mount() {
+  await act(async () => { root.render(<Harness />); });
+}
+beforeEach(() => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  localStorage.clear();
+  vi.useFakeTimers();
+  mocks.invoke.mockReset().mockImplementation(async (name: string) => {
+    if (name === "get_update_state") return idle;
+    return null;
+  });
+  mocks.openUrl.mockReset().mockResolvedValue(undefined);
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => { root.unmount(); });
+  host.remove();
+  mocks.handlers.clear();
+  vi.useRealTimers();
+});
+
+describe("真实更新状态与按钮链", () => {
+  it("空闲时也有检查入口，后台发现更新不强弹", async () => {
+    await mount();
+    expect(host.textContent).toContain("检查更新");
+    await emit(available);
+    expect(host.querySelector(".update-overlay")).toBeNull();
+    await click("有新版本 0.3.0");
+    expect(host.querySelector(".update-overlay")).not.toBeNull();
+  });
+
+  it("已下载后点稍后，同版本重新广播仍不弹窗", async () => {
+    await mount();
+    await emit({ ...available, phase: "staged", total: 1024 });
+    await click("有新版本 0.3.0");
+    await click("稍后更新");
+    await emit({ ...available, phase: "staged", cached: true, total: 1024 });
+    expect(host.querySelector(".update-overlay")).toBeNull();
+    expect(localStorage.getItem("timerbox_dismissed_update_version")).toBe("0.3.0");
+  });
+
+  it("取消下载按钮实际发送 IPC，回到可下载状态仍能重试", async () => {
+    await mount();
+    await emit(available);
+    await click("有新版本 0.3.0");
+    await emit({ ...available, phase: "downloading" });
+    await click("取消下载");
+    expect(mocks.invoke).toHaveBeenCalledWith("cancel_download");
+    await emit(available);
+    await click("下载更新");
+    expect(mocks.invoke).toHaveBeenCalledWith("download_update");
+  });
+
+  it("强制策略会定期刷新并在撤销后解除遮罩", async () => {
+    let forced = true;
+    mocks.invoke.mockImplementation(async (name: string) => {
+      if (name === "get_update_state") return idle;
+      if (name === "update_policy_verdict" && forced) {
+        return { min: "0.3.0", currentVersion: "0.2.0", message: "需要更新" };
+      }
+      return null;
+    });
+    await mount();
+    expect(host.textContent).toContain("需要更新后才能继续使用");
+    forced = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60 * 1000); });
+    expect(host.querySelector(".update-gate")).toBeNull();
+  });
+
+  it("错误检查不伪造成功时间，正常完成才记录", async () => {
+    await mount();
+    await emit({ ...idle, phase: "checking" });
+    await emit({ ...idle, phase: "error", error: "网络断开" });
+    expect(controller.lastCheckedAt).toBeNull();
+    await emit({ ...idle, phase: "checking" });
+    await emit(available);
+    expect(controller.lastCheckedAt).not.toBeNull();
+  });
+
+  it("延迟到达的旧快照不能覆盖已下载事件", async () => {
+    let resolveSnapshot!: (state: UpdateState) => void;
+    mocks.invoke.mockImplementation(async (name: string) => {
+      if (name === "get_update_state") return new Promise<UpdateState>((resolve) => { resolveSnapshot = resolve; });
+      return null;
+    });
+    await mount();
+    await emit({ ...available, phase: "staged" });
+    await act(async () => { resolveSnapshot(idle); });
+    expect(host.textContent).toContain("有新版本 0.3.0");
+  });
+
+  it("自动检查失败会退避，手动检查不被退避拦住", async () => {
+    mocks.invoke.mockImplementation(async (name: string) => {
+      if (name === "get_update_state") return idle;
+      if (name === "check_update") throw new Error("offline");
+      return null;
+    });
+    await mount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    const checkCount = () => mocks.invoke.mock.calls.filter(([name]) => name === "check_update").length;
+    expect(checkCount()).toBe(1);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(checkCount()).toBe(1);
+    await act(async () => { controller.check(); });
+    expect(checkCount()).toBe(2);
+    expect(api.getUpdateState).toBeDefined();
+  });
+});

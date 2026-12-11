@@ -119,6 +119,12 @@ function main() {
 
   for (const a of artifacts) {
     const signature = readFileSync(a.sigFile, "utf8").trim();
+    // 空签名会让 updater.json 看起来正常、客户端却在下载后验签失败；
+    // 在构建期直接失败，别把问题留给用户。
+    if (!signature) {
+      console.error(`❌ ${a.sigFile} 内容为空，拒绝生成 updater.json`);
+      process.exit(1);
+    }
     const url = `${downloadBase}/${tag}/${encodeURIComponent(a.exe)}`;
     platforms[a.platform] = { signature, url };
     console.log(`  ${a.platform}`);
@@ -134,7 +140,10 @@ function main() {
     console.log(`\n已合并 ${mergePath} 里的 ${Object.keys(prev.platforms ?? {}).length} 个平台条目`);
   }
 
+  // 优先用 release-notes.mjs 抽好的用户向文案；没有时退回环境变量/默认值。
+  const notesFile = join(root, "dist", "update-notes.txt");
   const notes =
+    (existsSync(notesFile) ? readFileSync(notesFile, "utf8").trim() : "") ||
     process.env.UPDATER_NOTES ||
     `TimerBox ${version} 已发布`;
 

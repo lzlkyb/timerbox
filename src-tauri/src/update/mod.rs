@@ -34,6 +34,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 pub mod cache;
+mod download;
 pub mod policy;
 pub mod race;
 pub mod race_policy;
@@ -176,6 +177,15 @@ pub async fn check_update(app: AppHandle) -> Result<bool, String> {
         return Ok(false);
     };
 
+    if let Some(state) = staged_state() {
+        publish(&app, state);
+        return Ok(true);
+    }
+
+    // 先清掉没有清单的孤包/残片，再看磁盘上有没有下好的包。
+    // 顺序不能反：restore 失败后直接清包会连「已下载待安装」一起删。
+    cache::cleanup_orphans(&data_dir(&app));
+
     // 重启后先看磁盘上有没有下好的包：有的话不必重新检查、重新下载
     if restore_cached(&app).await {
         return Ok(true);
@@ -302,209 +312,77 @@ async fn restore_cached(app: &AppHandle) -> bool {
     true
 }
 
-/// 下载并校验更新包。校验通过后进入 `staged`，等用户确认安装。
+fn staged_state() -> Option<UpdateState> {
+    let session = lock_session();
+    let staged = session.staged.as_ref()?;
+    let total = staged.bytes.len() as u64;
+    Some(UpdateState {
+        phase: "staged".into(),
+        info: Some(info_of(&staged.update)),
+        downloaded: total,
+        total,
+        ..Default::default()
+    })
+}
+
 #[tauri::command]
 pub async fn download_update(app: AppHandle) -> Result<(), String> {
-    // 已经有下好的包（含重启后恢复的）就别再下一次
-    if lock_session().staged.is_some() {
-        return Ok(());
-    }
     let Some(_flight) = SingleFlight::acquire(&IN_FLIGHT) else {
         return Err("已有更新任务在进行".into());
     };
-    CANCELLED.store(false, Ordering::SeqCst);
-
-    let result = do_download(&app).await;
-    if let Err(e) = &result {
-        log::error!("下载更新失败: {e}");
-        publish(
-            &app,
-            UpdateState {
-                phase: "error".into(),
-                error: Some(e.clone()),
-                error_kind: Some("download".into()),
-                ..Default::default()
-            },
-        );
+    // 安装失败后仍有可用包时必须同时恢复 UI，不能只返回成功却留在 error。
+    if let Some(state) = staged_state() {
+        publish(&app, state);
+        return Ok(());
     }
-    result
-}
-
-async fn do_download(app: &AppHandle) -> Result<(), String> {
-    let dir = data_dir(app);
-
-    // 重新检查一次再下：用户看到「有新版本」后可能过了很久才点下载，
-    // 期间发布方可能已经撤回那个版本（有严重 bug）。直接复用缓存的 URL 会下到已删除的包。
-    let (updates, custom) = sources::check_all_with_origin(app)
-        .await
-        .map_err(|(m, _)| m)?;
-    let Some(newest) = updates.first().map(|u| u.version.clone()) else {
-        return Err("已是最新版本，无需下载".into());
-    };
-    // 只下最新那个版本：不同版本混在一起竞速毫无意义（总长度都不一样）
-    let same_version: Vec<Update> = updates
-        .into_iter()
-        .filter(|u| u.version == newest)
-        .collect();
-    let info = info_of(&same_version[0]);
-
+    CANCELLED.store(false, Ordering::SeqCst);
     publish(
-        app,
+        &app,
         UpdateState {
             phase: "downloading".into(),
-            info: Some(info.clone()),
+            info: lock_session().latest.clone(),
             ..Default::default()
         },
     );
 
-    // 清单里写死的 URL 先于派生地址，且官方源按实测速度排序
-    let candidates = sources::download_candidates(same_version, custom);
-    let race_sources = build_sources(&candidates)?;
-
-    let partial = cache::partial_path(&dir);
-    let mut last_emit = std::time::Instant::now();
-    set_current_source(0);
-
-    let outcome = race::download(
-        &race_sources,
-        &partial,
-        // 真实包大小由 race 在第一条连接拿到 Content-Length 后自行重算预算
-        None,
-        |index, downloaded, total, speed| {
-            // 切源时前端要知道「换了一条路」，否则进度条会莫名回退
-            if index != current_source() {
-                set_current_source(index);
-                let _ = app.emit("update:switch-source", index + 1);
-            }
-            // 节流到 250ms：避免每个 chunk 一次事件把前端刷爆
-            if last_emit.elapsed() >= Duration::from_millis(250) {
-                last_emit = std::time::Instant::now();
-                let _ = app.emit(
-                    "update:progress",
-                    serde_json::json!({
-                        "downloaded": downloaded,
-                        "total": total.unwrap_or(0),
-                        // 前端没有速度也能显示，但给了体验更好
-                        "bytesPerSec": if speed.is_finite() { speed } else { 0.0 },
-                    }),
-                );
-            }
-        },
-        |index, bytes| {
-            let update = candidates[index].clone();
-            async move {
-                // 验签要算 minisign + 读整包，挪到阻塞线程
-                tokio::task::spawn_blocking(move || {
-                    update
-                        .verify(&bytes)
-                        .map_err(|e| PackageDownloadError::Verify(e.to_string()))?;
-                    Ok(bytes)
-                })
-                .await
-                .map_err(|e| PackageDownloadError::Network {
-                    message: e.to_string(),
-                    retryable: false,
-                })?
-            }
-        },
-    )
-    .await;
-
-    let (index, bytes) = match outcome {
-        Ok(v) => v,
-        Err(error) => {
-            // 失败的 .part 留着：同名同 id 的话下次能从断点继续
-            return Err(format!("下载或校验更新失败: {error}"));
+    match download::run(&app).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind == "cancelled" => {
+            log::info!("用户取消更新下载");
+            publish(
+                &app,
+                UpdateState {
+                    phase: "available".into(),
+                    info: lock_session().latest.clone(),
+                    ..Default::default()
+                },
+            );
+            Ok(())
         }
-    };
-
-    // 走到这里说明已验签通过，可以落缓存了
-    let update = candidates[index].clone();
-    let save_path = cache::package_path(&dir);
-    let meta = update.clone();
-    // 缓存写盘是可选的：失败只丢「跨重启保留」能力，不该让这次更新失败。
-    // 所以克隆一份字节进去，原始的留给 SESSION 立刻可安装。
-    let to_persist = bytes.clone();
-    let persisted = tokio::task::spawn_blocking(move || {
-        cache::persist_package(&save_path, &meta.version, &meta.signature, &to_persist)
-            .map_err(|e| e.to_string())
-            .and_then(|()| cache::save_metadata(&save_path, &meta).map_err(|e| e.to_string()))
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    if let Err(e) = persisted {
-        log::warn!("[Update] 更新包缓存失败（不影响安装）: {e}");
+        Err(e) => {
+            log::error!("下载更新失败（{}）: {}", e.kind, e.message);
+            publish(
+                &app,
+                UpdateState {
+                    phase: "error".into(),
+                    error: Some(e.message.clone()),
+                    error_kind: Some(e.kind.into()),
+                    ..Default::default()
+                },
+            );
+            Err(e.message)
+        }
     }
-    // 完整包已落地，续传缓存没用了
-    let _ = tokio::fs::remove_file(&partial).await;
-
-    let total = bytes.len() as u64;
-    log::info!("更新包下载完成，{} 字节（源 {}）", total, index + 1);
-    lock_session().staged = Some(StagedUpdate { update, bytes });
-    publish(
-        app,
-        UpdateState {
-            phase: "staged".into(),
-            info: Some(info),
-            downloaded: total,
-            total,
-            cached: false,
-            ..Default::default()
-        },
-    );
-    Ok(())
 }
 
-/// 当前正在下载第几个源。用来判断「切源」事件要不要发。
-static CURRENT_SOURCE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-fn current_source() -> usize {
-    CURRENT_SOURCE.load(Ordering::Relaxed)
-}
-
-fn set_current_source(index: usize) {
-    CURRENT_SOURCE.store(index, Ordering::Relaxed);
-}
-
-/// 把 `Update` 列表转成竞速用的 `Source`：每条的请求头与包身份。
-///
-/// 请求头沿用插件给的（清单里可能指定了认证头），但强制 `Accept-Encoding: identity`
-/// 并移除 `Range` —— 断点续传的 Range 由 `transfer` 自己按实际进度加，
-/// 清单里残留的 Range 会和实际 buffer 对不上。
-fn build_sources(candidates: &[Update]) -> Result<Vec<transfer::Source>, String> {
-    use reqwest::header::{ACCEPT, ACCEPT_ENCODING, HeaderValue, RANGE};
-    candidates
-        .iter()
-        .map(|update| {
-            let mut headers = update.headers.clone();
-            headers
-                .entry(ACCEPT)
-                .or_insert(HeaderValue::from_static("application/octet-stream"));
-            // 压缩会让 Content-Length 与实际字节数不一致，断点续传的偏移全部失真
-            headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
-            headers.remove(RANGE);
-
-            let mut client = reqwest::Client::builder()
-                .user_agent(concat!("TimerBox/", env!("CARGO_PKG_VERSION")))
-                .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs(180));
-            if update.no_proxy {
-                client = client.no_proxy();
-            } else if let Some(proxy) = &update.proxy {
-                client =
-                    client.proxy(reqwest::Proxy::all(proxy.as_str()).map_err(|e| e.to_string())?);
-            }
-            let request = client
-                .build()
-                .map_err(|e| e.to_string())?
-                .get(update.download_url.clone())
-                .headers(headers);
-            Ok(transfer::Source {
-                request,
-                id: cache::package_id(&update.version, &update.signature),
-            })
-        })
-        .collect()
+fn failed_state(message: &str, kind: &str, info: Option<UpdateInfo>) -> UpdateState {
+    UpdateState {
+        phase: "error".into(),
+        error: Some(message.into()),
+        error_kind: Some(kind.into()),
+        info,
+        ..Default::default()
+    }
 }
 
 /// 安装已下载的更新。会先判定是否正在执行任务。
@@ -516,7 +394,7 @@ pub fn install_update(app: AppHandle, force: bool) -> Result<(), String> {
     {
         let state = app.state::<AppState>();
         if !force {
-            match safety::probe(&state) {
+            match safety::probe_logged(&state) {
                 InstallDecision::Proceed => {}
                 InstallDecision::Busy { task } => {
                     let name = task.unwrap_or_else(|| "定时任务".into());
@@ -535,7 +413,13 @@ pub fn install_update(app: AppHandle, force: bool) -> Result<(), String> {
     // 安装前再验一次：磁盘上的包可能在下载后被动过
     if let Err(e) = staged.update.verify(&staged.bytes) {
         log::error!("安装前验签失败: {e}");
-        return Err(format!("更新包已损坏，请重新下载: {e}"));
+        cache::clear(&cache::package_path(&data_dir(&app)));
+        let message = format!("更新包已损坏，请重新下载: {e}");
+        publish(
+            &app,
+            failed_state(&message, "signature", Some(info_of(&staged.update))),
+        );
+        return Err(message);
     }
 
     log::warn!("开始安装更新 {}，进程即将退出", staged.update.version);
@@ -548,10 +432,14 @@ pub fn install_update(app: AppHandle, force: bool) -> Result<(), String> {
         },
     );
 
-    staged
-        .update
-        .install(&staged.bytes)
-        .map_err(|e| format!("安装失败: {e}"))?;
+    if let Err(error) = staged.update.install(&staged.bytes) {
+        let message = format!("安装失败: {error}");
+        let info = info_of(&staged.update);
+        // 安装器失败不是包失效，保留已验证的内存包以便重新检查后重试。
+        lock_session().staged = Some(staged);
+        publish(&app, failed_state(&message, "install", Some(info)));
+        return Err(message);
+    }
 
     // 没走到 restart 说明装完需要手动重启（macOS/Linux）。Windows 上 install 会自己 exit。
     // 缓存里的包已经装过了，留着只会在下次启动被 restore 出来当「待安装」。
@@ -568,21 +456,89 @@ pub fn cancel_download() {
 }
 
 /// 强制更新策略判定。启动时调一次，决定要不要弹不可关闭的遮罩。
+///
+/// 前端「重新检查策略」也走这里：不缓存判定结果，每次都重新拉远端并回退本地缓存。
 #[tauri::command]
 pub async fn update_policy_verdict(app: AppHandle) -> Result<Option<serde_json::Value>, String> {
+    // 排查用逃生开关：只影响本次判定，不写任何状态。
+    if std::env::var("TIMERBOX_SKIP_FORCE_UPDATE")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
+        log::warn!("TIMERBOX_SKIP_FORCE_UPDATE 已设置，本次跳过强制更新判定");
+        return Ok(None);
+    }
+
     let state = app.state::<AppState>();
     let current = app.package_info().version.to_string();
-    match policy::resolve(&app, &state.data_dir, &current).await {
+    let resolution = policy::resolve(&app, &state.data_dir, &current).await;
+    log::info!(
+        "[UpdatePolicy] source={} current={} latest={} verdict={:?}",
+        resolution.source,
+        resolution.current,
+        resolution.latest.as_deref().unwrap_or("-"),
+        resolution.verdict
+    );
+    match resolution.verdict {
         policy::Verdict::NotRequired => Ok(None),
-        policy::Verdict::Required { message, min } => {
-            Ok(Some(serde_json::json!({ "message": message, "min": min })))
-        }
+        policy::Verdict::Required { message, min } => Ok(Some(serde_json::json!({
+            "message": message,
+            "min": min,
+            "currentVersion": resolution.current,
+            "source": resolution.source,
+        }))),
     }
+}
+
+/// 强制更新遮罩的逃生口：策略误伤时至少能退出软件，而不是卡死。
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.quitting.store(true, Ordering::SeqCst);
+    }
+    log::warn!("用户从更新遮罩退出 TimerBox");
+    app.exit(0);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installation_failure_is_retryable_error_not_installing() {
+        let state = failed_state("安装器被拒绝", "install", None);
+        assert_eq!(state.phase, "error");
+        assert_eq!(state.error_kind.as_deref(), Some("install"));
+        assert_eq!(state.error.as_deref(), Some("安装器被拒绝"));
+    }
+
+    #[test]
+    fn update_commands_are_registered() {
+        let lib = include_str!("../lib.rs");
+        let registered = lib
+            .split(".invoke_handler(tauri::generate_handler![")
+            .nth(1)
+            .expect("必须注册 Tauri 命令")
+            .split("])")
+            .next()
+            .unwrap();
+        for name in [
+            "check_update",
+            "download_update",
+            "install_update",
+            "cancel_download",
+            "get_update_state",
+            "update_policy_verdict",
+            "quit_app",
+        ] {
+            assert!(
+                registered
+                    .lines()
+                    .any(|line| line.trim() == format!("update::{name},")),
+                "更新命令漏注册: {name}"
+            );
+        }
+    }
 
     #[test]
     fn default_state_is_idle() {

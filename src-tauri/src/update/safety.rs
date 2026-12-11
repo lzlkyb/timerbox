@@ -24,6 +24,16 @@ pub enum InstallDecision {
     Busy { task: Option<String> },
 }
 
+/// 判定 + 落日志。
+///
+/// 「点了立即更新没反应」这类反馈最需要现场：日志里必须能看出当时是否持有
+/// `run_lock`、挡住它的任务名是什么。日志写在本模块而不是调用方，便于按 target 过滤。
+pub fn probe_logged(state: &AppState) -> InstallDecision {
+    let decision = probe(state);
+    log::info!("更新安装探测：{decision:?}");
+    decision
+}
+
 /// 探测当前是否有任务在跑。
 ///
 /// `try_lock` 是关键：拿不到锁说明有人在跑；拿到锁说明空闲，且**必须立刻释放**，
