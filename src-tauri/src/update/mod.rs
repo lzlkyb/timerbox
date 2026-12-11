@@ -386,9 +386,15 @@ fn failed_state(message: &str, kind: &str, info: Option<UpdateInfo>) -> UpdateSt
 }
 
 /// 安装已下载的更新。会先判定是否正在执行任务。
+///
+/// **必须立刻返回，不能在这里跑安装器。** 这个命令是同步的、跑在主线程上：
+/// 安装器一启动就可能阻塞几十秒（等 UAC、等杀软、等文件替换），期间全部 IPC
+/// 排队，窗口冻结 —— 而前端此时已经切到「正在安装」、没有可点的按钮，用户
+/// 除了强杀进程没有别的出路。所以这里只做轻量校验，真正的验签与安装挪到
+/// 后台线程（与 `run_task` 同一条纪律）。
 #[tauri::command]
 pub fn install_update(app: AppHandle, force: bool) -> Result<(), String> {
-    let Some(_flight) = SingleFlight::acquire(&IN_FLIGHT) else {
+    let Some(flight) = SingleFlight::acquire(&IN_FLIGHT) else {
         return Err("BUSY:正在检查或下载更新".into());
     };
     {
@@ -410,6 +416,27 @@ pub fn install_update(app: AppHandle, force: bool) -> Result<(), String> {
         .take()
         .ok_or("没有待安装的更新，请先下载")?;
 
+    // 先告诉前端「开始装了」，再交给后台线程。装好这一步前端就该校验进度了，
+    // 不能等 install 返回才发 —— 那时进程可能已经不在了。
+    publish(
+        &app,
+        UpdateState {
+            phase: "installing".into(),
+            info: Some(info_of(&staged.update)),
+            ..Default::default()
+        },
+    );
+
+    std::thread::spawn(move || {
+        // 单飞闸跟着线程走：线程结束（含失败返回）才释放，期间不会有第二个安装进来
+        let _flight = flight;
+        run_install(app, staged);
+    });
+    Ok(())
+}
+
+/// 后台线程里真正做的事：验签 → 安装 → 失败回写。
+fn run_install(app: AppHandle, staged: StagedUpdate) {
     // 安装前再验一次：磁盘上的包可能在下载后被动过
     if let Err(e) = staged.update.verify(&staged.bytes) {
         log::error!("安装前验签失败: {e}");
@@ -419,26 +446,17 @@ pub fn install_update(app: AppHandle, force: bool) -> Result<(), String> {
             &app,
             failed_state(&message, "signature", Some(info_of(&staged.update))),
         );
-        return Err(message);
+        return;
     }
 
     log::warn!("开始安装更新 {}，进程即将退出", staged.update.version);
-    // 先告诉前端，再装：安装过程会阻塞甚至直接退出，来不及再发事件
-    publish(
-        &app,
-        UpdateState {
-            phase: "installing".into(),
-            ..Default::default()
-        },
-    );
-
     if let Err(error) = staged.update.install(&staged.bytes) {
         let message = format!("安装失败: {error}");
         let info = info_of(&staged.update);
         // 安装器失败不是包失效，保留已验证的内存包以便重新检查后重试。
         lock_session().staged = Some(staged);
         publish(&app, failed_state(&message, "install", Some(info)));
-        return Err(message);
+        return;
     }
 
     // 没走到 restart 说明装完需要手动重启（macOS/Linux）。Windows 上 install 会自己 exit。
