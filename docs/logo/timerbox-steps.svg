@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">TimerBox — 时间阶梯</title>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#075D58"/>
+  <path fill="#FBFFF6" d="M13 43a2 2 0 0 1 2-2h8v-8a2 2 0 0 1 2-2h9v-9a2 2 0 0 1 2-2h4v9a2 2 0 0 1-2 2h-3v9a2 2 0 0 1-2 2h-9v8a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2Z"/>
+  <rect x="45" y="11" width="10" height="11" rx="2.5" fill="#ACF8C7"/>
+</svg>
