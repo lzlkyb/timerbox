@@ -1,10 +1,23 @@
-//! 更新源与清单检查。
+//! 更新源与清单检查，以及安装包下载地址的派生与排序。
 //!
 //! ## 为什么要有多个源
 //!
 //! 发布产物在 GitHub Release 上，国内直连经常几十 KB/s，而更新清单（`updater.json`，
 //! 几 KB）本身很快，慢的是后面的安装包。所以清单要多查几个地方，谁能给出**更新**
 //! 的版本就用谁。
+//!
+//! ## 清单多源 ≠ 下载多源
+//!
+//! 这两件事容易混。清单（几 KB）从哪拿都行，谁新用谁；但**安装包的下载地址是清单里
+//! 写死的**，如果清单里只写了 GitHub 直连，那清单查得再快也没用 —— 包还是从最慢的
+//! 那条路走。
+//!
+//! 所以这里还要做第二件事：把清单里的官方下载 URL **派生**成同一份字节的其他官方地址。
+//! 同一个 Release 下 `github.com/...`、`gh-proxy.com/https://github.com/...`、
+//! `gitee.com/...` 三处发布的是同一份签名字节，但速度能差 46 倍（见 `official_source_rank`
+//! 的注释）。派生出来交给 `race` 去竞速，才有「换源」的可能。
+//!
+//! 私有端点（自定义更新服务器）不派生、不排序：它自己决定下载地址，我们不该替它猜。
 //!
 //! ## 关键设计：**每个源独立判定**
 //!
@@ -127,7 +140,17 @@ pub fn classify(err: &tauri_plugin_updater::Error) -> &'static str {
 /// 排序规则：版本号降序，调用方取第一个即可。用自定义比较而不是比字符串——
 /// `0.10.0` 必须大于 `0.9.0`，直接字符串比较会判错。
 pub async fn check_all(app: &tauri::AppHandle) -> Result<Vec<Update>, CheckError> {
-    let (endpoints, _custom) = manifest_endpoints(app).map_err(|e| (e, "config"))?;
+    check_all_with_origin(app).await.map(|(updates, _)| updates)
+}
+
+/// 同 `check_all`，另告诉调用方「这些清单是不是来自自定义端点」。
+///
+/// 下载阶段需要这个信息：自定义端点自己决定下载地址，不能替它派生镜像、也不该按
+/// 我们的官方速度表排序。
+pub async fn check_all_with_origin(
+    app: &tauri::AppHandle,
+) -> Result<(Vec<Update>, bool), CheckError> {
+    let (endpoints, custom) = manifest_endpoints(app).map_err(|e| (e, "config"))?;
 
     // 并发而不是串行：串行会让最慢的源决定总时长，而清单检查在启动路径上
     let futures: Vec<_> = endpoints
@@ -168,12 +191,12 @@ pub async fn check_all(app: &tauri::AppHandle) -> Result<Vec<Update>, CheckError
         // 不该因为它让用户以为整个更新功能坏了。
         return match (any_ok, last_error) {
             (false, Some(e)) => Err(e),
-            _ => Ok(Vec::new()),
+            _ => Ok((Vec::new(), custom)),
         };
     }
 
     updates.sort_by(|a, b| version_cmp(&b.version, &a.version));
-    Ok(updates)
+    Ok((updates, custom))
 }
 
 /// 语义化版本比较，只处理 `MAJOR.MINOR.PATCH[-pre]`。
@@ -204,6 +227,117 @@ pub fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
         // 同版本号时，带预发布标记的更低：1.0.0-beta < 1.0.0。
         // 注意方向：`apre=true` 表示「有预发布标记」，所以要把 true 排在 false 前面。
         .then_with(|| bpre.cmp(&apre))
+}
+
+/// 官方下载地址的速度优先级，数字越小越先试。
+///
+/// ## 这个顺序不是猜的
+///
+/// 2026-12-11 在本机实测同一个 Release 的三条官方地址（同一份签名字节，同一个 3.2MB 包）：
+///
+/// | 地址 | 实测速度 |
+/// |---|---|
+/// | `gh-proxy.com/https://github.com/...` | 约 1.69 MB/s |
+/// | `gitee.com/.../releases/download/...` | 约 36 KB/s（且忽略 Range，续传失效） |
+/// | `github.com/...` 直连 | 约 3.9 KB/s |
+///
+/// 差距 46 倍。慢源一旦排第一就会吃光整个下载预算，后面的快源根本轮不上 ——
+/// 所以顺序必须写死在客户端里，不能指望清单的字段顺序。
+fn official_source_rank(url: &Url) -> u8 {
+    let raw = url.as_str();
+    if raw.starts_with(&format!(
+        "https://gh-proxy.com/https://github.com/{GITHUB_REPOSITORY}/releases/download/"
+    )) {
+        0
+    } else if raw.starts_with(&format!(
+        "https://gitee.com/{GITEE_REPOSITORY}/releases/download/"
+    )) {
+        1
+    } else if raw.starts_with(&format!(
+        "https://github.com/{GITHUB_REPOSITORY}/releases/download/"
+    )) {
+        2
+    } else {
+        // 别的地址（自定义源、其他代理）不参与计划内的排序，排最后
+        3
+    }
+}
+
+/// 从一个官方下载 URL 派生出同一份字节的其他官方地址。
+///
+/// ## 为什么要校验「恰好两段路径」
+///
+/// Release 下载地址的形态是 `<base>/<tag>/<filename>`，`tag` 与 `filename` 恰好两段。
+/// 只要多一段或少一段，就不是我们认得的形态（可能是别的仓库、或带查询参数的跳转），
+/// 这时候硬拼出的 URL 打过去只会 404，白白吃掉竞速预算。所以形态不对就原样返回。
+///
+/// 带 query/fragment 的 URL 同样不派生：GitHub 的 `?download=1` 之类会让拼接结果不确定。
+fn official_package_urls(url: &Url) -> Vec<Url> {
+    let raw = url.as_str();
+    let github = format!("https://github.com/{GITHUB_REPOSITORY}/releases/download/");
+    let proxy = format!("https://gh-proxy.com/{github}");
+    let gitee = format!("https://gitee.com/{GITEE_REPOSITORY}/releases/download/");
+    // 从任一已知前缀后面切出 `<tag>/<filename>`
+    let suffix = [gitee.as_str(), proxy.as_str(), github.as_str()]
+        .into_iter()
+        .find_map(|prefix| raw.strip_prefix(prefix));
+    let Some(suffix) = suffix.filter(|value| {
+        value.split('/').count() == 2 && url.query().is_none() && url.fragment().is_none()
+    }) else {
+        return vec![url.clone()];
+    };
+    // 保序去重：原始 URL 排第一（清单说它就是这里，先尊重它），再补其他官方地址
+    std::iter::once(url.clone())
+        .chain(
+            [proxy, gitee, github]
+                .into_iter()
+                .filter_map(|base| Url::parse(&(base + suffix)).ok()),
+        )
+        .fold(Vec::new(), |mut urls, url| {
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+            urls
+        })
+}
+
+/// 把「清单检查结果」展开成「可以逐个尝试的下载源」。
+///
+/// 两轮：先放清单里写死的 URL（保证所有版本都有源），再补派生出来的等价官方地址
+/// （用来提速）。自定义端点只做第一轮。
+pub fn download_candidates(updates: Vec<Update>, custom: bool) -> Vec<Update> {
+    let mut sources: Vec<Update> = Vec::new();
+    for (add_alternates, candidate) in [false, true]
+        .into_iter()
+        .flat_map(|alternates| updates.iter().map(move |update| (alternates, update)))
+    {
+        // 自定义端点自己决定下载地址，派生等价地址等于替它猜
+        if add_alternates && custom {
+            break;
+        }
+        let urls = if add_alternates {
+            official_package_urls(&candidate.download_url)
+        } else {
+            vec![candidate.download_url.clone()]
+        };
+        for url in urls {
+            // 同一份字节的同一地址不要重复排队；签名不同的才算不同源
+            if sources
+                .iter()
+                .any(|source| source.download_url == url && source.signature == candidate.signature)
+            {
+                continue;
+            }
+            let mut update = candidate.clone();
+            update.download_url = url;
+            sources.push(update);
+        }
+    }
+    if !custom {
+        // 稳定排序：同 rank 内保持清单给的顺序
+        sources.sort_by_key(|source| official_source_rank(&source.download_url));
+    }
+    sources
 }
 
 #[cfg(test)]
@@ -238,5 +372,93 @@ mod tests {
         // 保序很重要：Gitee 镜像要排第一（国内更快）
         let got = dedup_endpoints(["a", "b", "a", "c", "b"]);
         assert_eq!(got, vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn fast_proxy_is_ranked_before_gitee_and_github() {
+        // 顺序来自实测：gh-proxy 1.69MB/s > Gitee 36KB/s > GitHub 3.9KB/s。
+        // 写反了就等于让最慢的源先吃掉整个预算，而且是静默的——功能「能用」，只是慢 46 倍。
+        let direct = Url::parse(&format!(
+            "https://github.com/{GITHUB_REPOSITORY}/releases/download/v0.3.0/timerbox.exe"
+        ))
+        .unwrap();
+        let gitee = Url::parse(&format!(
+            "https://gitee.com/{GITEE_REPOSITORY}/releases/download/v0.3.0/timerbox.exe"
+        ))
+        .unwrap();
+        let proxy = Url::parse(&format!("https://gh-proxy.com/{direct}")).unwrap();
+        let custom = Url::parse("https://mirror.example.com/timerbox.exe").unwrap();
+
+        let mut urls = vec![custom.clone(), direct.clone(), gitee.clone(), proxy.clone()];
+        urls.sort_by_key(official_source_rank);
+        assert_eq!(urls, [proxy, gitee, direct, custom]);
+    }
+
+    #[test]
+    fn derives_all_three_official_addresses_from_each_other() {
+        let direct =
+            format!("https://github.com/{GITHUB_REPOSITORY}/releases/download/v0.3.0/timerbox.exe");
+        let proxy = format!("https://gh-proxy.com/{direct}");
+        let gitee =
+            format!("https://gitee.com/{GITEE_REPOSITORY}/releases/download/v0.3.0/timerbox.exe");
+        // 从任意一个出发都应得到完整的三条
+        for start in [&direct, &proxy, &gitee] {
+            let urls = official_package_urls(&Url::parse(start).unwrap());
+            assert_eq!(urls.len(), 3, "起点 {start} 派生不完整: {urls:?}");
+            let raws: Vec<&str> = urls.iter().map(|u| u.as_str()).collect();
+            assert!(raws.contains(&direct.as_str()));
+            assert!(raws.contains(&proxy.as_str()));
+            assert!(raws.contains(&gitee.as_str()));
+        }
+    }
+
+    #[test]
+    fn does_not_derive_from_foreign_or_malformed_urls() {
+        // 别的仓库：硬拼只会 404，白吃预算
+        let other =
+            Url::parse("https://github.com/other/repo/releases/download/v1/app.exe").unwrap();
+        assert_eq!(official_package_urls(&other), vec![other.clone()]);
+
+        // 路径段数不对（缺 filename / 多一层目录）
+        for raw in [
+            format!("https://github.com/{GITHUB_REPOSITORY}/releases/download/v0.3.0"),
+            format!("https://github.com/{GITHUB_REPOSITORY}/releases/download/v0.3.0/sub/x.exe"),
+        ] {
+            let url = Url::parse(&raw).unwrap();
+            assert_eq!(official_package_urls(&url), vec![url.clone()], "{raw}");
+        }
+
+        // 带 query：拼接结果不确定，不派生
+        let query = Url::parse(&format!(
+            "https://github.com/{GITHUB_REPOSITORY}/releases/download/v0.3.0/x.exe?download=1"
+        ))
+        .unwrap();
+        assert_eq!(official_package_urls(&query), vec![query.clone()]);
+    }
+
+    #[test]
+    fn custom_endpoint_gets_no_derived_addresses() {
+        // 自定义源的下载地址由它自己决定，替它派生等于猜
+        let private = Url::parse("https://mirror.example.com/pkg/timerbox.exe").unwrap();
+        assert_eq!(official_package_urls(&private), vec![private.clone()]);
+    }
+
+    #[test]
+    fn download_candidates_actually_applies_the_rank() {
+        // 守卫：防止有人删掉 download_candidates 里的 sort 而上面的 rank 单测照样绿
+        // （断言通过 ≠ 断言接上了 —— 这个坑踩过）
+        let src = include_str!("sources.rs");
+        let body = src
+            .split("pub fn download_candidates(")
+            .nth(1)
+            .expect("download_candidates 缺失")
+            .split("\n#[cfg(test)]")
+            .next()
+            .expect("测试模块标记缺失");
+        assert!(
+            body.contains("official_source_rank"),
+            "download_candidates 必须按实测速度排序，否则慢源排第一会吃光下载预算"
+        );
+        assert!(body.contains("custom"), "自定义端点必须跳过派生与排序");
     }
 }

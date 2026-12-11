@@ -13,6 +13,13 @@ function humanSize(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** 速度转人读格式。低于 1KB/s 视为还没开始（首字节都没到）。 */
+function humanSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec < 1024) return "";
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
+  return `${(bytesPerSec / 1024 / 1024).toFixed(2)} MB/s`;
+}
+
 /**
  * 更新徽章 + 弹窗 + 强制更新遮罩。
  *
@@ -22,7 +29,18 @@ function humanSize(n: number): string {
  * - 强制更新 → 不可关闭的遮罩
  */
 export default function UpdatePanel({ update }: Props) {
-  const { state, busy, busyLabel, busyTask, check, download, install, dismiss } = update;
+  const {
+    state,
+    busy,
+    busyLabel,
+    busyTask,
+    speed,
+    sourceIndex,
+    check,
+    download,
+    install,
+    dismiss,
+  } = update;
   const [open, setOpen] = useState(false);
   const [policy, setPolicy] = useState<{ message: string; min: string } | null>(null);
 
@@ -43,6 +61,7 @@ export default function UpdatePanel({ update }: Props) {
 
   const percent = progressPercent(state);
   const forced = policy !== null;
+  const speedLabel = humanSpeed(speed);
 
   // ---- 强制更新遮罩：不可关闭，只能更新 ----
   if (forced) {
@@ -139,8 +158,17 @@ export default function UpdatePanel({ update }: Props) {
                   {percent === null
                     ? humanSize(state.downloaded)
                     : `${percent}% · ${humanSize(state.downloaded)}`}
+                  {speedLabel && ` · ${speedLabel}`}
+                  {sourceIndex > 1 && ` · 已切换到第 ${sourceIndex} 个源`}
                 </span>
               </div>
+            )}
+
+            {/* 重启后从磁盘恢复「已下载」，用户会疑惑「我什么时候下的」——说明白 */}
+            {state.phase === "staged" && state.cached && (
+              <p className="muted update-cached">
+                安装包已在本地（{humanSize(state.total)}），无需重新下载。
+              </p>
             )}
 
             {state.phase === "error" && (

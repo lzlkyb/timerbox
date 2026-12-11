@@ -8,6 +8,7 @@ const IDLE: UpdateState = {
   info: null,
   downloaded: 0,
   total: 0,
+  cached: false,
   error: null,
   errorKind: null,
 };
@@ -20,6 +21,10 @@ export interface UpdateController {
   busyLabel: string;
   /** 「忙碌但有任务在跑」→ 后端返回 BUSY:xxx */
   busyTask: string | null;
+  /** 当前下载速度（字节/秒），仅 downloading 阶段有效 */
+  speed: number;
+  /** 已切换到第几个源（从 1 开始）；1 表示没切过 */
+  sourceIndex: number;
   check: () => void;
   download: () => void;
   install: (force?: boolean) => void;
@@ -35,6 +40,8 @@ export interface UpdateController {
 export function useUpdate(onNotify: (msg: string) => void): UpdateController {
   const [state, setState] = useState<UpdateState>(IDLE);
   const [busyTask, setBusyTask] = useState<string | null>(null);
+  const [speed, setSpeed] = useState(0);
+  const [sourceIndex, setSourceIndex] = useState(1);
 
   useEffect(() => {
     let alive = true;
@@ -53,20 +60,36 @@ export function useUpdate(onNotify: (msg: string) => void): UpdateController {
     const unlisteners: Array<() => void> = [];
 
     listen<UpdateState>("update:state", (e) => {
-      if (alive) setState(e.payload);
+      if (!alive) return;
+      setState(e.payload);
+      // 阶段离开下载态就把速度归零，否则弹窗会一直显示上次的速度
+      if (e.payload.phase !== "downloading") setSpeed(0);
     }).then((un) => {
       if (alive) unlisteners.push(un);
       else un();
     });
 
-    // 进度事件比状态事件高频（100ms 一次），单独处理以免覆盖 phase
-    listen<{ downloaded: number; total: number }>("update:progress", (e) => {
-      if (!alive) return;
-      setState((prev) =>
-        prev.phase === "downloading"
-          ? { ...prev, downloaded: e.payload.downloaded, total: e.payload.total }
-          : prev
-      );
+    // 进度事件比状态事件高频（250ms 一次），单独处理以免覆盖 phase
+    listen<{ downloaded: number; total: number; bytesPerSec?: number }>(
+      "update:progress",
+      (e) => {
+        if (!alive) return;
+        setState((prev) =>
+          prev.phase === "downloading"
+            ? { ...prev, downloaded: e.payload.downloaded, total: e.payload.total }
+            : prev
+        );
+        setSpeed(e.payload.bytesPerSec ?? 0);
+      }
+    ).then((un) => {
+      if (alive) unlisteners.push(un);
+      else un();
+    });
+
+    // 切源：主连接太慢，后端换了一条路接着下。告诉用户一声，
+    // 否则进度条会莫名回退（新源的已下字节可能更少）。
+    listen<number>("update:switch-source", (e) => {
+      if (alive) setSourceIndex(e.payload);
     }).then((un) => {
       if (alive) unlisteners.push(un);
       else un();
@@ -130,5 +153,16 @@ export function useUpdate(onNotify: (msg: string) => void): UpdateController {
           ? "正在安装…"
           : "";
 
-  return { state, busy, busyLabel, busyTask, check, download, install, dismiss };
+  return {
+    state,
+    busy,
+    busyLabel,
+    busyTask,
+    speed,
+    sourceIndex,
+    check,
+    download,
+    install,
+    dismiss,
+  };
 }

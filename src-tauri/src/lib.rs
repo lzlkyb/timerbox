@@ -29,8 +29,48 @@ use app_state::AppState;
 /// 展示名，统一从这里取，避免窗口/托盘/通知各写一遍导致不一致。
 pub const APP_NAME: &str = "TimerBox";
 
+/// 跑一次更新通道诊断并退出。
+///
+/// 需要一个最小的 Tauri 应用上下文（`Update` 依赖插件的配置与当前 exe 路径），
+/// 但不建窗口 —— 这个模式只用来在命令行里验证链路。
+fn run_verify_channel() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_local_data_dir()
+                .expect("无法解析应用数据目录");
+            logger::init(&data_dir);
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("构建诊断上下文失败");
+
+    // manage 必须在 build 之后：`setup` 闭包里拿到的是 `&mut App`，
+    // 那时把 AppState 塞进去在部分平台上取不回来（实测 setup 内 manage 后
+    // `app.state()` 仍 panic "state() called before manage()"）。
+    // build 之后 handle 已稳定，在这里 manage 更可靠。
+    let data_dir = app
+        .path()
+        .app_local_data_dir()
+        .expect("无法解析应用数据目录");
+    let cfg = config::load(&data_dir);
+    app.manage(app_state::AppState::new(data_dir, cfg));
+
+    let code = update::verify_channel::run(app.handle());
+    std::process::exit(code);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 诊断入口必须在建窗口之前处理：它要在没有 GUI 的情况下跑完整更新链路并退出。
+    // 放在 `Builder` 之后也行，但那会多闪一个窗口、也多一次单实例检查的副作用。
+    if std::env::args().any(|a| a == "--verify-update-channel") {
+        run_verify_channel();
+        return;
+    }
+
     tauri::Builder::default()
         // 单实例必须最先注册：第二次启动时直接唤起已有窗口并退出新进程。
         // 互斥锁的键是 identifier，所以改 identifier 后新旧版本能同时运行 ——

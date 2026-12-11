@@ -43,7 +43,13 @@ log = "0.4"
 env_logger = "0.11"
 
 # 核心依赖
-reqwest = { version = "0.12", features = ["blocking", "json"] }
+reqwest = { version = "0.12", features = ["blocking", "json", "stream"] }
+# 竞速下载需要：select! 公平轮询多个连接、tokio::fs 落续传缓存、interval 采样速度。
+# tauri 自带 tokio 但那是私有版本，直接依赖才能用它的宏与类型。
+# net 是给集成测试用的（真实 TCP 假服务器），生产代码不直接建监听。
+tokio = { version = "1", features = ["fs", "io-util", "time", "sync", "macros", "rt", "net"] }
+# 安装包身份 = sha256(版本 + 签名)，写在包体前 32 字节，防止拿旧包/错包去安装
+sha2 = "0.11"
 aes = "0.8"
 cbc = "0.1"
 block-padding = "0.3"

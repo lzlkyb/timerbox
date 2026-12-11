@@ -180,6 +180,8 @@ export interface UpdateState {
   info: UpdateInfo | null;
   downloaded: number;
   total: number;
+  /** 是否命中磁盘缓存（重启后恢复的「已下载待安装」，不必再下载） */
+  cached: boolean;
   error: string | null;
   errorKind: string | null;
 }
@@ -199,6 +201,8 @@ export function updateErrorHint(kind: string | null): string {
       return "更新源未配置，请检查安装包是否完整";
     case "unsupported":
       return "当前系统或架构不在支持范围";
+    case "package_size":
+      return "更新包大小异常，请稍后重试或手动下载";
     case "download":
       return "下载失败，可重试";
     default:
