@@ -282,3 +282,196 @@ select:focus { border-color: #6366f1; box-shadow: 0 0 0 2px rgba(99, 102, 241, 0
 @media (max-width: 720px) {
   .grid { grid-template-columns: 1fr; }
 }
+
+/* ---------- 崩屏兜底（ErrorBoundary） ---------- */
+/* 界面异常时唯一可见的东西，所以它自己必须最简单：纯 CSS、无动画依赖、无外部资源 */
+.crash-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 32px;
+}
+.crash-card {
+  max-width: 560px;
+  width: 100%;
+  padding: 28px;
+  border-radius: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: #121a30;
+}
+.crash-card h1 { font-size: 18px; margin: 0 0 10px; color: #f0f4ff; }
+.crash-lead { font-size: 13px; color: #a9b6d4; margin: 0 0 16px; line-height: 1.7; }
+.crash-detail {
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #ffb4b4;
+  background: rgba(248, 113, 113, 0.08);
+  border: 1px solid rgba(248, 113, 113, 0.22);
+  border-radius: 10px;
+  padding: 12px;
+  margin: 0 0 16px;
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.crash-actions { display: flex; gap: 10px; }
+.crash-hint { font-size: 12px; color: #7f8dab; margin: 16px 0 0; }
+
+.btn-tiny { padding: 4px 10px; font-size: 12px; }
+
+/* ---------- 更新：徽章 / 弹窗 / 强制遮罩 ---------- */
+/* 层级约定：弹窗 overlay 900，强制遮罩 1000（必须在弹窗之上，否则遮罩弹出时还能点弹窗） */
+.update-badge {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 211, 238, 0.4);
+  background: rgba(34, 211, 238, 0.14);
+  color: #7de3f0;
+  font-size: 12px;
+  cursor: pointer;
+  z-index: 800;
+}
+.update-badge:hover { background: rgba(34, 211, 238, 0.22); }
+
+.update-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 8, 18, 0.72);
+  display: grid;
+  place-items: center;
+  z-index: 900;
+  padding: 24px;
+}
+.update-card {
+  width: min(520px, 100%);
+  max-height: 80vh;
+  overflow: auto;
+  padding: 22px;
+  border-radius: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: #121a30;
+}
+.update-head { display: flex; align-items: center; gap: 10px; }
+.update-head h3 { flex: 1; margin: 0; font-size: 15px; color: #f0f4ff; }
+.icon-btn {
+  border: none;
+  background: transparent;
+  color: #8b9bbd;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+.icon-btn:hover { color: #e8ecf8; }
+.update-versions { font-size: 12px; margin: 8px 0 12px; }
+.update-notes {
+  font-size: 12px;
+  line-height: 1.7;
+  color: #c3cee6;
+  background: rgba(148, 163, 184, 0.07);
+  border-radius: 10px;
+  padding: 12px;
+  margin: 0 0 14px;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.update-progress {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+  margin: 12px 0 6px;
+}
+.update-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6366f1, #22d3ee);
+  transition: width 0.2s ease;
+}
+/* 总量未知时用不确定进度：没有明确终点就不要假装有 */
+.update-bar.indeterminate {
+  width: 40%;
+  animation: update-slide 1.2s ease-in-out infinite;
+}
+@keyframes update-slide {
+  0% { margin-left: -40%; }
+  100% { margin-left: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .update-bar.indeterminate { animation: none; width: 100%; opacity: 0.5; }
+  .update-bar { transition: none; }
+}
+.update-size { font-size: 11px; color: #8b9bbd; }
+.update-error {
+  font-size: 12px;
+  color: #ffb4b4;
+  background: rgba(248, 113, 113, 0.08);
+  border: 1px solid rgba(248, 113, 113, 0.2);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 8px 0;
+  line-height: 1.6;
+}
+.update-warn {
+  border: 1px solid rgba(251, 191, 36, 0.26);
+  background: rgba(251, 191, 36, 0.08);
+  border-radius: 10px;
+  padding: 12px;
+  margin: 10px 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: #f5d68a;
+}
+.update-warn strong { color: #ffd98a; }
+.update-warn p { margin: 4px 0 0; }
+.update-actions { display: flex; gap: 10px; margin-top: 14px; }
+.btn-danger {
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(239, 68, 68, 0.34);
+  color: #ffb4b4;
+}
+.btn-danger:hover { background: rgba(239, 68, 68, 0.26); }
+.link-btn {
+  border: none;
+  background: none;
+  color: #7de3f0;
+  cursor: pointer;
+  padding: 0;
+  font-size: inherit;
+  text-decoration: underline;
+}
+
+/* 强制更新遮罩：故意不提供关闭按钮 */
+.update-gate {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 8, 18, 0.92);
+  display: grid;
+  place-items: center;
+  z-index: 1000;
+  padding: 24px;
+}
+.update-gate-card {
+  width: min(460px, 100%);
+  padding: 26px;
+  border-radius: 16px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: #121a30;
+}
+.update-gate-card h2 { font-size: 17px; margin: 0 0 12px; color: #f0f4ff; }
+.update-gate-card p { font-size: 13px; line-height: 1.7; color: #c3cee6; margin: 0 0 10px; }
+.update-gate-card code {
+  font-family: ui-monospace, Consolas, monospace;
+  background: rgba(148, 163, 184, 0.14);
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 12px;
+}

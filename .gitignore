@@ -26,3 +26,11 @@ target
 *.njsproj
 *.sln
 *.sw?
+
+# 签名私钥：泄露等于任何人都能签发"合法"更新包
+.keys/
+*.key
+*.key.pub
+
+# 假更新服务器的测试产物
+.fake-update/

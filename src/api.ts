@@ -130,6 +130,18 @@ export const api = {
   removeTask: (taskId: string) => invoke<void>("remove_task", { taskId }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
+  logFrontendError: (message: string, stack: string) =>
+    invoke<void>("log_frontend_error", { message, stack }),
+  openLogFile: () => invoke<void>("open_log_file"),
+  getLogPath: () => invoke<string>("get_log_path"),
+  // ---------- 更新 ----------
+  checkUpdate: () => invoke<boolean>("check_update"),
+  downloadUpdate: () => invoke<void>("download_update"),
+  installUpdate: (force: boolean) => invoke<void>("install_update", { force }),
+  cancelDownload: () => invoke<void>("cancel_download"),
+  getUpdateState: () => invoke<UpdateState>("get_update_state"),
+  getUpdatePolicy: () =>
+    invoke<{ message: string; min: string } | null>("update_policy_verdict"),
 };
 
 /** 账号脱敏展示：按字符切，中文/emoji 不会切在半个字符上 */
@@ -143,3 +155,59 @@ export function maskUser(user: string): string {
 export const KIND_LABEL: Record<TaskKind, string> = {
   "zepp-step": "刷步",
 };
+// ---------- 更新 ----------
+
+/** 更新阶段。与后端 UpdateState.phase 一一对应。 */
+export type UpdatePhase =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "staged"
+  | "installing"
+  | "error";
+
+export interface UpdateInfo {
+  version: string;
+  currentVersion: string;
+  body: string | null;
+  date: string | null;
+}
+
+/** 后端序列化为 camelCase，字段名必须完全一致，否则会静默变成 undefined。 */
+export interface UpdateState {
+  phase: UpdatePhase;
+  info: UpdateInfo | null;
+  downloaded: number;
+  total: number;
+  error: string | null;
+  errorKind: string | null;
+}
+
+/** 错误分类码 → 给用户看的说明。 */
+export function updateErrorHint(kind: string | null): string {
+  switch (kind) {
+    case "timeout":
+      return "连接超时，请检查网络后重试";
+    case "network":
+      return "网络不可达，请检查网络或代理设置";
+    case "manifest":
+      return "更新清单格式异常，可能是发布侧配置问题";
+    case "signature":
+      return "更新包签名校验失败，已阻止安装";
+    case "config":
+      return "更新源未配置，请检查安装包是否完整";
+    case "unsupported":
+      return "当前系统或架构不在支持范围";
+    case "download":
+      return "下载失败，可重试";
+    default:
+      return "更新失败，请稍后重试";
+  }
+}
+
+/** 下载进度百分比；总量未知时返回 null（界面显示不确定进度条）。 */
+export function progressPercent(s: UpdateState): number | null {
+  if (s.total <= 0) return null;
+  return Math.min(100, Math.round((s.downloaded / s.total) * 100));
+}

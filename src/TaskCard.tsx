@@ -1,5 +1,6 @@
 import { useState } from "react";
 import TimePicker from "./TimePicker";
+import { JITTER_LIMIT, STEP_LIMIT } from "./normalize";
 import {
   KIND_LABEL,
   type Schedule,
@@ -9,9 +10,6 @@ import {
 } from "./api";
 
 const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
-const STEP_LIMIT = 100_000;
-const JITTER_LIMIT = 30;
-export { STEP_LIMIT, JITTER_LIMIT };
 
 /** 输入框读数：清空或非法时保留原值，避免存入 NaN / 0 */
 function readNumber(raw: string, fallback: number): number {

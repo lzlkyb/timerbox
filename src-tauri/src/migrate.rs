@@ -23,7 +23,12 @@ pub const LEGACY_IDENTIFIER: &str = "com.stepbot.app";
 pub const LEGACY_PRODUCT_NAME: &str = "stepbot";
 
 /// 需要迁移的文件。不含 `config.corrupt-*` 这类留档，也不含 `.bak`。
-const CARRY: [&str; 4] = ["config.dat", "tokens.dat", "run_log.json", "sched_marker.json"];
+const CARRY: [&str; 4] = [
+    "config.dat",
+    "tokens.dat",
+    "run_log.json",
+    "sched_marker.json",
+];
 
 /// 迁移结果，供启动日志与测试断言使用。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -74,7 +79,7 @@ pub fn migrate_data_dir(new_dir: &Path) -> MigrateReport {
         }
         match std::fs::copy(&src, &dst) {
             Ok(_) => report.copied.push(name.to_string()),
-            Err(e) => eprintln!("[migrate] 复制 {name} 失败: {e}"),
+            Err(e) => log::error!("迁移复制 {name} 失败: {e}"),
         }
     }
     report.from = Some(old_dir);
@@ -94,8 +99,8 @@ fn legacy_dir_of(new_dir: &Path) -> Option<PathBuf> {
 /// 不该因为注册表权限问题让整个软件起不来。
 #[cfg(windows)]
 pub fn remove_legacy_autostart() {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS};
     use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_ALL_ACCESS};
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let Ok(run) = hkcu.open_subkey_with_flags(
@@ -107,8 +112,8 @@ pub fn remove_legacy_autostart() {
     // 只删旧 productName 那一个值；新值由 autostart 插件自己维护
     if run.get_value::<String, _>(LEGACY_PRODUCT_NAME).is_ok() {
         match run.delete_value(LEGACY_PRODUCT_NAME) {
-            Ok(()) => eprintln!("[migrate] 已清除旧自启项 {LEGACY_PRODUCT_NAME}"),
-            Err(e) => eprintln!("[migrate] 清除旧自启项失败: {e}"),
+            Ok(()) => log::info!("已清除旧自启项 {LEGACY_PRODUCT_NAME}"),
+            Err(e) => log::warn!("清除旧自启项失败: {e}"),
         }
     }
 }
@@ -138,7 +143,10 @@ mod tests {
         let r = migrate_data_dir(&new);
         assert!(r.did_migrate(), "应发生迁移");
         assert_eq!(r.from.as_deref(), Some(old.as_path()));
-        assert_eq!(std::fs::read(new.join("config.dat")).unwrap(), b"secret-cipher");
+        assert_eq!(
+            std::fs::read(new.join("config.dat")).unwrap(),
+            b"secret-cipher"
+        );
         assert_eq!(std::fs::read(new.join("tokens.dat")).unwrap(), b"tok");
         // 旧目录必须还在：改名不能变成数据销毁
         assert!(old.join("config.dat").exists(), "旧目录不能被删");
@@ -160,7 +168,10 @@ mod tests {
         let r = migrate_data_dir(&new);
         assert!(!r.did_migrate(), "不该迁移");
         assert_eq!(std::fs::read(new.join("config.dat")).unwrap(), b"new");
-        assert!(!new.join("tokens.dat").exists(), "已有配置时一个文件都不该搬");
+        assert!(
+            !new.join("tokens.dat").exists(),
+            "已有配置时一个文件都不该搬"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

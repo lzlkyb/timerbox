@@ -14,7 +14,10 @@ import {
   type TaskConfig,
   type TaskKind,
 } from "./api";
-import TaskCard, { STEP_LIMIT } from "./TaskCard";
+import TaskCard from "./TaskCard";
+import { GAP_LIMIT, normalizeConfig } from "./normalize";
+import UpdatePanel from "./UpdatePanel";
+import { useUpdate } from "./useUpdate";
 import "./App.css";
 
 const DEFAULT_CFG: AppConfig = {
@@ -24,39 +27,6 @@ const DEFAULT_CFG: AppConfig = {
   sleep_gap_secs: 15,
   autostart: true,
 };
-
-const GAP_LIMIT = 3600;
-
-/** 保存前统一规范化：与后端 config::sanitize 保持同一口径，避免界面显示与磁盘不一致 */
-function normalizeConfig(input: AppConfig): AppConfig {
-  const clamp = (v: number, lo: number, hi: number, fallback: number) => {
-    const n = Number.isFinite(v) ? Math.round(v) : fallback;
-    return Math.max(lo, Math.min(hi, n));
-  };
-  const tasks = input.tasks.map((t) => {
-    const a = clamp(t.min_step, 0, STEP_LIMIT, 18000);
-    const b = clamp(t.max_step, 0, STEP_LIMIT, 25000);
-    const days = Array.from(
-      new Set((t.schedule.weekdays ?? []).filter((d) => d >= 0 && d <= 6))
-    ).sort((x, y) => x - y);
-    return {
-      ...t,
-      min_step: Math.min(a, b),
-      max_step: Math.max(a, b),
-      schedule: {
-        ...t.schedule,
-        jitter_mins: clamp(t.schedule.jitter_mins, 0, 30, 0),
-        // 一天都不选等于永不执行，退回每天——与后端 sanitize 口径一致
-        weekdays: days.length > 0 ? days : [0, 1, 2, 3, 4, 5, 6],
-      },
-    };
-  });
-  return {
-    ...input,
-    tasks,
-    sleep_gap_secs: clamp(input.sleep_gap_secs, 0, GAP_LIMIT, 15),
-  };
-}
 
 interface LiveResult {
   task_id: string;
@@ -84,6 +54,9 @@ export default function App() {
     setToast(msg);
     window.setTimeout(() => setToast(null), 3200);
   }, []);
+
+  // 更新状态机。传入 notify 以便失败时复用同一个 toast 通道
+  const update = useUpdate(notify);
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -334,6 +307,13 @@ export default function App() {
             <span className="dot" /> 下次 {status?.next_run ?? "计算中…"}
           </span>
           <span className="chip">{enabledTasks.length} 个任务 · {enabledAccounts} 个账号</span>
+          <button
+            className="btn btn-ghost btn-tiny"
+            title="用记事本打开日志文件，便于反馈问题时附上"
+            onClick={() => api.openLogFile().catch((e) => notify(`打开日志失败: ${e}`))}
+          >
+            日志
+          </button>
         </div>
       </header>
 
@@ -548,6 +528,8 @@ export default function App() {
           ))}
         </div>
       </section>
+
+      <UpdatePanel update={update} />
 
       {toast && <div className="toast">{toast}</div>}
     </div>

@@ -2,7 +2,7 @@
 //! 上游 binds.json 已失效（全部返回 500），必须用 lists.json。
 //! 拿到假 ID 会返回 success 但第三方不同步——这是刷步数最大的坑。
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use reqwest::blocking::Client;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,12 +16,8 @@ pub struct Device {
 
 /// 查绑定设备列表，优先 device_type==0（手环/手表），否则取第一个。
 pub fn get_bound_device(app_token: &str, user_id: &str) -> Result<Option<Device>> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_secs();
-    let client = Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let client = Client::builder().timeout(Duration::from_secs(10)).build()?;
 
     let resp = client
         .get("https://api-mifit-cn.huami.com/v1/device/lists.json")
@@ -46,19 +42,25 @@ pub fn get_bound_device(app_token: &str, user_id: &str) -> Result<Option<Device>
         .header("appname", "com.xiaomi.hm.health")
         .header("appplatform", "android_phone")
         .header("apptoken", app_token)
-        .header("User-Agent", "MiFit6.14.0 (2211133C; Android 15; Density/2.75)")
+        .header(
+            "User-Agent",
+            "MiFit6.14.0 (2211133C; Android 15; Density/2.75)",
+        )
         .send()?;
 
     let body: serde_json::Value = resp.json()?;
     if body.get("code").and_then(|v| v.as_i64()) != Some(1) {
         return Err(anyhow!("查询设备列表失败: {}", body));
     }
-    let items = body.get("data").and_then(|v| v.as_array())
+    let items = body
+        .get("data")
+        .and_then(|v| v.as_array())
         .ok_or_else(|| anyhow!("设备列表响应缺少 data 数组"))?;
 
-    let pick = items.iter().find(|it| {
-        it.get("device_type").and_then(|v| v.as_i64()) == Some(0)
-    }).or_else(|| items.first());
+    let pick = items
+        .iter()
+        .find(|it| it.get("device_type").and_then(|v| v.as_i64()) == Some(0))
+        .or_else(|| items.first());
 
     let it = match pick {
         Some(it) => it,
@@ -75,12 +77,18 @@ pub fn get_bound_device(app_token: &str, user_id: &str) -> Result<Option<Device>
         .ok_or_else(|| anyhow!("设备记录缺少 deviceid/mac，拒绝用假 ID 提交: {}", it))?;
     let device_id = raw.replace(':', "").to_uppercase();
     if device_id == FAKE_DEVICE_ID {
-        return Err(anyhow!("云端返回的正是模板里的假设备 ID，无法同步: {}", device_id));
+        return Err(anyhow!(
+            "云端返回的正是模板里的假设备 ID，无法同步: {}",
+            device_id
+        ));
     }
     Ok(Some(Device {
         device_id,
-        display_name: it.get("displayName").and_then(|v| v.as_str())
-            .unwrap_or("").to_string(),
+        display_name: it
+            .get("displayName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
         device_type: it.get("device_type").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
     }))
 }

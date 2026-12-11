@@ -18,11 +18,20 @@ pub fn failure(
     let body = if first_error.is_empty() {
         format!("{} · 成功 {} / 失败 {}", trigger, success, failed)
     } else {
-        format!("{} · 成功 {} / 失败 {}｜{}", trigger, success, failed, first_error)
+        format!(
+            "{} · 成功 {} / 失败 {}｜{}",
+            trigger, success, failed, first_error
+        )
     };
     // 通知失败不能影响主流程（系统关掉了通知权限时会直接报错）
-    match app.notification().builder().title(title).body(body.clone()).show() {
-        Ok(()) => eprintln!("[notify] 已发送: [{task_name}] {body}"),
-        Err(e) => eprintln!("[notify] 发送失败: {e}"),
+    match app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body.clone())
+        .show()
+    {
+        Ok(()) => log::info!("通知已发送: [{task_name}] {body}"),
+        Err(e) => log::warn!("通知发送失败: {e}"),
     }
 }

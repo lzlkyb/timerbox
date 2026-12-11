@@ -1,7 +1,7 @@
 //! 华米登录请求的 AES-CBC 加密。
 //! 密钥与 IV 来自上游项目，是华米 App 内置的固定值。
 
-use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
 use anyhow::Result;
 
 type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;

@@ -2,8 +2,8 @@
 //! 定位是「不明文落盘」的本地自用保护，不是强安全边界；密钥随二进制分发。
 //! 若将来需要 DPAPI 级保护，替换 encrypt/decrypt 两个函数即可，上层无需改动。
 
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
-use anyhow::{anyhow, Result};
+use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+use anyhow::{Result, anyhow};
 use base64::Engine;
 use rand::RngCore;
 

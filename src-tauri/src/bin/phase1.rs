@@ -15,8 +15,12 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let user = arg(&args, "--user").ok_or_else(|| anyhow::anyhow!("缺少 --user"))?;
     let password = arg(&args, "--pwd").ok_or_else(|| anyhow::anyhow!("缺少 --pwd"))?;
-    let min_step: u32 = arg(&args, "--min").and_then(|s| s.parse().ok()).unwrap_or(18000);
-    let max_step: u32 = arg(&args, "--max").and_then(|s| s.parse().ok()).unwrap_or(25000);
+    let min_step: u32 = arg(&args, "--min")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(18000);
+    let max_step: u32 = arg(&args, "--max")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(25000);
 
     println!("=== TimerBox Phase 1 原型 ===");
     println!("账号: {}", mask(&user));
@@ -24,13 +28,19 @@ fn main() -> anyhow::Result<()> {
     println!("本时段步数区间: {} ~ {}", lo, hi);
 
     let result = zepp::run_once(&user, &password, min_step, max_step)?;
-    println!("设备: {} ({})", result.device.display_name, result.device.device_id);
+    println!(
+        "设备: {} ({})",
+        result.device.display_name, result.device.device_id
+    );
     println!("写入步数: {}", result.step);
     match result.cloud_step {
         Some(cloud) if cloud == result.step as u64 => {
             println!("回读校验: {} ✓ 云端落库精确匹配", cloud)
         }
-        Some(cloud) => println!("回读校验: {} （与写入值 {} 不一致，可能被其他源覆盖）", cloud, result.step),
+        Some(cloud) => println!(
+            "回读校验: {} （与写入值 {} 不一致，可能被其他源覆盖）",
+            cloud, result.step
+        ),
         None => println!("回读校验: 无数据（接口未返回当日记录）"),
     }
     Ok(())

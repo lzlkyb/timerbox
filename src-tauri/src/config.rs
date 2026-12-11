@@ -229,7 +229,9 @@ pub fn load(data_dir: &Path) -> AppConfig {
 /// 「tasks 是否为空」：用户清空所有任务后保存，`tasks: []` 是真实意图，
 /// 若按空列表判定迁移，下次启动会凭空复活一个任务。
 fn migrate_legacy(val: &mut serde_json::Value) {
-    let Some(obj) = val.as_object_mut() else { return };
+    let Some(obj) = val.as_object_mut() else {
+        return;
+    };
     let schema = obj.get("schema").and_then(|v| v.as_u64()).unwrap_or(0);
     if schema >= u64::from(SCHEMA_VERSION) {
         return;
@@ -276,7 +278,10 @@ fn migrate_legacy(val: &mut serde_json::Value) {
     obj.insert("schema".into(), serde_json::json!(SCHEMA_VERSION));
 }
 
-fn take_str_list(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str) -> Option<Vec<String>> {
+fn take_str_list(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<Vec<String>> {
     let arr = obj.remove(key)?;
     let arr = arr.as_array()?;
     let out: Vec<String> = arr
@@ -286,7 +291,10 @@ fn take_str_list(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str
     Some(out)
 }
 
-fn take_u32_list(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str) -> Option<Vec<u32>> {
+fn take_u32_list(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<Vec<u32>> {
     let arr = obj.remove(key)?;
     let arr = arr.as_array()?;
     let out: Vec<u32> = arr
@@ -371,9 +379,7 @@ fn sanitize_task(t: &mut TaskConfig) -> Result<(), String> {
 
     match &mut t.spec {
         TaskSpec::ZeppStep {
-            min_step,
-            max_step,
-            ..
+            min_step, max_step, ..
         } => {
             if *min_step > *max_step {
                 std::mem::swap(min_step, max_step);
@@ -455,7 +461,10 @@ mod tests {
         assert_eq!(c.tasks.len(), 1, "旧配置应恰好迁移出一条任务");
         let t = &c.tasks[0];
         assert_eq!(t.id, ZEPP_STEP_ID);
-        assert_eq!(t.schedule.times, vec!["07:15".to_string(), "21:05".to_string()]);
+        assert_eq!(
+            t.schedule.times,
+            vec!["07:15".to_string(), "21:05".to_string()]
+        );
         assert_eq!(t.schedule.weekdays, vec![1, 3, 5]);
         assert_eq!(t.schedule.jitter_mins, 25);
         assert_eq!(t.spec.step_range(), Some((20000, 26000, false)));
@@ -533,8 +542,16 @@ mod tests {
         let mut c = AppConfig::default();
         c.tasks[0].schedule.times = vec!["08:30".into(), "abc".into(), "08:30".into()];
         c.accounts = vec![
-            Account { user: "13800138000".into(), password: "a".into(), enabled: true },
-            Account { user: "+8613800138000".into(), password: "b".into(), enabled: true },
+            Account {
+                user: "13800138000".into(),
+                password: "a".into(),
+                enabled: true,
+            },
+            Account {
+                user: "+8613800138000".into(),
+                password: "b".into(),
+                enabled: true,
+            },
         ];
         sanitize(&mut c).unwrap();
         assert_eq!(c.tasks[0].schedule.times, vec!["08:30".to_string()]);
@@ -582,34 +599,66 @@ mod tests {
         // 如果没有补回逻辑，改一次步数就会把密码抹成空，token 失效后无法自动重登。
         let source = AppConfig {
             accounts: vec![
-                Account { user: "1914520160@qq.com".into(), password: "saved-pwd".into(), enabled: true },
-                Account { user: "+8613800138000".into(), password: "other-pwd".into(), enabled: true },
+                Account {
+                    user: "1914520160@qq.com".into(),
+                    password: "saved-pwd".into(),
+                    enabled: true,
+                },
+                Account {
+                    user: "+8613800138000".into(),
+                    password: "other-pwd".into(),
+                    enabled: true,
+                },
             ],
             ..Default::default()
         };
         let mut target = AppConfig {
             accounts: vec![
-                Account { user: "1914520160@qq.com".into(), password: String::new(), enabled: true },
-                Account { user: "+8613800138000".into(), password: "user-typed-new".into(), enabled: true },
+                Account {
+                    user: "1914520160@qq.com".into(),
+                    password: String::new(),
+                    enabled: true,
+                },
+                Account {
+                    user: "+8613800138000".into(),
+                    password: "user-typed-new".into(),
+                    enabled: true,
+                },
             ],
             ..Default::default()
         };
 
         merge_missing_passwords(&mut target, &source);
 
-        assert_eq!(target.accounts[0].password, "saved-pwd", "空密码应补回磁盘上的旧值");
-        assert_eq!(target.accounts[1].password, "user-typed-new", "用户新输入的密码不能被覆盖");
+        assert_eq!(
+            target.accounts[0].password, "saved-pwd",
+            "空密码应补回磁盘上的旧值"
+        );
+        assert_eq!(
+            target.accounts[1].password, "user-typed-new",
+            "用户新输入的密码不能被覆盖"
+        );
     }
 
     #[test]
     fn merge_missing_passwords_ignores_unknown_account() {
-        let source = AppConfig { accounts: vec![], ..Default::default() };
+        let source = AppConfig {
+            accounts: vec![],
+            ..Default::default()
+        };
         let mut target = AppConfig {
-            accounts: vec![Account { user: "new@x.com".into(), password: String::new(), enabled: true }],
+            accounts: vec![Account {
+                user: "new@x.com".into(),
+                password: String::new(),
+                enabled: true,
+            }],
             ..Default::default()
         };
         merge_missing_passwords(&mut target, &source);
-        assert_eq!(target.accounts[0].password, "", "新账号没有旧值可补，保持空");
+        assert_eq!(
+            target.accounts[0].password, "",
+            "新账号没有旧值可补，保持空"
+        );
     }
 
     #[test]
@@ -625,7 +674,11 @@ mod tests {
         let kept = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
-            .any(|e| e.file_name().to_string_lossy().starts_with("config.corrupt-"));
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("config.corrupt-")
+            });
         assert!(kept, "应留下 config.corrupt-* 留档");
 
         let _ = std::fs::remove_dir_all(&dir);

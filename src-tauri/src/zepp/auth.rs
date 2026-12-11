@@ -1,7 +1,7 @@
 //! 登录链：账号密码 -> access_token -> login_token / app_token / user_id。
 //! 对应上游 zepp_helper.py 的 login_access_token + grant_login_tokens。
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
 use std::collections::HashMap;
@@ -58,16 +58,25 @@ pub fn login_access_token(user: &str, password: &str) -> Result<String> {
     // urlencode + 号连接，与 PHP http_build_query 一致
     let mut pairs: Vec<String> = Vec::new();
     for (k, v) in form.drain(..) {
-        pairs.push(format!("{}={}", url::form_urlencoded::byte_serialize(k.as_bytes()).collect::<String>(),
-                           url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>()));
+        pairs.push(format!(
+            "{}={}",
+            url::form_urlencoded::byte_serialize(k.as_bytes()).collect::<String>(),
+            url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>()
+        ));
     }
     let plaintext = pairs.join("&").into_bytes();
     let cipher = encrypt_login(&plaintext)?;
 
     let resp = client()?
         .post("https://api-user.zepp.com/v2/registrations/tokens")
-        .header("content-type", "application/x-www-form-urlencoded; charset=UTF-8")
-        .header("user-agent", "MiFit6.14.0 (M2007J1SC; Android 12; Density/2.75)")
+        .header(
+            "content-type",
+            "application/x-www-form-urlencoded; charset=UTF-8",
+        )
+        .header(
+            "user-agent",
+            "MiFit6.14.0 (M2007J1SC; Android 12; Density/2.75)",
+        )
         .header("app_name", "com.xiaomi.hm.health")
         .header("appname", "com.xiaomi.hm.health")
         .header("appplatform", "android_phone")
@@ -89,7 +98,8 @@ pub fn login_access_token(user: &str, password: &str) -> Result<String> {
     if let Some(err) = extract_param(&location, "error") {
         return Err(anyhow!("登录失败: error={}", err));
     }
-    extract_param(&location, "access").ok_or_else(|| anyhow!("Location 中找不到 access code: {}", location))
+    extract_param(&location, "access")
+        .ok_or_else(|| anyhow!("Location 中找不到 access code: {}", location))
 }
 
 #[derive(Debug, Clone)]
@@ -134,7 +144,10 @@ pub fn grant_login_tokens(access_token: &str, device_id: &str, is_phone: bool) -
         .header("v", "2.0")
         .header("appplatform", "android_phone")
         .header("accept-language", "zh-CN")
-        .header("content-type", "application/x-www-form-urlencoded; charset=UTF-8")
+        .header(
+            "content-type",
+            "application/x-www-form-urlencoded; charset=UTF-8",
+        )
         .form(&form)
         .send()?;
 
@@ -145,14 +158,26 @@ pub fn grant_login_tokens(access_token: &str, device_id: &str, is_phone: bool) -
     let info = body
         .get("token_info")
         .ok_or_else(|| anyhow!("登录响应缺少 token_info"))?;
-    let login_token = info.get("login_token").and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("缺少 login_token"))?.to_string();
-    let app_token = info.get("app_token").and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow!("缺少 app_token"))?.to_string();
-    let user_id = info.get("user_id").map(|v| v.to_string())
+    let login_token = info
+        .get("login_token")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("缺少 login_token"))?
+        .to_string();
+    let app_token = info
+        .get("app_token")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("缺少 app_token"))?
+        .to_string();
+    let user_id = info
+        .get("user_id")
+        .map(|v| v.to_string())
         .ok_or_else(|| anyhow!("缺少 user_id"))?;
 
-    Ok(Tokens { login_token, app_token, user_id })
+    Ok(Tokens {
+        login_token,
+        app_token,
+        user_id,
+    })
 }
 
 /// 一步到位：账号密码 -> Tokens。device_id 用随机 UUID。

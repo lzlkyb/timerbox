@@ -1,7 +1,7 @@
 //! 提交步数 + 回读校验。
 //! 核心：把抓包来的 data_json 模板改日期/步数/设备ID，POST 回华米云端。
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use chrono::Local;
 use reqwest::blocking::Client;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -54,9 +54,7 @@ pub fn post_step(step: u32, app_token: &str, user_id: &str, device_id: &str) -> 
     if device_id.trim().is_empty() || device_id.eq_ignore_ascii_case(FAKE_DEVICE_ID) {
         return Err(anyhow!("设备 ID 非法（空或模板假 ID），拒绝提交"));
     }
-    let t = SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_millis();
+    let t = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let data_json = build_data_json(step, device_id);
     let rid = uuid::Uuid::new_v4();
 
@@ -132,7 +130,10 @@ pub fn read_today_steps(app_token: &str, user_id: &str) -> Result<Option<u64>> {
         .header("app_name", "com.xiaomi.hm.health")
         .header("appplatform", "android_phone")
         .header("Accept", "application/json")
-        .header("User-Agent", "MiFit6.14.0 (2211133C; Android 15; Density/2.75)")
+        .header(
+            "User-Agent",
+            "MiFit6.14.0 (2211133C; Android 15; Density/2.75)",
+        )
         .header("v", "2.0")
         .header("country", "CN")
         .header("lang", "zh_CN")
@@ -153,7 +154,8 @@ pub fn read_today_steps(app_token: &str, user_id: &str) -> Result<Option<u64>> {
         Some(s) => s,
         None => return Ok(None),
     };
-    let summary_bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, summary_enc)?;
+    let summary_bytes =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, summary_enc)?;
     let summary: serde_json::Value = serde_json::from_slice(&summary_bytes)?;
     Ok(summary
         .get("stp")
@@ -171,7 +173,10 @@ mod tests {
         assert!(!json.contains("DA932FFFFE8816E7"), "假设备ID未替换");
         assert!(json.contains("AABBCCDDEEFF0011"), "真实设备ID未写入");
         assert!(json.contains("ttl%5C%22%3A20261%2C%5C%22dis"), "步数未替换");
-        assert!(json.contains(&format!("date%22%3A%22{}%22", beijing_today())), "日期未替换");
+        assert!(
+            json.contains(&format!("date%22%3A%22{}%22", beijing_today())),
+            "日期未替换"
+        );
     }
 
     #[test]

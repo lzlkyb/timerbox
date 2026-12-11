@@ -7,6 +7,7 @@ pub mod app_state;
 pub mod atomic;
 pub mod commands;
 pub mod config;
+pub mod logger;
 pub mod marker;
 pub mod migrate;
 pub mod notify;
@@ -14,10 +15,10 @@ pub mod run_log;
 pub mod runner;
 pub mod scheduler;
 pub mod store;
+pub mod supervisor;
 pub mod token_cache;
+pub mod update;
 pub mod zepp;
-
-use std::sync::Arc;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -41,14 +42,15 @@ pub fn run() {
                     let unmin = w.unminimize().is_ok();
                     let shown = w.show().is_ok();
                     let focused = w.set_focus().is_ok();
-                    eprintln!(
-                        "[single-instance] 拦截重复启动，唤起主窗口 unminimize={unmin} show={shown} focus={focused}"
+                    log::info!(
+                        "拦截重复启动，唤起主窗口 unminimize={unmin} show={shown} focus={focused}"
                     );
                 }
-                None => eprintln!("[single-instance] 拦截重复启动，但未找到主窗口"),
+                None => log::warn!("拦截重复启动，但未找到主窗口"),
             }
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -64,12 +66,20 @@ pub fn run() {
                 .app_local_data_dir()
                 .expect("无法解析应用数据目录");
 
+            // 日志必须最先初始化：后面每一步（迁移、读配置、自启）都可能要留下证据，
+            // 而 release 构建没有控制台，晚一步初始化就等于这几步全部无声。
+            logger::init(&data_dir);
+
             // 改名迁移：必须在 config::load 之前，否则读到的是空配置
             let report = migrate::migrate_data_dir(&data_dir);
             if report.did_migrate() {
-                eprintln!(
-                    "[migrate] 已从 {} 迁移: {}",
-                    report.from.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+                log::info!(
+                    "已从 {} 迁移: {}",
+                    report
+                        .from
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
                     report.copied.join(", ")
                 );
             }
@@ -79,7 +89,6 @@ pub fn run() {
             let cfg = config::load(&data_dir);
             let want_autostart = cfg.autostart;
             let state = AppState::new(data_dir.clone(), cfg);
-            let sched = Arc::clone(&state.sched);
 
             // 开机自启按配置落地：注册表项可能指向上次的 exe（debug 换 release），
             // 所以每次启动都重写一遍，而不是只在开关变化时写。
@@ -92,7 +101,7 @@ pub fn run() {
                     auto.disable()
                 };
                 if let Err(e) = r {
-                    eprintln!("[autostart] 应用配置失败 enabled={want_autostart}: {e}");
+                    log::error!("开机自启应用配置失败 enabled={want_autostart}: {e}");
                 }
             }
 
@@ -144,8 +153,9 @@ pub fn run() {
 
             app.manage(state);
 
-            // 启动定时调度线程（带数据目录：补跑需要读写 marker）
-            scheduler::spawn(handle.clone(), sched, data_dir);
+            // 先 manage 再起线程：调度线程第一件事就是 trigger_task，而它要
+            // 通过 State<AppState> 拿配置；顺序反了会读到「状态未就绪」空转一轮。
+            app.state::<AppState>().start_scheduler(&handle);
             commands::refresh_tray_title(&handle);
             Ok(())
         })
@@ -172,6 +182,15 @@ pub fn run() {
             commands::remove_task,
             commands::get_autostart,
             commands::set_autostart,
+            commands::log_frontend_error,
+            commands::open_log_file,
+            commands::get_log_path,
+            update::check_update,
+            update::download_update,
+            update::install_update,
+            update::cancel_download,
+            update::get_update_state,
+            update::update_policy_verdict,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

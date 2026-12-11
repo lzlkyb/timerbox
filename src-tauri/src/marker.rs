@@ -72,7 +72,8 @@ pub fn load(data_dir: &Path) -> MarkerBook {
     match serde_json::from_value::<Marker>(val) {
         Ok(m) if !m.date.is_empty() => {
             let mut book = MarkerBook::default();
-            book.tasks.insert(crate::config::ZEPP_STEP_ID.to_string(), m);
+            book.tasks
+                .insert(crate::config::ZEPP_STEP_ID.to_string(), m);
             book
         }
         _ => MarkerBook::default(),
@@ -139,11 +140,7 @@ mod tests {
     fn legacy_single_marker_is_attributed_to_zepp_step() {
         // v1 格式只可能是刷步写的；读成空会导致升级当天重复刷一次
         let dir = tmp();
-        fs::write(
-            data_file(&dir),
-            br#"{"date":"2026-12-09","slot":"22:49"}"#,
-        )
-        .unwrap();
+        fs::write(data_file(&dir), br#"{"date":"2026-12-09","slot":"22:49"}"#).unwrap();
         let book = load(&dir);
         assert_eq!(book.get("zepp-step").date, "2026-12-09");
         assert_eq!(book.get("zepp-step").slot, "22:49");

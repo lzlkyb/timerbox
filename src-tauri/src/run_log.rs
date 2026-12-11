@@ -55,7 +55,12 @@ pub fn clear(data_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn make_record(task_id: &str, task_name: &str, trigger: &str, results: Vec<AccountResult>) -> RunRecord {
+pub fn make_record(
+    task_id: &str,
+    task_name: &str,
+    trigger: &str,
+    results: Vec<AccountResult>,
+) -> RunRecord {
     let success = results.iter().filter(|r| r.success).count();
     let failed = results.len() - success;
     RunRecord {

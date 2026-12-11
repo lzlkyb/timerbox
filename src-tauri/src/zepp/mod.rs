@@ -3,7 +3,7 @@ pub mod auth;
 pub mod device;
 pub mod submit;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use chrono::{Local, Timelike};
 use rand::Rng;
 
@@ -25,11 +25,7 @@ pub fn step_range(min_step: u32, max_step: u32) -> (u32, u32) {
     let rate = (minutes / (22.0 * 60.0)).clamp(0.6, 1.0);
     let lo = (rate * base_lo as f64) as u32;
     let hi = (rate * base_hi as f64) as u32;
-    if lo > hi {
-        (hi, lo)
-    } else {
-        (lo, hi)
-    }
+    if lo > hi { (hi, lo) } else { (lo, hi) }
 }
 
 pub struct StepResult {
@@ -67,7 +63,11 @@ mod tests {
         // 历史上 min > max 时返回 lo > hi，调用方 hi - lo 直接 u32 下溢 panic
         let (lo, hi) = step_range(30_000, 25_000);
         assert!(lo <= hi, "反向入参必须被纠正，否则调用方会下溢");
-        assert_eq!((lo, hi), step_range(25_000, 30_000), "交换入参应得到同一区间");
+        assert_eq!(
+            (lo, hi),
+            step_range(25_000, 30_000),
+            "交换入参应得到同一区间"
+        );
 
         let (lo2, hi2) = step_range(18_000, 25_000);
         assert!(lo2 <= hi2);

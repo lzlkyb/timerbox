@@ -12,7 +12,6 @@ use rand::Rng;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
@@ -53,7 +52,9 @@ struct Track {
 }
 
 pub struct SchedulerState {
-    pub running: AtomicBool,
+    /// 停机标志。用 Arc 是因为监管线程与调度线程要共享同一个标志：
+    /// 托盘「退出」置 false 后，监管器不能继续重启，调度线程的等待也要能醒。
+    pub running: Arc<AtomicBool>,
     pub ctl: Mutex<Ctl>,
     pub cv: Condvar,
 }
@@ -89,8 +90,11 @@ impl SchedulerState {
     pub fn new(seeds: Vec<TrackSeed>) -> Self {
         let tracks = seeds.into_iter().map(new_track).collect();
         Self {
-            running: AtomicBool::new(true),
-            ctl: Mutex::new(Ctl { tracks, wake: false }),
+            running: Arc::new(AtomicBool::new(true)),
+            ctl: Mutex::new(Ctl {
+                tracks,
+                wake: false,
+            }),
             cv: Condvar::new(),
         }
     }
@@ -341,192 +345,208 @@ struct Due {
     fire_ts: i64,
 }
 
-/// 启动后台线程。返回线程句柄，退出时可 join。
+/// 启动后台线程，外套 panic 自愈监管。
+///
+/// 返回 `Supervisor` 而不是 `JoinHandle`：调度线程 panic 后必须能被重启，而裸
+/// `thread::spawn` 的 panic 只会静默终止那条线程 —— 窗口和托盘照常，界面照样
+/// 显示「下次 08:30」，但再也不会执行任何任务。这是最难被用户察觉的故障形态。
 pub fn spawn(
     app: AppHandle,
     sched: Arc<SchedulerState>,
     data_dir: std::path::PathBuf,
-) -> JoinHandle<()> {
-    thread::spawn(move || {
-        let booted = Instant::now();
-        let mut grace_pending = true;
-        // 每个任务同一自然日只尝试一次补跑，避免「没有任何启用账号」时无限空转
-        let mut catch_day: HashMap<String, String> = HashMap::new();
-
-        loop {
-            if !sched.running.load(Ordering::SeqCst) {
-                break;
-            }
-
-            // 0) 启动缓冲：让窗口和网络栈先就绪，也避免「刚跑完就重启」立刻重复执行
-            if grace_pending {
-                let left = STARTUP_GRACE_SECS.saturating_sub(booted.elapsed().as_secs());
-                if left > 0 {
-                    let g = lock(&sched);
-                    let (_g, _) = sched
-                        .cv
-                        .wait_timeout(g, Duration::from_secs(left))
-                        .unwrap_or_else(|e| e.into_inner());
-                    continue;
-                }
-                grace_pending = false;
-            }
-
-            let now = Local::now();
-            let today = now.format("%Y-%m-%d").to_string();
-
-            // 1) 补跑：逐个任务检查「今天有已过去的点，而该任务今天一次都没自动跑过」
-            let catch = {
-                let book = marker::load(&data_dir);
-                let c = lock(&sched);
-                let mut found: Option<(String, String)> = None;
-                for t in c.tracks.iter() {
-                    let id = &t.seed.task_id;
-                    if catch_day.get(id).is_some_and(|d| d == &today) {
-                        continue;
-                    }
-                    if let Some(slot) = catch_up_slot(
-                        &t.seed.times,
-                        &t.seed.weekdays,
-                        &book.get(id),
-                        now,
-                    ) {
-                        found = Some((id.clone(), slot));
-                        break;
-                    }
-                }
-                found
-            };
-            if let Some((task_id, slot)) = catch {
-                catch_day.insert(task_id.clone(), today.clone());
-                let summary = crate::commands::trigger_task(&app, &task_id, "补跑");
-                // 只要真的跑了账号就记标记（含失败），否则失败后会反复补跑打云端
-                if summary.total > 0 {
-                    marker::mark(&data_dir, &task_id, &today, &slot);
-                    schedule_retry_after(&sched, &task_id, summary.total, summary.success);
-                }
-                clear_plan(&sched, &task_id);
-                continue;
-            }
-
-            // 2) 为每条轨道排定计划（计划稳定保存，不每轮重掷抖动）并取最早的一个
-            let due = {
-                let mut c = lock(&sched);
-                let mut rng = rand::thread_rng();
-                for t in c.tracks.iter_mut() {
-                    if t.plan.is_none() {
-                        t.roll = if t.seed.jitter_mins > 0 {
-                            rng.gen_range(0..=t.seed.jitter_mins)
-                        } else {
-                            0
-                        };
-                    }
-                    t.plan = plan_next(
-                        &t.seed.times,
-                        &t.seed.weekdays,
-                        t.seed.jitter_mins,
-                        t.roll,
-                        now,
-                    );
-                }
-
-                let mut best: Option<Due> = None;
-                for t in c.tracks.iter() {
-                    let id = t.seed.task_id.clone();
-                    // 定时点
-                    if let Some(p) = t.plan {
-                        let label = Local
-                            .timestamp_opt(p.slot_ts, 0)
-                            .single()
-                            .map(|d| d.format("%H:%M").to_string())
-                            .unwrap_or_default();
-                        let cand = Due {
-                            task_id: id.clone(),
-                            kind: Kind::Slot,
-                            slot_label: label,
-                            fire_ts: p.fire_ts,
-                        };
-                        if best.as_ref().is_none_or(|b| cand.fire_ts < b.fire_ts) {
-                            best = Some(cand);
-                        }
-                    }
-                    // 重试点
-                    if let Some(r) = t.retry_at {
-                        let cand = Due {
-                            task_id: id,
-                            kind: Kind::Retry,
-                            slot_label: String::new(),
-                            fire_ts: r,
-                        };
-                        if best.as_ref().is_none_or(|b| cand.fire_ts < b.fire_ts) {
-                            best = Some(cand);
-                        }
-                    }
-                }
-                best
-            };
-
-            let Some(due) = due else {
-                // 没有任何任务或都没配时间点：短暂等待后在下一轮重新读取配置
-                let g = lock(&sched);
-                let (mut g, _) = sched
-                    .cv
-                    .wait_timeout(g, Duration::from_secs(60))
-                    .unwrap_or_else(|e| e.into_inner());
-                if g.wake {
-                    g.wake = false;
-                }
-                continue;
-            };
-
-            let wait_secs = (due.fire_ts - Local::now().timestamp()).max(1) as u64;
-
-            // 可中断等待：配置变更或停止会立即唤醒
-            {
-                let g = lock(&sched);
-                let (mut g, _) = sched
-                    .cv
-                    .wait_timeout(g, Duration::from_secs(wait_secs))
-                    .unwrap_or_else(|e| e.into_inner());
-                if g.wake {
-                    g.wake = false;
-                    // 配置变了：补跑判定与计划都应重做一次
-                    catch_day.clear();
-                    continue;
-                }
-            }
-
-            if !sched.running.load(Ordering::SeqCst) {
-                break;
-            }
-            // Condvar 允许虚假唤醒、系统休眠也会让等待提前返回；只有真的到点才触发
-            if Local::now().timestamp() < due.fire_ts {
-                continue;
-            }
-            if app.try_state::<crate::app_state::AppState>().is_none() {
-                continue;
-            }
-
-            let trigger = match due.kind {
-                Kind::Retry => {
-                    lock(&sched).tracks.iter_mut().for_each(|t| {
-                        if t.seed.task_id == due.task_id {
-                            t.retry_at = None;
-                        }
-                    });
-                    "重试"
-                }
-                Kind::Slot => "定时",
-            };
-            let summary = crate::commands::trigger_task(&app, &due.task_id, trigger);
-            if due.kind == Kind::Slot && summary.total > 0 {
-                let fired = Local::now().format("%Y-%m-%d").to_string();
-                marker::mark(&data_dir, &due.task_id, &fired, &due.slot_label);
-            }
-            schedule_retry_after(&sched, &due.task_id, summary.total, summary.success);
-            clear_plan(&sched, &due.task_id);
-        }
+) -> crate::supervisor::Supervisor {
+    let running = Arc::clone(&sched.running);
+    crate::supervisor::spawn("定时调度", running, move || {
+        run_loop(&app, &sched, &data_dir)
     })
+}
+
+/// 调度主循环。返回 `true` 表示「意外结束、请求重启」，`false` 表示收到停机信号。
+///
+/// **等待状态全部是局部变量**（`booted` / `grace_pending` / `catch_day`），所以每次
+/// panic 重启都是干净的重新开始：启动缓冲重走一遍、补跑判定重算。代价是可能重复
+/// 触发一次同任务的补跑，但 `marker` 与 `catch_day` 双重去重能挡住绝大多数情况，
+/// 而「少跑一次」的代价比「多跑一次」大得多。
+fn run_loop(app: &AppHandle, sched: &Arc<SchedulerState>, data_dir: &std::path::Path) -> bool {
+    let booted = Instant::now();
+    let mut grace_pending = true;
+    // 每个任务同一自然日只尝试一次补跑，避免「没有任何启用账号」时无限空转
+    let mut catch_day: HashMap<String, String> = HashMap::new();
+
+    loop {
+        if !sched.running.load(Ordering::SeqCst) {
+            return false;
+        }
+
+        // 0) 启动缓冲：让窗口和网络栈先就绪，也避免「刚跑完就重启」立刻重复执行
+        if grace_pending {
+            let left = STARTUP_GRACE_SECS.saturating_sub(booted.elapsed().as_secs());
+            if left > 0 {
+                let g = lock(sched);
+                let (_g, _) = sched
+                    .cv
+                    .wait_timeout(g, Duration::from_secs(left))
+                    .unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            grace_pending = false;
+        }
+
+        let now = Local::now();
+        let today = now.format("%Y-%m-%d").to_string();
+
+        // 1) 补跑：逐个任务检查「今天有已过去的点，而该任务今天一次都没自动跑过」
+        let catch = {
+            let book = marker::load(data_dir);
+            let c = lock(sched);
+            let mut found: Option<(String, String)> = None;
+            for t in c.tracks.iter() {
+                let id = &t.seed.task_id;
+                if catch_day.get(id).is_some_and(|d| d == &today) {
+                    continue;
+                }
+                if let Some(slot) =
+                    catch_up_slot(&t.seed.times, &t.seed.weekdays, &book.get(id), now)
+                {
+                    found = Some((id.clone(), slot));
+                    break;
+                }
+            }
+            found
+        };
+        if let Some((task_id, slot)) = catch {
+            catch_day.insert(task_id.clone(), today.clone());
+            log::info!("补跑任务 {task_id}，时间点 {slot}");
+            let summary = crate::commands::trigger_task(app, &task_id, "补跑");
+            // 只要真的跑了账号就记标记（含失败），否则失败后会反复补跑打云端
+            if summary.total > 0 {
+                marker::mark(data_dir, &task_id, &today, &slot);
+                schedule_retry_after(sched, &task_id, summary.total, summary.success);
+            }
+            clear_plan(sched, &task_id);
+            continue;
+        }
+
+        // 2) 为每条轨道排定计划（计划稳定保存，不每轮重掷抖动）并取最早的一个
+        let due = {
+            let mut c = lock(sched);
+            let mut rng = rand::thread_rng();
+            for t in c.tracks.iter_mut() {
+                if t.plan.is_none() {
+                    t.roll = if t.seed.jitter_mins > 0 {
+                        rng.gen_range(0..=t.seed.jitter_mins)
+                    } else {
+                        0
+                    };
+                }
+                t.plan = plan_next(
+                    &t.seed.times,
+                    &t.seed.weekdays,
+                    t.seed.jitter_mins,
+                    t.roll,
+                    now,
+                );
+            }
+
+            let mut best: Option<Due> = None;
+            for t in c.tracks.iter() {
+                let id = t.seed.task_id.clone();
+                // 定时点
+                if let Some(p) = t.plan {
+                    let label = Local
+                        .timestamp_opt(p.slot_ts, 0)
+                        .single()
+                        .map(|d| d.format("%H:%M").to_string())
+                        .unwrap_or_default();
+                    let cand = Due {
+                        task_id: id.clone(),
+                        kind: Kind::Slot,
+                        slot_label: label,
+                        fire_ts: p.fire_ts,
+                    };
+                    if best.as_ref().is_none_or(|b| cand.fire_ts < b.fire_ts) {
+                        best = Some(cand);
+                    }
+                }
+                // 重试点
+                if let Some(r) = t.retry_at {
+                    let cand = Due {
+                        task_id: id,
+                        kind: Kind::Retry,
+                        slot_label: String::new(),
+                        fire_ts: r,
+                    };
+                    if best.as_ref().is_none_or(|b| cand.fire_ts < b.fire_ts) {
+                        best = Some(cand);
+                    }
+                }
+            }
+            best
+        };
+
+        let Some(due) = due else {
+            // 没有任何任务或都没配时间点：短暂等待后在下一轮重新读取配置
+            let g = lock(sched);
+            let (mut g, _) = sched
+                .cv
+                .wait_timeout(g, Duration::from_secs(60))
+                .unwrap_or_else(|e| e.into_inner());
+            if g.wake {
+                g.wake = false;
+            }
+            continue;
+        };
+
+        let wait_secs = (due.fire_ts - Local::now().timestamp()).max(1) as u64;
+        log::debug!("等待 {wait_secs} 秒后执行任务 {}", due.task_id);
+
+        // 可中断等待：配置变更或停止会立即唤醒
+        {
+            let g = lock(sched);
+            let (mut g, _) = sched
+                .cv
+                .wait_timeout(g, Duration::from_secs(wait_secs))
+                .unwrap_or_else(|e| e.into_inner());
+            if g.wake {
+                g.wake = false;
+                // 配置变了：补跑判定与计划都应重做一次
+                catch_day.clear();
+                continue;
+            }
+        }
+
+        if !sched.running.load(Ordering::SeqCst) {
+            return false;
+        }
+        // Condvar 允许虚假唤醒、系统休眠也会让等待提前返回；只有真的到点才触发
+        if Local::now().timestamp() < due.fire_ts {
+            continue;
+        }
+        if app.try_state::<crate::app_state::AppState>().is_none() {
+            log::warn!("应用状态尚未就绪，跳过本次执行");
+            continue;
+        }
+
+        let trigger = match due.kind {
+            Kind::Retry => {
+                lock(sched).tracks.iter_mut().for_each(|t| {
+                    if t.seed.task_id == due.task_id {
+                        t.retry_at = None;
+                    }
+                });
+                "重试"
+            }
+            Kind::Slot => "定时",
+        };
+        log::info!("触发任务 {}（{}）", due.task_id, trigger);
+        let summary = crate::commands::trigger_task(app, &due.task_id, trigger);
+        if due.kind == Kind::Slot && summary.total > 0 {
+            let fired = Local::now().format("%Y-%m-%d").to_string();
+            marker::mark(data_dir, &due.task_id, &fired, &due.slot_label);
+        }
+        schedule_retry_after(sched, &due.task_id, summary.total, summary.success);
+        clear_plan(sched, &due.task_id);
+    }
 }
 
 /// 供前端展示的下次执行倒计时文本。跨天时带上星期，否则「08:30」分不清是今天还是明天。
@@ -678,7 +698,12 @@ mod tests {
         // 只在周一/周三/周五跑；2026-12-10 是周四 -> 不补跑
         let m = Marker::default();
         assert_eq!(
-            catch_up_slot(&times(&["08:30"]), &[1, 3, 5], &m, at("2026-12-10 09:00:00")),
+            catch_up_slot(
+                &times(&["08:30"]),
+                &[1, 3, 5],
+                &m,
+                at("2026-12-10 09:00:00")
+            ),
             None
         );
     }
@@ -747,7 +772,10 @@ mod tests {
         let s = SchedulerState::new(vec![seed("a", &["23:59"], 0)]);
         s.update_tracks(vec![seed("b", &["23:59"], 0)]);
         assert!(!s.has_pending_retry("a"));
-        assert!(s.next_run_ts_of("a").is_none(), "已删除的任务不应再有下次时间");
+        assert!(
+            s.next_run_ts_of("a").is_none(),
+            "已删除的任务不应再有下次时间"
+        );
         assert!(s.next_run_ts_of("b").is_some());
     }
 

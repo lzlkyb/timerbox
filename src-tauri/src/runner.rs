@@ -86,7 +86,12 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
                         return fail(&masked, started, "账号未绑定任何设备", from_cache);
                     }
                     Err(e) => {
-                        return fail(&masked, started, &format!("查询设备失败: {}", e), from_cache);
+                        return fail(
+                            &masked,
+                            started,
+                            &format!("查询设备失败: {}", e),
+                            from_cache,
+                        );
                     }
                 }
             }
@@ -106,7 +111,12 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
             tokens.remove(&account.user);
             return retry_fresh(account, p, tokens, started, &masked, lo, hi);
         }
-        return fail(&masked, started, &format!("提交步数失败: {}", e), from_cache);
+        return fail(
+            &masked,
+            started,
+            &format!("提交步数失败: {}", e),
+            from_cache,
+        );
     }
 
     // 更新缓存
@@ -126,7 +136,9 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
     );
 
     let cloud = if p.verify {
-        submit::read_today_steps(&tokens[&account.user].app_token, &user_id).ok().flatten()
+        submit::read_today_steps(&tokens[&account.user].app_token, &user_id)
+            .ok()
+            .flatten()
     } else {
         None
     };
@@ -190,7 +202,9 @@ fn retry_fresh(
         },
     );
     let cloud = if p.verify {
-        submit::read_today_steps(&t.app_token, &t.user_id).ok().flatten()
+        submit::read_today_steps(&t.app_token, &t.user_id)
+            .ok()
+            .flatten()
     } else {
         None
     };

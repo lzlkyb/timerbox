@@ -2,7 +2,7 @@
 //! 配置与 token 缓存都是「单文件全量重写」，直接 fs::write 一旦中途断电/崩溃，
 //! 会留下半截文件，下次 load 解析失败静默退回默认值 —— 账号密码全部丢失。
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -99,7 +99,12 @@ mod tests {
             let errs = std::sync::Arc::clone(&errs);
             handles.push(std::thread::spawn(move || {
                 for i in 0..40u32 {
-                    let payload = format!("t{}-i{}-{}", t, i, "x".repeat(((t * 37 + i * 11) % 900) as usize));
+                    let payload = format!(
+                        "t{}-i{}-{}",
+                        t,
+                        i,
+                        "x".repeat(((t * 37 + i * 11) % 900) as usize)
+                    );
                     if write(&p, payload.as_bytes()).is_err() {
                         errs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
@@ -110,10 +115,18 @@ mod tests {
             h.join().unwrap();
         }
 
-        assert_eq!(errs.load(std::sync::atomic::Ordering::SeqCst), 0, "并发写入不应失败");
+        assert_eq!(
+            errs.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "并发写入不应失败"
+        );
         // 最终内容必须是某一次完整写入，不能是几次写入拼接的产物
         let txt = fs::read_to_string(&p).unwrap();
-        assert!(txt.starts_with('t') && txt.contains("-i"), "最终内容撕裂: {}", &txt[..txt.len().min(40)]);
+        assert!(
+            txt.starts_with('t') && txt.contains("-i"),
+            "最终内容撕裂: {}",
+            &txt[..txt.len().min(40)]
+        );
         assert_eq!(tmp_leftovers(&dir), 0, "并发写入后不应残留临时文件");
 
         let _ = fs::remove_dir_all(&dir);

@@ -1,0 +1,82 @@
+#!/bin/sh
+# ─────────────────────────────────────────────────────────────
+#  pre-push 门禁（六项）
+#
+#  安装：bash scripts/install-hooks.sh      （或手动复制到 .git/hooks/）
+#  跳过：git push --no-verify
+#
+#  为什么必须有：这些检查全靠「人记得跑」时，总有一天会忘。56 条 Rust 测试和
+#  9 条前端测试如果没人执行，就只是仓库里的装饰。
+#
+#  顺序按「失败越快越靠前」排：tsc/vitest 几秒，clippy 与 cargo test 最慢。
+#  ⚠️ 本钩子自己会跑两次 cargo（clippy + test），push 前不要另外起 cargo，
+#     否则会争抢 target/ 构建锁导致钩子失败。
+# ─────────────────────────────────────────────────────────────
+
+set -e
+
+cd "$(git rev-parse --show-toplevel)"
+
+echo ""
+echo "══════════════════════════════════════════════"
+echo "  Pre-push: 运行门禁（6 项）"
+echo "══════════════════════════════════════════════"
+
+step() {
+  echo ""
+  echo "[$1/6] $2"
+}
+
+# ── 1. 版本号一致（纯读三个文件，最快）──
+# 三处版本号不一致时，安装包显示的版本与关于页不同，而自动更新的判断全靠它
+step 1 "版本号一致性 ..."
+if ! node scripts/sync-version.mjs --check; then
+  exit 1
+fi
+
+# ── 2. Rust 格式（瞬完，最常见的低级失败）──
+step 2 "cargo fmt --check ..."
+if ! (cd src-tauri && cargo fmt --check >/dev/null 2>&1); then
+  echo "  ❌ 格式不合规。在 src-tauri 下跑一句 'cargo fmt' 即可修复。"
+  exit 1
+fi
+echo "  ✅ 格式通过"
+
+# ── 2. TypeScript 类型 ──
+step 3 "tsc --noEmit ..."
+if ! npx tsc --noEmit >/dev/null 2>&1; then
+  echo "  ❌ 类型错误。运行 'npx tsc --noEmit' 查看详情。"
+  exit 1
+fi
+echo "  ✅ 类型通过"
+
+# ── 3. 前端测试 ──
+step 4 "vitest run ..."
+if ! npm test --silent >/dev/null 2>&1; then
+  echo "  ❌ 前端测试失败。运行 'npm test' 查看详情。"
+  exit 1
+fi
+echo "  ✅ 前端测试通过"
+
+# ── 4. clippy（零警告是纪律，不是建议）──
+step 5 "cargo clippy -D warnings ..."
+CLIPPY_OUT=$(cd src-tauri && cargo clippy --all-targets -- -D warnings 2>&1) || {
+  echo "$CLIPPY_OUT" | grep -E "^(error|warning)" -A6 | head -40
+  echo "  ❌ clippy 有问题（上面是摘要）。"
+  exit 1
+}
+echo "  ✅ clippy 零警告"
+
+# ── 5. Rust 测试 ──
+step 6 "cargo test ..."
+if ! (cd src-tauri && cargo test --quiet >/dev/null 2>&1); then
+  echo "  ❌ Rust 测试失败。在 src-tauri 下跑 'cargo test' 查看详情。"
+  exit 1
+fi
+echo "  ✅ Rust 测试通过"
+
+echo ""
+echo "══════════════════════════════════════════════"
+echo "  ✅ 六项门禁全部通过，允许 push"
+echo "══════════════════════════════════════════════"
+echo ""
