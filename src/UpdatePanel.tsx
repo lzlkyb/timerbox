@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { ArrowUpCircle, X } from "lucide-react";
 import { progressPercent, updateErrorHint } from "./api";
 import UpdateNotes from "./UpdateNotes";
 import type { UpdateController } from "./useUpdate";
@@ -152,12 +153,18 @@ export default function UpdatePanel({ update }: Props) {
   return (
     <>
       {!open && (
-        <button className="update-badge" title={formatCheckedAt(lastCheckedAt)} onClick={() => {
+        <button className="update-badge" data-phase={state.phase} title={formatCheckedAt(lastCheckedAt)} onClick={() => {
           setOpen(true);
           if (state.phase === "idle") check();
         }}>
+          <ArrowUpCircle size={14} aria-hidden="true" />
           {state.phase === "available" || state.phase === "staged"
-            ? `有新版本 ${state.info?.version}` : busy ? busyLabel : state.phase === "error" ? "更新检查失败" : "检查更新"}
+            ? `有新版本 ${state.info?.version ?? ""}`
+            : busy
+              ? busyLabel
+              : state.phase === "error"
+                ? "更新检查失败"
+                : "软件更新"}
         </button>
       )}
 
@@ -174,7 +181,7 @@ export default function UpdatePanel({ update }: Props) {
               </h3>
               {!busy && (
                 <button className="icon-btn" onClick={close} title="关闭">
-                  ×
+                  <X size={18} aria-hidden="true" />
                 </button>
               )}
             </div>

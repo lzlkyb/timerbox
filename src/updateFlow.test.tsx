@@ -66,9 +66,20 @@ afterEach(async () => {
 });
 
 describe("真实更新状态与按钮链", () => {
+  // 0.2.0 的线上缺陷：徽章只在 available/staged 渲染，装的是最新版时
+  // 页脚整个按钮都没有，用户找不到「软件更新」。这条守卫按 DOM 断言，
+  // 不是文案断言 —— 文案可以改，入口不能消失。
+  it("空闲时必须存在更新入口，且带着 data-phase 供样式区分", async () => {
+    await mount();
+    const badge = host.querySelector(".update-badge");
+    expect(badge, "空闲时更新入口消失，用户将无处检查更新").not.toBeNull();
+    expect(badge!.getAttribute("data-phase")).toBe("idle");
+    expect(host.textContent).toContain("软件更新");
+  });
+
   it("空闲时也有检查入口，后台发现更新不强弹", async () => {
     await mount();
-    expect(host.textContent).toContain("检查更新");
+    expect(host.textContent).toContain("软件更新");
     await emit(available);
     expect(host.querySelector(".update-overlay")).toBeNull();
     await click("有新版本 0.3.0");
