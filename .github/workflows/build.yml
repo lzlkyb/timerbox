@@ -31,7 +31,9 @@ jobs:
       - name: 安装 Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # 必须与本地一致：vitest 5 在 Node 20 上起 forks worker 会炸
+          # （Failed to start forks worker / Cannot read properties of undefined (reading 'bind')）
+          node-version: 22
           cache: npm
 
       - run: npm ci
@@ -79,7 +81,7 @@ jobs:
       - name: 安装 Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - run: npm ci
