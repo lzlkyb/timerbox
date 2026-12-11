@@ -112,3 +112,14 @@ jobs:
             dist/updater.json
           draft: false
           generate_release_notes: true
+
+      # 客户端配了 Gitee 那条清单，但过去没有任何东西产出它 —— 每次检查都白等一轮 404。
+      # 这一步补上生产者：同一个安装包、同一串签名，只把下载地址换成 Gitee。
+      # 用 continue-on-error：镜像挂了不该连累 GitHub 这条主通道的发布。
+      - name: 同步到 Gitee 镜像
+        continue-on-error: true
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if (-not $env:GITEE_TOKEN) { Write-Host "未配置 GITEE_TOKEN，跳过镜像"; exit 0 }
+          node scripts/publish-gitee.mjs --push
