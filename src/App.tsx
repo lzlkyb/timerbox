@@ -1,5 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import {
+  CalendarClock, Check, CircleAlert, Clock3, FileText, History, Info, Monitor,
+  Moon, Play, Plus, Settings2, Sun, Trash2, UserRound, UsersRound, X,
+} from "lucide-react";
 import {
   api,
   maskUser,
@@ -15,6 +19,7 @@ import {
   type TaskKind,
 } from "./api";
 import TaskCard from "./TaskCard";
+import ScheduleOverview from "./ScheduleOverview";
 import { GAP_LIMIT, normalizeConfig } from "./normalize";
 import UpdatePanel from "./UpdatePanel";
 import { MODE_HINT, MODE_LABEL, THEME_MODES, useTheme } from "./theme";
@@ -28,6 +33,15 @@ const DEFAULT_CFG: AppConfig = {
   sleep_gap_secs: 15,
   autostart: true,
 };
+
+const VIEWS = [
+  { id: "plan", label: "计划", icon: CalendarClock },
+  { id: "accounts", label: "账号", icon: UsersRound },
+  { id: "logs", label: "执行日志", icon: History },
+  { id: "settings", label: "设置", icon: Settings2 },
+] as const;
+type View = (typeof VIEWS)[number]["id"];
+const THEME_ICONS = { system: Monitor, light: Sun, dark: Moon };
 
 interface LiveResult {
   task_id: string;
@@ -50,12 +64,20 @@ export default function App() {
   const [newPwd, setNewPwd] = useState("");
   const [showAdd, setShowAdd] = useState(false);
   const [showAddTask, setShowAddTask] = useState(false);
+  const [view, setView] = useState<View>("plan");
+  const [now, setNow] = useState(() => new Date());
+  const main = useRef<HTMLElement>(null);
+
+  function navigate(next: View) {
+    if (view === next) return;
+    if (main.current) main.current.scrollTop = 0;
+    setView(next);
+  }
 
   // 有未提交的账号表单时告诉后端：关窗要「隐藏」而不是「销毁」。
   // 销毁能省下整个 WebView2 进程组（约 90MB），但会丢掉 DOM 状态 ——
   // 用户刚敲的邮箱和密码只在 React state 里，后端一无所知，丢了没法找回。
-  // 必须带 showAdd：表单收起后内容虽然还留在 state 里，但用户已经看不见它，
-  // 不该再为了这份「看不见的草稿」一直不释放内存。
+  // 切换页面会保留打开的表单；只有用户主动收起后，才不再为该草稿保留窗口。
   // 失败静默：后端未就绪时最坏退化成「关窗就销毁」，与改造前行为一致。
   useEffect(() => {
     const pending = showAdd && (newUser.trim() !== "" || newPwd !== "");
@@ -121,9 +143,10 @@ export default function App() {
     };
   }, [loadAll, notify, refreshStatus, refreshLogs]);
 
-  // 倒计时文本要随时间前进，否则「2小时30分后」会一直停在原处
+  // 复用状态刷新节拍，让时间尺在跨过午夜时也能切到新一天的计划。
   useEffect(() => {
     const id = window.setInterval(() => {
+      setNow(new Date());
       refreshStatus();
     }, 30_000);
     return () => window.clearInterval(id);
@@ -171,10 +194,6 @@ export default function App() {
       ...prev,
       accounts: prev.accounts.map((a) => (a.user === user ? { ...a, ...patch } : a)),
     }));
-  }
-
-  function commitAccountEdit() {
-    commitCfg();
   }
 
   /** 密码单向下行：输入新值才提交，空值表示不修改 */
@@ -309,255 +328,317 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark">T</span>
-          <div>
-            <h1>TimerBox</h1>
-            <p>本地定时任务 · 目前支持刷步</p>
+        <div className="topbar-inner shell-width">
+          <div className="brand">
+            <img className="brand-mark" src={`${import.meta.env.BASE_URL}timerbox.svg`} alt="" />
+            <span>TimerBox</span>
           </div>
-        </div>
-        <div className="status-chips">
-          <span className="chip chip-cyan" title="全部任务里最近的一次执行">
-            <span className="dot" /> 下次 {status?.next_run ?? "计算中…"}
-          </span>
-          <span className="chip">{enabledTasks.length} 个任务 · {enabledAccounts} 个账号</span>
-          <button
-            className="btn btn-ghost btn-tiny"
-            title="用记事本打开日志文件，便于反馈问题时附上"
-            onClick={() => api.openLogFile().catch((e) => notify(`打开日志失败: ${e}`))}
-          >
-            日志
-          </button>
-          <div className="theme-switch" role="group" aria-label="界面主题">
-            {THEME_MODES.map((m) => (
+          <nav className="workspace-nav" aria-label="工作区">
+            {VIEWS.map(({ id, label, icon: Icon }) => (
               <button
-                key={m}
-                aria-pressed={mode === m}
-                title={MODE_HINT[m]}
-                onClick={() => setMode(m)}
+                key={id}
+                type="button"
+                aria-current={view === id ? "page" : undefined}
+                aria-controls={`view-${id}`}
+                onClick={() => navigate(id)}
               >
-                {MODE_LABEL[m]}
+                <Icon size={16} aria-hidden="true" />
+                {label}
               </button>
             ))}
+          </nav>
+          <div className="theme-switch" role="group" aria-label="界面主题">
+            {THEME_MODES.map((m) => {
+              const Icon = THEME_ICONS[m];
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  aria-pressed={mode === m}
+                  title={MODE_HINT[m]}
+                  onClick={() => setMode(m)}
+                >
+                  <Icon size={14} aria-hidden="true" />
+                  <span>{MODE_LABEL[m]}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </header>
 
-      <section className="hero">
-        <div className="hero-info">
-          <div className="hero-label">最近一次执行</div>
-          {last ? (
-            <div className="hero-value">
-              <span className={last.failed === 0 ? "ok" : "warn"}>
-                成功 {last.success} / 失败 {last.failed}
-              </span>
-              <span className="muted">
-                {" "}· {last.task_name || "刷步"} · {last.trigger} · {last.time}
-              </span>
-            </div>
-          ) : (
-            <div className="hero-value muted">尚未执行过</div>
-          )}
-        </div>
-        <button
-          className="btn btn-primary"
-          onClick={doRunAll}
-          disabled={running || enabledAccounts === 0 || enabledTasks.length === 0}
-        >
-          {running ? (
-            <>
-              <span className="spinner" /> 执行中…
-            </>
-          ) : (
-            "全部执行一次"
-          )}
-        </button>
-      </section>
-
-      <div className="grid">
-        <section className="card">
-          <div className="card-head">
-            <h2>任务</h2>
-            <button className="btn btn-ghost" onClick={() => setShowAddTask((v) => !v)}>
-              {showAddTask ? "取消" : "+ 添加"}
-            </button>
-          </div>
-
-          {showAddTask && (
-            <div className="add-form">
-              <div className="kind-picker">
-                {(Object.keys(KIND_LABEL) as TaskKind[]).map((k) => (
-                  <button key={k} className="btn btn-ghost" onClick={() => addTask(k)}>
-                    {KIND_LABEL[k]}
-                  </button>
-                ))}
-              </div>
-              <p className="hint">签到等更多任务类型会在后续版本加入。</p>
-            </div>
-          )}
-
-          <div className="task-list">
-            {cfg.tasks.length === 0 && (
-              <div className="empty">还没有任务，点「+ 添加」开始。</div>
-            )}
-            {cfg.tasks.map((t) => (
-              <TaskCard
-                key={t.id}
-                task={t}
-                status={statusOf.get(t.id)}
-                running={running}
-                accountCount={enabledAccounts}
-                onChange={(patch) => patchTask(t.id, patch)}
-                onCommit={commitCfg}
-                onChangeSchedule={(patch) => patchSchedule(t.id, patch)}
-                onRun={() => runTask(t)}
-                onRemove={() => removeTask(t)}
-                onNotify={notify}
-              />
-            ))}
-          </div>
-
-          <div className="toggle-row">
-            <label className="switch">
-              <input
-                type="checkbox"
-                checked={cfg.autostart}
-                onChange={(e) => toggleAutostart(e.target.checked)}
-              />
-              <span className="track" />
-            </label>
-            <span>开机自启动（重启后定时才会继续）</span>
-          </div>
-
-          <label className="field">
-            <span>任务内账号间隔（秒）· 降低 429 概率</span>
-            <input
-              type="number"
-              min={0}
-              max={GAP_LIMIT}
-              value={cfg.sleep_gap_secs}
-              onBlur={commitAccountEdit}
-              onChange={(e) =>
-                setCfg({
-                  ...cfg,
-                  sleep_gap_secs: Number(e.target.value === "" ? cfg.sleep_gap_secs : e.target.value) || 0,
-                })
-              }
-            />
-          </label>
-        </section>
-
-        <section className="card">
-          <div className="card-head">
-            <h2>账号</h2>
-            <button className="btn btn-ghost" onClick={() => setShowAdd((v) => !v)}>
-              {showAdd ? "取消" : "+ 添加"}
-            </button>
-          </div>
-
-          {showAdd && (
-            <div className="add-form">
-              <input
-                placeholder="邮箱或手机号"
-                value={newUser}
-                onChange={(e) => setNewUser(e.target.value)}
-              />
-              <input
-                type="password"
-                placeholder="Zepp Life 密码"
-                value={newPwd}
-                onChange={(e) => setNewPwd(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && addAccount()}
-              />
-              <button className="btn btn-primary" onClick={addAccount}>
-                保存
-              </button>
-            </div>
-          )}
-
-          <div className="account-list">
-            {cfg.accounts.length === 0 && (
-              <div className="empty">还没有账号，点「+ 添加」开始。</div>
-            )}
-            {cfg.accounts.map((a) => (
-              <div className={`account ${a.enabled ? "" : "disabled"}`} key={a.user}>
-                <label className="switch">
-                  <input
-                    type="checkbox"
-                    checked={a.enabled}
-                    onChange={(e) => toggleAccount(a.user, e.target.checked)}
-                  />
-                  <span className="track" />
-                </label>
-                <div className="account-main">
-                  <div className="account-user">{maskUser(a.user)}</div>
-                  <input
-                    className="inline-pwd"
-                    type="password"
-                    value={a.password}
-                    placeholder="密码已保存"
-                    title="密码加密落盘且不回显；输入新值可覆盖"
-                    onChange={(e) => updateAccount(a.user, { password: e.target.value })}
-                    onBlur={() => savePassword(a.user)}
-                  />
-                </div>
+      <main className="app-main" ref={main}>
+        <div className="shell-width workspace">
+          <section id="view-plan" hidden={view !== "plan"} aria-labelledby="plan-heading">
+            <div className="page-head">
+              <h1 id="plan-heading">任务计划</h1>
+              <div className="page-actions">
                 <button
-                  className="icon-btn"
-                  title="移除账号"
-                  onClick={() => removeAccount(a.user)}
+                  className="btn btn-ghost"
+                  aria-expanded={showAddTask}
+                  onClick={() => setShowAddTask((value) => !value)}
                 >
-                  ×
+                  {showAddTask ? <X size={16} aria-hidden="true" /> : <Plus size={16} aria-hidden="true" />}
+                  {showAddTask ? "取消新建" : "新建任务"}
+                </button>
+                <button
+                  className="btn btn-primary"
+                  onClick={doRunAll}
+                  disabled={running || enabledAccounts === 0 || enabledTasks.length === 0}
+                  title={enabledAccounts === 0 ? "先添加并启用账号" : undefined}
+                >
+                  {running ? <span className="spinner" aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
+                  {running ? "执行中…" : "全部执行一次"}
                 </button>
               </div>
-            ))}
-          </div>
-          <p className="hint">
-            账号需在 Zepp Life 中绑定微信/支付宝，否则脚本成功但步数不同步。
-            删除账号会同时清掉它的登录 token 缓存。
-          </p>
-        </section>
-      </div>
+            </div>
 
-      <section className="card">
-        <div className="card-head">
-          <h2>执行日志</h2>
-          <button className="btn btn-ghost" onClick={doClearLogs}>
-            清空
-          </button>
-        </div>
-        <div className="log-list">
-          {logs.length === 0 && <div className="empty">暂无记录。</div>}
-          {logs.map((rec) => (
-            <div className="log-item" key={rec.id}>
-              <div className="log-head">
-                <span className={rec.failed === 0 ? "ok" : "warn"}>
-                  {rec.failed === 0 ? "成功" : "部分失败"}
-                </span>
-                {/* 旧日志没有 task_name，显示为空时退回「刷步」，不显示空白 */}
-                <span className="log-task">{rec.task_name || "刷步"}</span>
-                <span className="muted">
-                  {rec.trigger} · {rec.time}
-                </span>
-                <span className="log-count">
-                  {rec.success}/{rec.results.length}
-                </span>
+            <ScheduleOverview now={now} nextRun={status?.next_run ?? "计算中…"} last={last} tasks={cfg.tasks} />
+
+            <section className="list-section" aria-labelledby="tasks-heading">
+              <div className="section-heading">
+                <h2 id="tasks-heading">任务列表</h2>
+                <span>{cfg.tasks.length} 项任务</span>
               </div>
-              {rec.results.map((r, i) => (
-                <div className="log-row" key={i}>
-                  <span className={r.success ? "ok" : "warn"}>{r.success ? "✓" : "✗"}</span>
-                  <span className="log-user">{r.user}</span>
-                  <span className="log-msg">{r.message}</span>
-                  {r.from_cache && <span className="tag">缓存</span>}
+              <div className="panel task-list">
+                {showAddTask && (
+                  <div className="task-kind-form">
+                    <span>任务类型</span>
+                    {(Object.keys(KIND_LABEL) as TaskKind[]).map((kind) => (
+                      <button key={kind} className="btn btn-ghost" onClick={() => addTask(kind)}>
+                        {KIND_LABEL[kind]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {cfg.tasks.length > 0 && (
+                  <div className="task-column-head" aria-hidden="true">
+                    <span>任务</span><span>定时</span><span>操作</span>
+                  </div>
+                )}
+                {cfg.tasks.length === 0 && (
+                  <div className="empty">
+                    <CalendarClock size={24} aria-hidden="true" />
+                    <strong>还没有任务</strong>
+                    <span>新建任务后，可以为它设置执行时间。</span>
+                  </div>
+                )}
+                {cfg.tasks.map((task) => (
+                  <TaskCard
+                    key={task.id}
+                    task={task}
+                    status={statusOf.get(task.id)}
+                    running={running}
+                    accountCount={enabledAccounts}
+                    onChange={(patch) => patchTask(task.id, patch)}
+                    onCommit={commitCfg}
+                    onChangeSchedule={(patch) => patchSchedule(task.id, patch)}
+                    onRun={() => runTask(task)}
+                    onRemove={() => removeTask(task)}
+                    onNotify={notify}
+                  />
+                ))}
+              </div>
+            </section>
+          </section>
+
+          <section id="view-accounts" hidden={view !== "accounts"} aria-labelledby="accounts-heading">
+            <div className="page-head">
+              <h1 id="accounts-heading">账号</h1>
+              <button
+                className="btn btn-primary"
+                aria-expanded={showAdd}
+                onClick={() => setShowAdd((value) => !value)}
+              >
+                {showAdd ? <X size={16} aria-hidden="true" /> : <Plus size={16} aria-hidden="true" />}
+                {showAdd ? "取消添加" : "添加账号"}
+              </button>
+            </div>
+
+            <div className="panel account-list">
+              {showAdd && (
+                <form className="add-form" onSubmit={(event) => { event.preventDefault(); void addAccount(); }}>
+                  <label className="field">
+                    <span>邮箱或手机号</span>
+                    <input value={newUser} onChange={(event) => setNewUser(event.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span>Zepp Life 密码</span>
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={newPwd}
+                      onChange={(event) => setNewPwd(event.target.value)}
+                    />
+                  </label>
+                  <button type="submit" className="btn btn-primary">保存账号</button>
+                </form>
+              )}
+
+              {cfg.accounts.length === 0 && !showAdd && (
+                <div className="empty">
+                  <UsersRound size={24} aria-hidden="true" />
+                  <strong>还没有账号</strong>
+                  <span>添加 Zepp Life 账号后即可执行刷步任务。</span>
                 </div>
+              )}
+              {cfg.accounts.map((account) => {
+                const name = maskUser(account.user);
+                return (
+                  <div className="account" key={account.user}>
+                    <div className="account-identity">
+                      <UserRound size={18} aria-hidden="true" />
+                      <strong>{name}</strong>
+                    </div>
+                    <input
+                      className="inline-pwd"
+                      type="password"
+                      value={account.password}
+                      placeholder="密码已保存"
+                      aria-label={`修改 ${name} 的密码`}
+                      title="输入新密码后离开此字段即可保存"
+                      onChange={(event) => updateAccount(account.user, { password: event.target.value })}
+                      onBlur={() => savePassword(account.user)}
+                    />
+                    <div className="account-controls">
+                      <label className="switch">
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          aria-label={`启用账号 ${name}`}
+                          checked={account.enabled}
+                          onChange={(event) => toggleAccount(account.user, event.target.checked)}
+                        />
+                        <span className="track" />
+                      </label>
+                      <button
+                        className="icon-btn icon-danger"
+                        aria-label={`移除账号 ${name}`}
+                        title="移除账号"
+                        onClick={() => removeAccount(account.user)}
+                      >
+                        <Trash2 size={16} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="info-line">
+              <Info size={16} aria-hidden="true" />
+              <span>在 Zepp Life 中绑定微信或支付宝后，步数才能同步到运动页。移除账号会同时清除其登录缓存。</span>
+            </p>
+          </section>
+
+          <section id="view-logs" hidden={view !== "logs"} aria-labelledby="logs-heading">
+            <div className="page-head">
+              <h1 id="logs-heading">执行日志</h1>
+              <button className="btn btn-ghost" onClick={doClearLogs} disabled={logs.length === 0 && !last}>
+                <Trash2 size={16} aria-hidden="true" />清空日志
+              </button>
+            </div>
+            <div className="panel log-list">
+              {logs.length === 0 && (
+                <div className="empty">
+                  <History size={24} aria-hidden="true" />
+                  <strong>还没有执行记录</strong>
+                  <span>任务执行后，结果会显示在这里。</span>
+                </div>
+              )}
+              {logs.map((record) => (
+                <article className="log-item" key={record.id}>
+                  <header className="log-head">
+                    <span className={`log-status ${record.failed === 0 ? "ok" : "warn"}`}>
+                      {record.failed === 0 ? "成功" : record.success === 0 ? "失败" : "部分失败"}
+                    </span>
+                    <h2>{record.task_name || "刷步"}</h2>
+                    <span className="muted">{record.trigger} · {record.time}</span>
+                    <span className="log-count" title="成功账号数 / 总账号数">{record.success}/{record.results.length}</span>
+                  </header>
+                  {record.results.map((result, index) => (
+                    <div className="log-row" key={index}>
+                      {result.success ? <Check size={15} className="ok" aria-label="成功" /> : <CircleAlert size={15} className="warn" aria-label="失败" />}
+                      <span className="log-user">{result.user}</span>
+                      <span className="log-msg">{result.message}</span>
+                      {result.from_cache && <span className="tag">缓存</span>}
+                    </div>
+                  ))}
+                </article>
               ))}
             </div>
-          ))}
+          </section>
+
+          <section id="view-settings" hidden={view !== "settings"} aria-labelledby="settings-heading">
+            <div className="page-head">
+              <h1 id="settings-heading">设置</h1>
+            </div>
+            <div className="panel settings-list">
+              <div className="setting-row">
+                <div>
+                  <label htmlFor="autostart">开机自启动</label>
+                  <p id="autostart-hint">登录 Windows 后启动 TimerBox，让定时任务继续运行。</p>
+                </div>
+                <span className="switch">
+                  <input
+                    id="autostart"
+                    type="checkbox"
+                    role="switch"
+                    aria-describedby="autostart-hint"
+                    checked={cfg.autostart}
+                    onChange={(event) => toggleAutostart(event.target.checked)}
+                  />
+                  <span className="track" />
+                </span>
+              </div>
+              <div className="setting-row">
+                <div>
+                  <label htmlFor="account-gap">任务内账号间隔</label>
+                  <p id="account-gap-hint">两次账号执行之间的等待时间，可降低请求过于频繁的概率。</p>
+                </div>
+                <div className="setting-unit">
+                  <input
+                    id="account-gap"
+                    aria-describedby="account-gap-unit account-gap-hint"
+                    type="number"
+                    min={0}
+                    max={GAP_LIMIT}
+                    value={cfg.sleep_gap_secs}
+                    onBlur={commitCfg}
+                    onChange={(e) =>
+                      setCfg({
+                        ...cfg,
+                        sleep_gap_secs: Number(e.target.value === "" ? cfg.sleep_gap_secs : e.target.value) || 0,
+                      })
+                    }
+                  />
+                  <span id="account-gap-unit">秒</span>
+                </div>
+              </div>
+            </div>
+          </section>
         </div>
-      </section>
+      </main>
 
-      <UpdatePanel update={update} />
+      <footer className="app-footer">
+        <div className="footer-inner shell-width">
+          <span className="footer-status">
+            <Clock3 size={14} aria-hidden="true" />
+            {enabledTasks.length} 项定时计划 · {enabledAccounts} 个已启用账号
+          </span>
+          <div className="footer-actions">
+            <button
+              className="footer-button"
+              title="用记事本打开日志文件"
+              onClick={() => api.openLogFile().catch((e) => notify(`打开日志失败: ${e}`))}
+            >
+              <FileText size={14} aria-hidden="true" />日志文件
+            </button>
+            <UpdatePanel update={update} />
+          </div>
+        </div>
+      </footer>
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast && <div className="toast" role="status">{toast}</div>}
     </div>
   );
 }

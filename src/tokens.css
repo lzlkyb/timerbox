@@ -1,172 +1,121 @@
-/* ---------- 设计 token ----------
- *
- * 分两层：
- *   1) 语义层（--text / --surface-1 / --accent …）：组件只用这些，不写死色值。
- *   2) 主题层（:root[data-theme="dark"|"light"]）：只在这里换值。
- *
- * 新增颜色的唯一入口是本文件。组件里出现 `#xxxxxx` 或 `rgba(...)` 就说明漏了 token。
- *
- * 主题切换由 data-theme 驱动（html 元素上），首帧由 public/theme-boot.js 在
- * CSS 之前同步写入，避免「先深后浅」闪一下。`color-scheme` 一并切换，
- * 这样原生控件（select 下拉、输入框光标、滚动条）也会跟着变。
- */
-
+/* Theme roles are shared by the workbench, its editors, and update dialogs. */
 :root {
-  /* 圆角刻度 */
-  --r-sm: 8px;
-  --r-md: 10px;
+  color-scheme: light;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, monospace;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 14px;
+  --fs-lg: 17px;
+  --fs-xl: 26px;
+  --r-sm: 6px;
+  --r-md: 8px;
   --r-lg: 12px;
-  --r-xl: 14px;
-  --r-2xl: 16px;
   --r-pill: 999px;
+  --control-height: 34px;
+  --footer-height: 38px;
+  --gutter: 28px;
+  --t-fast: 140ms;
 
-  /* 字号刻度 */
-  --fs-2xs: 10px;
-  --fs-xs: 11px;
-  --fs-sm: 12px;
-  --fs-base: 13px;
-  --fs-md: 14px;
-  --fs-lg: 15px;
-  --fs-xl: 18px;
+  --bg: #f4f1eb;
+  --chrome: #faf8f3;
+  --surface-1: #fffefa;
+  --surface-2: #f7f4ee;
+  --surface-3: #eee8dd;
+  --surface-elevated: #fffdf8;
+  --border-subtle: #ece5da;
+  --border: #ded5c8;
+  --border-strong: #958773;
 
-  /* 动效 */
-  --t-fast: 0.15s;
+  --text: #27221c;
+  --text-strong: #1e1a15;
+  --text-2: #453b30;
+  --text-3: #655a4d;
+  --accent: #ffbf62;
+  --accent-hover: #ffcd7f;
+  --on-accent: #30200d;
+  --accent-ink: #784705;
+  --accent-soft: #f7e9d1;
+  --accent-line: #d5a961;
+  --focus: #8a530b;
+  --track: #85796a;
+  --track-on: #8a530b;
+  --knob: #fffefa;
+  --scrollbar: #b9ad9c;
 
-  /* 与主题无关的固定值 */
-  --on-accent: #fff; /* 品牌色/强调色上的文字与图标 */
-  --knob: #fff; /* 开关滑块 */
-  --spinner-track: rgba(255, 255, 255, 0.4);
+  --ok: #296749;
+  --ok-soft: #e8f1e8;
+  --warn: #854609;
+  --warn-soft: #faebda;
+  --warn-line: #d5a877;
+  --danger: #a43630;
+  --danger-soft: #f8e8e4;
+  --danger-line: #dcb0aa;
+  --overlay: rgba(30, 25, 20, 0.47);
+  --overlay-hard: rgba(25, 21, 17, 0.86);
+  --shadow-float: 0 12px 36px rgba(37, 28, 17, 0.13);
+
+  --stage: #fffaf1;
+  --stage-edge: var(--border);
+  --stage-rule: var(--border);
+  --stage-track: #9a8467;
+  --stage-tick: var(--stage-track);
+  --stage-elapsed: #a36e30;
+  --stage-text: var(--text-strong);
+  --stage-muted: var(--text-3);
+  --stage-accent: var(--accent-ink);
+  --stage-ok: var(--ok);
+  --stage-warn: var(--warn);
 }
 
-/* ---------------- 深色（默认） ---------------- */
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --bg: #191817;
+  --chrome: #20201e;
+  --surface-1: #23221f;
+  --surface-2: #2a2824;
+  --surface-3: #343029;
+  --surface-elevated: #2b2823;
+  --border-subtle: #38332b;
+  --border: #474035;
+  --border-strong: #817361;
 
-  --bg: #0b1020;
-  --bg-image:
-    radial-gradient(900px 480px at 8% -10%, rgba(99, 102, 241, 0.2), transparent 60%),
-    radial-gradient(760px 420px at 100% 0%, rgba(34, 211, 238, 0.12), transparent 55%);
+  --text: #f0e9de;
+  --text-strong: #fff4e6;
+  --text-2: #e0d4c5;
+  --text-3: #bdb0a0;
+  --accent: #ffc46a;
+  --accent-hover: #ffd493;
+  --accent-ink: #ffd391;
+  --accent-soft: #493720;
+  --accent-line: #886339;
+  --focus: #ffca7a;
+  --track: #84786b;
+  --track-on: #ffc46a;
+  --knob: #fff4e6;
+  --scrollbar: #665d50;
 
-  /* 面：1 卡片 / 2 输入与凹槽 / 3 列表行 / 4 弱按钮 / 弹层 */
-  --surface-1: rgba(20, 27, 48, 0.72);
-  --surface-2: rgba(11, 16, 32, 0.7);
-  --surface-3: rgba(148, 163, 184, 0.06);
-  --surface-4: rgba(148, 163, 184, 0.1);
-  --surface-4-hover: rgba(148, 163, 184, 0.18);
-  --surface-elevated: #121a30;
-  --toast-bg: rgba(30, 41, 70, 0.96);
+  --ok: #a4d5b7;
+  --ok-soft: #273b2e;
+  --warn: #f4c188;
+  --warn-soft: #432f1e;
+  --warn-line: #775839;
+  --danger: #ffb3a8;
+  --danger-soft: #482c28;
+  --danger-line: #805248;
+  --overlay: rgba(7, 6, 5, 0.65);
+  --overlay-hard: rgba(7, 6, 5, 0.9);
+  --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.36);
 
-  --border-subtle: rgba(148, 163, 184, 0.1);
-  --border: rgba(148, 163, 184, 0.14);
-  --border-strong: rgba(148, 163, 184, 0.2);
-
-  --text: #e8ecf8;
-  --text-strong: #f0f4ff;
-  --text-2: #cbd5f5;
-  --text-3: #93a0c4;
-  --text-4: #6f7a9c;
-
-  --accent: #6366f1;
-  --accent-2: #22d3ee;
-  --accent-ink: #7de3f0; /* 强调色文字：需要比 --accent-2 更亮才读得清 */
-  --accent-soft: rgba(99, 102, 241, 0.1);
-  --accent-soft-strong: rgba(99, 102, 241, 0.2);
-  --accent-line: rgba(99, 102, 241, 0.34);
-  --accent2-soft: rgba(34, 211, 238, 0.14);
-  --accent2-soft-strong: rgba(34, 211, 238, 0.22);
-  --accent2-line: rgba(34, 211, 238, 0.4);
-
-  --ok: #4ade80;
-  --warn: #fbbf24;
-  --warn-ink: #f5d68a;
-  --warn-soft: rgba(251, 191, 36, 0.08);
-  --warn-line: rgba(251, 191, 36, 0.26);
-  --danger: #f87171;
-  --danger-ink: #ffb4b4;
-  --danger-soft: rgba(248, 113, 113, 0.08);
-  --danger-soft-strong: rgba(239, 68, 68, 0.26);
-  --danger-line: rgba(248, 113, 113, 0.22);
-
-  --overlay: rgba(4, 8, 18, 0.72);
-  --overlay-hard: rgba(4, 8, 18, 0.92);
-
-  --track: rgba(148, 163, 184, 0.3);
-  --scrollbar: rgba(148, 163, 184, 0.25);
-
-  --grad-brand: linear-gradient(135deg, #6366f1, #22d3ee);
-  --grad-primary: linear-gradient(135deg, #6366f1, #4f46e5);
-  --grad-hero: linear-gradient(120deg, rgba(99, 102, 241, 0.16), rgba(34, 211, 238, 0.06));
-  --grad-select: linear-gradient(135deg, rgba(99, 102, 241, 0.55), rgba(34, 211, 238, 0.4));
-
-  --shadow-brand: 0 6px 20px rgba(99, 102, 241, 0.35);
-  --shadow-brand-sm: 0 4px 14px rgba(99, 102, 241, 0.35);
-  --shadow-float: 0 10px 30px rgba(0, 0, 0, 0.4);
-  --focus-ring: 0 0 0 2px rgba(99, 102, 241, 0.18);
-}
-
-/* ---------------- 浅色 ---------------- */
-/* 不是把深色「反相」：玻璃质感改成白瓷+淡靛蓝光晕，强调色压深以保证对比度 */
-:root[data-theme="light"] {
-  color-scheme: light;
-
-  --bg: #f5f7fc;
-  --bg-image:
-    radial-gradient(900px 480px at 8% -10%, rgba(99, 102, 241, 0.14), transparent 60%),
-    radial-gradient(760px 420px at 100% 0%, rgba(34, 211, 238, 0.12), transparent 55%);
-
-  --surface-1: rgba(255, 255, 255, 0.84);
-  --surface-2: rgba(255, 255, 255, 0.92);
-  --surface-3: rgba(15, 23, 42, 0.035);
-  --surface-4: rgba(15, 23, 42, 0.06);
-  --surface-4-hover: rgba(15, 23, 42, 0.1);
-  --surface-elevated: #fff;
-  --toast-bg: rgba(255, 255, 255, 0.98);
-
-  --border-subtle: rgba(15, 23, 42, 0.07);
-  --border: rgba(15, 23, 42, 0.1);
-  --border-strong: rgba(15, 23, 42, 0.16);
-
-  --text: #1b2338;
-  --text-strong: #0f172b;
-  --text-2: #36435e;
-  --text-3: #5b6883;
-  /* 浅色下 11px 小字也要过 4.5:1，所以比深色档压得更深 */
-  --text-4: #6b7488;
-
-  --accent: #4f46e5;
-  --accent-2: #0891b2;
-  --accent-ink: #0e7490;
-  --accent-soft: rgba(79, 70, 229, 0.08);
-  --accent-soft-strong: rgba(79, 70, 229, 0.14);
-  --accent-line: rgba(79, 70, 229, 0.28);
-  --accent2-soft: rgba(8, 145, 178, 0.1);
-  --accent2-soft-strong: rgba(8, 145, 178, 0.16);
-  --accent2-line: rgba(8, 145, 178, 0.32);
-
-  --ok: #15803d;
-  --warn: #b45309;
-  --warn-ink: #8a4708;
-  --warn-soft: rgba(180, 83, 9, 0.07);
-  --warn-line: rgba(180, 83, 9, 0.24);
-  --danger: #dc2626;
-  --danger-ink: #b91c1c;
-  --danger-soft: rgba(220, 38, 38, 0.06);
-  --danger-soft-strong: rgba(220, 38, 38, 0.12);
-  --danger-line: rgba(220, 38, 38, 0.2);
-
-  --overlay: rgba(15, 23, 42, 0.42);
-  --overlay-hard: rgba(15, 23, 42, 0.72);
-
-  --track: rgba(15, 23, 42, 0.18);
-  --scrollbar: rgba(15, 23, 42, 0.18);
-
-  --grad-brand: linear-gradient(135deg, #6366f1, #22d3ee);
-  --grad-primary: linear-gradient(135deg, #6366f1, #4f46e5);
-  --grad-hero: linear-gradient(120deg, rgba(99, 102, 241, 0.12), rgba(34, 211, 238, 0.08));
-  --grad-select: linear-gradient(135deg, #6366f1, #0891b2);
-
-  --shadow-brand: 0 6px 18px rgba(99, 102, 241, 0.28);
-  --shadow-brand-sm: 0 4px 12px rgba(99, 102, 241, 0.26);
-  --shadow-float: 0 12px 30px rgba(15, 23, 42, 0.16);
-  --focus-ring: 0 0 0 2px rgba(79, 70, 229, 0.16);
+  --stage: #211e1a;
+  --stage-edge: #544434;
+  --stage-rule: #625245;
+  --stage-track: #766653;
+  --stage-tick: var(--stage-rule);
+  --stage-elapsed: #9a7442;
+  --stage-text: #fff4e3;
+  --stage-muted: #d2c1aa;
+  --stage-accent: #ffc46a;
+  --stage-ok: #a8ddbc;
+  --stage-warn: #ffcb8a;
 }

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ChevronDown, Play, Trash2 } from "lucide-react";
 import TimePicker from "./TimePicker";
 import { JITTER_LIMIT, STEP_LIMIT } from "./normalize";
 import {
@@ -65,6 +66,7 @@ export default function TaskCard({
       return;
     }
     onChangeSchedule({ weekdays: next });
+    onCommit();
   }
 
   function fillInterval() {
@@ -82,60 +84,72 @@ export default function TaskCard({
   const weekdayText =
     task.schedule.weekdays.length === 7
       ? "每天"
-      : task.schedule.weekdays.map((d) => WEEK_LABELS[d]).join("、");
+      : task.schedule.weekdays.map((d) => `周${WEEK_LABELS[d]}`).join("、");
   const jitterText = task.schedule.jitter_mins > 0 ? `+0~${task.schedule.jitter_mins} 分` : "准点";
+  const timeText = task.schedule.times.join(" / ");
 
   return (
-    <div className={`task ${task.enabled ? "" : "disabled"}`}>
+    <div className="task">
       <div className="task-head">
-        <label className="switch">
-          <input
-            type="checkbox"
-            checked={task.enabled}
-            onChange={(e) => {
-              onChange({ enabled: e.target.checked });
-              onCommit();
-            }}
-          />
-          <span className="track" />
-        </label>
-
-        <div className="task-main">
-          <div className="task-title">
+        <div className="task-identity">
+          <label className="switch">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label={`启用任务 ${task.name}`}
+              checked={task.enabled}
+              onChange={(e) => {
+                onChange({ enabled: e.target.checked });
+                onCommit();
+              }}
+            />
+            <span className="track" />
+          </label>
+          <div className="task-main">
             <input
               className="task-name"
               value={task.name}
               onChange={(e) => onChange({ name: e.target.value })}
               onBlur={onCommit}
+              aria-label="任务名称"
               title="任务名，可改"
             />
-            <span className="tag">{KIND_LABEL[task.kind]}</span>
-            {status?.has_retry && <span className="tag tag-warn">待重试</span>}
-          </div>
-          <div className="task-meta">
-            <span className="muted">
-              {task.schedule.times.length > 0
-                ? `${task.schedule.times.join(" / ")} · ${weekdayText} · ${jitterText}`
-                : "未设置执行时间"}
-            </span>
-            <span className="task-next">{status?.next_run ?? "计算中…"}</span>
+            <div className="task-tags">
+              <span className="tag">{KIND_LABEL[task.kind]}</span>
+              {task.enabled ? status?.has_retry && <span className="tag tag-warn">待重试</span> : <span className="task-paused">已暂停</span>}
+            </div>
           </div>
         </div>
-
-        <button
-          className="btn btn-ghost btn-sm"
-          onClick={onRun}
-          disabled={running || accountCount === 0 || !task.enabled}
-          title={accountCount === 0 ? "先添加账号" : "立即执行这个任务"}
-        >
-          执行
-        </button>
-        <button className="icon-btn" title="展开设置" onClick={() => setOpen((v) => !v)}>
-          {open ? "▴" : "▾"}
-        </button>
-        <button className="icon-btn" title="删除任务" onClick={onRemove}>
-          ×
-        </button>
+        <div className="task-meta">
+          <span className={timeText ? "task-times" : "muted"} title={timeText || undefined}>
+            {timeText || "未设置执行时间"}
+          </span>
+          {timeText && <span className="muted">{weekdayText} · {jitterText}</span>}
+          {task.enabled && timeText && status && (
+            <span className="task-next">下次 {status.next_run}</span>
+          )}
+        </div>
+        <div className="task-actions">
+          <button
+            className="btn btn-ghost btn-sm"
+            onClick={onRun}
+            disabled={running || accountCount === 0 || !task.enabled}
+            title={accountCount === 0 ? "先添加并启用账号" : "立即执行这个任务"}
+          >
+            <Play size={14} aria-hidden="true" />执行
+          </button>
+          <button
+            className="icon-btn expand-task"
+            title={open ? "收起设置" : "展开设置"}
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+          >
+            <ChevronDown size={18} aria-hidden="true" />
+          </button>
+          <button className="icon-btn icon-danger" title="删除任务" onClick={onRemove}>
+            <Trash2 size={16} aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       {open && (
@@ -155,7 +169,8 @@ export default function TaskCard({
               {WEEK_LABELS.map((label, d) => (
                 <button
                   key={d}
-                  className={`week-pill ${task.schedule.weekdays.includes(d) ? "on" : ""}`}
+                  className="week-pill"
+                  aria-pressed={task.schedule.weekdays.includes(d)}
                   onClick={() => toggleWeekday(d)}
                   title={`周${label}`}
                 >
@@ -169,6 +184,7 @@ export default function TaskCard({
             <span>按间隔快速填充</span>
             <div className="field-row">
               <select
+                aria-label="快速填充的时间间隔"
                 value={intervalHours}
                 onChange={(e) => setIntervalHours(Number(e.target.value))}
               >
@@ -205,12 +221,14 @@ export default function TaskCard({
             </label>
 
             {spec.kind === "zepp-step" && (
-              <label className="field">
+              <div className="field">
                 <span>写入后回读校验</span>
                 <div className="toggle-row">
                   <label className="switch">
                     <input
                       type="checkbox"
+                      role="switch"
+                      aria-label="写入后回读校验"
                       checked={spec.verify}
                       onChange={(e) => {
                         onChange({ verify: e.target.checked });
@@ -221,7 +239,7 @@ export default function TaskCard({
                   </label>
                   <span className="muted">{spec.verify ? "已开启" : "已关闭"}</span>
                 </div>
-              </label>
+              </div>
             )}
           </div>
 
@@ -262,8 +280,7 @@ export default function TaskCard({
 
           {spec.kind === "zepp-step" && (
             <p className="hint">
-              步数按时辰放缩（下限 0.6 倍，保证全天过 1w），22 点后满值。
-              账号需在 Zepp Life 中绑定微信/支付宝，否则成功但步数不同步。
+              步数区间按执行时间折算，22:00 后使用完整区间。
             </p>
           )}
         </div>

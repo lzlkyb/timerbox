@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Plus, X } from "lucide-react";
 
 /**
  * 时间点选择控件：下拉选时/分，点「添加」入列；已选的点显示为可删除的标签。
@@ -78,7 +79,8 @@ export default function TimePicker({ times, onChange, onNotify }: Props) {
           disabled={exists}
           title={exists ? "这个时间点已经在列表里" : "添加到执行时间列表"}
         >
-          {exists ? "已在列表" : "+ 添加"}
+          {!exists && <Plus size={14} aria-hidden="true" />}
+          {exists ? "已在列表" : "添加时间"}
         </button>
       </div>
 
@@ -97,7 +99,7 @@ export default function TimePicker({ times, onChange, onNotify }: Props) {
               aria-label={`删除 ${t}`}
               onClick={() => remove(t)}
             >
-              ×
+              <X size={13} aria-hidden="true" />
             </button>
           </span>
         ))}
@@ -105,7 +107,7 @@ export default function TimePicker({ times, onChange, onNotify }: Props) {
 
       {times.length > 0 && (
         <p className="hint">
-          共 {times.length} 个时间点，按本地时间执行；点标签上的 × 可删除。
+          共 {times.length} 个时间点，按本机时间执行。
         </p>
       )}
     </div>
