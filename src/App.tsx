@@ -17,6 +17,7 @@ import {
 import TaskCard from "./TaskCard";
 import { GAP_LIMIT, normalizeConfig } from "./normalize";
 import UpdatePanel from "./UpdatePanel";
+import { MODE_HINT, MODE_LABEL, THEME_MODES, useTheme } from "./theme";
 import { useUpdate } from "./useUpdate";
 import "./App.css";
 
@@ -68,6 +69,8 @@ export default function App() {
 
   // 更新状态机。传入 notify 以便失败时复用同一个 toast 通道
   const update = useUpdate(notify);
+  // 界面主题：自动 / 浅色 / 深色，选择存 localStorage，首帧由 theme-boot.js 应用
+  const { mode, setMode } = useTheme();
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -325,6 +328,18 @@ export default function App() {
           >
             日志
           </button>
+          <div className="theme-switch" role="group" aria-label="界面主题">
+            {THEME_MODES.map((m) => (
+              <button
+                key={m}
+                aria-pressed={mode === m}
+                title={MODE_HINT[m]}
+                onClick={() => setMode(m)}
+              >
+                {MODE_LABEL[m]}
+              </button>
+            ))}
+          </div>
         </div>
       </header>
 
