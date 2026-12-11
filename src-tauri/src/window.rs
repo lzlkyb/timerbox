@@ -1,0 +1,233 @@
+//! 窗口生命周期：创建、复用、几何记忆、圆角与关闭行为。
+//!
+//! ## 为什么要「销毁」而不是「隐藏」
+//!
+//! 旧实现关窗只 `hide()`，WebView2 进程组会一直活着。实测基线（同类 Tauri 2 +
+//! React 单窗口的 cc-bridge）：6 个 WebView2 进程合计约 90MB。TimerBox 是常驻托盘
+//! 的形态，窗口一天里绝大部分时间都是关着的，这 90MB 纯属白占。
+//!
+//! 改成销毁后必须回答一个问题：**销毁窗口会不会让定时任务停掉？** 不会。调度线程
+//! 只用 `State<AppState>` 与 `trigger_task`，而它内部所有 `emit` 都是 `let _ =`
+//! （投递失败被丢弃）。这是本模块存在的前提，改动调度器时不要破坏它。
+//!
+//! ## 未保存输入的取舍
+//!
+//! 销毁会丢掉 DOM 状态。新增账号表单里填了一半的邮箱/密码、密码框里改了还没失焦
+//! 的值，都只在内存里。所以前端可以上报一个 dirty 标记：dirty 时本次关窗退化成
+//! `hide()`（保留状态），干净时才真正销毁。宁可偶尔多留一个 webview，也不能静默
+//! 吞掉用户刚敲进去的东西。
+
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+use crate::app_state::AppState;
+use crate::config::{MAX_WIN_H, MAX_WIN_W, MIN_WIN_H, MIN_WIN_W, WindowPrefs};
+
+/// 主窗口 label。托盘、菜单、单实例回调都靠它定位窗口，只在这里写一次。
+pub const MAIN: &str = "main";
+
+/// 首次启动的窗口尺寸，必须与 `tauri.conf.json` 的 `width/height` 一致，
+/// 否则重建出来的窗口和首次启动的窗口大小不一。
+const DEFAULT_W: u32 = 980;
+const DEFAULT_H: u32 = 760;
+
+/// 显示或重建主窗口。
+///
+/// 所有「用户想把窗口叫出来」的入口（托盘左键、托盘菜单、第二次启动）都必须走
+/// 这里，而不是各自 `get_webview_window().show()` —— 窗口被销毁后那句 `if let
+/// Some` 会静默什么都不做，表现为「点托盘没反应」，而且不报错。
+pub fn ensure(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN) {
+        // 最小化状态下只 show() 不会还原，任务栏里仍是缩略图
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return;
+    }
+
+    match build(app) {
+        Ok(window) => {
+            let _ = window.set_focus();
+            log::info!("主窗口已重建（此前已被销毁）");
+        }
+        Err(error) => log::error!("重建主窗口失败: {error}"),
+    }
+}
+
+/// 按上次记住的几何信息创建主窗口。
+///
+/// 先 `visible(false)` 建、设好尺寸与位置、再 `show()`：否则用户会看到窗口在
+/// 默认位置闪一下再跳到记忆位置。
+fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let prefs = read_prefs(app);
+
+    let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+        .title(crate::APP_NAME)
+        .inner_size(DEFAULT_W as f64, DEFAULT_H as f64)
+        .min_inner_size(MIN_WIN_W as f64, MIN_WIN_H as f64)
+        .resizable(true)
+        .visible(false)
+        .build()?;
+
+    apply_geometry(&window, &prefs, app);
+    apply_round_corners(&window);
+    let _ = window.show();
+    Ok(window)
+}
+
+/// 启动时把记忆的几何应用到 `tauri.conf.json` 已经建好的主窗口上。
+///
+/// 显式收 `prefs` 而不是自己读 `AppState`：`setup` 里刚 `manage` 完时
+/// `try_state` 还取不到（会返回 `None`），那样几何会静默失效。
+///
+/// 与 `build` 共用 `apply_geometry`：两条路径（首次启动走 conf、销毁后重建走
+/// `build`）如果各写一份，迟早会出现「重建的窗口记不住位置」这种只在特定路径
+/// 复现的差异。
+pub fn apply_saved_geometry(window: &WebviewWindow, prefs: &WindowPrefs) {
+    let app = window.app_handle().clone();
+    apply_geometry(window, prefs, &app);
+    apply_round_corners(window);
+}
+
+/// 应用尺寸与位置。
+///
+/// **全部用物理像素**：`inner_size()` 读回来的就是物理像素，而构建器的
+/// `inner_size(f64, f64)` 是逻辑单位。两者混用会在 150% 缩放的屏幕上把窗口
+/// 记成 1.5 倍大，而且每次启动都再放大一轮。
+fn apply_geometry(window: &WebviewWindow, prefs: &WindowPrefs, app: &AppHandle) {
+    // 没记忆过位置（首次启动）就什么都不做：保持 conf 里的默认尺寸与系统定位。
+    // 判断依据是 x/y 而非尺寸 —— 首次保存一定会写入坐标（最大化除外，那时也不需要尺寸）。
+    let (Some(x), Some(y)) = (prefs.x, prefs.y) else {
+        return;
+    };
+
+    let _ = window.set_size(tauri::PhysicalSize::new(prefs.width, prefs.height));
+
+    // 坐标合法性必须在这里校验：显示器拔掉后，记忆的 x/y 可能落在不存在的屏幕上，
+    // 窗口会被建到可见区域之外，用户只看到托盘有图标、点开什么都没有。
+    if is_on_some_monitor(app, x, y) {
+        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    } else {
+        log::warn!("记忆的窗口位置 ({x}, {y}) 不在任何显示器内，改为居中");
+        let _ = window.center();
+    }
+
+    if prefs.maximized {
+        let _ = window.maximize();
+    }
+}
+
+/// 给定坐标是否落在任一显示器内（窗口左上角即可，不必整窗可见）。
+fn is_on_some_monitor(app: &AppHandle, x: i32, y: i32) -> bool {
+    let Ok(monitors) = app.available_monitors() else {
+        return false;
+    };
+    monitors.iter().any(|m| {
+        let pos = m.position();
+        let size = m.size();
+        x >= pos.x
+            && x < pos.x.saturating_add(size.width as i32)
+            && y >= pos.y
+            && y < pos.y.saturating_add(size.height as i32)
+    })
+}
+
+/// 读取记忆的几何信息；没有则给默认值。
+fn read_prefs(app: &AppHandle) -> WindowPrefs {
+    app.try_state::<AppState>()
+        .map(|state| {
+            state
+                .config
+                .lock()
+                .map(|cfg| cfg.window.clone())
+                .unwrap_or_else(|e| e.into_inner().window.clone())
+        })
+        .unwrap_or_default()
+}
+
+/// 把当前窗口几何写回配置。
+///
+/// 收 `&tauri::Window` 而不是 `WebviewWindow`：`on_window_event` 回调给的就是 `Window`，
+/// 在那里再转一次类型只会多一个可能失败的 `get_webview_window`。
+///
+/// **最大化时不要记尺寸和位置**：那时 `inner_size` 是铺满屏幕的结果、`outer_position`
+/// 是最大化后的坐标，记下来会让下次启动直接把窗口开成最大化尺寸，用户反而要手动
+/// 拉回来。只记 `maximized` 这个事实本身。
+pub fn save_prefs(window: &tauri::Window) {
+    let Some(state) = window.app_handle().try_state::<AppState>() else {
+        return;
+    };
+    let maximized = window.is_maximized().unwrap_or(false);
+
+    let (size, pos) = if maximized {
+        (None, None)
+    } else {
+        (window.inner_size().ok(), window.outer_position().ok())
+    };
+
+    {
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.window.maximized = maximized;
+        if let Some(s) = size {
+            cfg.window.width = s.width.clamp(MIN_WIN_W, MAX_WIN_W);
+            cfg.window.height = s.height.clamp(MIN_WIN_H, MAX_WIN_H);
+        }
+        if let Some(p) = pos {
+            cfg.window.x = Some(p.x);
+            cfg.window.y = Some(p.y);
+        }
+    }
+
+    // 持锁做 IO 是为了避免「窗口几何」与「同时进行的保存配置」互相覆盖。
+    // 关窗是低频事件，阻塞可忽略；但写成释放锁后再存，就可能把用户刚改的
+    // 任务配置用一份旧快照覆盖掉。
+    let snapshot = {
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.clone()
+    };
+    if let Err(error) = crate::config::save(&state.data_dir, &snapshot) {
+        log::warn!("保存窗口尺寸失败: {error}");
+    }
+}
+
+/// Win11 的窗口圆角。
+///
+/// 直接调 `dwmapi` 而不是引 `windows` crate：tauri 自己也依赖 `windows`，
+/// 版本对不上时会出现「两个同名类型不兼容」这种纯麻烦。一个 `DwmSetWindowAttribute`
+/// 的裸声明足够，而且 Win10 上它只是返回 `E_INVALIDARG`，不会失败退出。
+#[cfg(windows)]
+pub fn apply_round_corners(window: &WebviewWindow) {
+    /// Win11 起支持；`DWM_WINDOW_CORNER_PREFERENCE`
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    /// `DWMWCP_ROUND`
+    const DWMWCP_ROUND: i32 = 2;
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: isize,
+            attribute: u32,
+            value: *const core::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let preference = DWMWCP_ROUND;
+    let hr = unsafe {
+        DwmSetWindowAttribute(
+            hwnd.0 as isize,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+    if hr < 0 {
+        // Win10 走到这里。这不是故障，圆角是纯观感，不支持就保持方角。
+        log::debug!("DWM 圆角不受支持（通常为 Win10）: hr={hr:#x}");
+    }
+}
+
+#[cfg(not(windows))]
+pub fn apply_round_corners(_window: &WebviewWindow) {}

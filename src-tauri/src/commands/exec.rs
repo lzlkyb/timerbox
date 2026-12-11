@@ -45,6 +45,9 @@ pub fn trigger_task(app: &AppHandle, task_id: &str, trigger: &str) -> RunSummary
     let state = app.state::<AppState>();
     // MutexGuard<()> 不携带数据，毒化没有实际风险；一次 panic 之后不能永久拒绝执行
     let _guard: MutexGuard<()> = state.run_lock.lock().unwrap_or_else(|e| e.into_inner());
+    // 执行态守卫：进入置位、离开（含 panic）复位，托盘绿点据此显示。
+    // 必须放在 run_lock 之后 —— 顺序反了会在「等锁」期间就点亮绿点，看起来像在跑。
+    let _busy = crate::app_state::BusyGuard::enter(app);
 
     let cfg: AppConfig = state
         .config
@@ -177,24 +180,51 @@ pub fn trigger_all(app: &AppHandle, trigger: &str) -> RunSummary {
     total
 }
 
-/// 刷新托盘标题：显示最近结果 + 下次执行时间。
+/// 刷新托盘标题与状态图标：显示最近结果 + 下次执行时间。
+///
+/// 图标只在状态**变化**时才重新生成并上传：`set_icon` 会把整张位图交给系统托盘，
+/// 每个任务结束都调一次纯属浪费，而且频繁换图标在部分系统上会闪。
 pub fn refresh_tray_title(app: &AppHandle) {
+    /// 上一次画到托盘上的状态码。`0xFF` = 还没画过。
+    static LAST_STATUS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0xFF);
+
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
     let next = scheduler::next_run_label(state.sched.next_run_ts());
-    let summary = match state.last.lock() {
+    let (summary, last_failed) = match state.last.lock() {
         Ok(l) => match &*l {
-            Some(x) => format!(
-                "上次 {} · {} 成功{}/失败{}",
-                x.task_name, x.time, x.success, x.failed
+            Some(x) => (
+                format!(
+                    "上次 {} · {} 成功{}/失败{}",
+                    x.task_name, x.time, x.success, x.failed
+                ),
+                x.failed > 0,
             ),
-            None => "尚未执行".to_string(),
+            None => ("尚未执行".to_string(), false),
         },
-        Err(_) => String::new(),
+        Err(_) => (String::new(), false),
     };
+
     if let Some(tray) = app.tray_by_id("main-tray") {
         let _ = tray.set_title(Some(&format!("TimerBox · {}", next)));
         let _ = tray.set_tooltip(Some(&format!("{}\n{}", next, summary)));
+
+        // 优先级按「用户最需要立刻知道」排：正在跑 > 上次失败 > 空闲。
+        // 正在跑时即使上次失败，也先显示绿点 —— 那才是当前正在发生的事。
+        let status = if state.busy.load(std::sync::atomic::Ordering::SeqCst) {
+            crate::tray_icon::TrayStatus::Running
+        } else if last_failed {
+            crate::tray_icon::TrayStatus::Error
+        } else {
+            crate::tray_icon::TrayStatus::Idle
+        };
+
+        let code = status.code();
+        if LAST_STATUS.swap(code, std::sync::atomic::Ordering::Relaxed) != code
+            && let Some(base) = app.default_window_icon()
+        {
+            let _ = tray.set_icon(Some(crate::tray_icon::with_status(base, status)));
+        }
     }
 }

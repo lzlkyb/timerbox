@@ -134,6 +134,13 @@ export const api = {
     invoke<void>("log_frontend_error", { message, stack }),
   openLogFile: () => invoke<void>("open_log_file"),
   getLogPath: () => invoke<string>("get_log_path"),
+  /**
+   * 上报「窗口里有未提交的输入」。
+   *
+   * 关窗时后端据此决定销毁还是隐藏。销毁能释放整个 WebView2 进程组（约 90MB），
+   * 代价是会丢掉 DOM 状态，包括用户填了一半的新增账号表单。
+   */
+  setWindowDirty: (dirty: boolean) => invoke<void>("set_window_dirty", { dirty }),
   // ---------- 更新 ----------
   checkUpdate: () => invoke<boolean>("check_update"),
   downloadUpdate: () => invoke<void>("download_update"),

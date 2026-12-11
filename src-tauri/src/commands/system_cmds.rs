@@ -53,3 +53,16 @@ pub fn get_log_path(state: State<AppState>) -> String {
         .to_string_lossy()
         .to_string()
 }
+
+/// 前端上报「是否有未提交的输入」。
+///
+/// 关窗时后端据此决定销毁还是隐藏：销毁能释放整个 WebView2 进程组（约 90MB），
+/// 但会丢掉 DOM 状态，包括用户刚填了一半的新增账号表单。这里让前端把事实告诉
+/// 后端，而不是让前端自己 `preventDefault` —— 窗口生命周期的决策集中在一处，
+/// 才不会出现「前端拦了一半、后端又销毁一次」这种互补失效。
+#[tauri::command]
+pub fn set_window_dirty(state: State<AppState>, dirty: bool) {
+    state
+        .dirty
+        .store(dirty, std::sync::atomic::Ordering::SeqCst);
+}

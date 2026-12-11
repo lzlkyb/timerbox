@@ -17,7 +17,9 @@ pub mod scheduler;
 pub mod store;
 pub mod supervisor;
 pub mod token_cache;
+pub mod tray_icon;
 pub mod update;
+pub mod window;
 pub mod zepp;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -71,23 +73,16 @@ pub fn run() {
         return;
     }
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // 单实例必须最先注册：第二次启动时直接唤起已有窗口并退出新进程。
         // 互斥锁的键是 identifier，所以改 identifier 后新旧版本能同时运行 ——
         // 这正是必须清掉旧自启项的原因。
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            // 第二个进程被拦截后会走到这里，把已有窗口拉回前台
-            match app.get_webview_window("main") {
-                Some(w) => {
-                    let unmin = w.unminimize().is_ok();
-                    let shown = w.show().is_ok();
-                    let focused = w.set_focus().is_ok();
-                    log::info!(
-                        "拦截重复启动，唤起主窗口 unminimize={unmin} show={shown} focus={focused}"
-                    );
-                }
-                None => log::warn!("拦截重复启动，但未找到主窗口"),
-            }
+            // 第二个进程被拦截后会走到这里，把已有窗口拉回前台。
+            // 必须走 window::ensure：关窗销毁之后窗口已不存在，只 show() 的话
+            // 这里会什么都不做，表现为「双击图标没反应」。
+            window::ensure(app);
+            log::info!("拦截重复启动，已唤起主窗口");
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -128,6 +123,9 @@ pub fn run() {
 
             let cfg = config::load(&data_dir);
             let want_autostart = cfg.autostart;
+            // 窗口几何要先取出来：cfg 马上会被 move 进 AppState，而 apply 几何
+            // 必须发生在 manage 之后（setup 内 manage 完 try_state 还取不到）
+            let window_prefs = cfg.window.clone();
             let state = AppState::new(data_dir.clone(), cfg);
 
             // 开机自启按配置落地：注册表项可能指向上次的 exe（debug 换 release），
@@ -160,19 +158,23 @@ pub fn run() {
                 .tooltip("TimerBox · 本地定时任务")
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
-                    }
+                    "show" => window::ensure(app),
                     "run" => {
                         // 菜单回调在 Tauri 主事件循环线程同步执行，直接跑会把窗口冻住
                         // 几十秒（账号间隔 + 网络重试）。必须挪到独立线程。
                         let app = app.clone();
                         std::thread::spawn(move || commands::trigger_all(&app, "托盘"));
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        // 必须先标记「用户主动退出」，否则 ExitRequested 里会把
+                        // 这次退出也拦下来，表现为菜单点「退出」没反应
+                        if let Some(state) = app.try_state::<AppState>() {
+                            state
+                                .quitting
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -182,16 +184,19 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        // 同样走 ensure：窗口可能已被销毁，这里必须能重建
+                        window::ensure(tray.app_handle());
                     }
                 })
                 .build(app)?;
 
             app.manage(state);
+
+            // 恢复上次的窗口尺寸/位置（首次启动 prefs 里没有坐标，直接跳过）。
+            // 放在 setup 里而不是等前端，是为了避免「先按默认尺寸画一帧再跳」。
+            if let Some(w) = app.get_webview_window(window::MAIN) {
+                window::apply_saved_geometry(&w, &window_prefs);
+            }
 
             // 先 manage 再起线程：调度线程第一件事就是 trigger_task，而它要
             // 通过 State<AppState> 拿配置；顺序反了会读到「状态未就绪」空转一轮。
@@ -200,10 +205,28 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 关闭窗口时隐藏到托盘，不退出程序（托盘菜单可真正退出）
             if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                // 几何必须在销毁前记下：窗口没了就读不到 inner_size / outer_position
+                window::save_prefs(window);
+
+                // 前端有未提交输入时不销毁，本次退化成隐藏（保留 WebView 里的内容）。
+                // 判断放后端而不是让前端 preventDefault，是因为「是否销毁」是窗口
+                // 生命周期决策，由一处统一掌握比前后端各拦一半更难出错。
+                let dirty = window
+                    .app_handle()
+                    .try_state::<AppState>()
+                    .map(|s| s.dirty.load(std::sync::atomic::Ordering::SeqCst))
+                    .unwrap_or(false);
+
+                if dirty {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    log::info!("关窗：检测到未提交输入，改为隐藏到托盘（保留窗口状态）");
+                } else {
+                    // 不调 prevent_close：窗口连同 WebView2 进程组一起销毁。
+                    // 调度线程只用 AppState 与 trigger_task，不依赖窗口存在。
+                    log::info!("关窗：销毁窗口以释放 WebView2 内存");
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -225,6 +248,7 @@ pub fn run() {
             commands::log_frontend_error,
             commands::open_log_file,
             commands::get_log_path,
+            commands::set_window_dirty,
             update::check_update,
             update::download_update,
             update::install_update,
@@ -232,6 +256,24 @@ pub fn run() {
             update::get_update_state,
             update::update_policy_verdict,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        // 关窗销毁最后一个窗口后，Tauri 会触发 ExitRequested 并默认退出进程。
+        // 对一个托盘常驻应用来说这是灾难：关个窗口就把所有定时任务停掉，而用户
+        // 完全不会意识到（没有报错、没有提示）。所以只有托盘「退出」才真退出。
+        //
+        // 这一条是实测抓出来的：改造后第一次关窗，宿主进程直接消失，
+        // 只剩 WebView2 少了一个 —— 如果不拦，功能会从「省内存」变成「关窗即停」。
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            let quitting = app_handle
+                .try_state::<AppState>()
+                .map(|state| state.quitting.load(std::sync::atomic::Ordering::SeqCst))
+                .unwrap_or(false);
+            if !quitting {
+                api.prevent_exit();
+            }
+        }
+    });
 }

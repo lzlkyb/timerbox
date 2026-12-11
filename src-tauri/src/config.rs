@@ -23,6 +23,15 @@ pub const MAX_GAP_SECS: u64 = 3_600;
 /// 时间抖动上限（分钟）：再大就会和下一个执行点重叠，失去"准点"意义。
 pub const MAX_JITTER_MINS: u32 = 30;
 
+/// 窗口尺寸下限，必须与 `tauri.conf.json` 的 `minWidth/minHeight` 一致。
+/// 两处不同步的后果：记住的尺寸小于允许的最小值时，窗口被系统钳住，
+/// 而配置里仍存着那个小值，用户每次打开都要重新拉一次。
+pub const MIN_WIN_W: u32 = 720;
+pub const MIN_WIN_H: u32 = 560;
+/// 上限只用于拦脏数据（显示器拔掉后可能留下 8000 宽的残值）。
+pub const MAX_WIN_W: u32 = 10_000;
+pub const MAX_WIN_H: u32 = 10_000;
+
 /// 刷步任务的固定 id：旧版配置迁移后用它，marker 的旧格式也归到它名下。
 pub const ZEPP_STEP_ID: &str = "zepp-step";
 
@@ -152,6 +161,40 @@ pub struct AppConfig {
     /// 不直接读注册表是因为 exe 路径会随 debug→release 变化，需要能自愈。
     #[serde(default = "default_true")]
     pub autostart: bool,
+    /// 窗口几何记忆。
+    ///
+    /// 纯附加字段：旧配置没有它时 `#[serde(default)]` 给出默认值，所以**不需要**
+    /// 升 `SCHEMA_VERSION` —— 而升版本会让 `migrate_legacy` 对已迁移的配置重新
+    /// 走一遍 legacy 合成逻辑，凭空复活一条已删除的任务。
+    #[serde(default)]
+    pub window: WindowPrefs,
+}
+
+/// 窗口尺寸与位置。
+///
+/// 不放进独立的窗口状态文件，是为了复用配置现有的加密 + 原子写 + 损坏留档：
+/// 单独维护一份 JSON 就得多写一遍这三件事，而且窗口状态与配置不同步时
+/// 更难判断哪份是新的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPrefs {
+    pub width: u32,
+    pub height: u32,
+    /// 屏幕绝对坐标；`None` 表示交给系统居中（首次启动）
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
+}
+
+impl Default for WindowPrefs {
+    fn default() -> Self {
+        Self {
+            width: 980,
+            height: 760,
+            x: None,
+            y: None,
+            maximized: false,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -184,6 +227,7 @@ impl Default for AppConfig {
             tasks: vec![TaskConfig::default_zepp_step()],
             sleep_gap_secs: default_gap(),
             autostart: true,
+            window: WindowPrefs::default(),
         }
     }
 }
@@ -327,6 +371,11 @@ fn quarantine(path: &std::path::Path, prefix: &str) {
 pub fn sanitize(cfg: &mut AppConfig) -> Result<(), String> {
     cfg.schema = SCHEMA_VERSION;
     cfg.sleep_gap_secs = cfg.sleep_gap_secs.min(MAX_GAP_SECS);
+
+    // 窗口尺寸钳制。存了 0 或超小值时窗口会缩成一个点，而用户没有任何手段
+    // 把它调回来（设置界面本身在窗口里）—— 这是必须挡在写盘之前的一道。
+    cfg.window.width = cfg.window.width.clamp(MIN_WIN_W, MAX_WIN_W);
+    cfg.window.height = cfg.window.height.clamp(MIN_WIN_H, MAX_WIN_H);
 
     let mut seen_users = HashSet::new();
     for a in &mut cfg.accounts {
@@ -682,5 +731,31 @@ mod tests {
         assert!(kept, "应留下 config.corrupt-* 留档");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_config_without_window_field_still_loads() {
+        // 加 window 字段时刻意没有升 SCHEMA_VERSION：升版本会让 migrate_legacy
+        // 对已经迁移过的配置再跑一遍 legacy 合成，凭空复活一条用户删掉的任务。
+        // 这条测试锁住「只加字段不升版本」这个决定。
+        let json = r#"{"schema":2,"accounts":[],"tasks":[],"sleep_gap_secs":15,"autostart":true}"#;
+        let c = load_from_json(json);
+        assert_eq!(c.schema, SCHEMA_VERSION, "加字段不应改变 schema 版本");
+        assert_eq!(c.window.width, 980, "缺省应回到默认尺寸");
+        assert_eq!(c.window.height, 760);
+        assert_eq!(c.window.x, None, "没有记忆位置时应交给系统定位");
+        assert!(!c.window.maximized);
+    }
+
+    #[test]
+    fn sanitize_clamps_window_geometry() {
+        // 存了 0 或超小值会让窗口缩成一个点 —— 而设置界面本身在窗口里，
+        // 用户没有任何手段把它调回来。这道钳制必须在写盘之前生效。
+        let mut c = AppConfig::default();
+        c.window.width = 0;
+        c.window.height = 99_999;
+        sanitize(&mut c).unwrap();
+        assert_eq!(c.window.width, MIN_WIN_W);
+        assert_eq!(c.window.height, MAX_WIN_H);
     }
 }

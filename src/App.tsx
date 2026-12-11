@@ -50,6 +50,17 @@ export default function App() {
   const [showAdd, setShowAdd] = useState(false);
   const [showAddTask, setShowAddTask] = useState(false);
 
+  // 有未提交的账号表单时告诉后端：关窗要「隐藏」而不是「销毁」。
+  // 销毁能省下整个 WebView2 进程组（约 90MB），但会丢掉 DOM 状态 ——
+  // 用户刚敲的邮箱和密码只在 React state 里，后端一无所知，丢了没法找回。
+  // 必须带 showAdd：表单收起后内容虽然还留在 state 里，但用户已经看不见它，
+  // 不该再为了这份「看不见的草稿」一直不释放内存。
+  // 失败静默：后端未就绪时最坏退化成「关窗就销毁」，与改造前行为一致。
+  useEffect(() => {
+    const pending = showAdd && (newUser.trim() !== "" || newPwd !== "");
+    api.setWindowDirty(pending).catch(() => {});
+  }, [showAdd, newUser, newPwd]);
+
   const notify = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast(null), 3200);
