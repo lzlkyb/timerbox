@@ -30,6 +30,8 @@ interface Props {
   onChangeSchedule: (patch: Partial<Schedule>) => void;
   onRun: () => void;
   onRemove: () => void;
+  /** 删除已进入待确认态：按钮要显式变成「确认删除」，否则用户会重复误点 */
+  removeArmed?: boolean;
   onNotify: (msg: string) => void;
 }
 
@@ -43,6 +45,7 @@ export default function TaskCard({
   onChangeSchedule,
   onRun,
   onRemove,
+  removeArmed = false,
   onNotify,
 }: Props) {
   const [open, setOpen] = useState(false);
@@ -146,9 +149,19 @@ export default function TaskCard({
           >
             <ChevronDown size={18} aria-hidden="true" />
           </button>
-          <button className="icon-btn icon-danger" title="删除任务" onClick={onRemove}>
-            <Trash2 size={16} aria-hidden="true" />
-          </button>
+          {removeArmed ? (
+            <button
+              className="btn btn-danger btn-sm"
+              title="确认删除任务"
+              onClick={onRemove}
+            >
+              确认删除
+            </button>
+          ) : (
+            <button className="icon-btn icon-danger" title="删除任务" onClick={onRemove}>
+              <Trash2 size={16} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 

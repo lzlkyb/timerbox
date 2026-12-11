@@ -77,10 +77,22 @@ export default function UpdatePanel({ update }: Props) {
     });
   };
 
-  // 安装阶段优先于强制遮罩，避免安装中仍可退出或刷新。
+  // 安装阶段优先于强制遮罩。但**不能只给一句话**：安装器可能卡在 UAC、
+  // 杀软拦截或文件替换上，几十秒没有反应时用户必须能判断「是在装」还是
+  // 「已经死了」，并且要有退出通道 —— 否则只能强杀进程。
   if (state.phase === "installing") return (
     <div className="update-gate"><div className="update-gate-card">
-      <h2>正在安装更新</h2><p>安装完成后软件会自动重启，请勿关闭。</p>
+      <h2>正在安装更新</h2>
+      <p>安装完成后软件会自动重启。如果长时间没有反应，可能是系统在等你确认权限。</p>
+      <div className="update-progress">
+        <div className="update-bar indeterminate" />
+        <span className="update-size">安装中，请稍候</span>
+      </div>
+      <div className="update-actions">
+        <button className="btn btn-ghost" onClick={quitApp}>
+          退出软件
+        </button>
+      </div>
     </div></div>
   );
 

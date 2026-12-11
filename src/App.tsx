@@ -84,9 +84,20 @@ export default function App() {
     api.setWindowDirty(pending).catch(() => {});
   }, [showAdd, newUser, newPwd]);
 
+  // toast 的定时器要能被下一条消息取消：否则 3.2 秒内连弹两条时，
+  // 第一条的定时器会把**第二条**提前清掉，用户看到一闪而过。
+  const toastTimer = useRef<number | null>(null);
   const notify = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(null), 3200);
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimer.current = null;
+    }, 3200);
+  }, []);
+  // 卸载时清掉，别让定时器在组件消失后还去 setState
+  useEffect(() => () => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
   }, []);
 
   // 更新状态机。传入 notify 以便失败时复用同一个 toast 通道
@@ -244,6 +255,9 @@ export default function App() {
     try {
       await api.setAccountEnabled(user, enabled);
     } catch (e) {
+      // 乐观更新失败必须回滚：否则界面显示「已停用」而磁盘仍是启用，
+      // 用户以为关掉了，定时任务照跑。与 toggleAutostart 保持同一纪律。
+      updateAccount(user, { enabled: !enabled });
       notify(`切换失败: ${e}`);
     }
   }
@@ -260,7 +274,18 @@ export default function App() {
     }
   }
 
+  /** 待确认删除的任务 id。删除会连同三个时间点一起丢，误点一次就没了。 */
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
+
   async function removeTask(t: TaskConfig) {
+    // 两段式：第一次点只是进入待确认，第二次才真删。比 window.confirm 温和，
+    // 也不会像原生弹窗那样在 Tauri 里阻塞主线程。
+    if (confirmRemove !== t.id) {
+      setConfirmRemove(t.id);
+      notify(`再点一次「删除」以确认移除「${t.name}」`);
+      return;
+    }
+    setConfirmRemove(null);
     try {
       await api.removeTask(t.id);
       await loadAll();
@@ -373,8 +398,10 @@ export default function App() {
             <div className="page-head">
               <h1 id="plan-heading">任务计划</h1>
               <div className="page-actions">
+                {/* 「新建任务」是这一页真正的高频动作，主视觉给它；
+                    「全部执行一次」是低频批量操作，降为次级按钮。 */}
                 <button
-                  className="btn btn-ghost"
+                  className="btn btn-primary"
                   aria-expanded={showAddTask}
                   onClick={() => setShowAddTask((value) => !value)}
                 >
@@ -382,7 +409,7 @@ export default function App() {
                   {showAddTask ? "取消新建" : "新建任务"}
                 </button>
                 <button
-                  className="btn btn-primary"
+                  className="btn btn-ghost"
                   onClick={doRunAll}
                   disabled={running || enabledAccounts === 0 || enabledTasks.length === 0}
                   title={enabledAccounts === 0 ? "先添加并启用账号" : undefined}
@@ -435,6 +462,7 @@ export default function App() {
                     onChangeSchedule={(patch) => patchSchedule(task.id, patch)}
                     onRun={() => runTask(task)}
                     onRemove={() => removeTask(task)}
+                    removeArmed={confirmRemove === task.id}
                     onNotify={notify}
                   />
                 ))}

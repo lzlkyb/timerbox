@@ -69,7 +69,7 @@ svg { vertical-align: middle; }
   border-radius: var(--r-md);
   background: var(--surface-2);
 }
-.theme-switch button { padding: 3px 6px; min-height: 26px; font-size: var(--fs-xs); }
+.theme-switch button { padding: 5px 7px; min-height: 30px; font-size: var(--fs-xs); }
 .theme-switch button[aria-pressed="true"] { color: var(--text); background: var(--surface-3); font-weight: 650; }
 
 .app-footer { border-top: 1px solid var(--border); }
@@ -83,8 +83,10 @@ svg { vertical-align: middle; }
 .footer-actions { gap: 3px; justify-content: flex-end; }
 .footer-button, .update-badge {
   flex: none;
-  padding: 4px 8px;
-  min-height: 28px;
+  padding: 5px 9px;
+  /* 28px 在 125% 缩放下实际渲染接近 26px，鼠标精度差的用户不好点。
+     30px 是可点击性与页脚紧凑度之间的折中。 */
+  min-height: 30px;
   border: 0;
   border-radius: var(--r-sm);
   background: transparent;
