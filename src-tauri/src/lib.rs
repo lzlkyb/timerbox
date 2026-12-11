@@ -17,7 +17,6 @@ pub mod scheduler;
 pub mod store;
 pub mod supervisor;
 pub mod token_cache;
-pub mod tray_icon;
 pub mod update;
 pub mod window;
 pub mod zepp;

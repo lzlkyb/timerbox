@@ -3,14 +3,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use crate::config::AppConfig;
 use crate::runner::AccountResult;
 use crate::scheduler::{SchedulerState, TrackSeed};
 use crate::supervisor::Supervisor;
 use serde::Serialize;
-use tauri::Manager;
 
 pub struct AppState {
     pub data_dir: PathBuf,
@@ -26,11 +25,6 @@ pub struct AppState {
     /// 线程本身还在跑，但退出时就没人能 `stop()` 它；二是将来加第二个后台任务
     /// （比如定时检查更新）时，同一处管理它们的生命周期。
     pub scheduler_guard: Mutex<Option<Supervisor>>,
-    /// 是否有任务正在执行。托盘图标据此显示绿点，`refresh_tray_title` 读它。
-    ///
-    /// 用独立的 AtomicBool 而不是试锁 `run_lock`：`try_lock` 会真的去抢一次锁，
-    /// 与正在执行的任务竞争，而且拿不到锁就分不清「有人在跑」和「锁被毒化」。
-    pub busy: Arc<AtomicBool>,
     /// 前端是否存在未提交的输入（新增账号表单填了一半等）。
     ///
     /// 关窗时用它决定「销毁」还是「隐藏」：销毁能省下整个 WebView2 进程组（约 90MB），
@@ -42,39 +36,6 @@ pub struct AppState {
     /// 对一个托盘常驻应用来说这是灾难：关个窗口就把定时任务全停了，而且用户
     /// 完全不会意识到。所以除了托盘「退出」，其余情况一律 `prevent_exit()`。
     pub quitting: Arc<AtomicBool>,
-}
-
-/// 「正在执行」的守卫：进入时置位，离开（含 panic 展开）时复位并刷新托盘。
-///
-/// 直接手写 `store(true)` / `store(false)` 会在中途 panic 时漏掉复位，
-/// 表现为托盘永远显示绿点 —— 与之前单飞闸那个永久锁死是同一类缺陷。
-pub struct BusyGuard {
-    flag: Arc<AtomicBool>,
-    app: Option<tauri::AppHandle>,
-}
-
-impl BusyGuard {
-    /// 进入执行态。状态未就绪时返回 `None`（不阻断执行，只是没有托盘指示）。
-    pub fn enter(app: &tauri::AppHandle) -> Option<Self> {
-        let state = app.try_state::<AppState>()?;
-        let flag = Arc::clone(&state.busy);
-        flag.store(true, Ordering::SeqCst);
-        // 立刻刷一次，让绿点在第一个网络请求之前就出现
-        crate::commands::refresh_tray_title(app);
-        Some(Self {
-            flag,
-            app: Some(app.clone()),
-        })
-    }
-}
-
-impl Drop for BusyGuard {
-    fn drop(&mut self) {
-        self.flag.store(false, Ordering::SeqCst);
-        if let Some(app) = &self.app {
-            crate::commands::refresh_tray_title(app);
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,7 +74,6 @@ impl AppState {
             run_lock: Mutex::new(()),
             last: Mutex::new(None),
             scheduler_guard: Mutex::new(None),
-            busy: Arc::new(AtomicBool::new(false)),
             dirty: Arc::new(AtomicBool::new(false)),
             quitting: Arc::new(AtomicBool::new(false)),
         }
