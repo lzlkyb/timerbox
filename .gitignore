@@ -34,3 +34,6 @@ target
 
 # 假更新服务器的测试产物
 .fake-update/
+
+# 本地工作记录（AI 会话记忆/日志，不进公开仓库）
+.workbuddy/
