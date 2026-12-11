@@ -101,7 +101,12 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
         }
     }
 
-    let dev = dev.unwrap();
+    // 两条路都失败时会提前 return，走到这里 dev 必然有值。但仍用解构而不是
+    // unwrap：上面任何一处控制流改动都不该让一个本该「返回失败」的路径变成 panic，
+    // 而 panic 在 execute() 里会毒化调用方的状态。
+    let Some(dev) = dev else {
+        return fail(&masked, started, "未取得绑定设备", from_cache);
+    };
     let step = pick_step(lo, hi, p.verify, &app_token, &user_id);
 
     if let Err(e) = submit::post_step(step, &app_token, &user_id, &dev.device_id) {

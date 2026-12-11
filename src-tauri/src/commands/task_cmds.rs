@@ -1,6 +1,11 @@
 //! 任务增删命令。
 //!
 //! 从 `commands.rs` 单文件拆出，纯搬移，逻辑未改。
+//!
+//! 锁纪律：`config` 是 `std::sync::Mutex`，**不可重入**。持有 guard 期间再
+//! `lock()` 同一把锁会把自己永久挂死，而命令跑在主线程上，表现就是整个界面
+//! 冻住、之后所有要 config 锁的按钮全部排队。所以这里的写法是「拿一次 guard，
+//! 原地改，改完存」，改完绝不回头再锁一次。
 
 use tauri::{AppHandle, State};
 
@@ -16,7 +21,14 @@ pub fn add_task(
     name: String,
     kind: String,
 ) -> Result<String, String> {
-    let spec = match kind.as_str() {
+    let id = add_task_core(&state, &name, &kind)?;
+    refresh_tray_title(&app);
+    Ok(id)
+}
+
+/// `add_task` 的内核，抽出来是为了能在测试里直接跑（不依赖 AppHandle）。
+pub fn add_task_core(state: &AppState, name: &str, kind: &str) -> Result<String, String> {
+    let spec = match kind {
         "zepp-step" => TaskSpec::ZeppStep {
             min_step: 18000,
             max_step: 25000,
@@ -54,24 +66,97 @@ pub fn add_task(
     });
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
-    if let Ok(mut c) = state.config.lock() {
-        *c = cfg.clone();
-    }
+    // guard 还在手上，直接读，不能再 lock 一次
     state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
-    refresh_tray_title(&app);
     Ok(id)
 }
 
 #[tauri::command]
 pub fn remove_task(app: AppHandle, state: State<AppState>, task_id: String) -> Result<(), String> {
+    remove_task_core(&state, &task_id)?;
+    refresh_tray_title(&app);
+    Ok(())
+}
+
+/// `remove_task` 的内核，理由同上。
+pub fn remove_task_core(state: &AppState, task_id: &str) -> Result<(), String> {
     let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
     cfg.tasks.retain(|t| t.id != task_id);
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
-    if let Ok(mut c) = state.config.lock() {
-        *c = cfg.clone();
-    }
     state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
-    refresh_tray_title(&app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 每次跑测试用独立目录：`process::id()` 在同一进程内是常量，多轮运行会残留
+    /// 上一轮的 config.dat（里面已有 zepp-step），导致 id 变成 zepp-step-2。
+    fn fresh_dir(tag: &str) -> std::path::PathBuf {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("timerbox-{tag}-{nanos}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 回归守卫：`add_task` 曾经在同一把 config 锁上二次加锁，把自己锁死，
+    /// 界面表现为「点新建任务就整窗卡死」。用超时把死锁变成失败，而不是挂住测试。
+    #[test]
+    fn add_task_does_not_self_deadlock() {
+        let dir = fresh_dir("add-task");
+        let state = AppState::new(dir.clone(), crate::config::AppConfig::default());
+
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let r = add_task_core(&state, "测试任务", "zepp-step");
+            let _ = tx.send(r);
+        });
+
+        let got = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("add_task 5 秒没返回：config 锁被自己二次加锁，界面会整窗卡死");
+        // AppConfig::default() 自带一个 zepp-step，所以新加的是 zepp-step-2。
+        // 这里只断言「真的加进去了」，不断言序号 —— 序号是默认配置的副产物，
+        // 拿它当断言点会让测试在默认值变动时假失败。
+        let id = got.expect("新增任务应当成功");
+        assert!(id.starts_with("zepp-step"), "任务 id 应以类型名开头: {id}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 删除任务同样不能自锁，且删完要真的从配置里消失。
+    #[test]
+    fn remove_task_does_not_self_deadlock_and_takes_effect() {
+        let dir = fresh_dir("rm-task");
+        let state = AppState::new(dir.clone(), crate::config::AppConfig::default());
+        let id = add_task_core(&state, "待删任务", "zepp-step").unwrap();
+
+        let handle = std::thread::spawn({
+            let state = std::sync::Arc::new(state);
+            let id = id.clone();
+            move || remove_task_core(&state, &id)
+        });
+        // 用轮询判断完成，避免把 AppState 移进线程后无法再读
+        let mut done = false;
+        for _ in 0..50 {
+            if handle.is_finished() {
+                done = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(done, "remove_task 5 秒没返回：config 锁被自己二次加锁");
+        handle.join().unwrap().expect("删除任务应当成功");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

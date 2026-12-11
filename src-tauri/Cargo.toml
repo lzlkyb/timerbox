@@ -4,6 +4,9 @@ version = "0.2.0"
 description = "本地定时任务工具（TimerBox）"
 authors = ["TimerBox"]
 edition = "2024"
+# 本包有两个 bin（timerbox 应用本体 / phase1 命令行原型），
+# 不指定 default-run 时 `cargo run` 与 `tauri dev` 会直接报错拒跑。
+default-run = "timerbox"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

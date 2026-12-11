@@ -336,6 +336,31 @@ fn clear_plan(sched: &SchedulerState, task_id: &str) {
     }
 }
 
+/// 只给「还没有计划」的轨道排计划，已有计划原样保留。
+///
+/// 抽成函数是为了能被测试直接调用：这条「不重算」的纪律正是防「错过的点被
+/// 静默丢弃」的关键，必须能单独验证它没有退化。
+fn plan_pending_tracks(tracks: &mut [Track], now: chrono::DateTime<Local>) {
+    let mut rng = rand::thread_rng();
+    for t in tracks.iter_mut() {
+        if t.plan.is_some() {
+            continue;
+        }
+        t.roll = if t.seed.jitter_mins > 0 {
+            rng.gen_range(0..=t.seed.jitter_mins)
+        } else {
+            0
+        };
+        t.plan = plan_next(
+            &t.seed.times,
+            &t.seed.weekdays,
+            t.seed.jitter_mins,
+            t.roll,
+            now,
+        );
+    }
+}
+
 /// 本轮到点的目标。
 struct Due {
     task_id: String,
@@ -430,23 +455,11 @@ fn run_loop(app: &AppHandle, sched: &Arc<SchedulerState>, data_dir: &std::path::
         // 2) 为每条轨道排定计划（计划稳定保存，不每轮重掷抖动）并取最早的一个
         let due = {
             let mut c = lock(sched);
-            let mut rng = rand::thread_rng();
-            for t in c.tracks.iter_mut() {
-                if t.plan.is_none() {
-                    t.roll = if t.seed.jitter_mins > 0 {
-                        rng.gen_range(0..=t.seed.jitter_mins)
-                    } else {
-                        0
-                    };
-                }
-                t.plan = plan_next(
-                    &t.seed.times,
-                    &t.seed.weekdays,
-                    t.seed.jitter_mins,
-                    t.roll,
-                    now,
-                );
-            }
+            // **已排定的计划不能重算**。`plan_next` 只找严格晚于 now 的点，
+            // 一旦某轮提前返回（Condvar 虚假唤醒、系统休眠、应用状态未就绪），
+            // 该执行点就变成「已过期」，重算会直接跳过它，当天永久丢失 ——
+            // 表现为「定时任务没跑」。见 plan_pending_tracks 的守卫测试。
+            plan_pending_tracks(&mut c.tracks, now);
 
             let mut best: Option<Due> = None;
             for t in c.tracks.iter() {
@@ -500,8 +513,11 @@ fn run_loop(app: &AppHandle, sched: &Arc<SchedulerState>, data_dir: &std::path::
         let wait_secs = (due.fire_ts - Local::now().timestamp()).max(1) as u64;
         log::debug!("等待 {wait_secs} 秒后执行任务 {}", due.task_id);
 
-        // 可中断等待：配置变更或停止会立即唤醒
-        {
+        // 可中断等待：配置变更或停止会立即唤醒。
+        // 已经到点（或已过期）就不要等了 —— 否则 wait_secs 被 clamp 成 1，
+        // 会在「到点」与「下一轮」之间每秒空转一次。
+        let due_now = Local::now().timestamp() >= due.fire_ts;
+        if !due_now {
             let g = lock(sched);
             let (mut g, _) = sched
                 .cv
@@ -518,7 +534,9 @@ fn run_loop(app: &AppHandle, sched: &Arc<SchedulerState>, data_dir: &std::path::
         if !sched.running.load(Ordering::SeqCst) {
             return false;
         }
-        // Condvar 允许虚假唤醒、系统休眠也会让等待提前返回；只有真的到点才触发
+        // Condvar 允许虚假唤醒、系统休眠也会让等待提前返回；只有真的到点才触发。
+        // 注意这里是 `continue` 而不是丢弃计划：`t.plan` 保留着，下一轮仍会瞄准同一个
+        // 执行点，不会像以前那样被 `plan_next` 悄悄换成一个更晚的点。
         if Local::now().timestamp() < due.fire_ts {
             continue;
         }
@@ -630,6 +648,49 @@ mod tests {
     #[test]
     fn compute_next_returns_none_without_times() {
         assert_eq!(compute_next(&[], &ALL_WEEK, Local::now()), None);
+    }
+
+    /// 回归守卫：已排定的计划不能在下一轮被重算掉。
+    ///
+    /// 缺陷原貌：主循环每轮无条件 `t.plan = plan_next(..., now)`。某轮若提前返回
+    /// （虚假唤醒 / 系统休眠 / 应用状态未就绪），该执行点已过期，`plan_next`
+    /// 只找严格晚于 now 的点，于是它被悄悄换成一个更晚的点 —— 当天的定时就此丢失。
+    #[test]
+    fn scheduled_plan_survives_later_rounds() {
+        let mut tracks = vec![new_track(seed("a", &["08:30", "12:39"], 0))];
+        let morning = at("2026-12-10 08:00:00");
+        plan_pending_tracks(&mut tracks, morning);
+        let planned = tracks[0].plan.expect("首轮应排出计划");
+        assert_eq!(planned.slot_ts, at("2026-12-10 08:30:00").timestamp());
+
+        // 时间推进到 08:35：这一炮已经该打了，但假设主循环因某种原因还没触发它。
+        // 此时重排**不允许**把它换成 12:39。
+        let late = at("2026-12-10 08:35:00");
+        plan_pending_tracks(&mut tracks, late);
+        let kept = tracks[0].plan.expect("计划不能被清掉");
+        assert_eq!(
+            kept.slot_ts,
+            planned.slot_ts,
+            "已排定的 08:30 被改成了 {:?}，当天的定时会永久丢失",
+            Local.timestamp_opt(kept.slot_ts, 0).single()
+        );
+        assert_eq!(kept.fire_ts, planned.fire_ts, "触发时刻也必须保持不变");
+    }
+
+    /// 计划的清空只应由 `clear_plan`（消费后）触发；清空后下一轮才重排。
+    #[test]
+    fn plan_is_rescheduled_only_after_clear() {
+        let mut tracks = vec![new_track(seed("a", &["08:30"], 0))];
+        let morning = at("2026-12-10 08:00:00");
+        plan_pending_tracks(&mut tracks, morning);
+        let first = tracks[0].plan.unwrap();
+
+        // 模拟消费后清空
+        tracks[0].plan = None;
+        plan_pending_tracks(&mut tracks, at("2026-12-10 09:00:00"));
+        let next = tracks[0].plan.unwrap();
+        assert_ne!(next.slot_ts, first.slot_ts, "清空后应排到下一个点");
+        assert_eq!(next.slot_ts, at("2026-12-11 08:30:00").timestamp());
     }
 
     #[test]
