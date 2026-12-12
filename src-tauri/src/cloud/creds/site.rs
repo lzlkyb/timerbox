@@ -188,10 +188,18 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
     upload(&client, &key, label, origin, payload)?;
 
     if let Err(e) = set_cloud(&state, task_id, true) {
-        // 凭据传上去了，任务却没能标成云端执行（配置只读、任务刚被删掉）：把刚传的
-        // 那份收回来，别在服务器上留一份没人认领的会话
-        log::warn!("凭据已上传，但任务没能改成云端执行：{e}；收回刚上传的那份");
-        let _ = client.delete_credential(key.kind, &key.subject);
+        // 凭据传上去了，任务却没能标成云端执行（配置只读、任务刚被删掉）。
+        // 但同一份凭据可能还被别的任务用着 —— 凭据是按授权存的，一个站点授权下
+        // 可以有好几个签到任务。删掉它会让那些任务立刻变成「凭据已撤销」，
+        // 所以只收确实没人用的那一份。
+        let still_used = key.tasks_using(&cfg).iter().any(|id| id != task_id);
+        if still_used {
+            log::warn!("凭据已上传，但任务没能改成云端执行：{e}；这份凭据还有别的任务在用，留着");
+        } else {
+            // 别在服务器上留一份没人认领的会话
+            log::warn!("凭据已上传，但任务没能改成云端执行：{e}；收回刚上传的那份");
+            let _ = client.delete_credential(key.kind, &key.subject);
+        }
         return Err(e);
     }
     log::info!("任务 {task_id} 改由云端执行");

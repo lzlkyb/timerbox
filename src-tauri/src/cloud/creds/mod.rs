@@ -115,8 +115,8 @@ fn api_urls(entry: &str, self_path: &str, checkin_path: &str) -> Vec<String> {
 ///
 /// `now` 是 Unix 秒。会话 Cookie 的 `expires` 是 -1（浏览器关掉才失效），云端拿着照常能用；
 /// 真有过期时间的，到期就丢掉 —— 带一个过期的过去没有任何用处。域名按 Cookie 的规则比：
-/// `domain` 开头的点表示「含子域」，其余必须完全相同。同一个 Cookie 被两个地址各带回来
-/// 一次时只留第一条（浏览器给的顺序是路径最长的在前）。
+/// 主机与 `domain` 相同、或是它的子域都算（前导点只是写法差异，两种写法一样对待）。
+/// 同一个 Cookie 被两个地址各带回来一次时只留第一条（浏览器给的顺序是路径最长的在前）。
 fn cookie_header(cookies: &[Value], host: &str, now: i64) -> String {
     let host = host
         .trim_start_matches('[')

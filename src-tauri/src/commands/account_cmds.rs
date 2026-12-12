@@ -148,10 +148,13 @@ pub fn set_account_enabled_core(state: &AppState, user: &str, enabled: bool) -> 
     let Some(index) = cfg.accounts.iter().position(|a| a.user == user) else {
         return config::save(&state.data_dir, &cfg).map_err(|e| e.to_string());
     };
+    // 拨回去要还原成**原来的**状态，不能取反：把已经停用的账号再停用一次
+    // （幂等调用、界面连点）时取反会把它意外启用，而这次调用本来什么都没要改。
+    let was = cfg.accounts[index].enabled;
     cfg.accounts[index].enabled = enabled;
     // 有刷步任务由云端执行时，启用账号的个数是它的前提：不满足就把开关拨回去
     if let Err(e) = config::check_cloud(&cfg) {
-        cfg.accounts[index].enabled = !enabled;
+        cfg.accounts[index].enabled = was;
         return Err(e);
     }
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())
@@ -278,6 +281,33 @@ mod tests {
         set_account_enabled_core(&state, &user, false).unwrap();
         remove_account_core(&state, &user, Duration::ZERO).unwrap();
         assert_eq!(state.config.lock().unwrap().accounts.len(), 1);
+        cleanup(&dir);
+    }
+
+    /// 把已经停用的账号再停用一次是幂等的：云端执行的前提不满足时照样报错，
+    /// 但账号必须还是停用 —— 早期实现回滚成「取反」，会把它意外启用。
+    #[test]
+    fn stopping_an_already_stopped_account_does_not_switch_it_on() {
+        let dir = tmp_dir("idempotent");
+        let user = auth::normalize_user("13800138000");
+        let mut cfg = AppConfig {
+            accounts: vec![Account {
+                user: user.clone(),
+                password: "pw".into(),
+                enabled: false,
+            }],
+            ..AppConfig::default()
+        };
+        cfg.tasks[0].cloud = true;
+        // 这份配置本身已经不满足云端执行的前提（0 个启用账号），直接摆进内存
+        let state = AppState::new(dir.clone(), cfg);
+
+        let err = set_account_enabled_core(&state, &user, false).unwrap_err();
+        assert!(err.contains("云端刷步"), "{err}");
+        assert!(
+            !state.config.lock().unwrap().accounts[0].enabled,
+            "幂等的停用不该把开关拨成启用"
+        );
         cleanup(&dir);
     }
 }
