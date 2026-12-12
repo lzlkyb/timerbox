@@ -67,13 +67,15 @@ fn dedup_endpoints<'a>(urls: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> 
     urls.into_iter().filter(|u| seen.insert(*u)).collect()
 }
 
-/// 清单地址列表。优先级：环境变量（联调用）> Gitee 镜像 > tauri.conf.json 里的。
+/// 清单地址列表。优先级：环境变量（联调用，仅 debug 构建与诊断入口认）>
+/// Gitee 镜像 > tauri.conf.json 里的。
 ///
 /// 环境变量里给的是**完整的清单 URL**（如 `http://127.0.0.1:8899/updater.json`），
 /// 不是目录前缀。之前按目录拼接会得到 `http://host/`，请求直接打空路径 —— 这一点
 /// 在本地联调时暴露过：日志里 `error sending request for url (http://127.0.0.1:8899/)`。
+/// 正常启动的发布版不认这个变量（见 `diag`）：清单地址只能是写死的那几个端点。
 fn manifest_endpoints(app: &tauri::AppHandle) -> Result<(Vec<Url>, bool), String> {
-    let custom = std::env::var("TIMERBOX_UPDATE_ENDPOINT").unwrap_or_default();
+    let custom = crate::diag::endpoint_override().unwrap_or_default();
     let custom_urls: Vec<_> =
         dedup_endpoints(custom.split(',').map(str::trim).filter(|u| !u.is_empty()));
     if !custom_urls.is_empty() {
@@ -501,5 +503,21 @@ mod tests {
                 "生产清单端点必须是 https（当前 {raw}）"
             );
         }
+    }
+
+    /// 守卫：安装包的签名里必须写明它是为哪个版本签的，且与清单声明的版本一致。
+    ///
+    /// 清单本身不带签名，单看它的 `version` 字段证明不了 `url` 与 `signature` 指向的
+    /// 是哪一份发布 —— 把一个新版本号配到旧包的签名上就能拿旧包顶替。这道校验要
+    /// 应用自己打开（插件默认关），README 里也写明了有它。
+    #[test]
+    fn signed_version_binding_stays_enabled() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).expect("配置解析失败");
+        assert_eq!(
+            conf["plugins"]["updater"]["requireSignedVersion"],
+            serde_json::Value::Bool(true),
+            "requireSignedVersion 必须保持开启：否则签名里的版本校验形同虚设"
+        );
     }
 }

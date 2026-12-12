@@ -42,6 +42,8 @@ struct Behavior {
     honor_range: bool,
     /// 故意把 Content-Range 的起点写错（模拟镜像的 bug）
     break_range: bool,
+    /// 发完这么多字节就挂住：不关连接，也不再发（模拟代理把连接吊死）
+    stall_after: Option<usize>,
 }
 
 impl Behavior {
@@ -51,6 +53,7 @@ impl Behavior {
             chunk: 64 * 1024,
             honor_range: true,
             break_range: false,
+            stall_after: None,
         }
     }
     fn slow(delay_ms: u64) -> Self {
@@ -59,6 +62,14 @@ impl Behavior {
             chunk: 8 * 1024,
             honor_range: true,
             break_range: false,
+            stall_after: None,
+        }
+    }
+    /// 发 `bytes` 个字节后挂住。`0` 表示连响应头之外的第一个字节都不发。
+    fn stall(bytes: usize) -> Self {
+        Self {
+            stall_after: Some(bytes),
+            ..Self::fast()
         }
     }
     fn ignores_range() -> Self {
@@ -137,8 +148,13 @@ async fn serve(body: Vec<u8>, behavior: Behavior) -> (SocketAddr, Arc<AtomicU64>
                     return;
                 }
                 let mut at = start;
-                while at < total {
-                    let end = (at + behavior.chunk).min(total);
+                // stall_after：只发到指定位置。续传请求从更靠后的位置开始时，
+                // 起点已经在挂住点之后，就一个字节都不发
+                let limit = behavior
+                    .stall_after
+                    .map_or(total, |stop| stop.max(start).min(total));
+                while at < limit {
+                    let end = (at + behavior.chunk).min(limit);
                     if socket.write_all(&body[at..end]).await.is_err() {
                         return;
                     }
@@ -147,6 +163,10 @@ async fn serve(body: Vec<u8>, behavior: Behavior) -> (SocketAddr, Arc<AtomicU64>
                     if !behavior.delay.is_zero() {
                         tokio::time::sleep(behavior.delay).await;
                     }
+                }
+                if limit < total {
+                    // 挂住：不关连接也不再发，直到客户端放弃
+                    std::future::pending::<()>().await;
                 }
                 let _ = socket.shutdown().await;
             });
@@ -161,6 +181,22 @@ fn source(addr: SocketAddr, id_byte: u8) -> Source {
         .user_agent("timerbox-test")
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(60))
+        .build()
+        .unwrap();
+    Source {
+        request: client.get(format!("http://{addr}/pkg.bin")),
+        id: [id_byte; 32],
+    }
+}
+
+/// 同 [`source`]，但带读超时：生产里的下载客户端就有，用来钉住
+/// 「挂死的连接不会一直拖到总超时」。总超时仍然是 60 秒。
+fn source_read_timeout(addr: SocketAddr, id_byte: u8, read_timeout: Duration) -> Source {
+    let client = reqwest::Client::builder()
+        .user_agent("timerbox-test")
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
+        .read_timeout(read_timeout)
         .build()
         .unwrap();
     Source {
@@ -579,6 +615,126 @@ async fn oversized_package_is_rejected_before_downloading_everything() {
     assert!(
         sent < 1024 * 1024,
         "应在读 Content-Length 后立刻拒绝，实际已经收了 {sent} 字节"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ============ 11. 主连接停住（首字节之前）要被候选接管 ============
+//
+// 这三条是实测踩出来的：竞速原来只认「慢但在动」。完全停住的连接窗口均值恰好是 0，
+// 反而被「速率必须大于 0」挡在门外，只能等整条请求的总超时才换源。
+// 这里客户端的总超时都是 60 秒，所以能及时返回只可能是修好了。
+
+#[tokio::test]
+async fn stalled_primary_before_first_byte_is_replaced_by_racing() {
+    let body = payload(3 * 1024 * 1024);
+    // 只发响应头，一个包体字节都不来
+    let (stalled_addr, _, _) = serve(body.clone(), Behavior::stall(0)).await;
+    let (fast_addr, fast_hits, _) = serve(body.clone(), Behavior::fast()).await;
+    let dir = temp_dir("stall-head");
+
+    let started = Instant::now();
+    let result = race::download(
+        &[source(stalled_addr, 1), source(fast_addr, 1)],
+        &dir.join("p.part"),
+        Some(body.len() as u64),
+        |_, _, _, _| {},
+        expect_bytes(body.clone()),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    let (index, bytes) = result.expect("停住的源应被换掉");
+    assert_eq!(bytes, body, "内容必须正确");
+    assert_eq!(index, 1, "应由第 2 个（快）源完成");
+    assert!(fast_hits.load(Ordering::SeqCst) >= 1, "快源必须真的被连过");
+    // 3MB 的包：测速窗口约 2.3 秒、候选采样期约 0.9 秒
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "主连接停住后没有及时换源，耗时 {elapsed:?}（总超时是 60 秒）"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ============ 12. 主连接停住（首块之后）同样要被接管 ============
+
+#[tokio::test]
+async fn stalled_primary_after_first_chunk_is_replaced_by_racing() {
+    let body = payload(3 * 1024 * 1024);
+    // 发 64KB 后挂住。这时窗口均值是 0，接管判定必须认「停住」而不是拒绝 0 速率
+    let (stalled_addr, _, _) = serve(body.clone(), Behavior::stall(64 * 1024)).await;
+    let (fast_addr, _, fast_offset) = serve(body.clone(), Behavior::fast()).await;
+    let dir = temp_dir("stall-body");
+
+    let started = Instant::now();
+    let result = race::download(
+        &[source(stalled_addr, 1), source(fast_addr, 1)],
+        &dir.join("p.part"),
+        Some(body.len() as u64),
+        |_, _, _, _| {},
+        expect_bytes(body.clone()),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    let (index, bytes) = result.expect("停住的源应被换掉");
+    assert_eq!(bytes, body, "内容必须正确");
+    assert_eq!(index, 1, "应由第 2 个（快）源完成");
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "主连接停住后没有及时换源，耗时 {elapsed:?}（总超时是 60 秒）"
+    );
+    // 候选带着主连接已有的进度去连，所以是续传而不是从头下
+    let offset = fast_offset.load(Ordering::SeqCst);
+    assert_ne!(offset, u64::MAX, "候选请求没有带 Range");
+    assert_eq!(
+        offset,
+        64 * 1024,
+        "候选应从主连接已有的进度续传，实际偏移 {offset}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// ============ 13. 没有候选可换时，读超时让停住的连接及时失败 ============
+
+#[tokio::test]
+async fn stalled_source_fails_at_read_timeout_without_waiting_for_total_timeout() {
+    // 单源挂住：竞速帮不上忙。读超时 2 秒、总超时 60 秒 ——
+    // 必须在读超时附近失败并返回可重试错误，而不是拖到总超时。
+    let body = payload(3 * 1024 * 1024);
+    let (stalled_addr, hits, _) = serve(body.clone(), Behavior::stall(0)).await;
+    let dir = temp_dir("read-timeout");
+
+    let started = Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(20),
+        race::download(
+            &[source_read_timeout(stalled_addr, 1, Duration::from_secs(2))],
+            &dir.join("p.part"),
+            Some(body.len() as u64),
+            |_, _, _, _| {},
+            expect_bytes(body),
+        ),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    let error = result
+        .expect("读超时必须让下载返回，而不是挂到测试自己的超时")
+        .expect_err("挂住的源不应成功");
+    assert!(
+        error.retryable(),
+        "读超时属于连接类错误，换个源才有意义: {error}"
+    );
+    // 一次读超时 2 秒，原地重试一次（间隔 1 秒），再超时 2 秒 ≈ 5 秒
+    assert!(
+        elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(12),
+        "应在读超时附近返回，实际 {elapsed:?}（总超时是 60 秒）"
+    );
+    assert!(
+        hits.load(Ordering::SeqCst) >= 2,
+        "可重试的失败应原地再试一次，实际请求 {} 次",
+        hits.load(Ordering::SeqCst)
     );
     std::fs::remove_dir_all(&dir).ok();
 }

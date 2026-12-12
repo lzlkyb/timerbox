@@ -9,6 +9,7 @@
 //! 「改配置」和「刷步执行」混在一起，改一处要先读完全文才敢动手。
 
 mod account_cmds;
+mod checkin_cmds;
 mod config_cmds;
 mod exec;
 mod run_cmds;
@@ -17,6 +18,7 @@ mod system_cmds;
 mod task_cmds;
 
 pub use account_cmds::*;
+pub use checkin_cmds::*;
 pub use config_cmds::*;
 pub use exec::*;
 pub use run_cmds::*;

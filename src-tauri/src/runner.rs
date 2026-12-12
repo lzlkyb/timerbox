@@ -124,46 +124,152 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
         );
     }
 
-    // 更新缓存
+    // 记缓存、回读校验：两路（缓存 token、重新登录重试）提交成功后的收尾是同一套
+    submitted(
+        Written {
+            account,
+            step,
+            app_token: &app_token,
+            user_id: &user_id,
+            dev: &dev,
+            from_cache,
+            note: "",
+        },
+        p,
+        tokens,
+        started,
+    )
+}
+
+/// 一笔已经提交成功的写入：两路收尾时要用的东西。
+struct Written<'a> {
+    account: &'a Account,
+    step: u32,
+    app_token: &'a str,
+    user_id: &'a str,
+    dev: &'a device::Device,
+    from_cache: bool,
+    /// 接在文案末尾（重试那一路写「重新登录重试」）
+    note: &'a str,
+}
+
+/// 回读一次的结论。
+#[derive(Debug, PartialEq, Eq)]
+enum Readback {
+    Matched,
+    Mismatch(u64),
+    Unreadable(String),
+}
+
+/// 回读最多试几次、隔多久。写完立刻读，云端的汇总偶尔慢半拍，会读到写入前的旧值；
+/// 多等一两拍能免掉一批「其实写进去了」的误报。
+const READBACK_ATTEMPTS: u32 = 3;
+const READBACK_DELAY: Duration = Duration::from_secs(1);
+
+/// 一次回读算不算对上。
+fn judge(read: anyhow::Result<Option<u64>>, step: u32) -> Readback {
+    match read {
+        Ok(Some(cloud)) if cloud == u64::from(step) => Readback::Matched,
+        Ok(Some(cloud)) => Readback::Mismatch(cloud),
+        Ok(None) => Readback::Unreadable("云端没有返回当日数据".into()),
+        Err(e) => Readback::Unreadable(e.to_string()),
+    }
+}
+
+/// 回读几次：有一次对上就算通过，都没对上按最后一次的结论算。
+fn read_back(delay: Duration, mut read: impl FnMut() -> Readback) -> Readback {
+    let mut last = Readback::Unreadable("还没有回读".into());
+    for attempt in 0..READBACK_ATTEMPTS {
+        if attempt > 0 {
+            thread::sleep(delay);
+        }
+        last = read();
+        if last == Readback::Matched {
+            break;
+        }
+    }
+    last
+}
+
+/// 提交成功之后的收尾，两路共用：记下 token 缓存、回读校验、组装结果。
+fn submitted(
+    w: Written<'_>,
+    p: StepParams,
+    tokens: &mut TokenMap,
+    started: Instant,
+) -> AccountResult {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     tokens.insert(
-        account.user.clone(),
+        w.account.user.clone(),
         CachedToken {
-            app_token: app_token.clone(),
-            user_id: user_id.clone(),
-            device_id: dev.device_id.clone(),
-            device_name: dev.display_name.clone(),
+            app_token: w.app_token.to_string(),
+            user_id: w.user_id.to_string(),
+            device_id: w.dev.device_id.clone(),
+            device_name: w.dev.display_name.clone(),
             saved_at: now,
         },
     );
+    // 没开校验就不回读：接口说成功就是成功
+    let readback = p.verify.then(|| {
+        read_back(READBACK_DELAY, || {
+            judge(submit::read_today_steps(w.app_token, w.user_id), w.step)
+        })
+    });
+    let masked = config::mask_user(&w.account.user);
+    after_submit(
+        &masked,
+        started,
+        w.step,
+        &w.dev.display_name,
+        w.from_cache,
+        readback,
+        w.note,
+    )
+}
 
-    let cloud = if p.verify {
-        submit::read_today_steps(&tokens[&account.user].app_token, &user_id)
-            .ok()
-            .flatten()
-    } else {
-        None
+/// 按回读结论定成败。`None` = 没开校验。
+///
+/// 开了校验，接口回 200 就不算数了：对不上是失败，读不回来也是失败 ——
+/// 没能确认的写入不能报成功（README「写入回读」）。
+fn after_submit(
+    masked: &str,
+    started: Instant,
+    step: u32,
+    device: &str,
+    from_cache: bool,
+    readback: Option<Readback>,
+    note: &str,
+) -> AccountResult {
+    let (success, cloud, message) = match readback {
+        None => (true, None, format!("写入 {step} 步 [success]{note}")),
+        Some(Readback::Matched) => (
+            true,
+            Some(u64::from(step)),
+            format!("写入 {step} 步 [success] · 回读校验通过{note}"),
+        ),
+        Some(Readback::Mismatch(cloud)) => (
+            false,
+            Some(cloud),
+            format!(
+                "写入 {step} 步，回读为 {cloud} 步：对不上，按失败处理（可能被其它数据源覆盖）{note}"
+            ),
+        ),
+        Some(Readback::Unreadable(error)) => (
+            false,
+            None,
+            format!("写入 {step} 步，但回读失败（{error}），无法确认是否生效，按失败处理{note}"),
+        ),
     };
-
-    let mut msg = format!("写入 {} 步 [success]", step);
-    if let Some(c) = cloud {
-        if c == step as u64 {
-            msg.push_str(" · 回读校验通过");
-        } else {
-            msg.push_str(&format!(" · 回读 {}（与写入不一致，可能被其他源覆盖）", c));
-        }
-    }
-
     AccountResult {
-        user: masked,
-        success: true,
+        user: masked.to_string(),
+        success,
         step: Some(step),
         cloud_step: cloud,
-        device: dev.display_name.clone(),
-        message: msg,
+        device: device.to_string(),
+        message,
         elapsed_ms: started.elapsed().as_millis() as u64,
         from_cache,
     }
@@ -192,37 +298,21 @@ fn retry_fresh(
     if let Err(e) = submit::post_step(step, &t.app_token, &t.user_id, &dev.device_id) {
         return fail(masked, started, &format!("提交步数失败: {}", e), false);
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    tokens.insert(
-        account.user.clone(),
-        CachedToken {
-            app_token: t.app_token.clone(),
-            user_id: t.user_id.clone(),
-            device_id: dev.device_id.clone(),
-            device_name: dev.display_name.clone(),
-            saved_at: now,
+    // 这一路同样要回读：换了 token 重新提交的写入，不会比第一路更可信
+    submitted(
+        Written {
+            account,
+            step,
+            app_token: &t.app_token,
+            user_id: &t.user_id,
+            dev: &dev,
+            from_cache: false,
+            note: " · 重新登录重试",
         },
-    );
-    let cloud = if p.verify {
-        submit::read_today_steps(&t.app_token, &t.user_id)
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-    AccountResult {
-        user: masked.to_string(),
-        success: true,
-        step: Some(step),
-        cloud_step: cloud,
-        device: dev.display_name.clone(),
-        message: format!("写入 {} 步 [success] · 重新登录重试", step),
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        from_cache: false,
-    }
+        p,
+        tokens,
+        started,
+    )
 }
 
 fn fail(masked: &str, started: Instant, message: &str, from_cache: bool) -> AccountResult {
@@ -260,4 +350,104 @@ pub fn run_all(config: &AppConfig, p: StepParams, data_dir: &Path) -> Vec<Accoun
 /// 北京时间字符串，用于日志时间戳。
 pub fn beijing_now() -> String {
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settled(readback: Option<Readback>) -> AccountResult {
+        after_submit(
+            "138***8000",
+            Instant::now(),
+            8_000,
+            "小米手环",
+            false,
+            readback,
+            "",
+        )
+    }
+
+    #[test]
+    fn without_verification_the_interface_answer_is_final() {
+        let r = settled(None);
+        assert!(r.success);
+        assert_eq!(r.cloud_step, None, "没回读就不该有云端值");
+    }
+
+    #[test]
+    fn a_matching_readback_passes() {
+        let r = settled(Some(Readback::Matched));
+        assert!(r.success);
+        assert_eq!(r.cloud_step, Some(8_000));
+    }
+
+    #[test]
+    fn a_write_the_readback_disagrees_with_fails() {
+        // 接口回 200 不算数：对不上就是没写对，不能带着一句「可能被其他源覆盖」算成功
+        let r = settled(Some(Readback::Mismatch(3_000)));
+        assert!(!r.success);
+        assert_eq!(r.step, Some(8_000), "写入值要留着，用户得知道差了多少");
+        assert_eq!(r.cloud_step, Some(3_000));
+        assert!(r.message.contains("回读为 3000 步"));
+    }
+
+    #[test]
+    fn a_write_that_cannot_be_read_back_fails() {
+        let r = settled(Some(Readback::Unreadable("请求超时".into())));
+        assert!(!r.success, "没能确认的写入不能报成功");
+        assert_eq!(r.cloud_step, None);
+        assert!(r.message.contains("无法确认"));
+    }
+
+    #[test]
+    fn judge_compares_the_cloud_total_with_what_was_written() {
+        assert_eq!(judge(Ok(Some(8_000)), 8_000), Readback::Matched);
+        assert_eq!(judge(Ok(Some(3_000)), 8_000), Readback::Mismatch(3_000));
+        assert_eq!(
+            judge(Ok(None), 8_000),
+            Readback::Unreadable("云端没有返回当日数据".into())
+        );
+        assert!(matches!(
+            judge(Err(anyhow::anyhow!("超时")), 8_000),
+            Readback::Unreadable(_)
+        ));
+    }
+
+    #[test]
+    fn a_readback_that_matches_right_away_passes() {
+        let mut reads = 0;
+        let r = read_back(Duration::ZERO, || {
+            reads += 1;
+            Readback::Matched
+        });
+        assert_eq!(r, Readback::Matched);
+        assert_eq!(reads, 1, "对上了就不再读");
+    }
+
+    #[test]
+    fn a_slow_cloud_summary_is_waited_for_not_failed() {
+        // 写完立刻读会读到写入前的旧值：等一拍再读，别把这种误报成失败
+        let mut reads = 0;
+        let r = read_back(Duration::ZERO, || {
+            reads += 1;
+            match reads {
+                1 => Readback::Mismatch(3_000),
+                _ => Readback::Matched,
+            }
+        });
+        assert_eq!(r, Readback::Matched);
+        assert_eq!(reads, 2);
+    }
+
+    #[test]
+    fn a_readback_that_never_matches_is_a_mismatch() {
+        let mut reads = 0;
+        let r = read_back(Duration::ZERO, || {
+            reads += 1;
+            Readback::Mismatch(3_000)
+        });
+        assert_eq!(r, Readback::Mismatch(3_000));
+        assert_eq!(reads, READBACK_ATTEMPTS);
+    }
 }

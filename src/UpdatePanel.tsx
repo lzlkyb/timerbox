@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowUpCircle, X } from "lucide-react";
-import { progressPercent, updateErrorHint } from "./api";
+import { busyWarning, progressPercent, updateErrorHint } from "./api";
 import UpdateNotes from "./UpdateNotes";
 import type { UpdateController } from "./useUpdate";
 
@@ -65,6 +65,9 @@ export default function UpdatePanel({ update }: Props) {
   const percent = progressPercent(state);
   const forced = policy !== null;
   const speedLabel = humanSpeed(speed);
+  // 版本在「看到更新」和「点下载」之间被撤回：不是故障，标题别说成「更新失败」
+  const upToDate = state.phase === "error" && state.errorKind === "up-to-date";
+  const warn = busyTask ? busyWarning(busyTask) : null;
 
   const close = () => {
     dismiss();
@@ -143,9 +146,10 @@ export default function UpdatePanel({ update }: Props) {
               退出软件
             </button>
           </div>
-          {busyTask && (
+          {warn && (
             <div className="update-warn">
-              <p>正在执行「{busyTask}」，现在安装会中断任务。</p>
+              <strong>{warn.title}</strong>
+              <p>{warn.consequence}</p>
               <button className="btn btn-danger" onClick={() => install(true)}>确认中断并更新</button>
             </div>
           )}
@@ -187,9 +191,11 @@ export default function UpdatePanel({ update }: Props) {
               <h3>
                 {state.phase === "staged"
                   ? "更新已就绪"
-                  : state.phase === "error"
-                    ? "更新失败"
-                    : state.phase === "idle" ? "当前已是最新版本" : state.phase === "checking" ? "正在检查更新" : `发现新版本 ${state.info?.version ?? ""}`}
+                  : upToDate
+                    ? "当前已是最新版本"
+                    : state.phase === "error"
+                      ? "更新失败"
+                      : state.phase === "idle" ? "当前已是最新版本" : state.phase === "checking" ? "正在检查更新" : `发现新版本 ${state.info?.version ?? ""}`}
               </h3>
               {!busy && (
                 <button className="icon-btn" onClick={close} title="关闭">
@@ -237,18 +243,19 @@ export default function UpdatePanel({ update }: Props) {
               </p>
             )}
 
-            {state.phase === "error" && (
+            {state.phase === "error" && !upToDate && (
               <p className="update-error">
                 {state.error ?? "未知错误"}
                 <br />
                 <span className="muted">{updateErrorHint(state.errorKind)}</span>
               </p>
             )}
+            {upToDate && <p className="muted">{updateErrorHint(state.errorKind)}</p>}
 
-            {busyTask && (
+            {warn && (
               <div className="update-warn">
-                <strong>正在执行「{busyTask}」</strong>
-                <p>现在安装会中断这次执行，云端步数可能只写了一半。</p>
+                <strong>{warn.title}</strong>
+                <p>{warn.consequence}</p>
                 <div className="update-actions">
                   <button className="btn btn-ghost" onClick={() => install(false)}>
                     等它跑完
@@ -274,7 +281,7 @@ export default function UpdatePanel({ update }: Props) {
                       check();
                     }}
                   >
-                    重试
+                    {upToDate ? "重新检查" : "重试"}
                   </button>
                 ) : state.phase === "available" ? (
                   <button className="btn btn-primary" onClick={download} disabled={busy}>

@@ -203,6 +203,7 @@ mod tests {
         assert_eq!(std::fs::read(new.join("config.dat")).unwrap(), b"old-cfg");
         assert_eq!(std::fs::read(new.join("run_log.json")).unwrap(), b"new-log");
         assert!(r.skipped.contains(&"run_log.json".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

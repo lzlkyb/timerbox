@@ -1,14 +1,20 @@
 import { useState } from "react";
-import { ChevronDown, Play, Trash2 } from "lucide-react";
+import { ChevronDown, KeyRound, Play, Trash2 } from "lucide-react";
 import TimePicker from "./TimePicker";
 import { JITTER_LIMIT, STEP_LIMIT } from "./normalize";
 import {
   KIND_LABEL,
   type Schedule,
+  type SiteCheckinTask,
+  type SiteConnection,
+  type SiteTemplate,
   type TaskConfig,
+  type TaskPatch,
   type TaskStatus,
   specOf,
 } from "./api";
+import { checkinAuth, runBlockReason, taskCanRun } from "./checkin";
+import { useTwoStep } from "./useTwoStep";
 
 const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
 
@@ -25,11 +31,19 @@ interface Props {
   status?: TaskStatus;
   running: boolean;
   accountCount: number;
-  onChange: (patch: Partial<TaskConfig>) => void;
+  /** 站点授权与模板：签到任务据此显示绑定状态 */
+  connections?: SiteConnection[];
+  templates?: SiteTemplate[];
+  /** 有账号绑定正在进行。同一时刻只允许一个，其余的绑定按钮先停下 */
+  binding?: boolean;
+  onChange: (patch: TaskPatch) => void;
   onCommit: () => void;
   onChangeSchedule: (patch: Partial<Schedule>) => void;
   onRun: () => void;
   onRemove: () => void;
+  /** 签到任务：绑定账号，或给已有授权重新登录 */
+  onBind?: (task: SiteCheckinTask, mode: "bind" | "reauth") => void;
+  onUnbind?: (task: SiteCheckinTask) => void;
   /** 删除已进入待确认态：按钮要显式变成「确认删除」，否则用户会重复误点 */
   removeArmed?: boolean;
   onNotify: (msg: string) => void;
@@ -40,17 +54,37 @@ export default function TaskCard({
   status,
   running,
   accountCount,
+  connections = [],
+  templates = [],
+  binding = false,
   onChange,
   onCommit,
   onChangeSchedule,
   onRun,
   onRemove,
+  onBind,
+  onUnbind,
   removeArmed = false,
   onNotify,
 }: Props) {
   const [open, setOpen] = useState(false);
   const [intervalHours, setIntervalHours] = useState(4);
+  /** 解除授权的两段式确认：解绑会连同浏览器里的登录会话一起删掉 */
+  const [unbindArmed, tapUnbind] = useTwoStep<string>();
   const spec = specOf(task);
+
+  const checkin = task.kind === "site-checkin" ? task : null;
+  const auth = checkin ? checkinAuth(checkin, connections) : null;
+  const site = checkin ? templates.find((t) => t.id === checkin.template) : undefined;
+  const siteLabel = site?.label ?? checkin?.template ?? "";
+  const bound = auth && auth.state !== "unbound" ? auth.connection : null;
+  const methodLabel = bound
+    ? (site?.methods.find((m) => m.id === bound.login_method)?.label ?? bound.login_method)
+    : "";
+  // 刷步看有没有启用的 Zepp 账号，签到看站点授权是否可用
+  const canRun = taskCanRun(task, accountCount, connections);
+  const blockReason = runBlockReason(task, accountCount, connections);
+  const needsAuth = auth !== null && auth.state !== "bound";
 
   /** 时间点由 TimePicker 直接给出合法值，这里只负责落库，不再做字符串解析 */
   function setTimes(times: string[]) {
@@ -119,7 +153,19 @@ export default function TaskCard({
             />
             <div className="task-tags">
               <span className="tag">{KIND_LABEL[task.kind]}</span>
-              {task.enabled ? status?.has_retry && <span className="tag tag-warn">待重试</span> : <span className="task-paused">已暂停</span>}
+              {auth &&
+                (auth.state === "bound" ? (
+                  <span className="tag">{siteLabel} · {auth.connection.account_label}</span>
+                ) : (
+                  <span className="tag tag-warn">
+                    {auth.state === "reauth" ? "需重新授权" : "待授权"}
+                  </span>
+                ))}
+              {task.enabled ? (
+                status?.has_retry && <span className="tag tag-warn">待重试</span>
+              ) : (
+                <span className="task-paused">已暂停</span>
+              )}
             </div>
           </div>
         </div>
@@ -133,14 +179,36 @@ export default function TaskCard({
           )}
         </div>
         <div className="task-actions">
-          <button
-            className="btn btn-ghost btn-sm"
-            onClick={onRun}
-            disabled={running || accountCount === 0 || !task.enabled}
-            title={accountCount === 0 ? "先添加并启用账号" : "立即执行这个任务"}
-          >
-            <Play size={14} aria-hidden="true" />执行
-          </button>
+          {/* 授权不可用时，「执行」的位置换成绑定/重新授权：这是这张卡片
+              此刻唯一有意义的动作，点执行只会再撞一次登录页 */}
+          {checkin && needsAuth ? (
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => onBind?.(checkin, auth.state === "reauth" ? "reauth" : "bind")}
+              disabled={binding}
+              title={
+                auth.state === "reauth"
+                  ? "站点登录已失效。重新登录成同一个账号后，任务自动恢复"
+                  : "在专用浏览器窗口里登录站点账号"
+              }
+            >
+              {binding ? (
+                <span className="spinner" aria-hidden="true" />
+              ) : (
+                <KeyRound size={14} aria-hidden="true" />
+              )}
+              {auth.state === "reauth" ? "重新授权" : "绑定账号"}
+            </button>
+          ) : (
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={onRun}
+              disabled={running || !canRun}
+              title={blockReason ?? "立即执行这个任务"}
+            >
+              <Play size={14} aria-hidden="true" />执行
+            </button>
+          )}
           <button
             className="icon-btn expand-task"
             title={open ? "收起设置" : "展开设置"}
@@ -193,6 +261,35 @@ export default function TaskCard({
             </div>
           </div>
 
+          {checkin && (
+            <div className="field">
+              <span>站点账号</span>
+              {auth?.state === "bound" ? (
+                <div className="field-row">
+                  <span>
+                    {siteLabel} · {auth.connection.account_label}
+                  </span>
+                  <span className="muted">通过 {methodLabel} 登录</span>
+                  <button
+                    className={unbindArmed ? "btn btn-danger btn-sm" : "btn btn-ghost btn-sm"}
+                    aria-pressed={unbindArmed !== null}
+                    onClick={() => {
+                      const tap = tapUnbind(checkin.id);
+                      if (tap === "confirm") onUnbind?.(checkin);
+                      if (tap === "arm") {
+                        onNotify("再点一次以确认解除授权：浏览器里的站点登录会一并清除，任务保留");
+                      }
+                    }}
+                  >
+                    {unbindArmed ? "确认解除授权" : "解除授权"}
+                  </button>
+                </div>
+              ) : (
+                <span className="muted">还没有可用的站点授权</span>
+              )}
+            </div>
+          )}
+
           <div className="field">
             <span>按间隔快速填充</span>
             <div className="field-row">
@@ -213,27 +310,27 @@ export default function TaskCard({
             </div>
           </div>
 
-          <div className="field-grid">
-            <label className="field">
-              <span>定时抖动（分钟，0=准点）</span>
-              <input
-                type="number"
-                min={0}
-                max={JITTER_LIMIT}
-                value={task.schedule.jitter_mins}
-                onBlur={onCommit}
-                onChange={(e) =>
-                  onChangeSchedule({
-                    jitter_mins: readNumber(
-                      e.target.value,
-                      task.schedule.jitter_mins
-                    ),
-                  })
-                }
-              />
-            </label>
+          {spec.kind === "zepp-step" && (
+            <div className="field-grid">
+              <label className="field">
+                <span>定时抖动（分钟，0=准点）</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={JITTER_LIMIT}
+                  value={task.schedule.jitter_mins}
+                  onBlur={onCommit}
+                  onChange={(e) =>
+                    onChangeSchedule({
+                      jitter_mins: readNumber(
+                        e.target.value,
+                        task.schedule.jitter_mins
+                      ),
+                    })
+                  }
+                />
+              </label>
 
-            {spec.kind === "zepp-step" && (
               <div className="field">
                 <span>写入后回读校验</span>
                 <div className="toggle-row">
@@ -253,47 +350,54 @@ export default function TaskCard({
                   <span className="muted">{spec.verify ? "已开启" : "已关闭"}</span>
                 </div>
               </div>
-            )}
-          </div>
-
-          {spec.kind === "zepp-step" && (
-            <div className="field-grid">
-              <label className="field">
-                <span>最小步数</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={STEP_LIMIT}
-                  value={spec.min_step}
-                  onBlur={onCommit}
-                  onChange={(e) =>
-                    onChange({
-                      min_step: readNumber(e.target.value, spec.min_step),
-                    })
-                  }
-                />
-              </label>
-              <label className="field">
-                <span>最大步数</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={STEP_LIMIT}
-                  value={spec.max_step}
-                  onBlur={onCommit}
-                  onChange={(e) =>
-                    onChange({
-                      max_step: readNumber(e.target.value, spec.max_step),
-                    })
-                  }
-                />
-              </label>
             </div>
           )}
 
           {spec.kind === "zepp-step" && (
+            <>
+              <div className="field-grid">
+                <label className="field">
+                  <span>最小步数</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={STEP_LIMIT}
+                    value={spec.min_step}
+                    onBlur={onCommit}
+                    onChange={(e) =>
+                      onChange({
+                        min_step: readNumber(e.target.value, spec.min_step),
+                      })
+                    }
+                  />
+                </label>
+                <label className="field">
+                  <span>最大步数</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={STEP_LIMIT}
+                    value={spec.max_step}
+                    onBlur={onCommit}
+                    onChange={(e) =>
+                      onChange({
+                        max_step: readNumber(e.target.value, spec.max_step),
+                      })
+                    }
+                  />
+                </label>
+              </div>
+
+              <p className="hint">
+                步数区间按执行时间折算，22:00 后使用完整区间。
+              </p>
+            </>
+          )}
+
+          {checkin && (
             <p className="hint">
-              步数区间按执行时间折算，22:00 后使用完整区间。
+              签到在后台浏览器里完成，沿用你绑定时登录的站点会话。遇到验证码、授权过期或账号不一致时，
+              任务会暂停并提醒你重新授权；结果不明的那次不会重复提交。
             </p>
           )}
         </div>

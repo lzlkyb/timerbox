@@ -37,6 +37,16 @@ pub struct TrackSeed {
     pub jitter_mins: u32,
 }
 
+/// 一次定时触发的计划实例。
+///
+/// 签到任务靠它去重：同一个计划时刻只执行一次，失败重试与重启后的补跑
+/// 带的都是同一个实例。刷步任务不关心它。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanInstance {
+    /// 配置里写的那个执行点（Unix 秒）
+    pub slot_ts: i64,
+}
+
 /// 运行时轨道：配置 + 本轨道自己的重试与已排定的计划。
 #[derive(Debug, Clone)]
 struct Track {
@@ -45,6 +55,8 @@ struct Track {
     retry_at: Option<i64>,
     /// 本轮已经重试的次数
     retries: u32,
+    /// 待重试的那一轮所属的计划实例（重试要沿用同一个实例）
+    retry_slot: Option<i64>,
     /// 已排定的下一次执行计划；稳定保存是为了让界面显示与实际触发一致
     plan: Option<Plan>,
     /// 当前计划使用的抖动随机数，只在重新排计划时重掷
@@ -109,23 +121,34 @@ impl SchedulerState {
         self.cv.notify_all();
     }
 
-    /// 配置变更：重建轨道。已排定的计划全部作废（时间表可能整个换了）。
+    /// 配置变更：重建轨道。
+    ///
+    /// **时间表没变的轨道，已排定的计划原样保留。** 以前是全部作废再重排，而重排
+    /// 只找严格晚于现在的执行点：执行点已经到了、还在抖动窗口里等着的这几分钟，
+    /// 任何一次保存配置（改任务名、加账号、解绑授权）都会把这一炮悄悄换成下一个
+    /// 执行点 —— 表现为「定时任务没跑」，而且只发生在那几分钟里，极难复现。
+    /// 时间表真的变了才作废。
     pub fn update_tracks(&self, seeds: Vec<TrackSeed>) {
         {
             let mut c = lock(self);
-            // 保留仍在的轨道的重试状态：改个时间点不该把「刚失败待重试」一起清掉
-            let old: HashMap<String, (Option<i64>, u32)> = c
+            let old: HashMap<String, Track> = c
                 .tracks
-                .iter()
-                .map(|t| (t.seed.task_id.clone(), (t.retry_at, t.retries)))
+                .drain(..)
+                .map(|t| (t.seed.task_id.clone(), t))
                 .collect();
             c.tracks = seeds
                 .into_iter()
                 .map(|s| {
                     let mut t = new_track(s);
-                    if let Some((retry_at, retries)) = old.get(&t.seed.task_id) {
-                        t.retry_at = *retry_at;
-                        t.retries = *retries;
+                    if let Some(prev) = old.get(&t.seed.task_id) {
+                        // 保留重试状态：改个时间点不该把「刚失败待重试」一起清掉
+                        t.retry_at = prev.retry_at;
+                        t.retries = prev.retries;
+                        t.retry_slot = prev.retry_slot;
+                        if same_schedule(&prev.seed, &t.seed) {
+                            t.plan = prev.plan;
+                            t.roll = prev.roll;
+                        }
                     }
                     t
                 })
@@ -174,8 +197,50 @@ fn new_track(seed: TrackSeed) -> Track {
         seed,
         retry_at: None,
         retries: 0,
+        retry_slot: None,
         plan: None,
         roll: 0,
+    }
+}
+
+/// 两条轨道定义的时间表是否相同。只有这三项会影响计划，任务名之类的改动不算。
+fn same_schedule(a: &TrackSeed, b: &TrackSeed) -> bool {
+    a.times == b.times && a.weekdays == b.weekdays && a.jitter_mins == b.jitter_mins
+}
+
+/// 启动补跑的簿记。
+///
+/// 补跑只 promise 给「进程重启」：启动之后做一轮就结束。以前每次配置变更都把
+/// 判定重做一遍，于是任何一次保存配置 —— 新增任务、启用账号、改个开关 ——
+/// 都会让「今天还没跑过」的任务立刻执行一遍，用户完全没料到。
+#[derive(Debug, Default)]
+struct CatchUp {
+    /// 是否还处在启动补跑阶段。一轮判定查不到要补的任务时结束。
+    open: bool,
+    /// 每个任务同一自然日只尝试一次补跑，避免「没有任何启用账号」时无限空转
+    tried: HashMap<String, String>,
+}
+
+impl CatchUp {
+    fn new() -> Self {
+        Self {
+            open: true,
+            tried: HashMap::new(),
+        }
+    }
+
+    /// 这个任务此刻要不要做补跑判定。
+    fn pending(&self, task_id: &str, today: &str) -> bool {
+        self.open && self.tried.get(task_id).is_none_or(|d| d != today)
+    }
+
+    fn record(&mut self, task_id: &str, today: &str) {
+        self.tried.insert(task_id.to_string(), today.to_string());
+    }
+
+    /// 启动这一轮查完了。之后的配置变更不再触发补跑，下一个执行点照常来。
+    fn close(&mut self) {
+        self.open = false;
     }
 }
 
@@ -310,22 +375,32 @@ fn retry_delay_secs(retries: u32) -> Option<i64> {
     Some(RETRY_BASE_SECS * (i64::from(retries) + 1))
 }
 
-/// 根据某个任务本轮的结果安排重试或清除重试。
-fn schedule_retry_after(sched: &SchedulerState, task_id: &str, total: usize, success: usize) {
+/// 通用重试安排。`retryable` 由执行入口按任务类型判定：
+/// 刷步看「全失败」，签到只认「提交之前的临时故障」—— 待授权、待核实、
+/// 站点异常排回队列只会在同样的地方再失败一次。`slot` 是这一轮所属的计划实例。
+fn schedule_retry(sched: &SchedulerState, task_id: &str, retryable: bool, slot: Option<i64>) {
     let mut c = lock(sched);
     let Some(t) = c.tracks.iter_mut().find(|t| t.seed.task_id == task_id) else {
         return;
     };
-    if total > 0
-        && success == 0
-        && let Some(delay) = retry_delay_secs(t.retries)
-    {
+    if retryable && let Some(delay) = retry_delay_secs(t.retries) {
         t.retry_at = Some(Local::now().timestamp() + delay);
+        t.retry_slot = slot;
         t.retries += 1;
         return;
     }
     t.retry_at = None;
+    t.retry_slot = None;
     t.retries = 0;
+}
+
+/// 今天某个时间点（HH:MM）对应的 Unix 秒。补跑用它还原出计划实例。
+fn slot_ts_of_day(label: &str, now: chrono::DateTime<Local>) -> Option<i64> {
+    let m = parse_hhmm(label)?;
+    let ndt = now
+        .date_naive()
+        .and_hms_opt((m / 60) as u32, (m % 60) as u32, 0)?;
+    localize(ndt).map(|d| d.timestamp())
 }
 
 /// 某个任务本轮结束后，把它已消费掉的计划清空，强制下一轮重算。
@@ -367,6 +442,8 @@ struct Due {
     kind: Kind,
     /// 配置里写的时间点（HH:MM），用于写 marker
     slot_label: String,
+    /// 本轮所属的计划实例；重试沿用排它时的那个实例
+    slot_ts: Option<i64>,
     fire_ts: i64,
 }
 
@@ -388,15 +465,15 @@ pub fn spawn(
 
 /// 调度主循环。返回 `true` 表示「意外结束、请求重启」，`false` 表示收到停机信号。
 ///
-/// **等待状态全部是局部变量**（`booted` / `grace_pending` / `catch_day`），所以每次
+/// **等待状态全部是局部变量**（`booted` / `grace_pending` / `catch_up`），所以每次
 /// panic 重启都是干净的重新开始：启动缓冲重走一遍、补跑判定重算。代价是可能重复
-/// 触发一次同任务的补跑，但 `marker` 与 `catch_day` 双重去重能挡住绝大多数情况，
+/// 触发一次同任务的补跑，但 `marker` 与补跑簿记双重去重能挡住绝大多数情况，
 /// 而「少跑一次」的代价比「多跑一次」大得多。
 fn run_loop(app: &AppHandle, sched: &Arc<SchedulerState>, data_dir: &std::path::Path) -> bool {
     let booted = Instant::now();
     let mut grace_pending = true;
-    // 每个任务同一自然日只尝试一次补跑，避免「没有任何启用账号」时无限空转
-    let mut catch_day: HashMap<String, String> = HashMap::new();
+    // 补跑只在启动之后做一轮（见 `CatchUp`）
+    let mut catch_up = CatchUp::new();
 
     loop {
         if !sched.running.load(Ordering::SeqCst) {
@@ -420,36 +497,39 @@ fn run_loop(app: &AppHandle, sched: &Arc<SchedulerState>, data_dir: &std::path::
         let now = Local::now();
         let today = now.format("%Y-%m-%d").to_string();
 
-        // 1) 补跑：逐个任务检查「今天有已过去的点，而该任务今天一次都没自动跑过」
-        let catch = {
-            let book = marker::load(data_dir);
-            let c = lock(sched);
-            let mut found: Option<(String, String)> = None;
-            for t in c.tracks.iter() {
-                let id = &t.seed.task_id;
-                if catch_day.get(id).is_some_and(|d| d == &today) {
+        // 1) 补跑：逐个任务检查「今天有已过去的点，而该任务今天一次都没自动跑过」。
+        //    只在启动之后做；这一轮查完就收工。
+        if catch_up.open {
+            let found = {
+                let book = marker::load(data_dir);
+                let c = lock(sched);
+                c.tracks.iter().find_map(|t| {
+                    let id = &t.seed.task_id;
+                    catch_up
+                        .pending(id, &today)
+                        .then(|| catch_up_slot(&t.seed.times, &t.seed.weekdays, &book.get(id), now))
+                        .flatten()
+                        .map(|slot| (id.clone(), slot))
+                })
+            };
+            match found {
+                Some((task_id, slot)) => {
+                    catch_up.record(&task_id, &today);
+                    log::info!("补跑任务 {task_id}，时间点 {slot}");
+                    // 补跑属于「那个已经过去的执行点」，所以带上它的计划实例
+                    let slot_ts = slot_ts_of_day(&slot, now);
+                    let plan = slot_ts.map(|slot_ts| PlanInstance { slot_ts });
+                    let summary = crate::commands::trigger_task_with(app, &task_id, "补跑", plan);
+                    // 只要真的跑了账号就记标记（含失败），否则失败后会反复补跑打云端
+                    if summary.total > 0 {
+                        marker::mark(data_dir, &task_id, &today, &slot);
+                        schedule_retry(sched, &task_id, summary.retryable, slot_ts);
+                    }
+                    clear_plan(sched, &task_id);
                     continue;
                 }
-                if let Some(slot) =
-                    catch_up_slot(&t.seed.times, &t.seed.weekdays, &book.get(id), now)
-                {
-                    found = Some((id.clone(), slot));
-                    break;
-                }
+                None => catch_up.close(),
             }
-            found
-        };
-        if let Some((task_id, slot)) = catch {
-            catch_day.insert(task_id.clone(), today.clone());
-            log::info!("补跑任务 {task_id}，时间点 {slot}");
-            let summary = crate::commands::trigger_task(app, &task_id, "补跑");
-            // 只要真的跑了账号就记标记（含失败），否则失败后会反复补跑打云端
-            if summary.total > 0 {
-                marker::mark(data_dir, &task_id, &today, &slot);
-                schedule_retry_after(sched, &task_id, summary.total, summary.success);
-            }
-            clear_plan(sched, &task_id);
-            continue;
         }
 
         // 2) 为每条轨道排定计划（计划稳定保存，不每轮重掷抖动）并取最早的一个
@@ -475,18 +555,20 @@ fn run_loop(app: &AppHandle, sched: &Arc<SchedulerState>, data_dir: &std::path::
                         task_id: id.clone(),
                         kind: Kind::Slot,
                         slot_label: label,
+                        slot_ts: Some(p.slot_ts),
                         fire_ts: p.fire_ts,
                     };
                     if best.as_ref().is_none_or(|b| cand.fire_ts < b.fire_ts) {
                         best = Some(cand);
                     }
                 }
-                // 重试点
+                // 重试点：沿用排它时的那个计划实例
                 if let Some(r) = t.retry_at {
                     let cand = Due {
                         task_id: id,
                         kind: Kind::Retry,
                         slot_label: String::new(),
+                        slot_ts: t.retry_slot,
                         fire_ts: r,
                     };
                     if best.as_ref().is_none_or(|b| cand.fire_ts < b.fire_ts) {
@@ -525,8 +607,8 @@ fn run_loop(app: &AppHandle, sched: &Arc<SchedulerState>, data_dir: &std::path::
                 .unwrap_or_else(|e| e.into_inner());
             if g.wake {
                 g.wake = false;
-                // 配置变了：补跑判定与计划都应重做一次
-                catch_day.clear();
+                // 配置变了：计划已在 `update_tracks` 里处理（时间表没变的轨道保留原计划）。
+                // 不在这里重做补跑判定 —— 补跑只属于启动，见 `CatchUp`。
                 continue;
             }
         }
@@ -557,12 +639,13 @@ fn run_loop(app: &AppHandle, sched: &Arc<SchedulerState>, data_dir: &std::path::
             Kind::Slot => "定时",
         };
         log::info!("触发任务 {}（{}）", due.task_id, trigger);
-        let summary = crate::commands::trigger_task(app, &due.task_id, trigger);
+        let plan = due.slot_ts.map(|slot_ts| PlanInstance { slot_ts });
+        let summary = crate::commands::trigger_task_with(app, &due.task_id, trigger, plan);
         if due.kind == Kind::Slot && summary.total > 0 {
             let fired = Local::now().format("%Y-%m-%d").to_string();
             marker::mark(data_dir, &due.task_id, &fired, &due.slot_label);
         }
-        schedule_retry_after(sched, &due.task_id, summary.total, summary.success);
+        schedule_retry(sched, &due.task_id, summary.retryable, due.slot_ts);
         clear_plan(sched, &due.task_id);
     }
 }
@@ -776,6 +859,147 @@ mod tests {
         assert_eq!(retry_delay_secs(2), None);
     }
 
+    /// 签到任务只有「提交之前的临时故障」才重试。待授权、待核实、站点异常
+    /// 都是不可重试的结论 —— 排回队列只会在同样的地方再失败一次，
+    /// 对「待核实」来说还等于重复提交。
+    #[test]
+    fn retry_is_scheduled_only_when_the_run_says_retryable() {
+        use crate::checkin::CheckinOutcome as O;
+        let s = SchedulerState::new(vec![seed("checkin", &["23:59"], 0)]);
+        // 不可重试的结论：每一条都不该把任务排回队列
+        for outcome in [
+            O::NeedsAuth {
+                reason: String::new(),
+            },
+            O::NeedsVerification {
+                detail: String::new(),
+            },
+            O::SiteRejected {
+                detail: String::new(),
+            },
+            O::Refused {
+                detail: String::new(),
+            },
+            O::CheckedIn {
+                receipt: String::new(),
+            },
+            O::AlreadyCheckedIn {
+                evidence: String::new(),
+            },
+            O::Unconfirmed {
+                detail: String::new(),
+            },
+        ] {
+            schedule_retry(&s, "checkin", outcome.is_retryable(), Some(1_700_000_000));
+            assert!(
+                !s.has_pending_retry("checkin"),
+                "{} 不应排重试",
+                outcome.label()
+            );
+        }
+
+        let transient = O::Retryable {
+            detail: String::new(),
+        };
+        schedule_retry(&s, "checkin", transient.is_retryable(), Some(1_700_000_000));
+        assert!(s.has_pending_retry("checkin"), "提交前的临时故障应排重试");
+        let slot = lock(&s).tracks[0].retry_slot;
+        assert_eq!(slot, Some(1_700_000_000), "重试要记住自己属于哪个计划实例");
+
+        // 不可重试的结果同时清掉已有的重试
+        schedule_retry(&s, "checkin", false, None);
+        assert!(!s.has_pending_retry("checkin"));
+    }
+
+    /// 改时间表时，待重试所属的计划实例也要一起保留，否则重试会变成一个没有实例的触发。
+    #[test]
+    fn update_tracks_keeps_retry_slot() {
+        let s = SchedulerState::new(vec![seed("a", &["23:59"], 0)]);
+        schedule_retry(&s, "a", true, Some(1_700_000_100));
+        s.update_tracks(vec![seed("a", &["08:00"], 0)]);
+        assert_eq!(lock(&s).tracks[0].retry_slot, Some(1_700_000_100));
+    }
+
+    /// 回归守卫：保存配置不能丢掉「执行点已经到了、还在抖动窗口里等着」的那一炮。
+    ///
+    /// 缺陷原貌：`update_tracks` 把所有轨道的计划清空再重排，而重排只找严格晚于
+    /// 现在的执行点。08:30 的点抖到 08:38，08:33 改个任务名 —— 08:38 那一炮就没了。
+    #[test]
+    fn update_tracks_keeps_the_scheduled_plan_when_the_schedule_is_unchanged() {
+        let s = SchedulerState::new(vec![seed("a", &["08:30"], 0)]);
+        plan_pending_tracks(&mut lock(&s).tracks, at("2026-12-10 08:00:00"));
+        let planned = lock(&s).tracks[0].plan.expect("应排出 08:30 的计划");
+        assert_eq!(planned.slot_ts, at("2026-12-10 08:30:00").timestamp());
+
+        // 08:33：只改了任务名，时间表没动
+        let mut renamed = seed("a", &["08:30"], 0);
+        renamed.name = "改过名字".into();
+        s.update_tracks(vec![renamed]);
+
+        let c = lock(&s);
+        assert_eq!(c.tracks[0].seed.name, "改过名字", "新配置要生效");
+        let kept = c.tracks[0].plan.expect("计划不能被清掉");
+        assert_eq!(
+            kept.fire_ts, planned.fire_ts,
+            "抖动窗口内的执行点被换掉了，当天的定时会永久丢失"
+        );
+    }
+
+    /// 时间表真的变了：旧计划必须作废，按新的时间表重排。
+    #[test]
+    fn update_tracks_drops_the_plan_when_the_schedule_changes() {
+        let s = SchedulerState::new(vec![seed("a", &["08:30"], 0)]);
+        plan_pending_tracks(&mut lock(&s).tracks, at("2026-12-10 08:00:00"));
+        assert!(lock(&s).tracks[0].plan.is_some());
+
+        s.update_tracks(vec![seed("a", &["09:00"], 0)]);
+        assert!(
+            lock(&s).tracks[0].plan.is_none(),
+            "时间表变了就不能沿用旧计划"
+        );
+        plan_pending_tracks(&mut lock(&s).tracks, at("2026-12-10 08:10:00"));
+        let replanned = lock(&s).tracks[0].plan.unwrap();
+        assert_eq!(replanned.slot_ts, at("2026-12-10 09:00:00").timestamp());
+    }
+
+    /// 抖动上限变了也算时间表变了：同一炮的抖动需要重掷。
+    #[test]
+    fn changing_the_jitter_limit_replans() {
+        let s = SchedulerState::new(vec![seed("a", &["08:30"], 0)]);
+        plan_pending_tracks(&mut lock(&s).tracks, at("2026-12-10 08:00:00"));
+        s.update_tracks(vec![seed("a", &["08:30"], 10)]);
+        assert!(lock(&s).tracks[0].plan.is_none(), "抖动变了就该重排");
+    }
+
+    /// 补跑只属于启动。以前每次配置变更都把判定重做一遍：新增任务、启用账号、
+    /// 改个开关，都会让「今天还没跑过」的任务立刻执行一遍。
+    #[test]
+    fn catch_up_runs_only_right_after_startup() {
+        let mut c = CatchUp::new();
+        assert!(c.pending("a", "2026-12-10"), "启动之后先做一轮补跑");
+        c.record("a", "2026-12-10");
+        assert!(!c.pending("a", "2026-12-10"), "同一天不重复尝试");
+        assert!(c.pending("b", "2026-12-10"), "别的任务照常判定");
+
+        // 这一轮查完（没有要补的了）：补跑阶段结束
+        c.close();
+        // 之后无论是新的一天、新启用的任务，还是配置变更，都不再补跑
+        assert!(!c.pending("a", "2026-12-11"));
+        assert!(!c.pending("new", "2026-12-10"));
+        c.record("late", "2026-12-10");
+        assert!(!c.pending("late", "2026-12-10"), "结束后记账也换不回补跑");
+    }
+
+    #[test]
+    fn catch_up_slot_maps_to_todays_plan_instance() {
+        let now = at("2026-12-10 13:00:00");
+        assert_eq!(
+            slot_ts_of_day("12:39", now),
+            Some(at("2026-12-10 12:39:00").timestamp())
+        );
+        assert_eq!(slot_ts_of_day("25:00", now), None);
+    }
+
     #[test]
     fn next_run_is_earliest_across_tracks() {
         // 多轨的核心语义：谁先到点就报谁，不能被某一条轨道独占
@@ -796,12 +1020,12 @@ mod tests {
         // 失败的那个必须排在第二位：如果放在第一位，"错误地只处理第一个轨道"
         // 这种 bug 会恰好写对目标而让测试假通过（实测踩过）。
         let s = SchedulerState::new(vec![seed("a", &["23:59"], 0), seed("b", &["23:59"], 0)]);
-        schedule_retry_after(&s, "b", 2, 0);
+        schedule_retry(&s, "b", true, None);
         assert!(s.has_pending_retry("b"), "B 应有待重试");
         assert!(!s.has_pending_retry("a"), "A 不应被牵连");
 
         // 成功则清除本轨道重试
-        schedule_retry_after(&s, "b", 2, 2);
+        schedule_retry(&s, "b", false, None);
         assert!(!s.has_pending_retry("b"));
     }
 
@@ -809,10 +1033,10 @@ mod tests {
     fn retry_is_bounded_per_track() {
         let s = SchedulerState::new(vec![seed("a", &["23:59"], 0)]);
         for _ in 0..MAX_RETRIES {
-            schedule_retry_after(&s, "a", 1, 0);
+            schedule_retry(&s, "a", true, None);
         }
         // 两次重试用完后再失败，就不该再排重试
-        schedule_retry_after(&s, "a", 1, 0);
+        schedule_retry(&s, "a", true, None);
         assert!(!s.has_pending_retry("a"), "超过上限应放弃本轮");
     }
 
@@ -820,7 +1044,7 @@ mod tests {
     fn update_tracks_keeps_pending_retry_of_surviving_task() {
         // 改个执行时间不该把「刚失败、待重试」一起清掉
         let s = SchedulerState::new(vec![seed("a", &["23:59"], 0)]);
-        schedule_retry_after(&s, "a", 1, 0);
+        schedule_retry(&s, "a", true, None);
         assert!(s.has_pending_retry("a"));
 
         s.update_tracks(vec![seed("a", &["08:00"], 0), seed("b", &["09:00"], 0)]);

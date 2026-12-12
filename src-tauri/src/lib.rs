@@ -5,8 +5,10 @@
 
 pub mod app_state;
 pub mod atomic;
+pub mod checkin;
 pub mod commands;
 pub mod config;
+pub mod diag;
 pub mod logger;
 pub mod marker;
 pub mod migrate;
@@ -67,7 +69,7 @@ fn run_verify_channel() {
 pub fn run() {
     // 诊断入口必须在建窗口之前处理：它要在没有 GUI 的情况下跑完整更新链路并退出。
     // 放在 `Builder` 之后也行，但那会多闪一个窗口、也多一次单实例检查的副作用。
-    if std::env::args().any(|a| a == "--verify-update-channel") {
+    if diag::verifying_channel() {
         run_verify_channel();
         return;
     }
@@ -120,12 +122,17 @@ pub fn run() {
             // 旧 productName 的自启项留着会让旧版和新版开机同时启动、各写一份数据
             migrate::remove_legacy_autostart();
 
-            let cfg = config::load(&data_dir);
+            let (cfg, load_notes) = config::load_reported(&data_dir);
+            for note in &load_notes {
+                // 读不出来或损坏是用户必须知道的事；找回留档也记一笔备查
+                log::warn!("读配置：{}", note.describe());
+            }
             let want_autostart = cfg.autostart;
             // 窗口几何要先取出来：cfg 马上会被 move 进 AppState，而 apply 几何
             // 必须发生在 manage 之后（setup 内 manage 完 try_state 还取不到）
             let window_prefs = cfg.window.clone();
             let state = AppState::new(data_dir.clone(), cfg);
+            state.note_config_load(load_notes);
 
             // 开机自启按配置落地：注册表项可能指向上次的 exe（debug 换 release），
             // 所以每次启动都重写一遍，而不是只在开关变化时写。
@@ -197,6 +204,10 @@ pub fn run() {
                 window::apply_saved_geometry(&w, &window_prefs);
             }
 
+            // 签到登记的整理必须在调度线程之前：上一次运行若在提交前退出，
+            // 留下的 Prepared 登记要先清掉，否则补跑会被当成重复触发。
+            commands::recover_checkins(&handle);
+
             // 先 manage 再起线程：调度线程第一件事就是 trigger_task，而它要
             // 通过 State<AppState> 拿配置；顺序反了会读到「状态未就绪」空转一轮。
             app.state::<AppState>().start_scheduler(&handle);
@@ -242,6 +253,12 @@ pub fn run() {
             commands::set_account_enabled,
             commands::add_task,
             commands::remove_task,
+            commands::list_checkin_templates,
+            commands::add_checkin_task,
+            commands::start_site_bind,
+            commands::cancel_site_bind,
+            commands::unbind_site_account,
+            commands::acknowledge_checkin,
             commands::get_autostart,
             commands::set_autostart,
             commands::log_frontend_error,

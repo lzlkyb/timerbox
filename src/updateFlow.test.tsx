@@ -162,4 +162,39 @@ describe("真实更新状态与按钮链", () => {
     expect(checkCount()).toBe(2);
     expect(api.getUpdateState).toBeDefined();
   });
+
+  it("安装撞上正在跑的签到：后果说的是签到的事，不是「云端步数写了一半」", async () => {
+    mocks.invoke.mockImplementation(async (name: string) => {
+      if (name === "get_update_state") return idle;
+      // Tauri 的命令错误是一串文字，不是 Error
+      if (name === "install_update") throw "BUSY:checkin:AgentRouter 签到";
+      return null;
+    });
+    await mount();
+    await emit({ ...available, phase: "staged", total: 1024 });
+    await click("有新版本 0.3.0");
+    await click("安装并重启");
+
+    expect(host.textContent).toContain("正在执行「AgentRouter 签到」");
+    expect(host.textContent).toContain("待核实");
+    expect(host.textContent).not.toContain("云端步数");
+    // 两条路都在：等，或者明知后果仍要更新
+    expect(host.textContent).toContain("等它跑完");
+    expect(host.textContent).toContain("仍要更新");
+  });
+
+  it("版本在点下载之前被撤回：说「已是最新版本」，不报「更新失败」", async () => {
+    await mount();
+    await emit({
+      ...idle,
+      phase: "error",
+      error: "这个版本已不再提供，当前已是最新版本",
+      errorKind: "up-to-date",
+    });
+    await click("更新检查失败");
+
+    expect(host.textContent).toContain("当前已是最新版本");
+    expect(host.textContent).not.toContain("更新失败");
+    expect(host.textContent).not.toContain("更新清单格式异常");
+  });
 });

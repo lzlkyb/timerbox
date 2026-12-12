@@ -27,7 +27,7 @@
 //! 所以 `next()` 只等网络，`record()` 才落盘，两者分开。
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
@@ -52,6 +52,10 @@ pub struct Transfer {
     pub first_byte: Option<Instant>,
     /// 采样结束时刻。竞速时主动暂停读取，这段时间不能算成「网络变慢」。
     pub sample_end: Option<Instant>,
+    /// 建连成功的时刻。还没收到首字节时，「停住」从这里起算
+    pub opened_at: Instant,
+    /// 最后一个字节落下的时刻，用来判定连接是不是已经停住
+    pub last_byte: Option<Instant>,
     file: Option<tokio::fs::File>,
     /// 采样到上限后被截断的 chunk 尾巴。接管后才消费，避免截断或重建连接。
     pub held: Option<Vec<u8>>,
@@ -180,9 +184,17 @@ impl Transfer {
             received: 0,
             first_byte: None,
             sample_end: None,
+            opened_at: Instant::now(),
+            last_byte: None,
             file,
             held: None,
         })
+    }
+
+    /// 距离上一个字节过了多久。还没收到首字节时从建连成功算起 ——
+    /// 响应头到了却一个包体字节都不来，同样是停住。
+    pub fn idle_for(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.last_byte.unwrap_or(self.opened_at))
     }
 
     /// 等下一个 chunk。**只等网络，不写盘** —— 被 `select!` 取消不会丢半个磁盘写。
@@ -203,12 +215,14 @@ impl Transfer {
         if self.total.is_some_and(|total| size > total) {
             return Err(PackageDownloadError::InvalidRange);
         }
-        if !chunk.is_empty() {
-            self.first_byte.get_or_insert_with(Instant::now);
-        }
         if let Some(file) = self.file.as_mut() {
             file.write_all(chunk).await?;
             file.flush().await?;
+        }
+        if !chunk.is_empty() {
+            let now = Instant::now();
+            self.first_byte.get_or_insert(now);
+            self.last_byte = Some(now);
         }
         self.bytes.extend_from_slice(chunk);
         self.received += chunk.len() as u64;

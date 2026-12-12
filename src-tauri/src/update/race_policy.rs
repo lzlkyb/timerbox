@@ -106,6 +106,12 @@ impl Policy {
     pub fn worth_racing(&self) -> bool {
         self.total_bytes > 0 && self.probe_bytes > 0
     }
+
+    /// 多久没有新字节算「停住」。取测速窗口的长度：一整个窗口颗粒无收，
+    /// 比任何「慢」都慢；而正常抖动远不到这个量级。
+    pub fn stall_after(&self) -> Duration {
+        self.window
+    }
 }
 
 impl Default for Policy {
@@ -156,6 +162,9 @@ impl Meter {
 /// 1. 两边都知道总长度，且**是同一个总长度**（不同长度的包根本不是一个文件）；
 /// 2. 候选的剩余时间 ≤ 主连接的 70%；
 /// 3. 至少省下 `min_saving` 秒（避免在快完成时因零点几秒的差距来回抖）。
+///
+/// 主连接已经**停住**（调用方把速率记为 0）时后两条不适用：它的剩余耗时是无穷大，
+/// 任何还在动的候选都更早完成。只认「慢但在动」会漏掉最糟的情况。
 pub fn worth_switching(
     primary: (usize, Option<u64>, f64),
     candidate: (usize, Option<u64>, f64),
@@ -164,8 +173,11 @@ pub fn worth_switching(
     let ((p, Some(pt), pr), (c, Some(ct), cr)) = (primary, candidate) else {
         return false;
     };
-    if pt != ct || pr <= 0.0 || cr <= 0.0 || !pr.is_finite() || !cr.is_finite() {
+    if pt != ct || cr <= 0.0 || !pr.is_finite() || !cr.is_finite() {
         return false;
+    }
+    if pr <= 0.0 {
+        return true;
     }
     let old = pt.saturating_sub(p as u64) as f64 / pr;
     let new = ct.saturating_sub(c as u64) as f64 / cr;
@@ -295,6 +307,43 @@ mod tests {
             (0, Some(12_000_000), 0.0),         // 零速
         ] {
             assert!(!worth_switching(primary, candidate, 3.0), "{candidate:?}");
+        }
+    }
+
+    /// 主连接完全停住时必须能被接管。调用方只在「一个测速窗口内没有新字节」时
+    /// 才把速率记成 0，所以这里的 0 就是「停住」，不是「还没开始测」。
+    #[test]
+    fn stopped_primary_loses_to_any_moving_candidate() {
+        // 主连接停在 1MB 处；候选只比它多一点点，速度也一般 —— 仍然该切
+        assert!(worth_switching(
+            (1_000_000, Some(12_000_000), 0.0),
+            (1_100_000, Some(12_000_000), 150_000.0),
+            3.0
+        ));
+        // 但候选自己也没动、或总长对不上、或速度不是数，就不切
+        assert!(!worth_switching(
+            (1_000_000, Some(12_000_000), 0.0),
+            (1_100_000, Some(12_000_000), 0.0),
+            3.0
+        ));
+        assert!(!worth_switching(
+            (1_000_000, Some(12_000_000), 0.0),
+            (1_100_000, Some(13_000_000), 150_000.0),
+            3.0
+        ));
+        assert!(!worth_switching(
+            (1_000_000, Some(12_000_000), f64::NAN),
+            (1_100_000, Some(12_000_000), 150_000.0),
+            3.0
+        ));
+    }
+
+    /// 「停住」的门槛就是测速窗口：包越小窗口越短，判定跟着下载时长缩放。
+    #[test]
+    fn stall_threshold_follows_the_metering_window() {
+        for size in [3_200_000u64, 80 * 1024 * 1024] {
+            let policy = Policy::for_package(Some(size));
+            assert_eq!(policy.stall_after(), policy.window, "size={size}");
         }
     }
 

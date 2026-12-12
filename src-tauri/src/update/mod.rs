@@ -47,7 +47,6 @@ pub mod verify_channel;
 
 use crate::app_state::AppState;
 use cache::PackageDownloadError;
-use safety::InstallDecision;
 
 /// 全局单飞闸。`true` = 有检查/下载/安装在进行。
 static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
@@ -186,10 +185,8 @@ pub async fn check_update(app: AppHandle) -> Result<bool, String> {
     // 顺序不能反：restore 失败后直接清包会连「已下载待安装」一起删。
     cache::cleanup_orphans(&data_dir(&app));
 
-    // 重启后先看磁盘上有没有下好的包：有的话不必重新检查、重新下载
-    if restore_cached(&app).await {
-        return Ok(true);
-    }
+    // 重启后先看磁盘上有没有下好的包 —— 但只把它当候选：要不要用，由远端说了算。
+    let cached = load_cached(&app).await;
 
     publish(
         &app,
@@ -202,21 +199,36 @@ pub async fn check_update(app: AppHandle) -> Result<bool, String> {
     let updates = match sources::check_all(&app).await {
         Ok(u) => u,
         Err((msg, kind)) => {
+            // 查不到远端（多半是断网）：磁盘上有验过签的包就照样可以装，
+            // 不必等网络恢复。错误留给日志，界面上是「已下载待安装」。
+            if let Some(staged) = cached {
+                log::info!(
+                    "检查更新失败（{kind}），改用磁盘上已下载的更新包 {}",
+                    staged.update.version
+                );
+                stage(&app, staged, true);
+                return Ok(true);
+            }
             log::warn!("检查更新失败（{kind}）: {msg}");
             publish(
                 &app,
                 UpdateState {
                     phase: "error".into(),
-                    error: Some(msg),
+                    error: Some(check_failure(kind)),
                     error_kind: Some(kind.into()),
                     ..Default::default()
                 },
             );
-            return Err(kind.into());
+            return Err(check_failure(kind));
         }
     };
 
     let Some(update) = updates.into_iter().next() else {
+        // 远端已经不提供任何新版本：磁盘上那份（被撤回，或装过又回滚）不再该装
+        if let Some(staged) = cached {
+            log::info!("缓存的更新包 {} 已不再提供，清理", staged.update.version);
+            cache::clear(&cache::package_path(&data_dir(&app)));
+        }
         log::info!("已是最新版本");
         publish(
             &app,
@@ -227,6 +239,22 @@ pub async fn check_update(app: AppHandle) -> Result<bool, String> {
         );
         return Ok(false);
     };
+
+    // 远端仍在提供同一个包：直接进入「待安装」，不用重新下载。
+    // 版本与签名都要对上 —— 版本被撤回、或同一版本重新发布过，都以远端为准。
+    if let Some(staged) = cached {
+        if staged.update.version == update.version && staged.update.signature == update.signature {
+            log::info!("远端仍在提供 {}，直接使用已下载的包", update.version);
+            stage(&app, staged, true);
+            return Ok(true);
+        }
+        log::info!(
+            "磁盘上缓存的更新包 {} 已过时（远端最新 {}），清理",
+            staged.update.version,
+            update.version
+        );
+        cache::clear(&cache::package_path(&data_dir(&app)));
+    }
 
     let info = info_of(&update);
     log::info!(
@@ -246,31 +274,62 @@ pub async fn check_update(app: AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
-/// 重启后从磁盘恢复「已下载待安装」状态。
+/// 检查失败时给用户看的错误文案（同时写进状态与命令错误）。
 ///
-/// 返回 `true` 表示恢复成功且界面已切到 `staged`。
+/// 只回分类码的话，界面上会显示成「检查更新失败： network」。细节留在日志里。
+fn check_failure(kind: &str) -> String {
+    let label = match kind {
+        "network" => "网络连接失败",
+        "timeout" => "连接更新源超时",
+        "http" => "更新源返回了错误",
+        "config" => "更新源配置有误",
+        "manifest" => "更新清单格式有误",
+        "signature" => "签名校验失败",
+        "unsupported" => "当前系统或架构不支持自动更新",
+        _ => "原因未知",
+    };
+    format!("检查更新失败：{label}")
+}
+
+/// 把包放进「待安装」并通知界面。
+fn stage(app: &AppHandle, staged: StagedUpdate, cached: bool) {
+    let info = info_of(&staged.update);
+    let total = staged.bytes.len() as u64;
+    log::info!("更新包 {} 已就绪（{} 字节）", info.version, total);
+    lock_session().staged = Some(staged);
+    publish(
+        app,
+        UpdateState {
+            phase: "staged".into(),
+            info: Some(info),
+            downloaded: total,
+            total,
+            cached,
+            ..Default::default()
+        },
+    );
+}
+
+/// 读回磁盘上「已下载待安装」的包，作为候选。
 ///
 /// 三个前置条件缺一不可：清单能重建 `Update`、包体 id 匹配、**验签通过**。
-/// 验签放在这里（而不是只在安装时）是因为：恢复出来的状态会直接显示给用户
+/// 验签放在这里（而不是只在安装时）是因为：恢复出来的包会直接显示给用户
 /// 「已下载，点安装」，如果包其实是坏的，用户点了才发现，中间这几步全是误导。
-async fn restore_cached(app: &AppHandle) -> bool {
+///
+/// 只读不发布：用不用它由 [`check_update`] 按远端的回答决定 —— 下载入口会重新
+/// 查一次清单以防版本被撤回，恢复路径没有理由更松。
+async fn load_cached(app: &AppHandle) -> Option<StagedUpdate> {
     let dir = data_dir(app);
     let path = cache::package_path(&dir);
-    let Some(raw) = cache::read_metadata(&path) else {
-        return false;
-    };
-    let Ok(updater) = app.updater_builder().build() else {
-        return false;
-    };
-    let Ok(Some(update)) = updater.restore_update(raw) else {
-        return false;
-    };
+    let raw = cache::read_metadata(&path)?;
+    let updater = app.updater_builder().build().ok()?;
+    let update = updater.restore_update(raw).ok()??;
     // 缓存的是当前已装版本或更旧的版本：清掉，别让用户「升级」到旧版
     if sources::version_cmp(&update.version, &update.current_version) != std::cmp::Ordering::Greater
     {
         log::info!("缓存包 {} 不比当前版本新，清理", update.version);
         cache::clear(&path);
-        return false;
+        return None;
     }
 
     let candidate = update.clone();
@@ -287,29 +346,9 @@ async fn restore_cached(app: &AppHandle) -> bool {
     let Some(bytes) = bytes else {
         // id 或签名对不上：清掉，避免下次启动又做一遍无用功
         cache::clear(&path);
-        return false;
+        return None;
     };
-
-    let info = info_of(&update);
-    log::info!(
-        "从缓存恢复待安装更新 {}（{} 字节）",
-        info.version,
-        bytes.len()
-    );
-    let total = bytes.len() as u64;
-    lock_session().staged = Some(StagedUpdate { update, bytes });
-    publish(
-        app,
-        UpdateState {
-            phase: "staged".into(),
-            info: Some(info),
-            downloaded: total,
-            total,
-            cached: true,
-            ..Default::default()
-        },
-    );
-    true
+    Some(StagedUpdate { update, bytes })
 }
 
 fn staged_state() -> Option<UpdateState> {
@@ -361,14 +400,10 @@ pub async fn download_update(app: AppHandle) -> Result<(), String> {
         }
         Err(e) => {
             log::error!("下载更新失败（{}）: {}", e.kind, e.message);
+            // 带上版本信息：错误面板上仍要能看出是哪个版本没下下来
             publish(
                 &app,
-                UpdateState {
-                    phase: "error".into(),
-                    error: Some(e.message.clone()),
-                    error_kind: Some(e.kind.into()),
-                    ..Default::default()
-                },
+                failed_state(&e.message, e.kind, lock_session().latest.clone()),
             );
             Err(e.message)
         }
@@ -385,38 +420,31 @@ fn failed_state(message: &str, kind: &str, info: Option<UpdateInfo>) -> UpdateSt
     }
 }
 
-/// 安装已下载的更新。会先判定是否正在执行任务。
+/// 安装已下载的更新。
 ///
 /// **必须立刻返回，不能在这里跑安装器。** 这个命令是同步的、跑在主线程上：
 /// 安装器一启动就可能阻塞几十秒（等 UAC、等杀软、等文件替换），期间全部 IPC
 /// 排队，窗口冻结 —— 而前端此时已经切到「正在安装」、没有可点的按钮，用户
-/// 除了强杀进程没有别的出路。所以这里只做轻量校验，真正的验签与安装挪到
+/// 除了强杀进程没有别的出路。所以这里只做判定，真正的验签与安装挪到
 /// 后台线程（与 `run_task` 同一条纪律）。
+///
+/// 判定与「立起安装中标记」一步完成（见 `safety::arm`）：有任务在跑或有账号
+/// 绑定在进行时返回 `BUSY:分类:名称`，由用户决定要不要中断。
 #[tauri::command]
 pub fn install_update(app: AppHandle, force: bool) -> Result<(), String> {
     let Some(flight) = SingleFlight::acquire(&IN_FLIGHT) else {
-        return Err("BUSY:正在检查或下载更新".into());
+        return Err("BUSY:other:正在检查或下载更新".into());
     };
-    {
-        let state = app.state::<AppState>();
-        if !force {
-            match safety::probe_logged(&state) {
-                InstallDecision::Proceed => {}
-                InstallDecision::Busy { task } => {
-                    let name = task.unwrap_or_else(|| "定时任务".into());
-                    // BUSY: 前缀是前后端的约定，前端据此给「仍要更新」
-                    return Err(format!("BUSY:{name}"));
-                }
-            }
-        }
-    }
+    let state = app.state::<AppState>();
+    // BUSY: 前缀是前后端的约定，前端据此给「仍要更新」
+    let armed = safety::arm(&state, force).map_err(|busy| busy.busy_message())?;
 
     let staged = lock_session()
         .staged
         .take()
         .ok_or("没有待安装的更新，请先下载")?;
 
-    // 先告诉前端「开始装了」，再交给后台线程。装好这一步前端就该校验进度了，
+    // 先告诉前端「开始装了」，再交给后台线程。装好这一步前端就该显示进度了，
     // 不能等 install 返回才发 —— 那时进程可能已经不在了。
     publish(
         &app,
@@ -428,8 +456,10 @@ pub fn install_update(app: AppHandle, force: bool) -> Result<(), String> {
     );
 
     std::thread::spawn(move || {
-        // 单飞闸跟着线程走：线程结束（含失败返回）才释放，期间不会有第二个安装进来
+        // 单飞闸跟着线程走：线程结束（含失败返回）才释放，期间不会有第二个安装进来。
+        // `armed` 同理：安装失败返回时放倒「安装中」标记，任务恢复可执行。
         let _flight = flight;
+        let _armed = armed;
         run_install(app, staged);
     });
     Ok(())
@@ -499,12 +529,32 @@ pub async fn update_policy_verdict(app: AppHandle) -> Result<Option<serde_json::
     );
     match resolution.verdict {
         policy::Verdict::NotRequired => Ok(None),
-        policy::Verdict::Required { message, min } => Ok(Some(serde_json::json!({
-            "message": message,
-            "min": min,
-            "currentVersion": resolution.current,
-            "source": resolution.source,
-        }))),
+        policy::Verdict::Required { message, min } => {
+            // 最低版本必须真的发得出来，否则遮罩只会把用户锁在一个装不到的版本上。
+            // 查得到清单就按清单核对（哪怕答案是「已是最新」）；查不到（断网）时
+            // 无从核对，维持强制 —— 不能因为网络抖动就把策略放掉。
+            match sources::check_all(&app).await {
+                Ok(updates) => {
+                    let newest = updates.first().map(|u| u.version.as_str());
+                    if !policy::requirement_reachable(&min, newest) {
+                        let got = newest.unwrap_or("（没有可用的新版本）");
+                        log::error!(
+                            "[UpdatePolicy] 策略要求 ≥ {min}，但清单里最新只有 {got}，暂不强制"
+                        );
+                        return Ok(None);
+                    }
+                }
+                Err((msg, kind)) => {
+                    log::warn!("[UpdatePolicy] 无法核对最低版本是否已发布（{kind}）: {msg}");
+                }
+            }
+            Ok(Some(serde_json::json!({
+                "message": message,
+                "min": min,
+                "currentVersion": resolution.current,
+                "source": resolution.source,
+            })))
+        }
     }
 }
 

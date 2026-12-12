@@ -68,6 +68,13 @@ percent-encoding = "2"
 # 仅 Windows：清理改名前的旧自启注册表项（注册表项名 = 旧 productName）
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+# 签到用的浏览器进程放进「随句柄关闭而结束」的作业对象：应用被结束时浏览器跟着走，
+# 不留下带着登录会话的孤儿进程。版本与锁文件里已有的一致，不引入新的编译产物。
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -75,5 +82,7 @@ winreg = "0.56"
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
 strip = true
+# 不要加 `panic = "abort"`（省不了多少体积）：它会让 `supervisor` 的自愈失效 ——
+# panic 直接结束整个进程，`JoinHandle::join()` 什么都拿不到；而全仓库的锁中毒
+# 处理都是按「panic 会展开、线程各自倒下」写的。曾在改名重构前的回滚点里带着它。

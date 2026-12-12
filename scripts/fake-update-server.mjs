@@ -16,9 +16,13 @@
  *   2. 起服务：
  *        node scripts/fake-update-server.mjs
  *
- *   3. 让客户端指向它：
- *        set TIMERBOX_UPDATE_ENDPOINT=http://127.0.0.1:8899
+ *   3. 让客户端指向它（变量给的是**完整的清单 URL**，不是目录前缀）：
+ *        set TIMERBOX_UPDATE_ENDPOINT=http://127.0.0.1:8899/updater.json
  *        timerbox.exe
+ *
+ *      只有 debug 构建认这个变量；正常启动的发布版一概连真实的更新源。
+ *      要用发布版产物验证链路，跑它的诊断入口：
+ *        timerbox.exe --verify-update-channel
  *
  * 服务提供的路径：
  *   /updater.json          清单
@@ -55,8 +59,13 @@ function statSyncSafe(p) {
   }
 }
 
-/** 用项目私钥签名一个文件，返回 base64 签名（Tauri 需要的形式） */
-function sign(file) {
+/**
+ * 用项目私钥签名一个文件，返回 base64 签名（Tauri 需要的形式）。
+ *
+ * 安装包要带上 `version`：客户端开着 `requireSignedVersion`，签名里没有绑定版本的包
+ * 会被直接拒掉。`tauri build` 会自动传，手工签名得自己给。
+ */
+function sign(file, version) {
   if (!existsSync(KEY_PATH)) {
     console.error(`❌ 找不到私钥 ${KEY_PATH}`);
     console.error("   先运行：npx tauri signer generate -w .keys/timerbox.key");
@@ -70,17 +79,21 @@ function sign(file) {
     ".bin",
     process.platform === "win32" ? "tauri.cmd" : "tauri",
   );
-  execFileSync(cli, ["signer", "sign", file], {
-    cwd: root,
-    encoding: "utf8",
-    shell: process.platform === "win32",
-    env: {
-      ...process.env,
-      TAURI_SIGNING_PRIVATE_KEY: readFileSync(KEY_PATH, "utf8"),
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
-        process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || "",
+  execFileSync(
+    cli,
+    ["signer", "sign", file, ...(version ? ["--app-version", version] : [])],
+    {
+      cwd: root,
+      encoding: "utf8",
+      shell: process.platform === "win32",
+      env: {
+        ...process.env,
+        TAURI_SIGNING_PRIVATE_KEY: readFileSync(KEY_PATH, "utf8"),
+        TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+          process.env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || "",
+      },
     },
-  });
+  );
   // 命令本身把签名写到 <file>.sig，直接读比解析 stdout 稳（stdout 夹着提示文本）
   return readFileSync(`${file}.sig`, "utf8").trim();
 }
@@ -96,7 +109,7 @@ function makeFixture(version) {
   for (let i = 0; i < payload.length; i += 1) payload[i] = i % 251;
   writeFileSync(exePath, payload);
 
-  const signature = sign(exePath);
+  const signature = sign(exePath, version);
   writeFileSync(`${exePath}.sig`, signature);
 
   const manifest = {
@@ -213,9 +226,10 @@ function serve() {
   server.listen(PORT, "127.0.0.1", () => {
     console.log(`\n假更新服务器已启动：http://127.0.0.1:${PORT}`);
     console.log(`清单地址：http://127.0.0.1:${PORT}/updater.json`);
-    console.log(`\n让客户端指向它：`);
-    console.log(`  PowerShell: $env:TIMERBOX_UPDATE_ENDPOINT="http://127.0.0.1:${PORT}"; .\\timerbox.exe`);
-    console.log(`  CMD:        set TIMERBOX_UPDATE_ENDPOINT=http://127.0.0.1:${PORT} && timerbox.exe`);
+    console.log(`\n让客户端指向它（完整的清单 URL）：`);
+    console.log(`  PowerShell: $env:TIMERBOX_UPDATE_ENDPOINT="http://127.0.0.1:${PORT}/updater.json"; .\\timerbox.exe`);
+    console.log(`  CMD:        set TIMERBOX_UPDATE_ENDPOINT=http://127.0.0.1:${PORT}/updater.json && timerbox.exe`);
+    console.log(`  只有 debug 构建认这个变量；发布版产物请跑诊断入口：timerbox.exe --verify-update-channel`);
     console.log(`\nCtrl+C 退出\n`);
   });
 }

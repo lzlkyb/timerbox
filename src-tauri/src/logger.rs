@@ -128,31 +128,30 @@ impl log::Log for FileLogger {
     }
 
     fn flush(&self) {
-        if let Ok(mut guard) = self.sink.lock()
-            && let Some(sink) = guard.as_mut()
-        {
+        // 与 `write_line` 一样毒化恢复：这里放弃的话，日志锁毒化后最后几行一直留在缓冲里
+        let mut guard = self.sink.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sink) = guard.as_mut() {
             let _ = sink.file.flush();
         }
     }
 }
 
-/// 一次性初始化。重复调用无副作用（`set_logger` 只成功一次）。
+/// 发布版与调试版的日志级别。
 ///
-/// `level` 由构建类型决定：debug 看 INFO，release 看 WARN —— 正常运行时不需要
-/// 每秒往盘上写心跳，出问题时再让用户把日志发过来即可。
+/// INFO 记的都是事件（触发、补跑、因授权问题暂停、通知、更新检查），没有周期性的
+/// 心跳。发布版只留 WARN 的话，「今天步数没涨」时日志里一片空白，只剩结果、
+/// 找不到过程 —— 而这正是本模块存在的理由。DEBUG 是开发时才看的调度细节。
+pub const LEVEL: log::LevelFilter = log::LevelFilter::Info;
+
+/// 一次性初始化。重复调用无副作用（`set_logger` 只成功一次）。
 pub fn init(data_dir: &Path) {
     let path = log_path(data_dir);
     let logger: &'static FileLogger = Box::leak(Box::new(FileLogger {
         sink: Mutex::new(open(&path)),
     }));
     if log::set_logger(logger).is_ok() {
-        let level = if cfg!(debug_assertions) {
-            log::LevelFilter::Info
-        } else {
-            log::LevelFilter::Warn
-        };
-        log::set_max_level(level);
-        log::info!("日志启动，级别 {level}，文件 {}", path.display());
+        log::set_max_level(LEVEL);
+        log::info!("日志启动，级别 {LEVEL}，文件 {}", path.display());
     }
 }
 

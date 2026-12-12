@@ -6,6 +6,34 @@
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 
+/// 签到结果通知。只在该让人知道的结论上调用（待核实、需重新授权、站点异常、失败）。
+///
+/// 标题带站点与结论，正文带脱敏账号和原因：用户在通知里就要能分清
+/// 「哪个站点出了什么事」，不必打开应用再看一遍。
+pub fn checkin(app: &AppHandle, result: &crate::checkin::CheckinResult, trigger: &str) {
+    let title = format!("TimerBox · {} · {}", result.site, result.outcome.label());
+    let via = if result.login_method.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", result.login_method)
+    };
+    let body = format!(
+        "{}{via} · {} · {trigger}",
+        result.account,
+        result.outcome.detail()
+    );
+    match app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body.clone())
+        .show()
+    {
+        Ok(()) => log::info!("通知已发送: {body}"),
+        Err(e) => log::warn!("通知发送失败: {e}"),
+    }
+}
+
 pub fn failure(
     app: &AppHandle,
     task_name: &str,

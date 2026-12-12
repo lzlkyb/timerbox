@@ -1,10 +1,14 @@
 import { History } from "lucide-react";
 import type { LastRun, TaskConfig } from "./api";
+import { checkinLabel, checkinTone } from "./checkin";
 import { dailySlots, MINUTES_PER_DAY, splitNextRun } from "./scheduleTimeline";
 
 const RULER_HOURS = [0, 6, 12, 18, 24];
 const DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "short" });
 const CLOCK_FORMAT = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/** 签到结论的色调 -> 状态条上的配色。「无需打扰」的结论用默认文字色。 */
+const STAGE_CLASS = { ok: "stage-ok", warn: "stage-warn", muted: undefined } as const;
 
 interface Props {
   now: Date;
@@ -74,7 +78,14 @@ export default function ScheduleOverview({ now, nextRun, last, tasks }: Props) {
         {last ? (
           <>
             <span className="previous-detail">{last.task_name || "刷步"} · {last.trigger} · {last.time}</span>
-            <span className={last.failed === 0 ? "stage-ok" : "stage-warn"}>成功 {last.success} · 失败 {last.failed}</span>
+            {/* 签到只有一条结论，没有「成功几个账号」可数 */}
+            {last.checkin ? (
+              <span className={STAGE_CLASS[checkinTone(last.checkin.outcome)]}>
+                {checkinLabel(last.checkin.outcome)}
+              </span>
+            ) : (
+              <span className={last.failed === 0 ? "stage-ok" : "stage-warn"}>成功 {last.success} · 失败 {last.failed}</span>
+            )}
           </>
         ) : <span className="previous-detail">尚未执行过</span>}
       </div>

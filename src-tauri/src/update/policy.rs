@@ -344,9 +344,8 @@ fn policy_endpoints() -> Vec<String> {
     // 策略文件与它同目录，所以要先取父路径再拼文件名。
     // 两次踩坑：先拼成 `/updater.json/update-policy.json`（把文件名当目录），
     // 改后又拼成 `/updater.json` + `update-policy.json` 粘连（少了分隔符）。
-    if let Ok(custom) = std::env::var("TIMERBOX_UPDATE_ENDPOINT")
-        && !custom.trim().is_empty()
-    {
+    // 仅 debug 构建与诊断入口生效（见 `diag`）：正常启动的发布版只认写死的策略地址。
+    if let Some(custom) = crate::diag::endpoint_override() {
         // 与清单相同的完整自定义源集合，非法地址也不能悄悄退回生产策略。
         return custom
             .split(',')
@@ -500,6 +499,22 @@ pub async fn resolve(app: &tauri::AppHandle, data_dir: &Path, current: &str) -> 
         };
     }
     Resolution::not_required("network-miss", current, None)
+}
+
+/// 强制要求此刻能不能被满足。
+///
+/// `offered` 是清单里实际能下到的最新版本（清单说「已是最新」时为 `None`）。
+/// 策略里的 `latest_version` 是发版时手写的，清单里的才是用户真能装到的：
+/// 策略先于发版生效、或新版本被撤回时，照着它锁界面等于把用户锁在一个装不到的
+/// 版本上 —— 点「立即更新」装到的还是低于最低要求的版本，重启后遮罩还在。
+/// 这属于发版失误，与其它发版失误一样按 fail-open 处理。
+pub fn requirement_reachable(min: &str, offered: Option<&str>) -> bool {
+    let Some(offered) = offered else {
+        return false;
+    };
+    // 清单里的版本号可能带 `v` 前缀（标签名的习惯），策略字段是严格解析过的
+    let offered = offered.trim_start_matches(['v', 'V']);
+    super::sources::version_cmp(offered, min) != std::cmp::Ordering::Less
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ pub fn set_autostart(app: AppHandle, state: State<AppState>, enabled: bool) -> R
     } else {
         auto.disable().map_err(|e| e.to_string())?;
     }
-    let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.autostart = enabled;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())
 }

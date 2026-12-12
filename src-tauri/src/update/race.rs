@@ -18,6 +18,14 @@
 //! `tokio::select!` 默认随机挑选就绪分支。如果主连接一直有数据（就绪），预算定时器就
 //! 可能永远排不上队，于是「主连接变慢」这件事永远不会被判定。所以定时器分支必须能与
 //! 数据分支公平竞争 —— 这也是为什么预算记账放在 250ms tick 里而不是数据回调里。
+//!
+//! ## 停住比慢更糟
+//!
+//! 「慢」有两种：还在 trickle，和一个字节都不来了。前一种靠测速窗口发现；后一种窗口
+//! 均值恰好是 0，反而会被「速率必须大于 0」挡在门外 —— 最糟的情况要等整条请求的总
+//! 超时才换源（实测过：3.2MB 的包要等满 180 秒）。所以这里另外盯「多久没有新字节」：
+//! 一个测速窗口内颗粒无收就当停住，允许候选接管；首字节之前同样算。
+//! 实在换不了源时，由客户端的读超时兜底（见 `download::build_sources`）。
 
 use std::future::Future;
 use std::path::Path;
@@ -246,6 +254,13 @@ where
                         }
                         progress(index, primary.bytes.len(), primary.total, rate(&primary));
 
+                        // ---- 完全停住也算慢 ----
+                        // 一个测速窗口内没有任何新字节（首字节之前同样算）。只认「慢但在动」
+                        // 会漏掉最糟的情况：连接挂着不动，只能等整条请求的总超时。
+                        let stopped = primary.idle_for(now) >= policy.stall_after();
+                        // 停住时窗口均值里可能还残留着停住之前的字节，显式按 0 交给接管判定
+                        let primary_effective = if stopped { 0.0 } else { primary_rate };
+
                         // ---- 有候选在跑：判断要不要接管 ----
                         if let Some(Trial::Streaming(candidate)) = trial.as_ref() {
                             let sampled = candidate
@@ -261,7 +276,7 @@ where
                                 && trial_start.elapsed() < policy.probe_time
                                 && budget_time + trial_start.elapsed() < policy.total_time
                                 && worth_switching(
-                                    (primary.bytes.len(), primary.total, primary_rate),
+                                    (primary.bytes.len(), primary.total, primary_effective),
                                     (candidate.bytes.len(), candidate.total, candidate_rate),
                                     policy.min_saving,
                                 )
@@ -282,6 +297,8 @@ where
                                 winner.first_byte = None;
                                 winner.sample_end = None;
                                 winner.received = 0;
+                                winner.last_byte = None;
+                                winner.opened_at = now;
                                 primary = *winner;
                                 index = trial_index;
                                 // 不再挑战回旧主源：它刚被判定为慢
@@ -309,10 +326,10 @@ where
                             trial = None;
                         }
 
-                        // ---- 主连接慢，开候选 ----
+                        // ---- 主连接慢（或已经停住），开候选 ----
                         let stalled = trial.is_none()
-                            && primary_rate > 0.0
-                            && primary_rate < policy.slow_rate
+                            && (stopped
+                                || (primary_rate > 0.0 && primary_rate < policy.slow_rate))
                             && budget_time < policy.total_time
                             && budget_bytes < policy.total_bytes
                             && primary.total.is_none_or(|t| (primary.bytes.len() as u64) < t);

@@ -142,3 +142,23 @@ fn cache_ttl_rejects_future_and_stale() {
     assert!(!cache_is_fresh("2026-02-01T00:00:00Z", now));
     assert!(!cache_is_fresh("不是时间", now));
 }
+
+/// 最低版本必须真的发得出来：策略先于发版生效、或新版本被撤回时，
+/// 照着策略锁界面只会把用户锁在一个装不到的版本上。
+#[test]
+fn requirement_must_actually_be_published() {
+    // 清单里的最新版达到或超过最低要求：可以强制
+    assert!(requirement_reachable("0.3.0", Some("0.3.0")));
+    assert!(requirement_reachable("0.3.0", Some("0.4.1")));
+    assert!(
+        requirement_reachable("0.3.0", Some("v0.3.0")),
+        "清单可能带 v 前缀"
+    );
+    // 清单里的最新版还低于最低要求（策略发早了 / 新版被撤回）：不能强制
+    assert!(!requirement_reachable("0.3.0", Some("0.2.9")));
+    // 清单说「已是最新」，但当前版本低于最低要求：同样装不到，不能强制
+    assert!(!requirement_reachable("0.3.0", None));
+    // 版本号按数字比，不能按字符串比
+    assert!(!requirement_reachable("0.10.0", Some("0.9.9")));
+    assert!(requirement_reachable("0.9.9", Some("0.10.0")));
+}

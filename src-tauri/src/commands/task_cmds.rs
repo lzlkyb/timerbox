@@ -11,9 +11,28 @@ use tauri::{AppHandle, State};
 
 use super::exec::refresh_tray_title;
 use crate::app_state::AppState;
-use crate::config::{self, TaskConfig, TaskSpec};
+use crate::checkin::template;
+use crate::config::{self, SITE_CHECKIN_ID, TaskConfig, TaskSpec};
+
+/// 「类型-序号」的任务 id：第一个沿用类型 id，再加的用 `-2`、`-3`。
+///
+/// 与 marker 的 v1 兼容路径（zepp-step）不冲突，也保证同类型的任务不会共用一个 id。
+pub(super) fn next_task_id(cfg: &crate::config::AppConfig, base: &str) -> String {
+    if !cfg.tasks.iter().any(|t| t.id == base) {
+        return base.to_string();
+    }
+    let mut n = 2;
+    loop {
+        let cand = format!("{base}-{n}");
+        if !cfg.tasks.iter().any(|t| t.id == cand) {
+            return cand;
+        }
+        n += 1;
+    }
+}
 
 /// 新增任务。目前只有「刷步」一种类型，id 由后端生成，避免前端塞重名 id。
+/// 站点签到任务走 [`add_checkin_task_core`]（需要模板与授权引用）。
 #[tauri::command]
 pub fn add_task(
     app: AppHandle,
@@ -36,22 +55,8 @@ pub fn add_task_core(state: &AppState, name: &str, kind: &str) -> Result<String,
         },
         other => return Err(format!("未知任务类型: {other}")),
     };
-    let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
-    // id 用「类型-序号」，与 marker 的 v1 兼容路径（zepp-step）不冲突：
-    // 第一个刷步任务沿用 zepp-step，再加的用 zepp-step-2
-    let base = spec.kind_id().to_string();
-    let id = if !cfg.tasks.iter().any(|t| t.id == base) {
-        base
-    } else {
-        let mut n = 2;
-        loop {
-            let cand = format!("{base}-{n}");
-            if !cfg.tasks.iter().any(|t| t.id == cand) {
-                break cand;
-            }
-            n += 1;
-        }
-    };
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let id = next_task_id(&cfg, spec.kind_id());
     let shown = if name.trim().is_empty() {
         format!("{} {}", spec.label(), cfg.tasks.len() + 1)
     } else {
@@ -71,6 +76,47 @@ pub fn add_task_core(state: &AppState, name: &str, kind: &str) -> Result<String,
     Ok(id)
 }
 
+/// 新增站点签到任务：固定模板 + 一个已绑定的站点授权。
+///
+/// 不要求有任何 Zepp 账号 —— 签到按自己的站点授权判断能不能执行。
+pub fn add_checkin_task_core(
+    state: &AppState,
+    name: &str,
+    template_id: &str,
+    connection_id: &str,
+) -> Result<String, String> {
+    let tpl = template::find(template_id).ok_or_else(|| format!("未知签到模板: {template_id}"))?;
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let owned = cfg
+        .site_connections
+        .iter()
+        .any(|c| c.id == connection_id && c.template == tpl.id);
+    if !owned {
+        return Err("站点授权不存在，或不属于这个签到模板".into());
+    }
+    let spec = TaskSpec::SiteCheckin {
+        template: tpl.id.clone(),
+        connection: connection_id.to_string(),
+    };
+    let id = next_task_id(&cfg, SITE_CHECKIN_ID);
+    let shown = if name.trim().is_empty() {
+        format!("{} 签到", tpl.label)
+    } else {
+        name.trim().to_string()
+    };
+    cfg.tasks.push(TaskConfig {
+        id: id.clone(),
+        name: shown,
+        enabled: true,
+        schedule: config::Schedule::default_checkin(),
+        spec,
+    });
+    config::sanitize(&mut cfg)?;
+    config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
+    state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+    Ok(id)
+}
+
 #[tauri::command]
 pub fn remove_task(app: AppHandle, state: State<AppState>, task_id: String) -> Result<(), String> {
     remove_task_core(&state, &task_id)?;
@@ -80,7 +126,7 @@ pub fn remove_task(app: AppHandle, state: State<AppState>, task_id: String) -> R
 
 /// `remove_task` 的内核，理由同上。
 pub fn remove_task_core(state: &AppState, task_id: &str) -> Result<(), String> {
-    let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     cfg.tasks.retain(|t| t.id != task_id);
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;

@@ -13,7 +13,7 @@ on:
 
 jobs:
   check:
-    name: 门禁（fmt / clippy / test / tsc / vitest）
+    name: 门禁（fmt / clippy / test / 浏览器端到端 / tsc / vitest）
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,6 +60,16 @@ jobs:
 
       - name: Rust 测试
         run: cargo test
+        working-directory: src-tauri
+
+      # 签到这条链路只有真浏览器才测得出来：选择器点不点得中、弹窗关不关得上。
+      # 用的是无头浏览器加本机回环上的假站点，不需要桌面会话，也不访问真实站点；
+      # 运行器自带的 Edge 就能跑。本机默认不跑（要显式设 TIMERBOX_BROWSER_TESTS），
+      # 所以这里必须单独打开，否则这条链路在门禁里一直是空的。
+      - name: 签到浏览器端到端
+        env:
+          TIMERBOX_BROWSER_TESTS: "1"
+        run: cargo test checkin::e2e -- --test-threads=1
         working-directory: src-tauri
 
   release:

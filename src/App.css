@@ -276,7 +276,7 @@ svg { vertical-align: middle; }
 .empty strong { margin-top: 3px; color: var(--text); font-weight: 650; }
 .empty > span { font-size: var(--fs-sm); }
 
-.task-list { --task-columns: minmax(0, .91fr) minmax(0, 1.09fr) 145px; }
+.task-list { --task-columns: minmax(0, .91fr) minmax(0, 1.09fr) 180px; }
 .task-head, .task-column-head {
   display: grid;
   grid-template-columns: var(--task-columns);
@@ -335,7 +335,7 @@ svg { vertical-align: middle; }
   font: 600 var(--fs-sm)/1.5 var(--font-mono);
 }
 .task-next { color: var(--accent-ink); overflow-wrap: anywhere; }
-.task-actions, .account-controls { display: flex; justify-content: flex-end; align-items: center; gap: 4px; }
+.task-actions, .account-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; }
 .expand-task[aria-expanded="true"] svg { transform: rotate(180deg); }
 .expand-task[aria-expanded="true"] { color: var(--accent-ink); background: var(--accent-soft); }
 .task-kind-form {
@@ -355,6 +355,63 @@ svg { vertical-align: middle; }
   border-top: 1px solid var(--border-subtle);
 }
 .task-body > .hint { grid-column: 1 / -1; margin: 0; }
+
+/* 新建签到任务：站点 → 登录方式 → 绑定 */
+.checkin-form { flex-wrap: wrap; align-items: end; row-gap: 11px; }
+.checkin-form > .btn { margin-bottom: 1px; }
+.checkin-form > .hint { flex-basis: 100%; margin: 0; }
+.checkin-form .week-pill { min-width: 0; padding-inline: 11px; }
+.checkin-value { display: inline-flex; align-items: center; min-height: var(--control-height); font-weight: 600; }
+
+/* 绑定进行中：用户此刻要做的是去那个浏览器窗口里登录 */
+.bind-banner {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 12px 18px;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--accent-line);
+}
+.bind-banner-text { display: grid; gap: 2px; min-width: 0; }
+.bind-banner-text strong { color: var(--text); font-weight: 650; }
+.bind-banner-text span { color: var(--text-2); font-size: var(--fs-sm); }
+
+/* 读配置出过的状况、待核对的签到：摆在所有页面之上，一直留到不再相关 */
+.notice-banner {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-lg);
+  color: var(--warn);
+  background: var(--warn-soft);
+  overflow-wrap: anywhere;
+}
+.notice-banner svg { flex: none; margin-top: 2px; }
+.notice-banner-text { display: grid; gap: 3px; min-width: 0; font-size: var(--fs-sm); }
+.notice-banner-text strong { color: var(--text); font-weight: 650; }
+.notice-banner-text > span { color: var(--text-2); }
+.notice-banner.notice-danger { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line); }
+.notice-list { display: grid; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
+.notice-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.notice-list li > span { color: var(--text-2); min-width: 0; }
+
+/* 有授权、没有任务的站点账号：摆在任务列表底下，看得到也解除得了 */
+.orphan-list {
+  padding: 12px 18px 14px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-2);
+}
+.orphan-head { margin-bottom: 8px; color: var(--text-3); font-size: var(--fs-xs); font-weight: 600; }
+.orphan { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-block: 4px; }
+.orphan svg { flex: none; color: var(--accent-ink); }
+.orphan-name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.orphan-list .hint { margin-top: 8px; }
 
 .field { display: grid; align-content: start; gap: 6px; min-width: 0; }
 .field > span:first-child { color: var(--text-2); font-size: var(--fs-xs); font-weight: 600; }
@@ -474,6 +531,7 @@ input::placeholder { color: var(--text-3); opacity: 1; }
 .log-status { padding: 3px 7px; border-radius: var(--r-sm); font-size: var(--fs-xs); white-space: nowrap; }
 .log-status.ok { background: var(--ok-soft); }
 .log-status.warn { background: var(--warn-soft); }
+.log-status.muted { background: var(--surface-3); }
 .log-count { min-width: 40px; text-align: end; font-family: var(--font-mono); }
 .log-row {
   display: grid;
@@ -506,7 +564,8 @@ input::placeholder { color: var(--text-3); opacity: 1; }
   position: fixed;
   right: 20px;
   bottom: calc(var(--footer-height) + 12px);
-  z-index: 800;
+  /* 压在更新弹窗（900）与更新遮罩（1000）之上：更新出错时提示条得看得见 */
+  z-index: 1200;
   max-width: min(470px, calc(100% - 40px));
   padding: 9px 13px;
   border-radius: var(--r-md);
@@ -640,6 +699,7 @@ input::placeholder { color: var(--text-3); opacity: 1; }
   .account .inline-pwd { grid-column: 1 / -1; }
   .log-head { grid-template-columns: auto minmax(0, 1fr) auto; }
   .log-head .muted { grid-column: 1 / 3; grid-row: 2; }
+  .log-head .log-user { grid-column: 1 / 3; grid-row: 2; }
 }
 
 @media (max-width: 480px) {

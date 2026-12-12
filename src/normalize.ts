@@ -25,22 +25,25 @@ function clamp(v: number, lo: number, hi: number, fallback: number): number {
  */
 export function normalizeConfig(input: AppConfig): AppConfig {
   const tasks = input.tasks.map((t) => {
-    const a = clamp(t.min_step, 0, STEP_LIMIT, 18000);
-    const b = clamp(t.max_step, 0, STEP_LIMIT, 25000);
     const days = Array.from(
       new Set((t.schedule.weekdays ?? []).filter((d) => d >= 0 && d <= 6))
     ).sort((x, y) => x - y);
+    const schedule = {
+      ...t.schedule,
+      jitter_mins: clamp(t.schedule.jitter_mins, 0, JITTER_LIMIT, 0),
+      // 一天都不选等于永不执行，退回每天——与后端 sanitize 口径一致
+      weekdays: days.length > 0 ? days : ALL_WEEKDAYS,
+    };
+    // 签到任务没有步数字段，只规范时间表
+    if (t.kind === "site-checkin") return { ...t, schedule };
+    const a = clamp(t.min_step, 0, STEP_LIMIT, 18000);
+    const b = clamp(t.max_step, 0, STEP_LIMIT, 25000);
     return {
       ...t,
+      schedule,
       // 区间反向不是错误输入，是「用户先填大后填小」，静默交换比报错友好
       min_step: Math.min(a, b),
       max_step: Math.max(a, b),
-      schedule: {
-        ...t.schedule,
-        jitter_mins: clamp(t.schedule.jitter_mins, 0, JITTER_LIMIT, 0),
-        // 一天都不选等于永不执行，退回每天——与后端 sanitize 口径一致
-        weekdays: days.length > 0 ? days : ALL_WEEKDAYS,
-      },
     };
   });
   return {

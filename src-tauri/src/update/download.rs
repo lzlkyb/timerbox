@@ -38,7 +38,12 @@ pub(super) async fn run(app: &AppHandle) -> Result<(), DownloadFailure> {
         .await?
         .map_err(|(message, kind)| DownloadFailure::new(message, kind))?;
     let Some(newest) = updates.first().map(|u| u.version.clone()) else {
-        return Err(DownloadFailure::new("已是最新版本，无需下载", "manifest"));
+        // 不是清单有问题：是那个版本已经不再提供了。分类要如实，界面上才能给出
+        // 对得上的解释（「清单格式有误」会把人引去查发布配置）
+        return Err(DownloadFailure::new(
+            "这个版本已不再提供，当前已是最新版本",
+            "up-to-date",
+        ));
     };
     let same_version: Vec<_> = updates
         .into_iter()
@@ -153,7 +158,10 @@ fn build_sources(candidates: &[Update]) -> Result<Vec<transfer::Source>, Downloa
             let mut client = reqwest::Client::builder()
                 .user_agent(concat!("TimerBox/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs(180));
+                .timeout(Duration::from_secs(180))
+                // 竞速只在有可换的源时才救得了停住的连接；单源、或候选也挂了的时候，
+                // 靠读超时让它 30 秒就失败换源，而不是等满 180 秒的总超时
+                .read_timeout(Duration::from_secs(30));
             if update.no_proxy {
                 client = client.no_proxy();
             } else if let Some(proxy) = &update.proxy {
@@ -193,5 +201,24 @@ mod tests {
             "cancelled"
         );
         assert_eq!(cancellable(async { 42 }).await.unwrap(), 42);
+    }
+
+    /// 守卫：读超时是竞速的兜底 —— 单源、或候选也挂了的时候，靠它在 30 秒内失败换源。
+    /// `build_sources` 要插件里的 `Update` 才能构造，单测里造不出来，所以盯源码
+    /// （与 `sources` 里 `download_candidates_actually_applies_the_rank` 同一做法）。
+    #[test]
+    fn download_client_has_a_read_timeout() {
+        let src = include_str!("download.rs");
+        let body = src
+            .split("fn build_sources(")
+            .nth(1)
+            .expect("build_sources 缺失")
+            .split("\n}\n")
+            .next()
+            .expect("没找到 build_sources 的结尾");
+        assert!(
+            body.contains(".read_timeout("),
+            "下载客户端必须设读超时，否则挂死的连接要等满 180 秒总超时"
+        );
     }
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, type ForceUpdatePolicy, type UpdateState } from "./api";
+import { api, parseBusy, type Busy, type ForceUpdatePolicy, type UpdateState } from "./api";
 import { useUpdatePolling } from "./useUpdatePolling";
 
 /** 从执行态回到 idle，用于错误提示关闭后复位。 */
@@ -40,8 +40,8 @@ export interface UpdateController {
   busy: boolean;
   /** 忙碌提示文字 */
   busyLabel: string;
-  /** 「忙碌但有任务在跑」→ 后端返回 BUSY:xxx */
-  busyTask: string | null;
+  /** 「忙碌但有任务在跑」→ 后端返回 `BUSY:分类:名称` */
+  busyTask: Busy | null;
   /** 当前下载速度（字节/秒），仅 downloading 阶段有效 */
   speed: number;
   /** 已切换到第几个源（从 1 开始）；1 表示没切过 */
@@ -69,7 +69,7 @@ export interface UpdateController {
  */
 export function useUpdate(onNotify: (msg: string) => void): UpdateController {
   const [state, setState] = useState<UpdateState>(IDLE);
-  const [busyTask, setBusyTask] = useState<string | null>(null);
+  const [busyTask, setBusyTask] = useState<Busy | null>(null);
   const [speed, setSpeed] = useState(0);
   const [sourceIndex, setSourceIndex] = useState(1);
   const [policy, setPolicy] = useState<ForceUpdatePolicy | null>(null);
@@ -192,13 +192,14 @@ export function useUpdate(onNotify: (msg: string) => void): UpdateController {
     (force = false) => {
       setBusyTask(null);
       api.installUpdate(force).catch((e: unknown) => {
-        const msg = String(e);
-        // 后端用 BUSY:任务名 表示「正在执行任务」，前端据此给「仍要更新」
-        if (msg.includes("BUSY:")) {
-          setBusyTask(msg.split("BUSY:")[1] ?? "任务");
+        // 后端用 `BUSY:分类:任务名` 表示「有事情正在进行」，前端据此给出
+        // 对得上的后果说明和「仍要更新」
+        const busy = parseBusy(e);
+        if (busy) {
+          setBusyTask(busy);
           return;
         }
-        onNotify(`安装失败: ${msg}`);
+        onNotify(`安装失败: ${e}`);
       });
     },
     [onNotify]

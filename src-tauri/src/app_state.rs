@@ -1,5 +1,6 @@
 //! 全局状态：配置、调度器、执行互斥锁、数据目录。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -25,6 +26,34 @@ pub struct AppState {
     /// 线程本身还在跑，但退出时就没人能 `stop()` 它；二是将来加第二个后台任务
     /// （比如定时检查更新）时，同一处管理它们的生命周期。
     pub scheduler_guard: Mutex<Option<Supervisor>>,
+    /// 每个站点授权一把的会话锁（连接 id -> 锁）。
+    ///
+    /// Chromium 的配置目录同一时刻只能被一个浏览器进程使用：第二次启动不会得到
+    /// 新的调试端口，而是把请求转交给已经在跑的那个进程然后自己退出。
+    /// 绑定账号与自动签到可能撞车，所以按授权分别加锁 —— 不能复用 `run_lock`，
+    /// 否则用户开着授权窗口的十分钟里，所有刷步任务都得排队。
+    profile_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// 正在进行的账号绑定（同一时刻只允许一个）
+    pub bind: Mutex<Option<BindProgress>>,
+    /// 通知正在进行的绑定尽快收尾
+    pub bind_cancel: Arc<AtomicBool>,
+    /// 更新安装进行中（判定通过 → 进程退出）。
+    ///
+    /// 执行入口看到它就不开始新一轮：安装器一接手进程就没了，这时候开跑的
+    /// 刷步/签到会停在半截 —— 云端可能已提交、本地却没回读也没记日志。
+    pub installing: Arc<AtomicBool>,
+    /// 「执行全部」正在排队。托盘菜单连点几下不该让所有任务跑上好几遍。
+    pub running_all: AtomicBool,
+    /// 此刻正在执行的任务。
+    ///
+    /// 安装前的忙碌判定要报得准，而 `last` 是**上一轮**的结果 —— 任务跑着的时候
+    /// 它还是旧的。界面上的「正在执行」也读这里，不靠配对开始/结束事件。
+    pub running: Mutex<Option<RunningTask>>,
+    /// 这次启动读配置时出的状况与做过的补救（见 [`crate::config::LoadNote`]）。
+    ///
+    /// 读不出来、文件损坏、找回留档，都得让用户看见：否则他看到的只是一个
+    /// 「账号和任务都不见了」的空界面，不知道原文件还在、修改也没有保存。
+    pub config_notes: Mutex<Vec<crate::config::LoadNote>>,
     /// 前端是否存在未提交的输入（新增账号表单填了一半等）。
     ///
     /// 关窗时用它决定「销毁」还是「隐藏」：销毁能省下整个 WebView2 进程组（约 90MB），
@@ -47,13 +76,34 @@ pub struct LastRun {
     pub results: Vec<AccountResult>,
     pub success: usize,
     pub failed: usize,
+    /// 站点签到的结果；刷步任务没有
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkin: Option<crate::checkin::CheckinResult>,
+}
+
+/// 进行中的账号绑定，供界面显示「请在弹出的窗口里完成登录」。
+#[derive(Debug, Clone, Serialize)]
+pub struct BindProgress {
+    pub template: String,
+    pub site: String,
+    /// 绑定新账号，还是给已有授权重新登录
+    pub reauth: bool,
+}
+
+/// 此刻正在执行的任务。`kind` 是任务类型 id（`zepp-step` / `site-checkin`），
+/// 启动时的签到核实用 `recover`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunningTask {
+    pub task_id: String,
+    pub task_name: String,
+    pub kind: String,
 }
 
 /// 配置 -> 调度轨道。放在这里而不是各调用点各拼一份，避免漏字段。
 pub fn tracks_of(cfg: &AppConfig) -> Vec<TrackSeed> {
     cfg.tasks
         .iter()
-        .filter(|t| t.enabled)
+        .filter(|t| is_schedulable(cfg, t))
         .map(|t| TrackSeed {
             task_id: t.id.clone(),
             name: t.name.clone(),
@@ -62,6 +112,18 @@ pub fn tracks_of(cfg: &AppConfig) -> Vec<TrackSeed> {
             jitter_mins: t.schedule.jitter_mins,
         })
         .collect()
+}
+
+/// 任务此刻进不进调度。
+///
+/// 启用是前提；签到任务还要有授权记录。解绑之后任务还留着（开关是用户的意图，
+/// 不替他做主），但它跑不了 —— 排在时间表上只会在到点时白跑一趟。
+pub fn is_schedulable(cfg: &AppConfig, task: &crate::config::TaskConfig) -> bool {
+    task.enabled
+        && task
+            .spec
+            .checkin_ref()
+            .is_none_or(|(_, connection)| cfg.site_connections.iter().any(|c| c.id == connection))
 }
 
 impl AppState {
@@ -74,9 +136,22 @@ impl AppState {
             run_lock: Mutex::new(()),
             last: Mutex::new(None),
             scheduler_guard: Mutex::new(None),
+            profile_locks: Mutex::new(HashMap::new()),
+            bind: Mutex::new(None),
+            bind_cancel: Arc::new(AtomicBool::new(false)),
+            installing: Arc::new(AtomicBool::new(false)),
+            running_all: AtomicBool::new(false),
+            running: Mutex::new(None),
+            config_notes: Mutex::new(Vec::new()),
             dirty: Arc::new(AtomicBool::new(false)),
             quitting: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// 取某个站点授权的会话锁，没有就建一把。
+    pub fn profile_lock(&self, conn_id: &str) -> Arc<Mutex<()>> {
+        let mut locks = self.profile_locks.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(locks.entry(conn_id.to_string()).or_default())
     }
 
     /// 启动调度线程并把监管句柄收好。
@@ -90,5 +165,34 @@ impl AppState {
             .scheduler_guard
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(sup);
+    }
+
+    /// 记下读配置时出的状况，由 `get_status` 带给界面。
+    pub fn note_config_load(&self, notes: Vec<crate::config::LoadNote>) {
+        if !notes.is_empty() {
+            *self.config_notes.lock().unwrap_or_else(|e| e.into_inner()) = notes;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_load_notes_are_kept_for_the_status_call() {
+        let s = AppState::new(PathBuf::from("."), AppConfig::default());
+        assert!(s.config_notes.lock().unwrap().is_empty());
+        // 没出状况就不记：界面据此判断「无需提示」
+        s.note_config_load(Vec::new());
+        assert!(s.config_notes.lock().unwrap().is_empty());
+
+        s.note_config_load(vec![crate::config::LoadNote::Unreadable("被占用".into())]);
+        let notes = s.config_notes.lock().unwrap();
+        assert!(matches!(
+            notes.as_slice(),
+            [crate::config::LoadNote::Unreadable(_)]
+        ));
+        assert!(notes[0].describe().contains("不会保存"));
     }
 }

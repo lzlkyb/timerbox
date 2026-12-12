@@ -116,16 +116,25 @@ npm test
 node scripts/sync-version.mjs --check
 ```
 
-六项全绿才提交。CI（`.github/workflows/build.yml`）跑同一套，`v*` tag 触发构建并发布到 GitHub Release，再镜像到 Gitee。
+六项全绿才提交。CI（`.github/workflows/build.yml`）跑同一套，并显式打开下面这项浏览器端到端；`v*` tag 触发构建并发布到 GitHub Release，再镜像到 Gitee。
+
+站点签到的端到端测试要启动本机的 Edge / Chrome（无头运行，不需要桌面会话）。本机的常规 `cargo test` 不跑它，显式开启才跑；每个用例各起一个本机模拟站点，不访问公网：
+
+```bash
+TIMERBOX_BROWSER_TESTS=1 cargo test --manifest-path src-tauri/Cargo.toml checkin::e2e -- --test-threads=1
+```
+
+再加 `TIMERBOX_REAL_SITE=1` 会多跑一项真实站点的**只读**预检：只打开 AgentRouter 登录页核对入口，不点按钮、不登录。
 
 ## 项目结构
 
 ```
 src/                        React 前端
 ├─ App.tsx                  页面骨架：顶栏 / 任务 / 账号 / 日志
-├─ TaskCard.tsx             任务卡（时间点、星期、抖动、步数区间）
+├─ TaskCard.tsx             任务卡（时间点、星期、抖动、步数区间、站点授权）
 ├─ TimePicker.tsx           时间选择控件
 ├─ UpdatePanel.tsx          更新面板（版本、进度、切源提示）
+├─ checkin.ts               签到结论、授权状态与可执行性的判定
 ├─ theme.ts                 三档主题 + 跟随系统
 ├─ tokens.css               设计 token（浅/深两套值）
 └─ api.ts                   invoke 封装
@@ -135,6 +144,7 @@ src-tauri/src/              Rust 后端
 ├─ supervisor.rs            后台线程 panic 自愈
 ├─ runner.rs                单任务执行编排（多账号、间隔、汇总）
 ├─ zepp/                    登录 / 设备 / AES 参数 / 提交 / 回读
+├─ checkin/                 站点签到：模板 / 结果 / 提交登记 / 浏览器执行器 / 适配器 / 账号绑定
 ├─ config.rs                配置结构与校验（含旧版本迁移）
 ├─ store.rs                 加密落盘
 ├─ atomic.rs                原子文件写入
@@ -147,7 +157,7 @@ src-tauri/src/              Rust 后端
 ## 已知限制
 
 - **只在 Windows 上验证过**，CI 也只跑 `windows-latest`。代码里没有强依赖 Windows 的部分，但没测过别的平台
-- 任务类型目前只有「刷步」。签到等类型在计划中，任务模型已经按多类型设计（新增类型只需加一个 `TaskSpec` 变体 + 一条执行分支）
+- 任务类型有「刷步」和「站点签到」。签到目前只接了 AgentRouter（登录即签到），**还没有用真实账号完成验收**：跨日续登、站点日切、GitHub / Linux DO 是否会要求人工确认都待实测；站点改版后需要更新模板并升版本号
 - 依赖 Zepp 的非公开接口，官方改动可能导致某天突然失效。失效时日志里会有明确的 HTTP 状态与返回体
 - 安装包没有代码签名证书，每次新版本首次运行都会被 SmartScreen 提示
 
