@@ -1,0 +1,14 @@
+{$TIMERBOX_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# 只经由反代访问应用；应用端口不对外暴露
+	reverse_proxy app:3000
+}

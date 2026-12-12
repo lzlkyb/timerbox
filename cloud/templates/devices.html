@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}设备 · TimerBox{% endblock %}
+{% block body %}
+<header class="top">
+  <strong>TimerBox</strong>
+  <a href="/">看板</a>
+  {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  <span class="spacer"></span>
+  <span class="muted">{{ email }}</span>
+  <form method="post" action="/logout" class="inline">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button class="link" type="submit">退出</button>
+  </form>
+</header>
+<main>
+  {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
+
+  <section class="panel">
+    <h2>连接一台电脑</h2>
+    <p class="muted small">在桌面端「设置 → 云端控制面」里填这个配对码。10 分钟内有效，只能用一次。</p>
+    {% if !new_code.is_empty() %}
+      <div class="codebox">
+        <b>{{ new_code }}</b>
+        <p class="muted small">把这 8 位填进桌面端；成功后这个码作废。</p>
+      </div>
+    {% endif %}
+    <form method="post" action="/devices/pairing">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <button type="submit">生成配对码</button>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>已连接的设备</h2>
+    {% if devices.is_empty() %}
+      <p class="muted">还没有设备。桌面端配对后会出现在这里。</p>
+    {% else %}
+      <table>
+        <thead><tr><th>设备</th><th>状态</th><th>最后在线</th><th>配对时间</th><th></th></tr></thead>
+        <tbody>
+        {% for d in devices %}
+          <tr>
+            <td>{{ d.name }}</td>
+            <td>{% if d.online %}<span class="dot ok"></span>在线{% else %}<span class="dot"></span>离线{% endif %}</td>
+            <td class="detail">{{ d.last_seen }}</td>
+            <td class="detail">{{ d.created }}</td>
+            <td>
+              <form method="post" action="/devices/{{ d.id }}/revoke">
+                <input type="hidden" name="_csrf" value="{{ csrf }}">
+                <button class="link danger" type="submit">吊销</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <p class="muted small">吊销后这台电脑的令牌立刻失效，需要重新配对。</p>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>最近触发</h2>
+    {% if commands.is_empty() %}
+      <p class="muted">还没有从网页触发过任务。任务列表里的「立即执行」会排在这里。</p>
+    {% else %}
+      <table>
+        <thead><tr><th>时间</th><th>任务</th><th>状态</th><th>说明</th></tr></thead>
+        <tbody>
+        {% for c in commands %}
+          <tr>
+            <td class="detail">{{ c.created }}</td>
+            <td>{{ c.task }}</td>
+            <td>{{ c.status }}</td>
+            <td class="detail">{{ c.detail }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}

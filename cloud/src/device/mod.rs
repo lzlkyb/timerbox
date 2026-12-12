@@ -1,0 +1,180 @@
+//! 设备：配对、令牌认证、任务快照、命令队列。
+//!
+//! 设备令牌只以哈希入库；每次请求更新 `last_seen_at`。所有查询都带 `tenant_id`，
+//! 令牌只能读自己租户的数据 —— 与 [`crate::repo::TenantRepo`] 同一口径。
+
+use crate::auth::{normalize_code, random_token, token_hash};
+use crate::models::{Command, CommandRow, Device, TenantId};
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
+use std::collections::HashSet;
+
+mod command;
+mod pairing;
+mod snapshot;
+
+pub use command::*;
+pub use pairing::*;
+pub use snapshot::*;
+
+/// 已认证的设备。
+#[derive(Debug, Clone)]
+pub struct DeviceAuth {
+    pub tenant: TenantId,
+    pub device_id: i64,
+    pub name: String,
+}
+
+/// 配对：一次性短码换长期设备令牌。
+pub async fn pair(pool: &SqlitePool, code: &str, device_name: &str) -> Result<Option<Paired>> {
+    let code = normalize_code(code);
+    if code.len() != 8 {
+        return Ok(None);
+    }
+    let name = clean_device_name(device_name)?;
+    let now = Utc::now().timestamp();
+    let token = random_token(32);
+
+    let mut tx = pool.begin().await?;
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT tenant_id, expires_at FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL",
+    )
+    .bind(token_hash(&code))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((tenant_id, expires_at)) = row else {
+        return Ok(None);
+    };
+    if expires_at < now {
+        return Ok(None);
+    }
+    let email: Option<(String,)> = sqlx::query_as("SELECT email FROM tenants WHERE id = ?")
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((email,)) = email else {
+        return Ok(None);
+    };
+    let used =
+        sqlx::query("UPDATE pairing_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL")
+            .bind(now)
+            .bind(token_hash(&code))
+            .execute(&mut *tx)
+            .await?;
+    if used.rows_affected() != 1 {
+        return Ok(None);
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO devices (tenant_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(tenant_id)
+    .bind(&name)
+    .bind(token_hash(&token))
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(Paired {
+        auth: DeviceAuth {
+            tenant: TenantId(tenant_id),
+            device_id: inserted.last_insert_rowid(),
+            name,
+        },
+        token,
+        email,
+    }))
+}
+
+/// 认设备令牌。顺带更新 `last_seen_at`（吊销后这里查不到，令牌立刻失效）。
+pub async fn authenticate(pool: &SqlitePool, token: &str) -> Result<Option<DeviceAuth>> {
+    let now = Utc::now().timestamp();
+    let row: Option<(i64, i64, String)> = sqlx::query_as(
+        "UPDATE devices SET last_seen_at = ? WHERE token_hash = ? \
+           AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active') \
+         RETURNING tenant_id, id, name",
+    )
+    .bind(now)
+    .bind(token_hash(token))
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(tenant_id, device_id, name)| DeviceAuth {
+        tenant: TenantId(tenant_id),
+        device_id,
+        name,
+    }))
+}
+
+fn clean_device_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok("这台电脑".into());
+    }
+    if name.chars().count() > 40 {
+        bail!("设备名太长");
+    }
+    if name.chars().any(char::is_control) {
+        bail!("设备名不能带控制字符");
+    }
+    Ok(name.to_string())
+}
+
+fn uuid_like() -> String {
+    // 只需要唯一，不需要标准 UUID
+    format!("{}{}", random_token(8), Utc::now().timestamp_millis())
+}
+
+/// 桌面端拉云端执行结果用（M3 起有数据）。
+#[derive(Debug, Clone, Serialize)]
+pub struct RunItem {
+    pub id: String,
+    pub task_local_id: String,
+    pub outcome: String,
+    pub created_at: i64,
+}
+
+/// 桌面端拉云端执行结果用。按发生先后从旧到新给，条数上限内先给旧的：
+/// 桌面端把游标挪到这批的最后一条再取，离线期间攒下的结果就能一批批补齐。
+/// 反过来「新的在前」会把游标直接推到最新，更早的那段就永远取不到了。
+pub async fn runs_since(
+    pool: &SqlitePool,
+    tenant: TenantId,
+    since: i64,
+    limit: i64,
+) -> Result<Vec<RunItem>> {
+    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT id, task_local_id, outcome, created_at FROM runs \
+         WHERE tenant_id = ? AND created_at > ? ORDER BY created_at, rowid LIMIT ?",
+    )
+    .bind(tenant.0)
+    .bind(since)
+    .bind(limit.clamp(1, 200))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, task_local_id, outcome, created_at)| RunItem {
+            id,
+            task_local_id,
+            outcome,
+            created_at,
+        })
+        .collect())
+}
+
+/// 供测试与执行器使用：租户下所有设备的任务（含设备名）。
+pub async fn tenant_tasks_with_device(
+    pool: &SqlitePool,
+    tenant: TenantId,
+) -> Result<Vec<(String, String, String)>> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT t.local_id, t.executor, d.name FROM tasks t JOIN devices d ON d.id = t.device_id \
+         WHERE t.tenant_id = ?",
+    )
+    .bind(tenant.0)
+    .fetch_all(pool)
+    .await
+    .context("读任务镜像失败")?;
+    Ok(rows)
+}

@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+{% block title %}通知 · TimerBox{% endblock %}
+{% block body %}
+<header class="top">
+  <strong>TimerBox</strong>
+  <a href="/">看板</a>
+  <a href="/devices">设备</a>
+  <a href="/account">账号</a>
+  {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  <span class="spacer"></span>
+  <span class="muted">{{ email }}</span>
+  <form method="post" action="/logout" class="inline">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button class="link" type="submit">退出</button>
+  </form>
+</header>
+<main>
+  {% if !message.is_empty() %}<p class="{{ message_class }}">{{ message }}</p>{% endif %}
+
+  <section class="panel">
+    <h2>通知渠道</h2>
+    {% if channels.is_empty() %}
+      <p class="muted">还没有配置通知渠道。配置后，云端执行失败、需要重新授权时会通知你。</p>
+    {% else %}
+      <table>
+        <thead><tr><th>渠道</th><th>目标</th><th>状态</th><th>免打扰</th><th></th></tr></thead>
+        <tbody>
+        {% for c in channels %}
+          <tr>
+            <td>{{ c.label }}</td>
+            <td>{{ c.target }}</td>
+            <td>{% if c.enabled %}启用{% else %}停用{% endif %}</td>
+            <td class="detail">{% if c.quiet.is_empty() %}—{% else %}{{ c.quiet }}{% endif %}</td>
+            <td>
+              <form method="post" action="/notify/{{ c.kind }}/toggle" class="inline">
+                <input type="hidden" name="_csrf" value="{{ csrf }}">
+                <button class="link" type="submit">{% if c.enabled %}停用{% else %}启用{% endif %}</button>
+              </form>
+              <form method="post" action="/notify/{{ c.kind }}/test" class="inline">
+                <input type="hidden" name="_csrf" value="{{ csrf }}">
+                <button class="link" type="submit">发送测试</button>
+              </form>
+              <form method="post" action="/notify/{{ c.kind }}/delete" class="inline">
+                <input type="hidden" name="_csrf" value="{{ csrf }}">
+                <button class="link danger" type="submit">删除</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      <p class="muted small">成功类通知（签到成功、今天已签）只在渠道勾选「成功也通知」时才发；失败与需要重新授权总会发。</p>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>Webhook</h2>
+    <p class="muted small">企业微信、飞书、钉钉机器人选对应格式；其它服务选「通用 JSON」。</p>
+    <form method="post" action="/notify/webhook">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <label>Webhook 地址
+        <input type="url" name="url" value="{{ webhook.url }}" placeholder="https://...">
+      </label>
+      <label>格式
+        <select name="format">
+          <option value="generic" {% if webhook.is("format", "generic") %}selected{% endif %}>通用 JSON</option>
+          <option value="wecom" {% if webhook.is("format", "wecom") %}selected{% endif %}>企业微信机器人</option>
+          <option value="feishu" {% if webhook.is("format", "feishu") %}selected{% endif %}>飞书机器人</option>
+          <option value="dingtalk" {% if webhook.is("format", "dingtalk") %}selected{% endif %}>钉钉机器人</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" name="notify_success" {% if webhook.notify_success %}checked{% endif %}> 成功也通知</label>
+      <div class="row">
+        <label>免打扰开始（时:分）
+          <input name="quiet_start" value="{{ webhook.quiet_start }}" placeholder="23:00">
+        </label>
+        <label>免打扰结束（时:分）
+          <input name="quiet_end" value="{{ webhook.quiet_end }}" placeholder="08:00">
+        </label>
+      </div>
+      <label>时区
+        <input name="timezone" value="{{ webhook.timezone }}" placeholder="Asia/Shanghai">
+      </label>
+      <button type="submit">保存 Webhook</button>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>邮件（SMTP）</h2>
+    <p class="muted small">邮箱的 SMTP 账号一般要从邮箱设置里单独开启，并用授权码而不是登录密码。</p>
+    <form method="post" action="/notify/smtp">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <div class="row">
+        <label>SMTP 服务器
+          <input name="host" value="{{ smtp.host }}" placeholder="smtp.example.com">
+        </label>
+        <label>端口
+          <input name="port" value="{% if smtp.port > 0 %}{{ smtp.port }}{% endif %}" placeholder="465">
+        </label>
+      </div>
+      <label>加密方式
+        <select name="security">
+          <option value="starttls" {% if smtp.is("security", "starttls") %}selected{% endif %}>STARTTLS（587）</option>
+          <option value="tls" {% if smtp.is("security", "tls") %}selected{% endif %}>SSL/TLS（465）</option>
+          <option value="none" {% if smtp.is("security", "none") %}selected{% endif %}>不加密（仅内网中继）</option>
+        </select>
+      </label>
+      <label>用户名
+        <input name="username" value="{{ smtp.username }}" autocomplete="off">
+      </label>
+      <label>密码 / 授权码（留空表示不修改）
+        <input type="password" name="password" value="" autocomplete="new-password">
+      </label>
+      <label>发件地址
+        <input type="email" name="from" value="{{ smtp.from }}" placeholder="noreply@example.com">
+      </label>
+      <label>收件地址
+        <input type="email" name="to" value="{{ smtp.to }}" placeholder="you@example.com">
+      </label>
+      <label class="check"><input type="checkbox" name="notify_success" {% if smtp.notify_success %}checked{% endif %}> 成功也通知</label>
+      <div class="row">
+        <label>免打扰开始（时:分）
+          <input name="quiet_start" value="{{ smtp.quiet_start }}" placeholder="23:00">
+        </label>
+        <label>免打扰结束（时:分）
+          <input name="quiet_end" value="{{ smtp.quiet_end }}" placeholder="08:00">
+        </label>
+      </div>
+      <label>时区
+        <input name="timezone" value="{{ smtp.timezone }}" placeholder="Asia/Shanghai">
+      </label>
+      <button type="submit">保存邮件渠道</button>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>最近通知</h2>
+    {% if history.is_empty() %}
+      <p class="muted">还没有发过通知。</p>
+    {% else %}
+      <table>
+        <thead><tr><th>时间</th><th>标题</th><th>状态</th><th>说明</th></tr></thead>
+        <tbody>
+        {% for h in history %}
+          <tr>
+            <td class="detail">{{ h.time }}</td>
+            <td>{{ h.title }}</td>
+            <td>{{ h.status }}</td>
+            <td class="detail">{{ h.error }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}

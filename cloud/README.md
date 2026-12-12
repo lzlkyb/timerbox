@@ -1,0 +1,167 @@
+# TimerBox 云端
+
+给 TimerBox 桌面端用的多租户云端服务：**认人**（租户、会话、邀请与开放注册）、**代跑**
+（New API 站点签到、Zepp Life 刷步）、**存账**（任务镜像、运行记录、加密凭据、去重账本）、
+**通知**（邮件、Webhook）与**看板**。电脑关机时，云端按计划替用户执行。
+
+## 现在能做什么
+
+- **账号**：邮箱密码登录（Argon2id）、邀请码注册、邮箱验证码开放注册、30 天会话（库里只存哈希）
+- **设备**：网页生成 8 位配对码（10 分钟、一次性）→ 桌面端换设备令牌；可随时吊销，
+  吊销后这台设备的任务镜像、排着没跑的云端作业和它专用的凭据一并清除。桌面端在下一次
+  同步时（30 秒内）发现令牌失效，会把原来由云端执行的任务改回本机执行并提示用户
+- **任务镜像**：桌面端配置变了就推快照，按设备隔离、按 `updated_at` 单调覆盖
+- **网页触发**：本机任务的「立即执行」排一条命令，桌面端 30 秒内心跳取走并回执（同一任务 60 秒内不重复排）
+- **云端执行**：桌面端对某个任务打开「由云端执行」后，
+  - New API 站点签到：纯接口调用，不开浏览器。先查状态、已签则跳过；提交拿回执；
+    提交后回执丢失只回查、绝不重发；限流按 `Retry-After` 退避（上限 3 小时）
+  - Zepp Life 刷步：账号密码登录 → 查绑定设备 → 写步数 → 回读校验
+  - 一个任务一个业务日只有一个作业；授权失效、结果不明、连续失败都会落到看板并触发通知
+- **通知**：Webhook（通用 JSON / 企业微信 / 飞书 / 钉钉）与 SMTP 邮件。免打扰时段、
+  同一任务同一天同一结论只发一条、失败按 10 分钟递增退避重试五次；可发测试消息
+- **凭据**：只以密文进库（每租户一把派生密钥），界面只显示指纹；网页与桌面端都能一键撤销，撤销即删密文
+- **运维**：套餐配额、站点级每日配额与整体暂停、封禁租户、全站审计、密钥轮换、
+  `/metrics` 指标、安全响应头（CSP 等）、账号数据导出与注销
+
+## 部署（Linux + Docker）
+
+前置：一个域名 A 记录指向服务器；80/443 可入；装了 Docker 与 Compose。服务器在大陆的话，
+对外开放前域名要先完成 ICP 备案。
+
+```sh
+cd cloud
+cp .env.example .env
+$EDITOR .env                     # 域名、管理员邮箱、初始密码（≥12 位）
+
+mkdir -p data secrets
+openssl rand -out secrets/master.key 32
+chmod 400 secrets/master.key
+sudo chown -R 10001:10001 data   # 容器里的应用以 uid 10001 运行
+
+docker compose up -d --build
+docker compose logs -f app       # 看到 "监听 0.0.0.0:3000" 与管理员创建日志
+```
+
+打开 `https://你的域名`，用 `.env` 里的管理员账号登录，然后：
+
+1. 进「管理」→ 生成邀请码，把邀请链接发给要用的人（或在「运维」里切到开放注册）；
+2. 进「设备」→「生成配对码」，在桌面端「设置 → 云端控制面」里填这 8 位；
+3. 桌面端任务卡上打开「由云端执行」，该任务从此由云端按计划执行；
+4. 需要通知的，在「通知」页配置 Webhook 或 SMTP，点「发送测试」确认能收到。
+
+> 桌面端的默认云端地址是编译期常量：发布构建时设 `TIMERBOX_CLOUD_ORIGIN=https://你的域名`
+> 再打包。自托管用户可以在设置页改掉，不需要重新编译。
+
+> 管理员创建成功后，建议从 `.env` 删掉 `TIMERBOX_ADMIN_PASSWORD` 并 `docker compose up -d`。
+> 已有租户时启动不会改密码。
+
+## 日常运维
+
+```sh
+docker compose ps
+docker compose logs -f app
+./backup.sh                       # 建议宿主 cron 每天跑一次
+curl -s https://你的域名/metrics | head   # Prometheus 文本格式
+```
+
+备份是 `sqlite3 .backup` 出来的完整库（gzip，保留 14 天），恢复：
+
+```sh
+docker compose stop app
+gunzip -c backups/timerbox-YYYYmmdd-HHMMSS.db.gz > data/timerbox.db
+sudo chown 10001:10001 data/timerbox.db
+docker compose start app
+```
+
+升级：
+
+```sh
+git pull
+docker compose up -d --build
+```
+
+**密钥轮换**：「管理 → 运维 → 立即轮换」把所有凭据与通知渠道的密文重新封装到下一版密钥，
+逐行提交、不需要停机。建议每 3 到 6 个月一次，或怀疑泄露时立即执行。
+注意这里换的是派生密钥的版本，不是 `secrets/master.key` 文件本身。
+
+## 配置项
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `TIMERBOX_DOMAIN` | — | compose 用，Caddy 据此申请证书 |
+| `TIMERBOX_BIND` | `0.0.0.0:3000` | 应用监听地址 |
+| `TIMERBOX_DB` | `/data/timerbox.db` | SQLite 路径 |
+| `TIMERBOX_MASTER_KEY` | `/run/secrets/master.key` | 主密钥文件（32 字节 / 64 位十六进制 / base64） |
+| `TIMERBOX_PUBLIC_URL` | `http://127.0.0.1:3000` | 拼邀请链接用 |
+| `TIMERBOX_SECURE_COOKIES` | 由 `PUBLIC_URL` 推断 | 反代后必须是 `1` |
+| `TIMERBOX_ADMIN_EMAIL` / `TIMERBOX_ADMIN_PASSWORD` | — | 首次启动创建管理员 |
+| `TIMERBOX_REGISTRATION` | `invite` | `invite` / `open` / `closed`；页面上的设置优先 |
+| `TIMERBOX_SMTP_URL` / `TIMERBOX_SMTP_FROM` | — | 系统发信邮箱，开放注册必需；必须同时给 |
+| `TIMERBOX_ALLOW_EPHEMERAL_KEY` | `0` | 仅开发：密钥文件缺失时用进程内随机密钥 |
+| `TIMERBOX_ALLOW_PRIVATE_SITES` | `0` | 仅开发：放行回环与内网地址，让 mock 上游能跑 |
+
+## 套餐与配额
+
+| 套餐 | 任务 | 凭据 | 每日云端作业 | 来源 |
+|---|---|---|---|---|
+| invite | 100 | 50 | 500 | 邀请码注册 |
+| free | 10 | 5 | 30 | 开放注册的默认档 |
+| pro | 50 | 20 | 300 | 预留，需管理员手工改 `tenants.plan` |
+
+站点级还有一道全局闸：同一站点一天最多被云端访问 `site_limits.daily_cap` 次（默认 200），
+管理员可以按站点调上限或整体暂停。这是为了避免一个站点被服务器 IP 打得太狠，连累所有租户。
+
+## 安全模型（读一遍再用）
+
+- **主密钥不在数据库里**：`secrets/master.key` 丢了，已存的凭据就解不开（用户需要重新开启云端执行）。
+- **每个租户一把派生密钥**：`HKDF(master, "tenant:<id>")`；A 的密文 B 解不开，有单测。
+- **密文绑定用途**：aad 里带「用途 + 主体」，密文被挪到别的任务或别的用途上就解不开。
+- **会话与设备令牌只存哈希**：数据库被读走也换不到可用凭据。
+- **出站地址不可信**：租户提供的站点地址与 Webhook 地址会先解析，只连公网地址，并把解析结果
+  钉进客户端（防 DNS 重绑定）；内网、回环、链路本地一律拒绝。
+- **先登记再提交**：签到前在账本登记，提交后结果不明只回查不重发。这是「结果待核实」的来源。
+- **封禁即时生效**：被封的租户登录不了、会话清空、设备令牌也不认，云端也不再替它执行
+  （已排下的作业留着，解封后接着跑）。
+- **管理员看不到明文**：管理端只有租户、站点、动作与脱敏详情，没有任何读凭据明文的接口。
+  宿主 root 理论上能拿主密钥，这是自托管无法消除的信任边界，条款里如实写了。
+- **注销即硬删除**：租户行删除，任务、设备、凭据密文、运行记录随外键级联清除。
+
+## 已知边界
+
+- **要过人机验证的站点签不了**：New API 若给签到接口开了 Turnstile，浏览器里能过，
+  纯接口调用过不去。这类任务会失败并显示站点的原话，只能留在本机执行。
+- **靠重新登录签到的模板不能上云**：例如 AgentRouter 那种「退出再点登录」的动作必须在浏览器里做，
+  桌面端不会给出「由云端执行」的开关。
+- **云端刷步只支持单个启用的 Zepp 账号**。
+- **本仓库只做过 mock 上游的自动化测试**，真实站点与 Zepp 接口没有在云端实测过；
+  第一次上线请先用一个自己的账号观察几天。
+
+## 目录
+
+```
+src/main.rs        启动：配置、密钥、迁移、监听、拉起执行器
+src/web.rs         基础路由与页面（登录/看板/设备/管理/指标/安全头）
+src/web_exec.rs    设备凭据 API、看板撤销凭据
+src/web_notify.rs  通知设置页
+src/web_account.rs 账号页：导出、审计、注销
+src/web_admin.rs   运维页：注册方式、站点配额、密钥轮换、封禁
+src/web_register.rs 开放注册、邮箱验证码、条款与隐私
+src/executor.rs    作业队列、调度、运行记录、站点配额
+src/newapi.rs      New API 签到（状态查询、提交、回执、回查）
+src/zepp.rs        Zepp Life 刷步
+src/ledger.rs      业务日账本：登记、落定、结果不明
+src/credentials.rs 凭据密文的存取、校验、撤销
+src/notify.rs      Webhook / SMTP、免打扰、去重、重试
+src/events.rs      运行结论 → 通知
+src/quota.rs       套餐配额
+src/rotation.rs    密钥轮换
+src/settings.rs    全站设置（注册方式、密钥版本）
+src/auth.rs        密码、会话、邀请码、CSRF、登录限速
+src/repo.rs        TenantRepo：所有业务查询强制带 tenant_id
+src/crypto.rs      主密钥 → 租户密钥 → 密封/解封（带版本）
+src/http.rs        出站 HTTP：内网拦截、DNS 固定
+migrations/        表结构
+tests/isolation.rs       跨租户隔离测试
+tests/device_api.rs      设备链路测试（配对/快照/触发/吊销）
+tests/cloud_exec.rs      执行链路测试（签到/刷步/账本/通知/轮换/注册）
+```

@@ -1,0 +1,151 @@
+//! 云端执行：New API 签到、Zepp 刷步（mock 上游见 common）。
+
+mod common;
+use common::*;
+
+// ---------- New API 签到 ----------
+
+#[tokio::test]
+async fn newapi_checks_in_once_and_never_resubmits() {
+    let (t, shared) = newapi_ready().await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(run_outcomes(&t).await, ["checked-in"]);
+    assert_eq!(job(&t, "site-checkin-1").await.0, "done");
+    assert_eq!(claim_state(&t).await.as_deref(), Some("done"));
+    assert!(shared.lock().unwrap().posts == 1);
+    let detail: String = sqlx::query_scalar(
+        "SELECT detail FROM runs WHERE tenant_id = ? AND outcome = 'checked-in'",
+    )
+    .bind(t.tenant.0)
+    .fetch_one(&t.pool)
+    .await
+    .unwrap();
+    assert!(detail.contains("获得 42"), "实际：{detail}");
+
+    // 同一天再来一个作业：账本说已经完成，直接判「已签过」，不再发 POST
+    drop_job(&t, "site-checkin-1").await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(run_outcomes(&t).await, ["checked-in", "already-checked-in"]);
+    assert!(shared.lock().unwrap().posts == 1, "同一天不应该再提交");
+}
+
+#[tokio::test]
+async fn already_checked_in_skips_the_submit() {
+    let (t, shared) = newapi_ready().await;
+    shared.lock().unwrap().checked_in = true;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(run_outcomes(&t).await, ["already-checked-in"]);
+    assert_eq!(shared.lock().unwrap().posts, 0);
+}
+
+#[tokio::test]
+async fn rate_limit_backs_off_and_releases_the_claim() {
+    let (t, shared) = newapi_ready().await;
+    shared.lock().unwrap().post_mode = "rate".into();
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "site-checkin-1").await;
+    assert_eq!(status, "queued");
+    assert!(detail.contains("限流"), "实际：{detail}");
+    // 限流发生在提交之前：不写运行记录、不占账本，退避后可以再来
+    assert!(run_outcomes(&t).await.is_empty());
+    assert_eq!(claim_state(&t).await, None);
+    let run_at: i64 = sqlx::query_scalar(
+        "SELECT run_at FROM cloud_jobs WHERE tenant_id = ? AND status = 'queued'",
+    )
+    .bind(t.tenant.0)
+    .fetch_one(&t.pool)
+    .await
+    .unwrap();
+    assert!(run_at > chrono::Utc::now().timestamp() + 30);
+}
+
+#[tokio::test]
+async fn lost_receipt_is_rechecked_and_never_resent() {
+    let (t, shared) = newapi_ready().await;
+    shared.lock().unwrap().post_mode = "err500".into();
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(run_outcomes(&t).await, ["uncertain"]);
+    assert_eq!(job(&t, "site-checkin-1").await.0, "uncertain");
+    assert_eq!(claim_state(&t).await.as_deref(), Some("uncertain"));
+
+    // 再跑一次：只回查，不重发；站点仍说没签 → 继续标「待核实」
+    drop_job(&t, "site-checkin-1").await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(shared.lock().unwrap().posts, 1, "结果不明时绝不能重复提交");
+    assert_eq!(run_outcomes(&t).await, ["uncertain", "uncertain"]);
+
+    // 站点后来显示已签：回查确认，账本落定
+    shared.lock().unwrap().checked_in = true;
+    drop_job(&t, "site-checkin-1").await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(run_outcomes(&t).await.len(), 3);
+    assert_eq!(claim_state(&t).await.as_deref(), Some("done"));
+    assert_eq!(shared.lock().unwrap().posts, 1);
+}
+
+#[tokio::test]
+async fn expired_auth_pauses_for_reauthorization() {
+    let (t, shared) = newapi_ready().await;
+    shared.lock().unwrap().status_code = 401;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(job(&t, "site-checkin-1").await.0, "needs_auth");
+    assert_eq!(run_outcomes(&t).await, ["needs-auth"]);
+    assert_eq!(claim_state(&t).await, None, "没提交就不该占账本");
+}
+
+#[tokio::test]
+async fn missing_credential_needs_auth() {
+    let t = setup().await;
+    cloud_device(&t, "site-checkin", Some("conn-1")).await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(job(&t, "site-checkin-1").await.0, "needs_auth");
+}
+
+#[tokio::test]
+async fn paused_site_fails_without_touching_the_site() {
+    let (t, shared) = newapi_ready().await;
+    sqlx::query(
+        "INSERT INTO site_limits (site, daily_cap, status) VALUES ('127.0.0.1', 200, 'paused')",
+    )
+    .execute(&t.pool)
+    .await
+    .unwrap();
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "site-checkin-1").await;
+    assert_eq!(status, "failed");
+    assert!(detail.contains("暂停"), "实际：{detail}");
+    assert_eq!(shared.lock().unwrap().gets, 0);
+}
+
+// ---------- Zepp 刷步 ----------
+
+#[tokio::test]
+async fn zepp_writes_steps_and_reads_back() {
+    let (t, shared) = zepp_ready().await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(
+        job(&t, "zepp-step-1").await.0,
+        "done",
+        "{:?}",
+        job(&t, "zepp-step-1").await
+    );
+    let detail: String = sqlx::query_scalar("SELECT detail FROM runs WHERE tenant_id = ?")
+        .bind(t.tenant.0)
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert!(detail.contains("回读校验通过"), "实际：{detail}");
+    let steps = shared.lock().unwrap().steps.unwrap_or(0);
+    assert!((2500..=6000).contains(&steps), "步数 {steps} 不在预期区间");
+}
+
+#[tokio::test]
+async fn zepp_refuses_the_fake_device_id() {
+    let (t, shared) = zepp_ready().await;
+    shared.lock().unwrap().fake_device = true;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "zepp-step-1").await;
+    assert_eq!(status, "failed");
+    assert!(detail.contains("假设备"), "实际：{detail}");
+    assert_eq!(shared.lock().unwrap().steps, None, "假设备 ID 不应该被提交");
+}

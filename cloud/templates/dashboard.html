@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% block title %}看板 · TimerBox{% endblock %}
+{% block body %}
+<header class="top">
+  <strong>TimerBox</strong>
+  <span class="spacer"></span>
+  <a href="/devices">设备</a>
+  <a href="/notify">通知</a>
+  <a href="/account">账号</a>
+  {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  <span class="muted">{{ email }}</span>
+  <form method="post" action="/logout" class="inline">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button class="link" type="submit">退出</button>
+  </form>
+</header>
+<main>
+  <section class="stats">
+    <div class="stat"><b>{{ task_count }}</b><span>任务</span></div>
+    <div class="stat"><b>{{ runs_today }}</b><span>今天执行</span></div>
+    <div class="stat"><b>{{ runs_total }}</b><span>累计执行</span></div>
+    <div class="stat"><b>{{ device_count }}</b><span>已配对设备</span></div>
+  </section>
+
+  <section class="panel">
+    <h2>任务</h2>
+    {% if tasks.is_empty() %}
+      <p class="muted">还没有任务。桌面端配对并推送后会出现在这里。</p>
+    {% else %}
+      <table>
+        <thead><tr><th>名称</th><th>设备</th><th>类型</th><th>执行位置</th><th>状态</th><th>更新</th><th></th></tr></thead>
+        <tbody>
+        {% for t in tasks %}
+          <tr>
+            <td>{{ t.name }}</td>
+            <td class="detail">{{ t.device }}</td>
+            <td>{% if t.kind == "zepp-step" %}刷步{% else %}站点签到{% endif %}</td>
+            <td>{% if t.executor == "cloud" %}云端{% else %}本机{% endif %}</td>
+            <td>{% if t.enabled %}启用{% else %}停用{% endif %}{% if t.cloud %} · 云端执行{% endif %}</td>
+            <td class="detail">{{ t.updated }}</td>
+            <td>
+              {% if t.device_id > 0 %}
+              <form method="post" action="/trigger" class="inline">
+                <input type="hidden" name="_csrf" value="{{ csrf }}">
+                <input type="hidden" name="device" value="{{ t.device_id }}">
+                <input type="hidden" name="task" value="{{ t.local_id }}">
+                <button class="link" type="submit">立即执行</button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>云端作业</h2>
+    <p class="muted small">由云端直接执行的任务在这里排队。任务要上云，需要在桌面端对那个任务打开「云端执行」。</p>
+    {% if jobs.is_empty() %}
+      <p class="muted">还没有云端作业。</p>
+    {% else %}
+      <table>
+        <thead><tr><th>任务</th><th>业务日</th><th>状态</th><th>说明</th><th>更新</th></tr></thead>
+        <tbody>
+        {% for j in jobs %}
+          <tr>
+            <td>{{ j.task }}</td>
+            <td class="detail">{{ j.day }}</td>
+            <td>{{ j.status }}</td>
+            <td class="detail">{{ j.detail }}</td>
+            <td class="detail">{{ j.at }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>云端凭据</h2>
+    <p class="muted small">这里只显示指纹，不显示凭据本身。撤销后密文立即从服务器删除，相关任务会进入「需重新授权」。</p>
+    {% if creds.is_empty() %}
+      <p class="muted">云端没有保存任何凭据。</p>
+    {% else %}
+      <table>
+        <thead><tr><th>类型</th><th>账号</th><th>站点</th><th>指纹</th><th></th></tr></thead>
+        <tbody>
+        {% for c in creds %}
+          <tr>
+            <td>{{ c.kind }}</td>
+            <td>{% if c.label.is_empty() %}{{ c.subject }}{% else %}{{ c.label }}{% endif %}</td>
+            <td class="detail">{{ c.origin }}</td>
+            <td><code>{{ c.fingerprint }}</code></td>
+            <td>
+              <form method="post" action="/credentials/{{ c.kind_id }}/{{ c.subject }}/revoke">
+                <input type="hidden" name="_csrf" value="{{ csrf }}">
+                <button class="link danger" type="submit">撤销</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <h2>最近执行</h2>
+    {% if runs.is_empty() %}
+      <p class="muted">还没有执行记录。</p>
+    {% else %}
+      <table>
+        <thead><tr><th>时间</th><th>任务</th><th>站点</th><th>结论</th><th>详情</th></tr></thead>
+        <tbody>
+        {% for r in runs %}
+          <tr>
+            <td class="detail">{{ r.time }}</td>
+            <td>{{ r.task }}</td>
+            <td>{{ r.site }}</td>
+            <td>{{ r.outcome }}</td>
+            <td class="detail">{{ r.detail }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}

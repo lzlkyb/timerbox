@@ -1,0 +1,143 @@
+use super::*;
+
+pub(super) async fn dashboard(
+    State(state): State<AppState>,
+    Csrf(csrf): Csrf,
+    auth: Auth,
+) -> Result<Html<String>, AppError> {
+    let repo = TenantRepo::new(&state.pool, auth.tenant);
+    let tasks = repo.tasks().await?;
+    let runs = repo.runs(20).await?;
+    let counts = repo.counts().await?;
+    let devices = repo.devices().await?;
+
+    let view = DashboardView {
+        csrf,
+        email: auth.email,
+        is_admin: auth.is_admin,
+        tasks: tasks
+            .iter()
+            .map(|t| TaskRow {
+                local_id: t.local_id.clone(),
+                kind: t.kind.clone(),
+                name: t.name.clone(),
+                executor: t.executor.clone(),
+                enabled: t.enabled,
+                updated: fmt_ts(t.updated_at),
+                device_id: t.device_id.unwrap_or(0),
+                device: t.device_name.clone().unwrap_or_else(|| "未配对".into()),
+                cloud: t.executor == "cloud",
+            })
+            .collect(),
+        runs: runs
+            .iter()
+            .map(|r| RunRow {
+                time: fmt_ts(r.created_at),
+                task: r.task_local_id.clone(),
+                site: r.site.clone().unwrap_or_default(),
+                outcome: r.outcome.clone(),
+                detail: match crate::executor::balance_text(r.balance_json.as_deref()) {
+                    Some(b) => format!("{} · 余额 {b}", r.detail),
+                    None => r.detail.clone(),
+                },
+            })
+            .collect(),
+        task_count: counts.tasks,
+        runs_today: counts.runs_today,
+        runs_total: counts.runs_total,
+        device_count: devices.len() as i64,
+        jobs: crate::executor::recent_jobs(&state.pool, auth.tenant, 12)
+            .await?
+            .into_iter()
+            .map(|j| JobRow {
+                task: j.task_local_id.clone(),
+                day: j.business_day.clone(),
+                status: crate::executor::status_label(&j.status),
+                detail: j.detail.clone(),
+                at: fmt_ts(j.updated_at),
+            })
+            .collect(),
+        creds: crate::credentials::list(&state.pool, auth.tenant)
+            .await?
+            .into_iter()
+            .map(|c| CredRow {
+                kind_id: c.kind.clone(),
+                kind: if c.kind == crate::credentials::KIND_ZEPP {
+                    "Zepp 账号".to_string()
+                } else {
+                    "站点令牌".to_string()
+                },
+                subject: c.subject.clone(),
+                label: c.label.clone(),
+                origin: c.origin.clone(),
+                fingerprint: c.fingerprint.clone(),
+            })
+            .collect(),
+    };
+    Ok(Html(view.render()?))
+}
+
+// ---------- 管理端 ----------
+
+pub(super) async fn admin_page(
+    State(state): State<AppState>,
+    Csrf(csrf): Csrf,
+    auth: Auth,
+) -> Result<Response, AppError> {
+    if !auth.is_admin {
+        return Ok((StatusCode::FORBIDDEN, notice("需要管理员权限")).into_response());
+    }
+    render_admin(&state, &auth, csrf, String::new(), String::new()).await
+}
+
+pub(super) async fn admin_new_invite(
+    State(state): State<AppState>,
+    Csrf(csrf): Csrf,
+    auth: Auth,
+    Form(form): Form<SimpleForm>,
+) -> Result<Response, AppError> {
+    if !auth.is_admin {
+        return Ok((StatusCode::FORBIDDEN, notice("需要管理员权限")).into_response());
+    }
+    if form.csrf != csrf {
+        return Ok((StatusCode::BAD_REQUEST, notice("页面已过期，请刷新后重试")).into_response());
+    }
+    let code = auth::create_invite(&state.pool, auth.tenant, 7).await?;
+    tracing::info!("管理员 {} 生成了邀请码", auth.email);
+    render_admin(&state, &auth, csrf, code, String::new()).await
+}
+
+pub(super) async fn render_admin(
+    state: &AppState,
+    auth: &Auth,
+    csrf: String,
+    new_code: String,
+    error: String,
+) -> Result<Response, AppError> {
+    let tenants = repo::admin_list_tenants(&state.pool).await?;
+    let new_code_url = if new_code.is_empty() {
+        String::new()
+    } else {
+        state.config.join_url(&new_code)
+    };
+    let view = AdminView {
+        csrf,
+        email: auth.email.clone(),
+        tenants: tenants
+            .iter()
+            .map(|t| TenantRow {
+                id: t.id,
+                email: t.email.clone(),
+                role: if t.is_admin { "管理员" } else { "用户" }.into(),
+                status: t.status.clone(),
+                created: fmt_ts(t.created_at),
+            })
+            .collect(),
+        new_code,
+        new_code_url,
+        error,
+    };
+    Ok(Html(view.render()?).into_response())
+}
+
+// ---------- 只读 API（M2 起给桌面端/执行器用） ----------

@@ -1,0 +1,200 @@
+//! 启动配置：全部来自环境变量。密钥只给路径，不读进日志。
+
+use anyhow::{Result, bail};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// 监听地址，容器里是 `0.0.0.0:3000`
+    pub bind: String,
+    /// SQLite 文件路径
+    pub db: PathBuf,
+    /// 主密钥文件：32 字节原始内容、64 位十六进制或 base64 都认
+    pub master_key: PathBuf,
+    /// 对外地址，用来拼邀请链接
+    pub public_url: String,
+    /// 反代之后一律用 https，Cookie 带 Secure
+    pub secure_cookies: bool,
+    /// 首次启动时创建管理员；租户已存在时不再改密码
+    pub admin_email: Option<String>,
+    pub admin_password: Option<String>,
+    /// 仅开发/测试：密钥文件不存在时用进程内随机密钥（重启后已存凭据解不开）
+    pub ephemeral_key: bool,
+    /// 仅开发/测试：放行回环与内网地址，让 mock 上游能跑。生产必须关。
+    pub allow_private_sites: bool,
+    /// Zepp 接口地址。生产用默认常量；测试指向 mock。
+    pub zepp: ZeppEndpoints,
+    /// 系统发信邮箱：开放注册的验证码从这里发。没配就不能开开放注册。
+    pub smtp: Option<SmtpSettings>,
+    /// 库里没设过注册方式时的默认值：invite | open | closed
+    pub registration_default: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ZeppEndpoints {
+    pub api_user: String,
+    pub account: String,
+    pub mifit: String,
+}
+
+impl Default for ZeppEndpoints {
+    fn default() -> Self {
+        Self {
+            api_user: "https://api-user.zepp.com".into(),
+            account: "https://account.huami.com".into(),
+            mifit: "https://api-mifit-cn.huami.com".into(),
+        }
+    }
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        let bind = env_or("TIMERBOX_BIND", "0.0.0.0:3000");
+        let db = PathBuf::from(env_or("TIMERBOX_DB", "data/timerbox.db"));
+        let master_key = PathBuf::from(env_or("TIMERBOX_MASTER_KEY", "secrets/master.key"));
+        let public_url = env_or("TIMERBOX_PUBLIC_URL", "http://127.0.0.1:3000");
+        let secure_cookies = match std::env::var("TIMERBOX_SECURE_COOKIES") {
+            Ok(v) => parse_bool(&v)?,
+            // 没有反代、直连 http 的本地调试才关
+            Err(_) => !public_url.starts_with("http://127.0.0.1"),
+        };
+        let admin_email = non_empty("TIMERBOX_ADMIN_EMAIL");
+        let admin_password = non_empty("TIMERBOX_ADMIN_PASSWORD");
+        if admin_email.is_some() != admin_password.is_some() {
+            bail!("TIMERBOX_ADMIN_EMAIL 与 TIMERBOX_ADMIN_PASSWORD 必须同时给");
+        }
+        if let Some(pw) = &admin_password
+            && pw.chars().count() < 12
+        {
+            bail!("管理员初始密码至少 12 位");
+        }
+        Ok(Self {
+            bind,
+            db,
+            master_key,
+            public_url: public_url.trim_end_matches('/').to_string(),
+            secure_cookies,
+            admin_email: admin_email.map(|e| crate::auth::normalize_email(&e)),
+            admin_password,
+            ephemeral_key: std::env::var("TIMERBOX_ALLOW_EPHEMERAL_KEY")
+                .is_ok_and(|v| parse_bool(&v).unwrap_or(false)),
+            allow_private_sites: std::env::var("TIMERBOX_ALLOW_PRIVATE_SITES")
+                .is_ok_and(|v| parse_bool(&v).unwrap_or(false)),
+            zepp: ZeppEndpoints::default(),
+            smtp: parse_smtp_env()?,
+            registration_default: {
+                let v = env_or("TIMERBOX_REGISTRATION", "invite");
+                match v.as_str() {
+                    "open" | "closed" => v,
+                    _ => "invite".to_string(),
+                }
+            },
+        })
+    }
+
+    /// 邀请链接：`https://域名/join?code=XXXX`
+    pub fn join_url(&self, code: &str) -> String {
+        format!("{}/join?code={code}", self.public_url)
+    }
+}
+
+/// 系统发信邮箱。
+#[derive(Debug, Clone)]
+pub struct SmtpSettings {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub from: String,
+    /// tls | starttls | none
+    pub security: String,
+}
+
+/// `smtp://user:pass@host:587?security=starttls`；`smtps://` 表示 465 隐式 TLS。
+/// 必须同时给出 `TIMERBOX_SMTP_FROM`。
+fn parse_smtp_env() -> Result<Option<SmtpSettings>> {
+    let raw = non_empty("TIMERBOX_SMTP_URL");
+    let from = non_empty("TIMERBOX_SMTP_FROM");
+    match (raw, from) {
+        (None, None) => Ok(None),
+        (Some(raw), Some(from)) => {
+            let url = url::Url::parse(&raw)
+                .map_err(|_| anyhow::anyhow!("TIMERBOX_SMTP_URL 不是合法 URL"))?;
+            let host = url
+                .host_str()
+                .ok_or_else(|| anyhow::anyhow!("TIMERBOX_SMTP_URL 缺少主机名"))?
+                .to_string();
+            let (username, password) = match url.password() {
+                Some(p) => (url.username().to_string(), p.to_string()),
+                None => (String::new(), String::new()),
+            };
+            let security = match url.query_pairs().find(|(k, _)| k == "security") {
+                Some((_, v)) => v.to_string(),
+                None if url.scheme() == "smtps" => "tls".to_string(),
+                None => "starttls".to_string(),
+            };
+            if !matches!(security.as_str(), "tls" | "starttls" | "none") {
+                bail!("TIMERBOX_SMTP_URL 的 security 只能是 tls / starttls / none");
+            }
+            let port = url.port().unwrap_or(match security.as_str() {
+                "tls" => 465,
+                "none" => 25,
+                _ => 587,
+            });
+            Ok(Some(SmtpSettings {
+                host,
+                port,
+                username,
+                password,
+                from,
+                security,
+            }))
+        }
+        _ => bail!("TIMERBOX_SMTP_URL 与 TIMERBOX_SMTP_FROM 必须同时给"),
+    }
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+fn non_empty(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn parse_bool(v: &str) -> Result<bool> {
+    match v.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(anyhow::anyhow!("看不懂的布尔值: {other}")),
+    }
+}
+
+/// 测试与本地调试用的最小配置。
+pub fn for_tests(db: PathBuf, master_key: PathBuf) -> Config {
+    Config {
+        bind: "127.0.0.1:0".into(),
+        db,
+        master_key,
+        public_url: "http://127.0.0.1".into(),
+        secure_cookies: false,
+        admin_email: None,
+        admin_password: None,
+        ephemeral_key: true,
+        allow_private_sites: true,
+        zepp: ZeppEndpoints::default(),
+        smtp: None,
+        registration_default: "invite".into(),
+    }
+}
+
+/// 密钥文件不存在时给出的提示：让人知道下一步该敲什么。
+pub const MASTER_KEY_HINT: &str =
+    "生成主密钥：openssl rand -out secrets/master.key 32 && chmod 400 secrets/master.key";

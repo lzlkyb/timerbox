@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}登录 · TimerBox{% endblock %}
+{% block body %}
+<main class="card">
+  <h1>TimerBox</h1>
+  <p class="muted">云端控制面 · 登录</p>
+  {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
+  <form method="post" action="/login">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <label>邮箱
+      <input type="email" name="email" value="{{ email }}" autocomplete="username" required autofocus>
+    </label>
+    <label>密码
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button type="submit">登录</button>
+  </form>
+  <p class="muted small">{% if registration_open %}没有账号？<a href="/register">注册一个</a>。{% else %}没有账号？用管理员给的邀请链接注册。{% endif %}</p>
+</main>
+{% endblock %}

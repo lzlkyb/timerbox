@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}账号 · TimerBox{% endblock %}
+{% block body %}
+<header class="top">
+  <strong>TimerBox</strong>
+  <a href="/">看板</a>
+  <a href="/devices">设备</a>
+  <a href="/notify">通知</a>
+  {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  <span class="spacer"></span>
+  <span class="muted">{{ email }}</span>
+  <form method="post" action="/logout" class="inline">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button class="link" type="submit">退出</button>
+  </form>
+</header>
+<main>
+  <section class="stats">
+    <div class="stat"><b>{{ task_count }}</b><span>任务</span></div>
+    <div class="stat"><b>{{ device_count }}</b><span>已配对设备</span></div>
+    <div class="stat"><b>{{ credential_count }}</b><span>云端凭据</span></div>
+  </section>
+
+  <section class="panel">
+    <h2>我的数据</h2>
+    <p class="muted small">导出内容包含任务、运行记录、设备名称与凭据元数据（不含凭据明文与密文）。</p>
+    <p><a href="/account/export">下载我的数据（JSON）</a></p>
+  </section>
+
+  <section class="panel">
+    <h2>操作记录</h2>
+    <p class="muted small">凭据上传与撤销、渠道变更、数据导出等敏感操作都会记在这里。</p>
+    {% if audit.is_empty() %}
+      <p class="muted">还没有记录。</p>
+    {% else %}
+      <table>
+        <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>详情</th></tr></thead>
+        <tbody>
+        {% for a in audit %}
+          <tr>
+            <td class="detail">{{ a.time }}</td>
+            <td>{{ a.actor }}</td>
+            <td><code>{{ a.action }}</code></td>
+            <td class="detail">{{ a.detail }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </section>
+
+  {% if !is_admin %}
+  <section class="panel danger-zone">
+    <h2>注销账号</h2>
+    <p class="muted small">会删除你的全部任务、设备、运行记录与凭据密文，且无法恢复。桌面端需要重新配对才能再次使用云端功能。</p>
+    <form method="post" action="/account/delete" onsubmit="return confirm('确定要注销并删除全部数据吗？此操作无法恢复。');">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <button type="submit" class="danger-btn">注销并删除全部数据</button>
+    </form>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}

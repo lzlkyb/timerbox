@@ -1,0 +1,71 @@
+# TimerBox 云端控制面：Caddy 自动 HTTPS + 应用 + SQLite 数据卷。
+# 对外只开 80/443；应用只在容器内网监听 3000。
+#
+# 第一次部署：
+#   cp .env.example .env && $EDITOR .env
+#   mkdir -p data secrets
+#   openssl rand -out secrets/master.key 32 && chmod 400 secrets/master.key
+#   sudo chown -R 10001:10001 data
+#   docker compose up -d --build
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      TIMERBOX_DB: /data/timerbox.db
+      TIMERBOX_MASTER_KEY: /run/secrets/master.key
+      TIMERBOX_PUBLIC_URL: https://${TIMERBOX_DOMAIN}
+      TIMERBOX_SECURE_COOKIES: "1"
+      # 首次启动创建管理员；租户已存在时不会改密码
+      TIMERBOX_ADMIN_EMAIL: ${TIMERBOX_ADMIN_EMAIL}
+      TIMERBOX_ADMIN_PASSWORD: ${TIMERBOX_ADMIN_PASSWORD}
+      # 注册方式与系统发信邮箱（开放注册必需），见 .env.example
+      TIMERBOX_REGISTRATION: ${TIMERBOX_REGISTRATION:-invite}
+      TIMERBOX_SMTP_URL: ${TIMERBOX_SMTP_URL:-}
+      TIMERBOX_SMTP_FROM: ${TIMERBOX_SMTP_FROM:-}
+      TZ: Asia/Shanghai
+      RUST_LOG: timerbox_cloud=info
+    volumes:
+      - ./data:/data
+    secrets:
+      - master_key
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      TIMERBOX_DOMAIN: ${TIMERBOX_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+secrets:
+  master_key:
+    file: ./secrets/master.key
+
+volumes:
+  caddy_data:
+  caddy_config:

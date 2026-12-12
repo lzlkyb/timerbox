@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}管理 · TimerBox{% endblock %}
+{% block body %}
+<header class="top">
+  <strong>TimerBox</strong>
+  <span class="muted">管理</span>
+  <span class="spacer"></span>
+  <a href="/admin/ops">运维</a>
+  <a href="/">返回看板</a>
+  <span class="muted">{{ email }}</span>
+  <form method="post" action="/logout" class="inline">
+    <input type="hidden" name="_csrf" value="{{ csrf }}">
+    <button class="link" type="submit">退出</button>
+  </form>
+</header>
+<main>
+  {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
+
+  {% if !new_code.is_empty() %}
+  <section class="panel">
+    <h2>新邀请码（只显示这一次）</h2>
+    <div class="codebox">
+      <b>{{ new_code }}</b>
+      <p class="muted small">7 天内有效，注册一次后作废。链接：<br><code>{{ new_code_url }}</code></p>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="panel">
+    <h2>生成邀请码</h2>
+    <p class="muted small">邀请制阶段：只有拿到邀请码的人能注册。</p>
+    <form method="post" action="/admin/invite">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <button type="submit">生成一个新邀请码</button>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>租户</h2>
+    <table>
+      <thead><tr><th>#</th><th>邮箱</th><th>角色</th><th>状态</th><th>创建时间</th><th></th></tr></thead>
+      <tbody>
+      {% for t in tenants %}
+        <tr>
+          <td>{{ t.id }}</td>
+          <td>{{ t.email }}</td>
+          <td>{{ t.role }}</td>
+          <td>{{ t.status }}</td>
+          <td class="detail">{{ t.created }}</td>
+          <td>
+            {% if t.role != "管理员" %}
+            <form method="post" action="/admin/tenant/{{ t.id }}/status">
+              <input type="hidden" name="_csrf" value="{{ csrf }}">
+              <input type="hidden" name="status" value="{% if t.status == "active" %}disabled{% else %}active{% endif %}">
+              <button class="link {% if t.status == "active" %}danger{% endif %}" type="submit">{% if t.status == "active" %}封禁{% else %}解封{% endif %}</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</main>
+{% endblock %}

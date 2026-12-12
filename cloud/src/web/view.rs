@@ -1,0 +1,99 @@
+use super::*;
+
+#[derive(Template)]
+#[template(path = "login.html")]
+pub(super) struct LoginView {
+    pub(super) csrf: String,
+    pub(super) email: String,
+    pub(super) error: String,
+    pub(super) registration_open: bool,
+}
+
+#[derive(Template)]
+#[template(path = "join.html")]
+pub(super) struct JoinView {
+    pub(super) csrf: String,
+    pub(super) code: String,
+    pub(super) email: String,
+    pub(super) error: String,
+}
+
+pub(super) struct TaskRow {
+    pub(super) local_id: String,
+    pub(super) kind: String,
+    pub(super) name: String,
+    pub(super) executor: String,
+    pub(super) enabled: bool,
+    pub(super) updated: String,
+    /// 0 表示没有可用设备，界面不显示「立即执行」
+    pub(super) device_id: i64,
+    pub(super) device: String,
+    pub(super) cloud: bool,
+}
+
+pub(super) struct JobRow {
+    pub(super) task: String,
+    pub(super) day: String,
+    pub(super) status: String,
+    pub(super) detail: String,
+    pub(super) at: String,
+}
+
+pub(super) struct CredRow {
+    pub(super) kind_id: String,
+    pub(super) kind: String,
+    pub(super) subject: String,
+    pub(super) label: String,
+    pub(super) origin: String,
+    pub(super) fingerprint: String,
+}
+
+pub(super) struct RunRow {
+    pub(super) time: String,
+    pub(super) task: String,
+    pub(super) site: String,
+    pub(super) outcome: String,
+    pub(super) detail: String,
+}
+
+#[derive(Template)]
+#[template(path = "dashboard.html")]
+pub(super) struct DashboardView {
+    pub(super) csrf: String,
+    pub(super) email: String,
+    pub(super) is_admin: bool,
+    pub(super) tasks: Vec<TaskRow>,
+    pub(super) runs: Vec<RunRow>,
+    pub(super) task_count: i64,
+    pub(super) runs_today: i64,
+    pub(super) runs_total: i64,
+    pub(super) device_count: i64,
+    pub(super) jobs: Vec<JobRow>,
+    pub(super) creds: Vec<CredRow>,
+}
+
+pub(super) struct TenantRow {
+    pub(super) id: i64,
+    pub(super) email: String,
+    pub(super) role: String,
+    pub(super) status: String,
+    pub(super) created: String,
+}
+
+#[derive(Template)]
+#[template(path = "admin.html")]
+pub(super) struct AdminView {
+    pub(super) csrf: String,
+    pub(super) email: String,
+    pub(super) tenants: Vec<TenantRow>,
+    pub(super) new_code: String,
+    pub(super) new_code_url: String,
+    pub(super) error: String,
+}
+
+#[derive(Template)]
+#[template(path = "notice.html")]
+pub(super) struct NoticeView {
+    pub(super) message: String,
+    pub(super) back: String,
+}

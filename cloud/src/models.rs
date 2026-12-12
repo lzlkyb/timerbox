@@ -1,0 +1,96 @@
+//! 租户与业务数据的最小模型。
+
+use serde::Serialize;
+
+/// 租户 id。所有业务查询都要带上它，所以单独包一层，避免和别的 i64 混用。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+pub struct TenantId(pub i64);
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Tenant {
+    pub id: i64,
+    pub email: String,
+    pub is_admin: bool,
+    pub status: String,
+    pub created_at: i64,
+}
+
+/// 桌面端任务的云端镜像。任务按设备存：每台电脑只覆盖自己那份。
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+pub struct Task {
+    pub local_id: String,
+    pub kind: String,
+    pub name: String,
+    pub executor: String,
+    pub enabled: bool,
+    pub schedule_json: String,
+    pub template_id: Option<String>,
+    pub connection_local_id: Option<String>,
+    pub cloud_capable: bool,
+    pub updated_at: i64,
+    /// 任务属于哪台设备（网页触发时要按设备排队）
+    pub device_id: Option<i64>,
+    /// 来自 tasks 与 devices 的 join，看板上区分是哪台电脑的任务
+    pub device_name: Option<String>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Command {
+    pub id: String,
+    pub task_local_id: String,
+    pub status: String,
+    pub detail: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct CommandRow {
+    pub id: String,
+    pub task_local_id: String,
+    pub status: String,
+    pub detail: String,
+    pub created_at: i64,
+    pub done_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+pub struct Run {
+    pub id: String,
+    pub task_local_id: String,
+    pub site: Option<String>,
+    pub account: Option<String>,
+    pub business_day: String,
+    pub outcome: String,
+    pub detail: String,
+    pub trigger: String,
+    pub elapsed_ms: i64,
+    pub created_at: i64,
+    /// 余额快照（JSON：quota / per_unit），只有签到成功后有
+    pub balance_json: Option<String>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+pub struct Device {
+    pub id: i64,
+    pub name: String,
+    pub last_seen_at: Option<i64>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct SessionRow {
+    pub tenant_id: i64,
+    pub csrf: String,
+    pub email: String,
+    pub is_admin: bool,
+}
+
+/// 管理端列租户用的视图：不带密码哈希，也不带任何凭据。
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+pub struct TenantSummary {
+    pub id: i64,
+    pub email: String,
+    pub is_admin: bool,
+    pub status: String,
+    pub created_at: i64,
+}

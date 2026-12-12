@@ -1,0 +1,35 @@
+//! TimerBox 云端控制面（多租户）。
+//!
+//! 这里只做三件事：**认人**（租户、会话、邀请）、**存账**（任务镜像、运行记录、
+//! 加密凭据、去重账本）、**看板**（网页）。真正跑签到与刷步的执行器在后续里程碑里接进来。
+//!
+//! 两条硬规矩：
+//! - 业务查询只能通过 [`repo::TenantRepo`]，它把租户 id 钉死在每条 SQL 里；
+//! - 凭据只以密文进库，每个租户一把派生密钥（[`crypto::Keyring`]）。
+
+pub mod audit;
+pub mod auth;
+pub mod config;
+pub mod credentials;
+pub mod crypto;
+pub mod db;
+pub mod device;
+pub mod events;
+pub mod executor;
+pub mod http;
+pub mod ledger;
+pub mod models;
+pub mod newapi;
+pub mod notify;
+pub mod quota;
+pub mod repo;
+pub mod rotation;
+pub mod settings;
+pub mod state;
+pub mod web;
+pub mod web_account;
+pub mod web_admin;
+pub mod web_exec;
+pub mod web_notify;
+pub mod web_register;
+pub mod zepp;
