@@ -131,7 +131,58 @@ async fn the_same_task_id_can_be_queued_for_both_devices() {
     );
 }
 
-/// 拉执行记录只拿自己那台的：两台电脑的同名任务都有记录时不能串。
+/// 迁移前上传的凭据没有设备归属：第一个来取的设备收养它，
+/// 单设备的账号升级之后不必为了「凭据找不到」再关一次、开一次云端执行。
+#[tokio::test]
+async fn a_legacy_credential_is_adopted_by_the_first_device_that_needs_it() {
+    let t = setup().await;
+    let (a, _) = pair(&t, "A 的电脑").await;
+    let (b, _) = pair(&t, "B 的电脑").await;
+    let device_a = a["device_id"].as_i64().unwrap();
+    let device_b = b["device_id"].as_i64().unwrap();
+
+    credentials::upsert(
+        &t.pool,
+        &t.keys,
+        t.tenant,
+        device_b,
+        "测试机",
+        &credentials::CredentialInput {
+            kind: credentials::KIND_ZEPP.into(),
+            subject: credentials::ZEPP_SUBJECT.into(),
+            label: "旧账号".into(),
+            origin: String::new(),
+            payload: json!({"username": "old@example.com", "password": "pw"}),
+        },
+    )
+    .await
+    .unwrap();
+    // 模拟 0006 迁移前的状态：这份凭据没有归属
+    sqlx::query("UPDATE credentials SET device_id = NULL WHERE tenant_id = ?")
+        .bind(t.tenant.0)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+
+    let opened = credentials::open(
+        &t.pool,
+        &t.keys,
+        t.tenant,
+        device_a,
+        credentials::KIND_ZEPP,
+        credentials::ZEPP_SUBJECT,
+    )
+    .await
+    .unwrap()
+    .expect("旧行要能被收养");
+    assert_eq!(opened.payload["username"], "old@example.com");
+    let owner: Option<i64> = sqlx::query_scalar("SELECT device_id FROM credentials")
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(owner, Some(device_a), "收养之后归第一个来取的设备");
+}
+
 #[tokio::test]
 async fn a_device_only_sees_its_own_execution_records() {
     let t = setup().await;

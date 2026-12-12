@@ -51,3 +51,9 @@ FROM credentials;
 
 DROP TABLE credentials;
 ALTER TABLE credentials_v2 RENAME TO credentials;
+
+-- 0002 迁移前的旧镜像没有设备归属；之后每次推快照都会按设备另建一行，
+-- 这些旧行永远不会被选中（执行器只认带设备的），清掉免得一直躺着。
+DELETE FROM cloud_jobs WHERE device_id IS NULL;
+DELETE FROM tasks WHERE device_id IS NULL;
+

@@ -243,16 +243,24 @@ pub async fn open(
     kind: &str,
     subject: &str,
 ) -> Result<Option<Opened>> {
-    let row: Option<(Vec<u8>, i64, String, String)> = sqlx::query_as(
-        "SELECT ciphertext, key_version, label, origin FROM credentials \
-         WHERE tenant_id = ? AND device_id = ? AND kind = ? AND subject = ?",
-    )
-    .bind(tenant.0)
-    .bind(device)
-    .bind(kind)
-    .bind(subject)
-    .fetch_optional(pool)
-    .await?;
+    let mut row = read_for_device(pool, tenant, device, kind, subject).await?;
+    if row.is_none() {
+        // 迁移前的旧行没有设备归属。谁先来取就归谁 —— 只有一台电脑的账号
+        // 升级之后不必为了「凭据找不到」再关一次、开一次云端执行。
+        let adopted = sqlx::query(
+            "UPDATE credentials SET device_id = ? \
+             WHERE tenant_id = ? AND device_id IS NULL AND kind = ? AND subject = ?",
+        )
+        .bind(device)
+        .bind(tenant.0)
+        .bind(kind)
+        .bind(subject)
+        .execute(pool)
+        .await?;
+        if adopted.rows_affected() > 0 {
+            row = read_for_device(pool, tenant, device, kind, subject).await?;
+        }
+    }
     let Some((sealed, version, label, origin)) = row else {
         return Ok(None);
     };
@@ -265,6 +273,27 @@ pub async fn open(
         label,
         payload,
     }))
+}
+
+type SealedRow = (Vec<u8>, i64, String, String);
+
+async fn read_for_device(
+    pool: &SqlitePool,
+    tenant: TenantId,
+    device: i64,
+    kind: &str,
+    subject: &str,
+) -> Result<Option<SealedRow>> {
+    Ok(sqlx::query_as(
+        "SELECT ciphertext, key_version, label, origin FROM credentials \
+         WHERE tenant_id = ? AND device_id = ? AND kind = ? AND subject = ?",
+    )
+    .bind(tenant.0)
+    .bind(device)
+    .bind(kind)
+    .bind(subject)
+    .fetch_optional(pool)
+    .await?)
 }
 
 /// 撤销即删除密文。任务下次执行时会因为找不到凭据而进入「需重新授权」。
