@@ -24,23 +24,41 @@
 //! 原因见 `transfer` 与 `race` 的模块注释：插件的下载器不能续传，也不能换源，
 //! 而我们的包同时发布在三条速度差 46 倍的官方地址上。
 
+use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
-
-use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
+mod state;
+
+pub use state::*;
+
+mod stage;
+
+mod install;
+
+pub use install::*;
+use stage::*;
+
 pub mod cache;
+
 mod download;
+
 pub mod policy;
+
 pub mod race;
+
 pub mod race_policy;
+
 pub mod safety;
+
 pub mod sources;
+
 pub mod transfer;
+
 // 诊断工具：`timerbox.exe --verify-update-channel` 走完整链路并打印每一步结果。
 // 不属于产品功能，但它能验证「集成测试覆盖不到的那三段接线」。
 pub mod verify_channel;
@@ -57,114 +75,9 @@ static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(|| Mutex::new(Session::
 /// 取消下载的信号。不是所有平台都能真正中断 reqwest，但用它阻止进度回写。
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 
-/// RAII 单飞闸。
-///
-/// 拿不到就返回 `None`，调用方立刻返回「忙」——不在启动路径上排队等另一个检查。
-/// `Drop` 保证任何退出路径（含 panic 展开）都会释放。
-pub struct SingleFlight(&'static AtomicBool);
-
-impl SingleFlight {
-    fn acquire(flag: &'static AtomicBool) -> Option<Self> {
-        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .ok()
-            .map(|_| Self(flag))
-    }
-}
-
-impl Drop for SingleFlight {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
-    }
-}
-
-#[derive(Default)]
-struct Session {
-    /// 待安装的更新（已下载校验完成，或从磁盘缓存恢复）
-    staged: Option<StagedUpdate>,
-    /// 最近一次检查到的版本信息，供界面显示
-    latest: Option<UpdateInfo>,
-}
-
-struct StagedUpdate {
-    update: Update,
-    bytes: Vec<u8>,
-}
-
-/// 给前端看的更新信息。
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateInfo {
-    pub version: String,
-    pub current_version: String,
-    pub body: Option<String>,
-    pub date: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateState {
-    /// idle | checking | available | downloading | staged | installing | error
-    pub phase: String,
-    pub info: Option<UpdateInfo>,
-    /// 已下载字节
-    pub downloaded: u64,
-    /// 总字节（未知时 0）
-    pub total: u64,
-    /// 是否命中磁盘缓存（重启后恢复的「已下载待安装」）
-    pub cached: bool,
-    /// 错误信息
-    pub error: Option<String>,
-    /// 错误分类码，前端据此决定「重试」还是「提示配置问题」
-    pub error_kind: Option<String>,
-}
-
-impl Default for UpdateState {
-    fn default() -> Self {
-        Self {
-            phase: "idle".into(),
-            info: None,
-            downloaded: 0,
-            total: 0,
-            cached: false,
-            error: None,
-            error_kind: None,
-        }
-    }
-}
-
 /// 上一次广播的状态。前端新窗口打开时直接读它，不必等下一次事件。
 static LAST_STATE: LazyLock<Mutex<UpdateState>> =
     LazyLock::new(|| Mutex::new(UpdateState::default()));
-
-fn lock_session() -> std::sync::MutexGuard<'static, Session> {
-    // 锁毒化不该让更新永久失效：panic 后里面的数据可能不完整，但「没有待安装包」
-    // 是安全的解读，用户可以重新检查一次。
-    SESSION.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// 更新状态并广播。所有阶段变化都必须走这里，避免「事件发了但状态没存」。
-fn publish(app: &AppHandle, state: UpdateState) {
-    *LAST_STATE.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
-    let _ = app.emit("update:state", state);
-}
-
-#[tauri::command]
-pub fn get_update_state() -> UpdateState {
-    LAST_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-fn info_of(update: &Update) -> UpdateInfo {
-    UpdateInfo {
-        version: update.version.clone(),
-        current_version: update.current_version.clone(),
-        body: update.body.clone(),
-        date: update.date.map(|d| d.to_string()),
-    }
-}
-
-fn data_dir(app: &AppHandle) -> PathBuf {
-    app.state::<AppState>().data_dir.clone()
-}
 
 /// 检查更新。返回是否有新版本。
 ///
@@ -274,42 +187,6 @@ pub async fn check_update(app: AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
-/// 检查失败时给用户看的错误文案（同时写进状态与命令错误）。
-///
-/// 只回分类码的话，界面上会显示成「检查更新失败： network」。细节留在日志里。
-fn check_failure(kind: &str) -> String {
-    let label = match kind {
-        "network" => "网络连接失败",
-        "timeout" => "连接更新源超时",
-        "http" => "更新源返回了错误",
-        "config" => "更新源配置有误",
-        "manifest" => "更新清单格式有误",
-        "signature" => "签名校验失败",
-        "unsupported" => "当前系统或架构不支持自动更新",
-        _ => "原因未知",
-    };
-    format!("检查更新失败：{label}")
-}
-
-/// 把包放进「待安装」并通知界面。
-fn stage(app: &AppHandle, staged: StagedUpdate, cached: bool) {
-    let info = info_of(&staged.update);
-    let total = staged.bytes.len() as u64;
-    log::info!("更新包 {} 已就绪（{} 字节）", info.version, total);
-    lock_session().staged = Some(staged);
-    publish(
-        app,
-        UpdateState {
-            phase: "staged".into(),
-            info: Some(info),
-            downloaded: total,
-            total,
-            cached,
-            ..Default::default()
-        },
-    );
-}
-
 /// 读回磁盘上「已下载待安装」的包，作为候选。
 ///
 /// 三个前置条件缺一不可：清单能重建 `Update`、包体 id 匹配、**验签通过**。
@@ -349,19 +226,6 @@ async fn load_cached(app: &AppHandle) -> Option<StagedUpdate> {
         return None;
     };
     Some(StagedUpdate { update, bytes })
-}
-
-fn staged_state() -> Option<UpdateState> {
-    let session = lock_session();
-    let staged = session.staged.as_ref()?;
-    let total = staged.bytes.len() as u64;
-    Some(UpdateState {
-        phase: "staged".into(),
-        info: Some(info_of(&staged.update)),
-        downloaded: total,
-        total,
-        ..Default::default()
-    })
 }
 
 #[tauri::command]
@@ -408,99 +272,6 @@ pub async fn download_update(app: AppHandle) -> Result<(), String> {
             Err(e.message)
         }
     }
-}
-
-fn failed_state(message: &str, kind: &str, info: Option<UpdateInfo>) -> UpdateState {
-    UpdateState {
-        phase: "error".into(),
-        error: Some(message.into()),
-        error_kind: Some(kind.into()),
-        info,
-        ..Default::default()
-    }
-}
-
-/// 安装已下载的更新。
-///
-/// **必须立刻返回，不能在这里跑安装器。** 这个命令是同步的、跑在主线程上：
-/// 安装器一启动就可能阻塞几十秒（等 UAC、等杀软、等文件替换），期间全部 IPC
-/// 排队，窗口冻结 —— 而前端此时已经切到「正在安装」、没有可点的按钮，用户
-/// 除了强杀进程没有别的出路。所以这里只做判定，真正的验签与安装挪到
-/// 后台线程（与 `run_task` 同一条纪律）。
-///
-/// 判定与「立起安装中标记」一步完成（见 `safety::arm`）：有任务在跑或有账号
-/// 绑定在进行时返回 `BUSY:分类:名称`，由用户决定要不要中断。
-#[tauri::command]
-pub fn install_update(app: AppHandle, force: bool) -> Result<(), String> {
-    let Some(flight) = SingleFlight::acquire(&IN_FLIGHT) else {
-        return Err("BUSY:other:正在检查或下载更新".into());
-    };
-    let state = app.state::<AppState>();
-    // BUSY: 前缀是前后端的约定，前端据此给「仍要更新」
-    let armed = safety::arm(&state, force).map_err(|busy| busy.busy_message())?;
-
-    let staged = lock_session()
-        .staged
-        .take()
-        .ok_or("没有待安装的更新，请先下载")?;
-
-    // 先告诉前端「开始装了」，再交给后台线程。装好这一步前端就该显示进度了，
-    // 不能等 install 返回才发 —— 那时进程可能已经不在了。
-    publish(
-        &app,
-        UpdateState {
-            phase: "installing".into(),
-            info: Some(info_of(&staged.update)),
-            ..Default::default()
-        },
-    );
-
-    std::thread::spawn(move || {
-        // 单飞闸跟着线程走：线程结束（含失败返回）才释放，期间不会有第二个安装进来。
-        // `armed` 同理：安装失败返回时放倒「安装中」标记，任务恢复可执行。
-        let _flight = flight;
-        let _armed = armed;
-        run_install(app, staged);
-    });
-    Ok(())
-}
-
-/// 后台线程里真正做的事：验签 → 安装 → 失败回写。
-fn run_install(app: AppHandle, staged: StagedUpdate) {
-    // 安装前再验一次：磁盘上的包可能在下载后被动过
-    if let Err(e) = staged.update.verify(&staged.bytes) {
-        log::error!("安装前验签失败: {e}");
-        cache::clear(&cache::package_path(&data_dir(&app)));
-        let message = format!("更新包已损坏，请重新下载: {e}");
-        publish(
-            &app,
-            failed_state(&message, "signature", Some(info_of(&staged.update))),
-        );
-        return;
-    }
-
-    log::warn!("开始安装更新 {}，进程即将退出", staged.update.version);
-    if let Err(error) = staged.update.install(&staged.bytes) {
-        let message = format!("安装失败: {error}");
-        let info = info_of(&staged.update);
-        // 安装器失败不是包失效，保留已验证的内存包以便重新检查后重试。
-        lock_session().staged = Some(staged);
-        publish(&app, failed_state(&message, "install", Some(info)));
-        return;
-    }
-
-    // 没走到 restart 说明装完需要手动重启（macOS/Linux）。Windows 上 install 会自己 exit。
-    // 缓存里的包已经装过了，留着只会在下次启动被 restore 出来当「待安装」。
-    cache::clear(&cache::package_path(&data_dir(&app)));
-    app.restart();
-}
-
-/// 取消下载。只是设置标志，真正的终止由 download 的 future 被 drop 时发生。
-///
-/// 路径上的 `.part` 会被保留：下一次同版本下载能从断点继续。
-#[tauri::command]
-pub fn cancel_download() {
-    CANCELLED.store(true, Ordering::SeqCst);
 }
 
 /// 强制更新策略判定。启动时调一次，决定要不要弹不可关闭的遮罩。
@@ -558,108 +329,5 @@ pub async fn update_policy_verdict(app: AppHandle) -> Result<Option<serde_json::
     }
 }
 
-/// 强制更新遮罩的逃生口：策略误伤时至少能退出软件，而不是卡死。
-#[tauri::command]
-pub fn quit_app(app: AppHandle) {
-    if let Some(state) = app.try_state::<AppState>() {
-        state.quitting.store(true, Ordering::SeqCst);
-    }
-    log::warn!("用户从更新遮罩退出 TimerBox");
-    app.exit(0);
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn installation_failure_is_retryable_error_not_installing() {
-        let state = failed_state("安装器被拒绝", "install", None);
-        assert_eq!(state.phase, "error");
-        assert_eq!(state.error_kind.as_deref(), Some("install"));
-        assert_eq!(state.error.as_deref(), Some("安装器被拒绝"));
-    }
-
-    #[test]
-    fn update_commands_are_registered() {
-        let lib = include_str!("../lib.rs");
-        let registered = lib
-            .split(".invoke_handler(tauri::generate_handler![")
-            .nth(1)
-            .expect("必须注册 Tauri 命令")
-            .split("])")
-            .next()
-            .unwrap();
-        for name in [
-            "check_update",
-            "download_update",
-            "install_update",
-            "cancel_download",
-            "get_update_state",
-            "update_policy_verdict",
-            "quit_app",
-        ] {
-            assert!(
-                registered
-                    .lines()
-                    .any(|line| line.trim() == format!("update::{name},")),
-                "更新命令漏注册: {name}"
-            );
-        }
-    }
-
-    #[test]
-    fn default_state_is_idle() {
-        let s = UpdateState::default();
-        assert_eq!(s.phase, "idle");
-        assert!(s.info.is_none());
-        assert_eq!(s.downloaded, 0);
-        assert!(!s.cached);
-    }
-
-    #[test]
-    fn serializes_with_camel_case_for_frontend() {
-        // 字段名必须与前端 TS 接口一致，否则前端读不到（会静默变成 undefined）
-        let s = UpdateState {
-            phase: "staged".into(),
-            info: None,
-            downloaded: 100,
-            total: 200,
-            cached: true,
-            error: None,
-            error_kind: Some("x".into()),
-        };
-        let json = serde_json::to_value(&s).unwrap();
-        assert!(json.get("errorKind").is_some(), "应为 camelCase");
-        assert!(json.get("error_kind").is_none(), "不应出现 snake_case");
-        assert_eq!(json.get("cached").and_then(|v| v.as_bool()), Some(true));
-    }
-
-    /// 单飞闸必须在任何退出路径上释放。这是本次修的核心问题：
-    /// 原实现手动 `store(false)`，中途 panic 就永久锁死，重启软件才能恢复。
-    #[test]
-    fn single_flight_is_released_on_panic() {
-        static FLAG: AtomicBool = AtomicBool::new(false);
-        let result = std::panic::catch_unwind(|| {
-            let _flight = SingleFlight::acquire(&FLAG).expect("首次应拿到闸");
-            panic!("模拟检查更新时 panic");
-        });
-        assert!(result.is_err(), "闭包应当 panic");
-        assert!(
-            !FLAG.load(Ordering::SeqCst),
-            "panic 之后闸必须已释放，否则检查更新永久失效"
-        );
-        // 释放后可再次获取
-        assert!(SingleFlight::acquire(&FLAG).is_some(), "闸应可再次获取");
-    }
-
-    #[test]
-    fn single_flight_blocks_the_second_acquire() {
-        static FLAG: AtomicBool = AtomicBool::new(false);
-        let first = SingleFlight::acquire(&FLAG);
-        assert!(first.is_some());
-        assert!(SingleFlight::acquire(&FLAG).is_none(), "并发第二次必须被拦");
-        drop(first);
-        assert!(SingleFlight::acquire(&FLAG).is_some(), "释放后可再拿");
-    }
-}
+mod tests;

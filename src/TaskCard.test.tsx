@@ -19,6 +19,7 @@ function checkinTask(over: Partial<SiteCheckinTask> = {}): SiteCheckinTask {
     id: "site-checkin",
     name: "AgentRouter 签到",
     enabled: true,
+    cloud: false,
     schedule: { times: ["09:00"], weekdays: [0, 1, 2, 3, 4, 5, 6], jitter_mins: 0 },
     kind: "site-checkin",
     template: tpl.id,
@@ -31,11 +32,22 @@ const zeppTask: TaskConfig = {
   id: "zepp-step",
   name: "刷步",
   enabled: true,
+  cloud: false,
   schedule: { times: ["08:30"], weekdays: [0], jitter_mins: 0 },
   kind: "zepp-step",
   min_step: 0,
   max_step: 10000,
   verify: true,
+};
+
+/** New API 一族的站点：有独立的签到接口，能回查状态 —— 云端靠接口就能签到 */
+const relay: SiteTemplate = {
+  id: "custom:relay.example",
+  version: 1,
+  label: "Relay",
+  origin: "https://relay.example",
+  action: { Click: { status: { api: "/api/user/self" } } },
+  methods: [{ id: "github", label: "GitHub", verified: false }],
 };
 
 function conn(over: Partial<SiteConnection> = {}): SiteConnection {
@@ -55,17 +67,27 @@ let root: Root;
 const onBind = vi.fn();
 const onUnbind = vi.fn();
 const onNotify = vi.fn();
+const onSetCloud = vi.fn();
 
-async function mount(task: TaskConfig, connections: SiteConnection[], binding = false) {
+async function mount(
+  task: TaskConfig,
+  connections: SiteConnection[] = [],
+  binding = false,
+  over: {
+    accountCount?: number;
+    templates?: SiteTemplate[];
+    onSetCloud?: (task: TaskConfig, enabled: boolean) => Promise<void>;
+  } = {},
+) {
   await act(async () => {
     root.render(
       <TaskCard
         task={task}
         connections={connections}
-        templates={[tpl]}
+        templates={over.templates ?? [tpl]}
         binding={binding}
         running={false}
-        accountCount={0}
+        accountCount={over.accountCount ?? 0}
         onChange={vi.fn()}
         onCommit={vi.fn()}
         onChangeSchedule={vi.fn()}
@@ -73,6 +95,7 @@ async function mount(task: TaskConfig, connections: SiteConnection[], binding = 
         onRemove={vi.fn()}
         onBind={onBind}
         onUnbind={onUnbind}
+        onSetCloud={over.onSetCloud}
         onNotify={onNotify}
       />,
     );
@@ -106,6 +129,7 @@ beforeEach(() => {
   onBind.mockReset();
   onUnbind.mockReset();
   onNotify.mockReset();
+  onSetCloud.mockReset();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -216,5 +240,133 @@ describe("刷步任务卡不受影响", () => {
     // 展开后没有站点账号这一栏
     await expand();
     expect(host.textContent).not.toContain("站点账号");
+  });
+});
+
+describe("由云端执行", () => {
+  /** 「执行位置」里的开关。展开设置之后才有 */
+  function cloudSwitch(): HTMLInputElement | null {
+    return host.querySelector<HTMLInputElement>('input[aria-label="由云端执行"]');
+  }
+
+  function alerts(): string[] {
+    return [...host.querySelectorAll('[role="alert"]')].map((e) => e.textContent?.trim() ?? "");
+  }
+
+  async function flip() {
+    const target = cloudSwitch();
+    expect(target, "找不到「由云端执行」的开关").not.toBeNull();
+    await act(async () => { target!.click(); });
+  }
+
+  it("刷步：恰好一个启用的账号才有开关；打开时把新状态交给上层", async () => {
+    await mount(zeppTask, [], false, { accountCount: 1, onSetCloud });
+    await expand();
+    expect(cloudSwitch()?.checked).toBe(false);
+    expect(host.textContent).toContain("这台电脑");
+    // 开之前先讲清楚这意味着什么
+    expect(host.textContent).toContain(
+      "电脑关机时由云端按计划代为执行；开启会把该站点的登录会话加密上传到你的云端服务器（Zepp 则是账号密码），可随时关闭并删除。",
+    );
+
+    await flip();
+    expect(onSetCloud).toHaveBeenCalledWith(zeppTask, true);
+    // 上层还没把新配置传回来之前，开关不抢着显示打开的状态
+    expect(cloudSwitch()?.checked).toBe(false);
+    expect(alerts()).toEqual([]);
+  });
+
+  it("启用的账号不是恰好一个：不出开关，只淡淡地写明原因", async () => {
+    await mount(zeppTask, [], false, { accountCount: 0 });
+    await expand();
+    expect(cloudSwitch()).toBeNull();
+    expect(host.textContent).toContain("云端刷步目前只支持单个启用的账号（当前启用了 0 个）");
+  });
+
+  it("靠重新登录签到的站点不能由云端执行：不出开关，写明必须在浏览器里完成", async () => {
+    await mount(checkinTask(), [conn()]);
+    await expand();
+    expect(cloudSwitch()).toBeNull();
+    expect(host.textContent).toContain("必须在浏览器里完成，暂不支持由云端执行");
+  });
+
+  it("有独立签到接口的站点可以由云端执行", async () => {
+    const task = checkinTask({ template: relay.id });
+    await mount(task, [conn({ template: relay.id })], false, {
+      templates: [relay],
+      onSetCloud,
+    });
+    await expand();
+    expect(cloudSwitch()).not.toBeNull();
+    expect(host.textContent).toContain("登录会话加密上传到你的云端服务器");
+
+    await flip();
+    expect(onSetCloud).toHaveBeenCalledWith(task, true);
+  });
+
+  it("处理中：开关先停住，旁边说明在等什么；结束后恢复", async () => {
+    let finish!: () => void;
+    onSetCloud.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await mount(zeppTask, [], false, { accountCount: 1, onSetCloud });
+    await expand();
+
+    await flip();
+    expect(cloudSwitch()?.disabled).toBe(true);
+    expect(host.textContent).toContain("正在上传账号信息…");
+    expect(host.querySelector(".toggle-row .spinner")).not.toBeNull();
+
+    await act(async () => { finish(); });
+    expect(cloudSwitch()?.disabled).toBe(false);
+    expect(host.textContent).not.toContain("正在上传");
+    expect(host.querySelector(".toggle-row .spinner")).toBeNull();
+  });
+
+  it("站点签到的等待说明是「读取登录会话」：这一步要开一次浏览器", async () => {
+    let finish!: () => void;
+    onSetCloud.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await mount(checkinTask({ template: relay.id }), [], false, {
+      templates: [relay],
+      onSetCloud,
+    });
+    await expand();
+    await flip();
+    expect(host.textContent).toContain("正在读取站点登录会话并上传…");
+    await act(async () => { finish(); });
+  });
+
+  it("后端拒绝：原因留在卡片上，开关不动", async () => {
+    onSetCloud.mockRejectedValue("开启云端执行失败：登录已失效，请先重新连接站点账号");
+    await mount(checkinTask({ template: relay.id }), [conn()], false, {
+      templates: [relay],
+      onSetCloud,
+    });
+    await expand();
+
+    await flip();
+    expect(alerts()).toEqual(["开启云端执行失败：登录已失效，请先重新连接站点账号"]);
+    expect(cloudSwitch()?.checked).toBe(false);
+    expect(cloudSwitch()?.disabled).toBe(false);
+  });
+
+  it("已经由云端执行：标出来，「执行」停用并说明原因，开关留着好关", async () => {
+    const task: TaskConfig = { ...zeppTask, cloud: true };
+    await mount(task, [], false, { onSetCloud });
+    expect(tags()).toEqual(["刷步", "云端执行"]);
+    expect(button("执行")?.disabled).toBe(true);
+    expect(button("执行")?.title).toBe("这个任务由云端执行，不会在这台电脑上运行");
+
+    await expand();
+    expect(cloudSwitch()?.checked).toBe(true);
+    expect(host.textContent).toContain("云端执行");
+    await flip();
+    expect(onSetCloud).toHaveBeenCalledWith(task, false);
+  });
+
+  it("已经开着、可条件已经不满足：说出来，别让它悄悄不跑", async () => {
+    await mount({ ...zeppTask, cloud: true }, [], false, { accountCount: 2 });
+    await expand();
+    expect(alerts()).toEqual([
+      "云端执行的条件已不满足：云端刷步目前只支持单个启用的账号（当前启用了 2 个）",
+    ]);
   });
 });

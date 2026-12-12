@@ -1,0 +1,163 @@
+use super::*;
+
+/// 站点签到任务与刷步任务并存时，落盘再读回必须一字不差：
+/// `kind` 判别字段、授权引用都不能丢，否则重启后任务变成别的东西或找不授权。
+#[test]
+pub(super) fn site_checkin_and_zepp_tasks_roundtrip_together() {
+    let mut c = AppConfig::default();
+    c.tasks
+        .push(checkin_task("agentrouter.daily-login", "conn-1"));
+    c.site_connections = vec![SiteConnection {
+        id: "conn-1".into(),
+        template: "agentrouter.daily-login".into(),
+        origin: String::new(),
+        login_method: "github".into(),
+        account_id: "42".into(),
+        account_label: "ghi***jklm".into(),
+        auth_state: AUTH_OK.into(),
+        user_agent: "Mozilla/5.0 Edg/158".into(),
+        ua_ch: None,
+        bound_at: 1,
+        paused_tasks: Vec::new(),
+    }];
+    let json = serde_json::to_string(&c).unwrap();
+    assert!(json.contains("\"kind\":\"zepp-step\""));
+    assert!(json.contains("\"kind\":\"site-checkin\""));
+    let back: AppConfig = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        serde_json::to_value(&back).unwrap(),
+        serde_json::to_value(&c).unwrap(),
+        "读回的配置应与写出的逐字段一致"
+    );
+    assert_eq!(
+        back.tasks[1].spec.checkin_ref(),
+        Some(("agentrouter.daily-login", "conn-1"))
+    );
+    assert_eq!(back.tasks[1].spec.kind_id(), SITE_CHECKIN_ID);
+    assert_eq!(back.tasks[1].spec.label(), "签到");
+    assert!(back.tasks[1].spec.step_range().is_none());
+    // 任务只持有引用：配置里不出现任何会话或令牌字段
+    assert!(!json.contains("cookie") && !json.contains("token"));
+}
+
+/// 只有站点账号、没有 Zepp 账号：签到任务照样合法且不依赖刷步账号。
+#[test]
+pub(super) fn checkin_task_does_not_require_zepp_account() {
+    assert!(!checkin_task("t", "c").spec.needs_zepp_account());
+    assert!(TaskConfig::default_zepp_step().spec.needs_zepp_account());
+}
+
+/// 「由云端执行」这一位要能原样落盘再读回；加这个字段之前的配置读进来是关着的。
+#[test]
+pub(super) fn cloud_flag_roundtrips_and_old_configs_default_to_off() {
+    let json = serde_json::to_string(&zepp_task(true)).unwrap();
+    assert!(json.contains("\"cloud\":true"));
+    let back: TaskConfig = serde_json::from_str(&json).unwrap();
+    assert!(back.cloud);
+    assert!(
+        !load_from_json(
+            r#"{"schema":2,"accounts":[],"tasks":[{"id":"zepp-step","name":"刷步","enabled":true,
+             "schedule":{"times":["08:30"],"weekdays":[0],"jitter_mins":5},
+             "kind":"zepp-step","min_step":1,"max_step":2,"verify":true}]}"#,
+        )
+        .tasks[0]
+            .cloud
+    );
+
+    // 走一遍真实的加密落盘
+    let dir = std::env::temp_dir().join(format!("timerbox_cfgcloud_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.tasks[0].cloud = true;
+    save(&dir, &cfg).unwrap();
+    assert!(load(&dir).tasks[0].cloud, "重启后仍由云端执行");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// AgentRouter 这类站点靠「退出后重新登录」签到，要走浏览器里的授权流程，
+/// 云端没有浏览器，做不了。
+#[test]
+pub(super) fn relogin_sites_cannot_run_in_the_cloud() {
+    use crate::checkin::template::find;
+    let agentrouter = find("agentrouter.daily-login").unwrap();
+    assert!(!template_cloud_capable(agentrouter));
+
+    let mut cfg = AppConfig::default();
+    cfg.tasks
+        .push(checkin_task("agentrouter.daily-login", "c1"));
+    cfg.tasks[1].cloud = true;
+    let reason = cfg.cloud_blocker(&cfg.tasks[1]).unwrap();
+    assert!(reason.contains("必须在浏览器里完成"), "{reason}");
+    assert!(reason.contains("暂不支持由云端执行"), "{reason}");
+    assert!(check_cloud(&cfg).is_err(), "这样的配置不能落盘");
+}
+
+/// 有独立签到接口、能回查状态的站点（New API 一族）可以由云端执行。
+#[test]
+pub(super) fn api_checkin_sites_can_run_in_the_cloud() {
+    let (cfg, task) = site_cfg();
+    assert!(template_cloud_capable(&click_site()));
+    assert_eq!(cfg.cloud_blocker(&task), None);
+    // 模板解析不出来（站点被移走）时说清楚原因，而不是放行
+    let gone = AppConfig::default();
+    assert!(gone.cloud_blocker(&task).unwrap().contains("找不到"));
+}
+
+/// 状态接口为空：云端无从确认这一天的结果，同样不能上云。
+#[test]
+pub(super) fn a_click_site_without_a_status_api_is_not_cloud_capable() {
+    for api in ["", "  "] {
+        assert!(
+            !template_cloud_capable(&click_site_with(api)),
+            "状态接口「{api}」不能上云"
+        );
+    }
+}
+
+/// 云端每个用户名下只放得下一份 Zepp 账号：必须恰好有一个启用的账号。
+#[test]
+pub(super) fn zepp_needs_exactly_one_enabled_account() {
+    let mut cfg = AppConfig::default();
+    let task = zepp_task(true);
+    let why = cfg.cloud_blocker(&task).unwrap();
+    assert!(why.contains("云端刷步目前只支持单个启用的账号"), "{why}");
+    assert!(why.contains("0 个"), "{why}");
+
+    cfg.accounts = vec![account("a@b.c", true), account("+8613800138000", true)];
+    assert!(cfg.cloud_blocker(&task).is_some(), "两个启用的账号不行");
+
+    cfg.accounts[1].enabled = false;
+    assert_eq!(cfg.cloud_blocker(&task), None, "启用一个、停用另一个：可以");
+}
+
+/// 已经上云的任务，在其它修改破坏了它的前提时不能跟着落盘：拒绝这次保存，
+/// 并告诉用户先去关掉云端执行。关掉之后同一份配置就能存了。
+#[test]
+pub(super) fn saving_refuses_to_keep_a_task_in_the_cloud_once_its_precondition_breaks() {
+    let mut cfg = AppConfig {
+        accounts: vec![account("a@b.c", true)],
+        ..AppConfig::default()
+    };
+    cfg.tasks[0].cloud = true;
+    sanitize(&mut cfg).expect("一个启用的账号 + 云端刷步：合法");
+
+    cfg.accounts.push(account("+8613800138000", true));
+    let err = sanitize(&mut cfg).expect_err("第二个账号启用后，云端刷步的前提没了");
+    assert!(err.contains("云端刷步目前只支持单个启用的账号"), "{err}");
+    assert!(err.contains("请先关闭"), "{err}");
+
+    cfg.tasks[0].cloud = false;
+    sanitize(&mut cfg).expect("关掉云端执行之后，两个账号照常");
+}
+
+#[test]
+pub(super) fn a_cloud_site_task_needs_its_template() {
+    let (mut cfg, mut task) = site_cfg();
+    task.cloud = true;
+    cfg.tasks = vec![task.clone()];
+    sanitize(&mut cfg).expect("模板在：合法");
+
+    cfg.site_templates.clear();
+    let err = sanitize(&mut cfg).expect_err("模板没了就不能再由云端执行");
+    assert!(err.contains("找不到"), "{err}");
+}

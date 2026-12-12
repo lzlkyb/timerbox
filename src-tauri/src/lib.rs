@@ -6,6 +6,7 @@
 pub mod app_state;
 pub mod atomic;
 pub mod checkin;
+pub mod cloud;
 pub mod commands;
 pub mod config;
 pub mod diag;
@@ -211,6 +212,9 @@ pub fn run() {
             // 先 manage 再起线程：调度线程第一件事就是 trigger_task，而它要
             // 通过 State<AppState> 拿配置；顺序反了会读到「状态未就绪」空转一轮。
             app.state::<AppState>().start_scheduler(&handle);
+            // 云端同步线程：未配对时什么都不做，配对后每 30 秒心跳一次。
+            // 放在调度器之后起：它可能立刻触发手动执行，要保证状态已就绪。
+            cloud::sync::start(handle.clone());
             commands::refresh_tray_title(&handle);
             Ok(())
         })
@@ -254,11 +258,21 @@ pub fn run() {
             commands::add_task,
             commands::remove_task,
             commands::list_checkin_templates,
+            commands::probe_site,
+            commands::add_checkin_site,
+            commands::remove_checkin_site,
             commands::add_checkin_task,
             commands::start_site_bind,
             commands::cancel_site_bind,
             commands::unbind_site_account,
             commands::acknowledge_checkin,
+            commands::get_cloud_state,
+            commands::set_cloud_origin,
+            commands::test_cloud,
+            commands::pair_device,
+            commands::unpair_device,
+            commands::sync_now,
+            commands::set_task_cloud,
             commands::get_autostart,
             commands::set_autostart,
             commands::log_frontend_error,

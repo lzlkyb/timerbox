@@ -1,0 +1,189 @@
+use super::*;
+
+#[test]
+fn port_file_requires_port_and_devtools_path() {
+    let dir = std::env::temp_dir().join(format!("timerbox_launch_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("DevToolsActivePort");
+
+    std::fs::write(&f, "").unwrap();
+    assert_eq!(read_port_file(&f), None, "空文件说明还没写完");
+
+    std::fs::write(&f, "52871").unwrap();
+    assert_eq!(read_port_file(&f), None, "缺少 WS 路径");
+
+    std::fs::write(&f, "0\n/devtools/browser/x\n").unwrap();
+    assert_eq!(read_port_file(&f), None, "端口 0 不是有效端口");
+
+    std::fs::write(&f, "52871\n/devtools/browser/abc\n").unwrap();
+    assert_eq!(
+        read_port_file(&f),
+        Some((52871, "/devtools/browser/abc".into()))
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 浏览器在 Windows 上是一定存在的（Win10/11 自带 Edge）。这里只验证「找得到」，
+/// 不启动它 —— 测试里没有显式启用浏览器时 launch 会直接拒绝。
+#[test]
+#[cfg(windows)]
+fn edge_or_chrome_is_discovered_on_windows() {
+    let exe = find_browser().expect("Windows 上应能找到 Edge 或 Chrome");
+    assert!(exe.is_file(), "{}", exe.display());
+}
+
+/// 没有显式启用时，测试里的启动请求必须被拒绝，而不是真的开出浏览器。
+#[test]
+fn launch_is_refused_in_tests_unless_explicitly_enabled() {
+    if crate::checkin::browser::browser_tests_enabled() {
+        eprintln!("跳过：本进程已启用浏览器端到端测试");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("timerbox_launch_guard_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let err = launch(&LaunchOptions {
+        profile_dir: &dir,
+        headless: true,
+        user_agent: None,
+    })
+    .err()
+    .expect("未启用浏览器时 launch 应失败");
+    assert!(err.to_string().contains("TIMERBOX_BROWSER_TESTS"), "{err}");
+    assert!(
+        std::fs::read_dir(&dir).unwrap().next().is_none(),
+        "被拒绝的启动不应留下任何浏览器文件"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 起一个会挂住一阵的子进程。不启动浏览器，只用系统自带的命令。
+#[cfg(windows)]
+fn sleeper() -> Child {
+    Command::new("cmd")
+        .args(["/C", "ping -n 60 127.0.0.1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("应能启动 cmd")
+}
+
+/// 进程是否还在跑。
+#[cfg(windows)]
+fn is_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: 按 Win32 约定调用；句柄在本函数内打开、本函数内关闭
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            // 进程已经不存在（或无权查询）
+            return false;
+        }
+        let mut code = 0u32;
+        let queried = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        queried != 0 && code == STILL_ACTIVE as u32
+    }
+}
+
+/// 作业句柄一关，作业里的进程就得结束。
+#[cfg(windows)]
+#[test]
+fn closing_the_job_handle_ends_its_processes() {
+    let mut child = sleeper();
+    let job = ProcessJob::assign(&child).expect("作业对象应创建成功");
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "放着不管时它应该还活着"
+    );
+    drop(job);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "作业句柄关闭 10 秒后进程仍在");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 「应用」那一半：启动一个子进程放进作业，把它的 pid 报回去，然后原地挂住，
+/// 等父测试把自己强行结束。
+#[cfg(windows)]
+fn job_object_helper(report: &Path) {
+    let mut child = sleeper();
+    let job = ProcessJob::assign(&child).expect("作业对象应创建成功");
+    std::fs::write(report, child.id().to_string()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop(job);
+}
+
+/// 真正要保证的事：**应用进程被强行结束**时，它启动的进程跟着走。
+///
+/// 自己杀自己是测不出来的，所以把测试程序再起一份当「应用」：它启动子进程、
+/// 放进作业、报回 pid，然后被 TerminateProcess。应用被更新安装器 `exit`、
+/// 崩溃、被任务管理器结束，走的都是这条路径 —— 父进程没了，没有任何代码
+/// 能去收拾子进程，只能靠操作系统。
+#[cfg(windows)]
+#[test]
+fn processes_in_the_job_die_with_their_parent_process() {
+    const HELPER: &str = "TIMERBOX_JOB_OBJECT_HELPER";
+    if let Ok(report) = std::env::var(HELPER) {
+        job_object_helper(Path::new(&report));
+        return;
+    }
+
+    let dir = std::env::temp_dir().join(format!("timerbox_job_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let report = dir.join("pid");
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "checkin::browser::launch::tests::processes_in_the_job_die_with_their_parent_process",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(HELPER, &report)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("应能再起一份测试程序");
+
+    // 等「应用」报回子进程 pid
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut pid = None;
+    while pid.is_none() && Instant::now() < deadline {
+        pid = std::fs::read_to_string(&report)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        if pid.is_none() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let Some(pid) = pid else {
+        let _ = app.kill();
+        let _ = app.wait();
+        panic!("辅助进程没有报回子进程 pid");
+    };
+    assert!(is_alive(pid), "子进程应该在跑");
+
+    // 强行结束「应用」。它手里的作业句柄被系统关闭 → 作业里的进程全部结束
+    app.kill().expect("应能结束辅助进程");
+    app.wait().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while is_alive(pid) {
+        assert!(
+            Instant::now() < deadline,
+            "应用被结束后，它启动的进程 10 秒后仍在（pid {pid}）"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

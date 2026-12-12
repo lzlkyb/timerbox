@@ -39,7 +39,10 @@ const NAV_TIMEOUT: Duration = Duration::from_secs(30);
 pub type LoginActor<'a> = Box<dyn FnMut(&mut Flow<'_>, &str) + 'a>;
 
 pub struct BindOptions<'a> {
-    pub tpl: &'static SiteTemplate,
+    pub tpl: &'a SiteTemplate,
+    /// 这次打开的站点入口：模板声明的等价域名之一（主入口或备用域名）。
+    /// 空值用主入口。
+    pub origin: String,
     pub profile_dir: &'a Path,
     /// 用户在界面上选的登录方式。回调没被捕获时用它作为兜底。
     pub method_id: String,
@@ -93,13 +96,14 @@ fn drive(
     selected: &LoginMethod,
 ) -> Result<BindSuccess, String> {
     let tpl = opts.tpl;
+    let entry = tpl.origin_for(&opts.origin).to_string();
     let mut interest: Vec<String> = tpl.methods.iter().map(|m| m.callback_api.clone()).collect();
     interest.push(tpl.self_api.clone());
     let mut flow = Flow::new(&mut browser.cdp, tpl, interest, None);
     let (session, target) = main_page(flow.cdp).map_err(|e| e.to_string())?;
     flow.attach(&session, &target, TargetKind::Main, false);
 
-    open_login_page(&mut flow, &session, tpl)?;
+    open_login_page(&mut flow, &session, &entry, &tpl.login_path)?;
 
     // 重新授权：先退出站点会话，保证接下来是一次全新的登录。
     // 提供方的会话如果还有效，这一步之后登录会直接放行；过期了就由用户重新验证。
@@ -116,7 +120,7 @@ fn drive(
             Duration::from_secs(10),
         );
         // 重新加载登录页：页面内存里还是登录态，登录表单未必渲染出来
-        open_login_page(&mut flow, &session, tpl)?;
+        open_login_page(&mut flow, &session, &entry, &tpl.login_path)?;
     }
     if opts.cancel.load(Ordering::SeqCst) {
         return Err("已取消".into());
@@ -229,8 +233,13 @@ fn drive(
     }
 }
 
-fn open_login_page(flow: &mut Flow, session: &str, tpl: &SiteTemplate) -> Result<(), String> {
-    flow.navigate(session, &format!("{}{}", tpl.origin, tpl.login_path))
+fn open_login_page(
+    flow: &mut Flow,
+    session: &str,
+    entry: &str,
+    login_path: &str,
+) -> Result<(), String> {
+    flow.navigate(session, &format!("{}{}", entry, login_path))
         .map_err(|e| format!("打不开站点登录页: {e}"))?;
     flow.wait_ready(session, NAV_TIMEOUT)
         .map_err(|e| format!("站点登录页没有加载完成: {e}"))

@@ -58,6 +58,10 @@ cbc = "0.1"
 block-padding = "0.3"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["clock"] }
+# 这台电脑的时区名（IANA）：云端按它算「到点」与业务日，快照里要带上。
+# crates.io 上这个 crate 最高只到 0.1（没有 1.x）；版本与锁文件里 chrono 带进来的那份一致，
+# 不引入新的编译产物。
+iana-time-zone = "0.1"
 url = "2"
 rand = "0.8"
 uuid = { version = "1", features = ["v4"] }

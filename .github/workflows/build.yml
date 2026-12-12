@@ -72,6 +72,36 @@ jobs:
         run: cargo test checkin::e2e -- --test-threads=1
         working-directory: src-tauri
 
+  # 云端控制面是独立 crate（不依赖 Tauri），单独跑门禁。
+  # 放在 Linux 上跑：它最终部署在 Linux，SQLite 的构建路径也在那边验证。
+  cloud:
+    name: 云端（fmt / clippy / test）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 缓存 Rust 构建
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: cloud
+
+      - name: 格式
+        run: cargo fmt --check
+        working-directory: cloud
+
+      - name: clippy（零警告）
+        run: cargo clippy --all-targets -- -D warnings
+        working-directory: cloud
+
+      - name: 测试（含跨租户隔离）
+        run: cargo test
+        working-directory: cloud
+
   release:
     name: 打包并发布
     # 只在打 tag 时构建产物。日常 push 只跑门禁，省 CI 时间

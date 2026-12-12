@@ -24,17 +24,52 @@ pub fn get_config(state: State<AppState>) -> Result<AppConfig, String> {
 }
 
 #[tauri::command]
-pub fn save_config(
-    app: AppHandle,
-    state: State<AppState>,
-    mut cfg: AppConfig,
-) -> Result<(), String> {
+pub fn save_config(app: AppHandle, state: State<AppState>, cfg: AppConfig) -> Result<(), String> {
+    // 刷步任务由云端执行时，云端拿着它的步数区间与回读开关。记下保存前的值，稍后比较。
+    let before: Vec<(String, Option<config::StepRange>)> = {
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.tasks
+            .iter()
+            .map(|t| (t.id.clone(), t.spec.step_range()))
+            .collect()
+    };
+    let saved = save_config_core(&state, cfg)?;
+    // 这些参数在这次保存里改了：把新的那份传给云端（后台线程，不占界面线程）
+    for task in saved.tasks.iter().filter(|t| t.cloud) {
+        let Some(range) = task.spec.step_range() else {
+            continue;
+        };
+        let changed = before
+            .iter()
+            .find(|(id, _)| id == &task.id)
+            .is_none_or(|(_, was)| *was != Some(range));
+        if changed {
+            crate::cloud::creds::refresh_zepp(app.clone(), task.id.clone());
+        }
+    }
+    // 自启开关跟着配置走：注册表项可能指向旧 exe（debug→release），每次保存都重写一遍
+    apply_autostart(&app, saved.autostart);
+    refresh_tray_title(&app);
+    Ok(())
+}
+
+/// 保存界面回传的整份配置，返回真正落盘的那一份。
+///
+/// 抽出来是为了能在测试里直接跑（不依赖 AppHandle）。
+fn save_config_core(state: &AppState, mut cfg: AppConfig) -> Result<AppConfig, String> {
     // 后端是最后一道闸：前端的输入约束可能被绕过，也可能是旧版本前端
+    // 锁中毒也得拿到旧配置：跳过回填等于把密码和站点授权一起抹掉。
+    let mut old = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    // 「由云端执行」只经 `set_task_cloud` 变更（先上传凭据，成功才置位）。界面回传的是
+    // 它手上的整份配置，可能落后于后端：照单全收会把刚开启的云端执行用旧快照关掉，
+    // 而服务器上的凭据还在。新建的任务不可能已经上过云，一律从关着开始。
+    for task in &mut cfg.tasks {
+        task.cloud = old.tasks.iter().any(|t| t.id == task.id && t.cloud);
+    }
+    // 必须在补回之后才校验：查的是真正要落盘的那一份（比如账号变了、已上云的任务不再满足条件）
     config::sanitize(&mut cfg)?;
     // 前端拿不到密码（get_config 已清空），回传空串表示「不修改」。
     // 不补回旧值的话，任何一次保存（改步数、改时间）都会把密码抹成空。
-    // 锁中毒也得拿到旧配置：跳过回填等于把密码和站点授权一起抹掉。
-    let mut old = state.config.lock().unwrap_or_else(|e| e.into_inner());
     config::merge_missing_passwords(&mut cfg, &old);
     // 站点授权只经专用命令（绑定/解绑）增删。前端回传的是它手上的整份配置，
     // 可能已经落后于后端：照单全收会把刚绑好的授权、或刚被标记的「需重新授权」
@@ -44,10 +79,7 @@ pub fn save_config(
     *old = cfg.clone();
     drop(old);
     state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
-    // 自启开关跟着配置走：注册表项可能指向旧 exe（debug→release），每次保存都重写一遍
-    apply_autostart(&app, cfg.autostart);
-    refresh_tray_title(&app);
-    Ok(())
+    Ok(cfg)
 }
 
 /// 按期望状态写入/清除开机自启。失败只记日志，不影响配置保存。
@@ -61,5 +93,84 @@ fn apply_autostart(app: &AppHandle, enabled: bool) {
     };
     if let Err(e) = result {
         log::error!("开机自启设置失败 enabled={enabled}: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Account, TaskConfig};
+
+    fn tmp() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("timerbox_savecfg_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn account(user: &str) -> Account {
+        Account {
+            user: user.into(),
+            password: "pw".into(),
+            enabled: true,
+        }
+    }
+
+    /// 界面回传的是它手上的整份配置，可能落后于后端。「由云端执行」以后端为准：
+    /// 旧快照关不掉它（服务器上的凭据还在），新任务也不能绕过上传直接上云。
+    #[test]
+    fn a_stale_config_cannot_flip_the_cloud_flag() {
+        let dir = tmp();
+        let mut cfg = AppConfig {
+            accounts: vec![account("a@b.c")],
+            ..AppConfig::default()
+        };
+        cfg.tasks[0].cloud = true;
+        let state = AppState::new(dir.clone(), cfg);
+
+        // 界面手上还是开启之前的快照：cloud 是关着的
+        let mut posted = state.config.lock().unwrap().clone();
+        posted.tasks[0].cloud = false;
+        posted.tasks[0].name = "改了名字".into();
+        posted.tasks.push(TaskConfig {
+            id: "zepp-step-2".into(),
+            name: "夹带的".into(),
+            cloud: true,
+            ..TaskConfig::default_zepp_step()
+        });
+
+        let saved = save_config_core(&state, posted).unwrap();
+        assert!(saved.tasks[0].cloud, "云端执行不被旧快照关掉");
+        assert_eq!(saved.tasks[0].name, "改了名字", "别的修改照常生效");
+        assert!(!saved.tasks[1].cloud, "新任务不能绕过上传直接上云");
+        assert!(config::load(&dir).tasks[0].cloud, "落盘的也是开着");
+        assert_eq!(
+            crate::app_state::tracks_of(&saved).len(),
+            1,
+            "云端任务不进时间表，新任务进了"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 别的修改让已上云的任务不再满足条件：拒绝这次保存，磁盘上的配置原样不动。
+    #[test]
+    fn a_change_that_breaks_a_cloud_task_is_refused() {
+        let dir = tmp();
+        let mut cfg = AppConfig {
+            accounts: vec![account("a@b.c")],
+            ..AppConfig::default()
+        };
+        cfg.tasks[0].cloud = true;
+        config::save(&dir, &cfg).unwrap();
+        let state = AppState::new(dir.clone(), cfg);
+
+        let mut posted = state.config.lock().unwrap().clone();
+        posted.accounts.push(account("+8613800138000"));
+        let err = save_config_core(&state, posted).unwrap_err();
+        assert!(err.contains("云端刷步目前只支持单个启用的账号"), "{err}");
+        assert!(err.contains("请先关闭"), "{err}");
+        let on_disk = config::load(&dir);
+        assert_eq!(on_disk.accounts.len(), 1, "被拒绝的保存不能落盘");
+        assert!(on_disk.tasks[0].cloud);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

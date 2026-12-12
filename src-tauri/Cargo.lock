@@ -4601,6 +4601,7 @@ dependencies = [
  "chrono",
  "env_logger",
  "futures-util",
+ "iana-time-zone",
  "log",
  "minisign-verify",
  "percent-encoding",

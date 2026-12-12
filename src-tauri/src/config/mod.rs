@@ -1,0 +1,371 @@
+//! 应用配置：账号列表、任务列表（每个任务自带时间表与参数）、全局间隔与自启。
+//! 落盘为加密 JSON（config.dat）；密码不明文。
+//!
+//! 从 v1（只有刷步、时间表在顶层）升级到 v2（多任务）时，旧字段不会直接丢弃：
+//! `load()` 里通过 [`migrate_legacy`] 把顶层 `run_times/weekdays/jitter_mins/...`
+//! 合成为一条 `zepp-step` 任务。是否迁移由 `schema` 版本号判定，
+//! 不能靠「tasks 是否为空」——用户可能主动删光任务，那样会被误判成旧配置而复活一条。
+
+use crate::store;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+mod window;
+
+pub use window::*;
+
+mod persist;
+
+mod rules;
+
+pub use persist::*;
+pub use rules::*;
+
+/// 当前配置格式版本。v1 没有这个字段（缺省 0）。
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// 单个执行写入的步数上限：超过这个值没有现实意义，也容易触发云端异常。
+pub const MAX_STEP_LIMIT: u32 = 100_000;
+
+/// 账号间隔上限（秒）：避免误填把一次执行拖成几小时。
+pub const MAX_GAP_SECS: u64 = 3_600;
+
+/// 时间抖动上限（分钟）：再大就会和下一个执行点重叠，失去"准点"意义。
+pub const MAX_JITTER_MINS: u32 = 30;
+
+/// 刷步任务的固定 id：旧版配置迁移后用它，marker 的旧格式也归到它名下。
+pub const ZEPP_STEP_ID: &str = "zepp-step";
+
+/// 站点签到任务的类型 id。任务 id 默认从它派生（`site-checkin`、`site-checkin-2`…）。
+pub const SITE_CHECKIN_ID: &str = "site-checkin";
+
+/// 站点授权的引用记录。**不含任何凭据**：续登用的会话在隔离的浏览器配置目录里
+/// （见 `checkin::browser`），这里只记「哪个模板、哪个账号、哪种登录方式」。
+/// 任务、日志、登记都只引用 `id`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteConnection {
+    pub id: String,
+    /// 模板 id
+    pub template: String,
+    /// 绑定时选定的站点入口：模板声明的等价域名之一（主入口或备用域名）。
+    /// 留空表示主入口。会话是按域名存的，换入口等于重新绑定。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
+    /// 登录方式 id，如 `github`
+    pub login_method: String,
+    /// 站点账号标识：用来核对登录的是不是绑定的那个账号，也用于按账号去重
+    pub account_id: String,
+    /// 脱敏的账号标签，只用于展示
+    pub account_label: String,
+    /// 授权状态：`ok` / `needs-auth`
+    #[serde(default = "default_auth_state")]
+    pub auth_state: String,
+    /// 首次绑定时浏览器的 UA 与 Client Hints，自动执行时原样带上，
+    /// 避免授权来源把后台登录当成另一台设备。
+    #[serde(default)]
+    pub user_agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ua_ch: Option<serde_json::Value>,
+    /// 绑定时间，Unix 秒
+    pub bound_at: i64,
+    /// 因为这个授权的问题被系统暂停的任务。重新授权成功后原样恢复 ——
+    /// 模板约定的是「授权后继续定时执行」，而不是让用户挨个手动打开。
+    #[serde(default)]
+    pub paused_tasks: Vec<String>,
+}
+
+pub const AUTH_OK: &str = "ok";
+
+pub const AUTH_NEEDS_REAUTH: &str = "needs-auth";
+
+impl SiteConnection {
+    pub fn needs_auth(&self) -> bool {
+        self.auth_state == AUTH_NEEDS_REAUTH
+    }
+}
+
+fn default_auth_state() -> String {
+    AUTH_OK.to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Account {
+    pub user: String,
+    pub password: String,
+    /// 是否启用该账号
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+/// 单个任务的时间表。从 v1 的全局配置下放到任务级：
+/// 刷步一天三次、签到一天两次，混在一张表里根本无法表达。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schedule {
+    /// 本地时间执行点，如 ["08:30","12:39","22:49"]
+    #[serde(default = "default_times")]
+    pub times: Vec<String>,
+    /// 允许自动执行的星期（0=周日 … 6=周六）
+    #[serde(default = "default_weekdays")]
+    pub weekdays: Vec<u32>,
+    /// 定时触发的随机延迟上限（分钟）。只往后抖，不会提前触发，0 = 准点。
+    #[serde(default = "default_jitter")]
+    pub jitter_mins: u32,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            times: default_times(),
+            weekdays: default_weekdays(),
+            jitter_mins: default_jitter(),
+        }
+    }
+}
+
+impl Schedule {
+    /// 签到任务的默认时间表：每天一次。
+    ///
+    /// 签到一天只有一次意义。沿用刷步的一天三次也出不了错（多出的触发会被去重
+    /// 跳过），但日志里会多出两条「已跳过」，白占位置还容易让人误会。
+    pub fn default_checkin() -> Self {
+        Self {
+            times: vec!["09:00".into()],
+            weekdays: default_weekdays(),
+            jitter_mins: default_jitter(),
+        }
+    }
+}
+
+/// 任务类型 + 该类型专属的参数。
+/// 新增任务类型只需在这里加一个变体，并在执行层（`commands::dispatch`）加一条分支；
+/// 调度、日志、UI 骨架都不用改。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum TaskSpec {
+    /// 刷步：往 Zepp Life 写当日步数
+    ZeppStep {
+        #[serde(default = "default_min")]
+        min_step: u32,
+        #[serde(default = "default_max")]
+        max_step: u32,
+        /// 是否写入云端后回读校验
+        #[serde(default = "default_true")]
+        verify: bool,
+    },
+    /// 站点签到：按模板到指定站点，用已绑定的站点授权完成签到。
+    ///
+    /// 任务只持有授权的**引用**；会话本身不进配置。
+    SiteCheckin {
+        /// 模板 id，如 `agentrouter.daily-login`
+        #[serde(default)]
+        template: String,
+        /// 站点授权引用（[`SiteConnection::id`]）
+        #[serde(default)]
+        connection: String,
+    },
+}
+
+/// 刷步任务的步数区间与回读开关：`(最小, 最大, 是否回读)`。
+///
+/// 云端刷步的凭据里带着这一组值（见 `cloud::creds::zepp_payload`），所以保存配置时
+/// 要比较它改没改，改了就得把新的那份重新传给云端。与 `runner::StepParams`（一次执行
+/// 实际写入的步数）不是一回事。
+pub type StepRange = (u32, u32, bool);
+
+impl TaskSpec {
+    /// 面向用户的类型名，用于日志/任务列表展示。
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::ZeppStep { .. } => "刷步",
+            Self::SiteCheckin { .. } => "签到",
+        }
+    }
+
+    pub fn kind_id(&self) -> &'static str {
+        match self {
+            Self::ZeppStep { .. } => ZEPP_STEP_ID,
+            Self::SiteCheckin { .. } => SITE_CHECKIN_ID,
+        }
+    }
+
+    /// 步数区间（仅刷步任务有意义）。
+    pub fn step_range(&self) -> Option<StepRange> {
+        match self {
+            Self::ZeppStep {
+                min_step,
+                max_step,
+                verify,
+            } => Some((*min_step, *max_step, *verify)),
+            Self::SiteCheckin { .. } => None,
+        }
+    }
+
+    /// 站点签到的（模板 id, 授权引用）；其它类型返回 None。
+    pub fn checkin_ref(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::SiteCheckin {
+                template,
+                connection,
+            } => Some((template, connection)),
+            Self::ZeppStep { .. } => None,
+        }
+    }
+
+    /// 该任务能否在没有 Zepp 账号的情况下执行。签到任务按自己的站点授权判断，
+    /// 所以只有站点账号的用户也可以创建和执行签到。
+    pub fn needs_zepp_account(&self) -> bool {
+        matches!(self, Self::ZeppStep { .. })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskConfig {
+    /// 稳定标识：marker、日志、重试状态都按它索引，改了等于换了一个任务
+    pub id: String,
+    /// 展示名，可改
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 由云端执行：这台电脑不再跑它，只把计划同步给云端，由云端按计划代为执行。
+    ///
+    /// 任务本身仍是启用的。它只经 `cloud::creds::enable` 置位 —— 那条路径先上传凭据、
+    /// 上传成功才改这一位；通用的保存配置不采纳界面回传的值（见 `save_config`）。
+    #[serde(default)]
+    pub cloud: bool,
+    #[serde(default)]
+    pub schedule: Schedule,
+    #[serde(flatten)]
+    pub spec: TaskSpec,
+}
+
+impl TaskConfig {
+    /// 默认的刷步任务：与 v1 的默认值一致，避免升级后行为突变。
+    pub fn default_zepp_step() -> Self {
+        Self {
+            id: ZEPP_STEP_ID.into(),
+            name: "刷步".into(),
+            enabled: true,
+            cloud: false,
+            schedule: Schedule::default(),
+            spec: TaskSpec::ZeppStep {
+                min_step: default_min(),
+                max_step: default_max(),
+                verify: true,
+            },
+        }
+    }
+}
+
+/// 站点模板能否不靠浏览器、只靠接口完成签到并确认结果。
+///
+/// 云端没有浏览器：只有「独立签到接口 + 状态回查」的站点（New API 一族，
+/// [`crate::checkin::template::Action::Click`]）能由云端执行。靠「退出后重新登录即签到」
+/// 的站点（[`crate::checkin::template::Action::Relogin`]，如 AgentRouter）要走浏览器里的
+/// 授权流程，云端做不了。状态接口为空时同样不行 —— 云端无从确认这一天的结果。
+pub fn template_cloud_capable(tpl: &crate::checkin::template::SiteTemplate) -> bool {
+    use crate::checkin::template::Action;
+    matches!(&tpl.action, Action::Click { status, .. } if !status.api.trim().is_empty())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    /// 配置格式版本；写入时总是当前版本
+    #[serde(default)]
+    pub schema: u32,
+    #[serde(default)]
+    pub accounts: Vec<Account>,
+    /// 任务列表。空列表是合法状态（用户主动删光 = 什么都不做）
+    #[serde(default)]
+    pub tasks: Vec<TaskConfig>,
+    /// 站点授权列表。只加字段不升 schema 版本，理由同 `window`。
+    #[serde(default)]
+    pub site_connections: Vec<SiteConnection>,
+    /// 用户添加的站点（由站点探测生成、用户确认后保存）。只加字段不升 schema
+    /// 版本，理由同 `window`。每次取用都要过 `checkin::template::SiteTemplate::customized`：
+    /// 配置是外部输入，其中的导航规则不被信任。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub site_templates: Vec<crate::checkin::template::SiteTemplate>,
+    /// 多账号之间的登录间隔秒数，降低 429 概率（全局，因为账号是共享的）
+    #[serde(default = "default_gap")]
+    pub sleep_gap_secs: u64,
+    /// 开机自启。由软件维护（每次启动按此值写/清注册表），
+    /// 不直接读注册表是因为 exe 路径会随 debug→release 变化，需要能自愈。
+    #[serde(default = "default_true")]
+    pub autostart: bool,
+    /// 窗口几何记忆。
+    ///
+    /// 纯附加字段：旧配置没有它时 `#[serde(default)]` 给出默认值，所以**不需要**
+    /// 升 `SCHEMA_VERSION` —— 而升版本会让 `migrate_legacy` 对已迁移的配置重新
+    /// 走一遍 legacy 合成逻辑，凭空复活一条已删除的任务。
+    #[serde(default)]
+    pub window: WindowPrefs,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            schema: SCHEMA_VERSION,
+            accounts: Vec::new(),
+            tasks: vec![TaskConfig::default_zepp_step()],
+            site_connections: Vec::new(),
+            site_templates: Vec::new(),
+            sleep_gap_secs: default_gap(),
+            autostart: true,
+            window: WindowPrefs::default(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// 这个任务此刻能不能由云端执行；不能时返回给用户看的原因。
+    ///
+    /// 开启云端执行（`cloud::creds::enable`）、保存配置（[`check_cloud`]）与云端快照
+    /// （`cloud::sync::snapshot_json`）都只认这一处判断，规则不会各说各话：
+    ///
+    /// - **刷步**：云端每个用户名下只放得下一份 Zepp 账号，所以必须恰好有一个启用的账号；
+    /// - **站点签到**：只认能靠接口完成并回查的站点，见 [`template_cloud_capable`]。
+    ///
+    /// 不看任务是否启用、授权是否还在：关着的任务照样可以留在云端执行计划里，
+    /// 已经上云的站点任务在解除授权之前也仍然有效。
+    pub fn cloud_blocker(&self, task: &TaskConfig) -> Option<String> {
+        match &task.spec {
+            TaskSpec::ZeppStep { .. } => {
+                let enabled = self.accounts.iter().filter(|a| a.enabled).count();
+                (enabled != 1)
+                    .then(|| format!("云端刷步目前只支持单个启用的账号（当前启用了 {enabled} 个）"))
+            }
+            TaskSpec::SiteCheckin { template, .. } => {
+                // 用户添加的站点模板存在这份配置里，所以要从配置解析，不能只查内置列表
+                let Some(tpl) = crate::checkin::template::resolve(self, template) else {
+                    return Some(format!("找不到「{}」的签到模板，无法由云端执行", task.name));
+                };
+                if template_cloud_capable(&tpl) {
+                    return None;
+                }
+                use crate::checkin::template::Action;
+                let why = match &tpl.action {
+                    Action::Click { .. } => "没有签到状态查询接口，云端无法确认结果",
+                    Action::Relogin { .. } => "靠「退出后重新登录」签到，必须在浏览器里完成",
+                };
+                Some(format!("「{}」{why}，暂不支持由云端执行", tpl.label))
+            }
+        }
+    }
+}
+
+/// 这次运行里读不出来的配置文件（按路径记，测试各用各的临时目录，互不影响）。
+///
+/// 读不出来却继续用默认配置运行，下一次保存就会把真实配置覆盖掉 —— 账号、任务
+/// 全没。所以置位之后拒绝写入，直到重启后能正常读出。
+static WRITE_BLOCKED: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+
+#[cfg(test)]
+mod tests;

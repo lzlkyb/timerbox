@@ -1,0 +1,331 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, vi } from "vitest";
+import type {
+  AppConfig,
+  CheckinResult,
+  CloudState,
+  ProbeReport,
+  RunRecord,
+  SiteCheckinTask,
+  SiteConnection,
+  SiteTemplate,
+  Status,
+  TaskConfig,
+} from "../api";
+import App from "../App";
+
+// 直接 `export const x = vi.hoisted(...)` 会被 hoist 转换拒掉（hoisted 变量不能带 export）
+const hoisted = vi.hoisted(() => ({
+  handlers: new Map<string, (event: { payload: unknown }) => void>(),
+  invoke: vi.fn(),
+}));
+
+export const mocks = hoisted;
+vi.mock("@tauri-apps/api/core", () => ({ invoke: hoisted.invoke }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    hoisted.handlers.set(name, handler);
+    return () => { hoisted.handlers.delete(name); };
+  }),
+}));
+
+// jsdom 没有实现滚动：把绑定表单滚到眼前这一步在测试里省掉
+Element.prototype.scrollIntoView = () => {};
+
+export const tpl: SiteTemplate = {
+  id: "agentrouter.daily-login",
+  version: 1,
+  label: "AgentRouter",
+  origin: "https://agentrouter.org",
+  action: { Relogin: {} },
+  methods: [{ id: "github", label: "GitHub", verified: false }],
+};
+
+export const zepp: TaskConfig = {
+  id: "zepp-step",
+  name: "刷步",
+  enabled: true,
+  cloud: false,
+  schedule: { times: ["08:30"], weekdays: [1], jitter_mins: 0 },
+  kind: "zepp-step",
+  min_step: 100,
+  max_step: 200,
+  verify: true,
+};
+
+export const checkin: SiteCheckinTask = {
+  id: "site-checkin",
+  name: "AgentRouter 签到",
+  enabled: true,
+  cloud: false,
+  schedule: { times: ["09:00"], weekdays: [1], jitter_mins: 0 },
+  kind: "site-checkin",
+  template: tpl.id,
+  connection: "c1",
+};
+
+export const connection: SiteConnection = {
+  id: "c1",
+  template: tpl.id,
+  login_method: "github",
+  account_label: "ab***wxyz",
+  auth_state: "ok",
+  paused_tasks: [],
+};
+
+export function config(over: Partial<AppConfig> = {}): AppConfig {
+  return {
+    schema: 2,
+    accounts: [],
+    tasks: [zepp],
+    sleep_gap_secs: 15,
+    autostart: true,
+    site_connections: [],
+    ...over,
+  };
+}
+
+export function status(over: Partial<Status> = {}): Status {
+  return {
+    next_run: "明天 08:30",
+    last: null,
+    tasks: [],
+    binding: null,
+    running: null,
+    unverified: [],
+    config_notes: [],
+    config_readonly: false,
+    ...over,
+  };
+}
+
+export const signed: CheckinResult = {
+  site: "AgentRouter",
+  template_id: tpl.id,
+  template_version: 1,
+  adapter_version: "p0",
+  login_method: "github",
+  account: "ab***wxyz",
+  business_day: "2026-12-12",
+  outcome: { code: "checked-in", receipt: "checked_in=true" },
+  elapsed_ms: 1200,
+};
+
+export function cloudState(over: Partial<CloudState> = {}): CloudState {
+  return {
+    origin: "",
+    default_origin: "https://timerbox.example.com",
+    paired: false,
+    email: "",
+    device_name: "",
+    device_id: 0,
+    last_sync: 0,
+    last_error: "",
+    revoked_notice: "",
+    ...over,
+  };
+}
+
+export interface Backend {
+  config: AppConfig;
+  status: Status;
+  templates: SiteTemplate[];
+  probe: ProbeReport | null;
+  probeError: string | null;
+  logs?: RunRecord[];
+  cloud?: CloudState;
+  cloudError?: string;
+  /** 开关「由云端执行」时后端给的原因：有值就拒绝 */
+  cloudToggleError?: string;
+}
+
+/** 假后端手里的东西。测试改它，就相当于后端那边的状态变了。 */
+export let backend: Backend;
+
+/** 整块换掉假后端（个别测试要换一份完全不同的初始状态） */
+export function resetBackend(next: Backend) {
+  backend = next;
+}
+
+export let host: HTMLDivElement;
+export let root: Root;
+
+/** 等挂着的 promise 都落定。只让出微任务，真计时器假计时器下都能用。 */
+export async function settle() {
+  for (let i = 0; i < 6; i++) {
+    await act(async () => { await Promise.resolve(); });
+  }
+}
+
+export async function mount() {
+  await act(async () => { root.render(<App />); });
+  await settle();
+}
+
+export async function emit(name: string, payload: unknown) {
+  const handler = mocks.handlers.get(name);
+  expect(handler, `没有订阅事件：${name}`).toBeDefined();
+  await act(async () => { handler!({ payload }); });
+  await settle();
+}
+
+export function button(text: string): HTMLButtonElement | undefined {
+  return [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
+}
+
+export async function press(target: HTMLButtonElement | undefined | null, what: string) {
+  expect(target, `找不到按钮：${what}`).toBeDefined();
+  await act(async () => { target!.click(); });
+  await settle();
+}
+
+export async function click(text: string) {
+  await press(button(text), text);
+}
+
+export function input(selector: string): HTMLInputElement {
+  const found = host.querySelector<HTMLInputElement>(selector);
+  expect(found, `找不到输入框：${selector}`).not.toBeNull();
+  return found!;
+}
+
+/** 像用户那样往输入框里打字：走 React 监听的 input 事件 */
+export async function type(field: HTMLInputElement, value: string) {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    set.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+export function toast(): string | null {
+  return host.querySelector(".toast")?.textContent ?? null;
+}
+
+export function calls(name: string) {
+  return mocks.invoke.mock.calls.filter(([n]) => n === name);
+}
+
+/** 一次命令调用的参数 */
+export function argsOf(name: string, index = 0): Record<string, unknown> {
+  const call = calls(name)[index];
+  expect(call, `后端没有收到命令：${name}`).toBeDefined();
+  return call[1] as Record<string, unknown>;
+}
+
+/** 假后端对每条命令的回答 */
+export async function answer(name: string, args: Record<string, unknown>): Promise<unknown> {
+  switch (name) {
+    case "get_config":
+      return JSON.parse(JSON.stringify(backend.config));
+    case "get_status":
+      return JSON.parse(JSON.stringify(backend.status));
+    case "get_update_state":
+      return {
+        phase: "idle",
+        info: null,
+        downloaded: 0,
+        total: 0,
+        cached: false,
+        error: null,
+        errorKind: null,
+      };
+    case "get_logs":
+      return JSON.parse(JSON.stringify(backend.logs ?? []));
+    case "list_checkin_templates":
+      return backend.templates;
+    case "probe_site":
+      if (backend.probeError) throw backend.probeError;
+      return backend.probe;
+    case "add_checkin_site":
+      backend.templates = [
+        ...backend.templates.filter((t) => t.id !== (args.template as SiteTemplate).id),
+        args.template as SiteTemplate,
+      ];
+      return null;
+    case "acknowledge_checkin":
+      backend.status = { ...backend.status, unverified: [] };
+      return true;
+    case "add_checkin_task":
+      return "site-checkin";
+    case "get_cloud_state":
+      return JSON.parse(JSON.stringify(backend.cloud ?? cloudState()));
+    case "set_cloud_origin":
+      backend.cloud = { ...(backend.cloud ?? cloudState()), origin: String(args.origin) };
+      return JSON.parse(JSON.stringify(backend.cloud));
+    case "test_cloud":
+      if (backend.cloudError) throw backend.cloudError;
+      return {
+        service: "timerbox-cloud",
+        version: "0.1.0",
+        api_version: 1,
+        registration: "invite",
+      };
+    case "pair_device":
+      backend.cloud = cloudState({
+        origin: String(args.origin),
+        paired: true,
+        email: "a@example.com",
+        device_name: "测试机",
+        device_id: 1,
+        last_sync: 1_700_000_000,
+      });
+      return JSON.parse(JSON.stringify(backend.cloud));
+    case "unpair_device":
+      backend.cloud = cloudState({ origin: (backend.cloud ?? cloudState()).origin });
+      return JSON.parse(JSON.stringify(backend.cloud));
+    case "sync_now":
+      backend.cloud = {
+        ...(backend.cloud ?? cloudState()),
+        last_sync: 1_700_000_100,
+        last_error: "",
+      };
+      return JSON.parse(JSON.stringify(backend.cloud));
+    case "remove_task":
+      backend.config = {
+        ...backend.config,
+        tasks: backend.config.tasks.filter((t) => t.id !== args.taskId),
+      };
+      return null;
+    case "set_task_cloud":
+      if (backend.cloudToggleError) throw backend.cloudToggleError;
+      backend.config = {
+        ...backend.config,
+        tasks: backend.config.tasks.map((t) =>
+          t.id === args.id ? { ...t, cloud: Boolean(args.enabled) } : t,
+        ),
+      };
+      return null;
+    default:
+      return null;
+  }
+}
+
+/** 每个测试文件开头调一次：装上 React 的 act 环境、重置假后端、挂载点 */
+export function setupAppTest() {
+  beforeEach(() => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    localStorage.clear();
+    resetBackend({
+      config: config(),
+      status: status(),
+      templates: [tpl],
+      probe: null,
+      probeError: null,
+      logs: [],
+    });
+    mocks.invoke.mockReset().mockImplementation(answer);
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await act(async () => { root.unmount(); });
+    host.remove();
+    mocks.handlers.clear();
+  });
+}

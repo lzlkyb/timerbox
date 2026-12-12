@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TimerBox 架构</title>
+<style>
+:root{
+  --background:#ffffff; --card:#f8fafc; --secondary:#f1f5f9; --border:#e2e8f0;
+  --foreground:#0f172a; --muted-foreground:#64748b;
+  --font-sans:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+  --font-mono:"Cascadia Code",Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --background:#0f1115; --card:#171a21; --secondary:#1e232c; --border:#2b3240;
+    --foreground:#e8ecf3; --muted-foreground:#98a2b3;
+  }
+}
+*{box-sizing:border-box}
+body{
+  margin:0; padding:48px 24px 72px;
+  background:var(--background); color:var(--foreground);
+  font-family:var(--font-sans); font-size:14px; line-height:1.7;
+  -webkit-font-smoothing:antialiased;
+}
+main{max-width:760px; margin:0 auto}
+h1{font-size:22px; font-weight:500; margin:0 0 6px}
+h2{font-size:15px; font-weight:500; margin:44px 0 8px; padding-bottom:8px; border-bottom:1px solid var(--border)}
+h3{font-size:13px; font-weight:500; margin:24px 0 6px; color:var(--muted-foreground)}
+p{margin:8px 0}
+.lede{color:var(--muted-foreground); margin:0 0 4px}
+.meta{color:var(--muted-foreground); font-size:12px; font-family:var(--font-mono); margin:0 0 28px}
+figure{margin:20px 0 8px}
+figcaption{color:var(--muted-foreground); font-size:12px; margin-top:8px}
+svg{display:block; width:100%; height:auto}
+svg text{font-family:var(--font-sans)}
+.box{fill:var(--card); stroke:var(--border)}
+.arr{stroke:var(--muted-foreground); stroke-width:1.5; fill:none; marker-end:url(#arrowhead)}
+.th{font-size:14px; font-weight:500; fill:var(--foreground)}
+.ts{font-size:12px; fill:var(--muted-foreground)}
+.c-blue{--node-bg:#eef2ff; --node-border:#c7d2fe; --node-text:#3730a3}
+.c-purple{--node-bg:#f6f2ff; --node-border:#ddd0f7; --node-text:#5b21b6}
+@media (prefers-color-scheme: dark){
+  .c-blue{--node-bg:#1a2136; --node-border:#2f3d5e; --node-text:#bfd0f7}
+  .c-purple{--node-bg:#221f33; --node-border:#3f3759; --node-text:#d5c9f2}
+}
+.chain{list-style:none; padding:0; margin:12px 0}
+.chain li{
+  position:relative; padding:10px 14px 10px 44px; margin-bottom:6px;
+  background:var(--card); border:1px solid var(--border); border-radius:8px;
+}
+.chain li::before{
+  content:attr(data-n); position:absolute; left:14px; top:11px;
+  font-family:var(--font-mono); font-size:11px; color:var(--muted-foreground);
+}
+.chain code{font-family:var(--font-mono); font-size:12px}
+table{width:100%; border-collapse:collapse; margin:12px 0; font-size:13px}
+th,td{text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); vertical-align:top}
+th{font-weight:500; color:var(--muted-foreground); font-size:12px}
+td code{font-family:var(--font-mono); font-size:12px}
+ul.tight{margin:8px 0; padding-left:20px}
+ul.tight li{margin:4px 0}
+.note{
+  padding:12px 14px; margin:16px 0; border-left:2px solid var(--border);
+  background:var(--card); color:var(--muted-foreground); font-size:13px;
+}
+</style>
+</head>
+<body>
+<main>
+<h1>TimerBox 架构</h1>
+<p class="lede">Windows 本地定时任务工具：按设定时间点替多个账号执行刷步或站点签到；电脑关机时可交给自托管云端代跑。</p>
+<p class="meta">依据当前工作区源码 · v0.2.2 · 2026-12-12</p>
+
+<h2>一、桌面端分层</h2>
+<figure>
+<svg viewBox="0 0 680 568" role="img" aria-label="桌面端分层架构">
+<defs>
+<marker id="arrowhead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+<path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+</defs>
+<rect class="box" x="40" y="30" width="140" height="56" rx="10" stroke-width="0.5"/>
+<text class="th" x="110" y="49" text-anchor="middle" dominant-baseline="central">Zepp Life</text>
+<text class="ts" x="110" y="69" text-anchor="middle" dominant-baseline="central">非公开接口</text>
+<rect class="box" x="193" y="30" width="140" height="56" rx="10" stroke-width="0.5"/>
+<text class="th" x="263" y="49" text-anchor="middle" dominant-baseline="central">目标站点</text>
+<text class="ts" x="263" y="69" text-anchor="middle" dominant-baseline="central">New API 签到</text>
+<rect class="box" x="346" y="30" width="140" height="56" rx="10" stroke-width="0.5"/>
+<text class="th" x="416" y="49" text-anchor="middle" dominant-baseline="central">本机浏览器</text>
+<text class="ts" x="416" y="69" text-anchor="middle" dominant-baseline="central">Edge / Chrome CDP</text>
+<rect class="box" x="499" y="30" width="140" height="56" rx="10" stroke-width="0.5"/>
+<text class="th" x="569" y="49" text-anchor="middle" dominant-baseline="central">更新源</text>
+<text class="ts" x="569" y="69" text-anchor="middle" dominant-baseline="central">GitHub · Gitee</text>
+<line class="arr" x1="110" y1="86" x2="110" y2="110"/>
+<line class="arr" x1="263" y1="86" x2="263" y2="110"/>
+<line class="arr" x1="416" y1="86" x2="416" y2="110"/>
+<line class="arr" x1="569" y1="86" x2="569" y2="110"/>
+<g class="c-blue">
+<rect x="40" y="110" width="600" height="356" rx="20" fill="var(--node-bg)" stroke="var(--node-border)" stroke-width="0.5"/>
+<text class="th" x="62" y="134" fill="var(--node-text)" dominant-baseline="central">TimerBox 桌面端 · Tauri 2 单进程</text>
+</g>
+<rect x="60" y="148" width="560" height="90" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="76" y="166" font-size="12" fill="var(--muted-foreground)" dominant-baseline="central">React 前端 · WebView2</text>
+<rect x="70" y="180" width="170" height="50" rx="8" fill="var(--secondary)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="155" y="199" text-anchor="middle" font-size="12" fill="var(--foreground)" dominant-baseline="central">页面骨架</text>
+<text x="155" y="217" text-anchor="middle" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">App · TaskCard</text>
+<rect x="255" y="180" width="170" height="50" rx="8" fill="var(--secondary)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="340" y="199" text-anchor="middle" font-size="12" fill="var(--foreground)" dominant-baseline="central">状态与逻辑</text>
+<text x="340" y="217" text-anchor="middle" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">api · normalize</text>
+<rect x="440" y="180" width="170" height="50" rx="8" fill="var(--secondary)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="525" y="199" text-anchor="middle" font-size="12" fill="var(--foreground)" dominant-baseline="central">样式与主题</text>
+<text x="525" y="217" text-anchor="middle" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">tokens.css</text>
+<rect x="60" y="248" width="560" height="38" rx="8" fill="var(--secondary)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="340" y="267" text-anchor="middle" font-size="12" fill="var(--foreground)" dominant-baseline="central">Tauri IPC · 42 个 invoke 命令 + 事件回推</text>
+<rect x="60" y="296" width="560" height="160" rx="12" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="76" y="314" font-size="12" fill="var(--muted-foreground)" dominant-baseline="central">Rust 后端 · 后台线程常驻</text>
+<rect x="70" y="328" width="170" height="118" rx="8" fill="var(--secondary)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="82" y="349" font-size="12" font-weight="500" fill="var(--foreground)" dominant-baseline="central">命令层</text>
+<text x="82" y="374" font-size="12" fill="var(--foreground)" dominant-baseline="central">任务 / 账号 / 配置</text>
+<text x="82" y="392" font-size="12" fill="var(--foreground)" dominant-baseline="central">签到 / 执行 / 状态</text>
+<text x="82" y="410" font-size="12" fill="var(--foreground)" dominant-baseline="central">云端 / 系统 / 窗口</text>
+<text x="82" y="430" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">AppState 共享状态</text>
+<rect x="255" y="328" width="170" height="118" rx="8" fill="var(--secondary)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="267" y="349" font-size="12" font-weight="500" fill="var(--foreground)" dominant-baseline="central">执行引擎</text>
+<text x="267" y="374" font-size="12" fill="var(--foreground)" dominant-baseline="central">scheduler 轨道</text>
+<text x="267" y="392" font-size="12" fill="var(--foreground)" dominant-baseline="central">runner 多账号</text>
+<text x="267" y="410" font-size="12" fill="var(--foreground)" dominant-baseline="central">zepp 刷步链路</text>
+<text x="267" y="428" font-size="12" fill="var(--foreground)" dominant-baseline="central">checkin 站点签到</text>
+<rect x="440" y="328" width="170" height="118" rx="8" fill="var(--secondary)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="452" y="349" font-size="12" font-weight="500" fill="var(--foreground)" dominant-baseline="central">支撑设施</text>
+<text x="452" y="374" font-size="12" fill="var(--foreground)" dominant-baseline="central">config / store</text>
+<text x="452" y="392" font-size="12" fill="var(--foreground)" dominant-baseline="central">run_log / notify</text>
+<text x="452" y="410" font-size="12" fill="var(--foreground)" dominant-baseline="central">update 自动更新</text>
+<text x="452" y="428" font-size="12" fill="var(--foreground)" dominant-baseline="central">cloud 同步线程</text>
+<line class="arr" x1="340" y1="466" x2="340" y2="490"/>
+<rect x="40" y="490" width="600" height="58" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="62" y="512" font-size="12" font-family="var(--font-mono)" fill="var(--foreground)" dominant-baseline="central">%LOCALAPPDATA%\com.timerbox.app\</text>
+<text x="62" y="532" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">config.dat · tokens.dat · timerbox.log · run_log.json · sched_marker.json</text>
+</svg>
+<figcaption>桌面端只有一个进程：WebView2 跑界面，Rust 侧常驻调度线程。关窗只销毁 WebView，进程与定时任务继续活着。</figcaption>
+</figure>
+
+<p>三条边界值得记住：<strong>界面不碰网络</strong>，所有外部调用都在 Rust 侧；<strong>调度不依赖窗口</strong>，`AppState` 与 `scheduler` 在 setup 里就绪，窗口销毁不影响执行；<strong>数据只在本地</strong>，除非显式开启某个任务的「由云端执行」。</p>
+
+<h2>二、云地协同</h2>
+<figure>
+<svg viewBox="0 0 680 462" role="img" aria-label="云地协同架构">
+<defs>
+<marker id="arrowhead2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+<path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+</marker>
+</defs>
+<text x="40" y="52" font-size="12" fill="var(--muted-foreground)">桌面端</text>
+<rect x="40" y="66" width="150" height="58" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="115" y="86" text-anchor="middle" font-size="13" font-weight="500" fill="var(--foreground)" dominant-baseline="central">本地调度</text>
+<text x="115" y="104" text-anchor="middle" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">时间表 + 补跑</text>
+<rect x="40" y="150" width="150" height="58" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="115" y="170" text-anchor="middle" font-size="13" font-weight="500" fill="var(--foreground)" dominant-baseline="central">云同步线程</text>
+<text x="115" y="188" text-anchor="middle" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">30s 心跳</text>
+<rect x="40" y="234" width="150" height="58" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="115" y="254" text-anchor="middle" font-size="13" font-weight="500" fill="var(--foreground)" dominant-baseline="central">执行器</text>
+<text x="115" y="272" text-anchor="middle" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">zepp / checkin</text>
+<g class="c-purple">
+<rect x="250" y="30" width="190" height="330" rx="20" fill="var(--node-bg)" stroke="var(--node-border)" stroke-width="0.5"/>
+<text x="266" y="52" font-size="12" font-weight="500" fill="var(--node-text)" dominant-baseline="central">Cloud · Linux + Docker</text>
+</g>
+<rect x="262" y="66" width="166" height="58" rx="8" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="274" y="85" font-size="12" font-weight="500" fill="var(--foreground)" dominant-baseline="central">接入层</text>
+<text x="274" y="104" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">Caddy · axum · auth</text>
+<rect x="262" y="138" width="166" height="128" rx="8" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="274" y="157" font-size="12" font-weight="500" fill="var(--foreground)" dominant-baseline="central">业务层</text>
+<text x="274" y="180" font-size="11" fill="var(--foreground)" dominant-baseline="central">executor 作业队列</text>
+<text x="274" y="198" font-size="11" fill="var(--foreground)" dominant-baseline="central">newapi / zepp 执行</text>
+<text x="274" y="216" font-size="11" fill="var(--foreground)" dominant-baseline="central">ledger 业务日账本</text>
+<text x="274" y="234" font-size="11" fill="var(--foreground)" dominant-baseline="central">notify · quota</text>
+<text x="274" y="252" font-size="11" fill="var(--foreground)" dominant-baseline="central">rotation · settings</text>
+<rect x="262" y="280" width="166" height="64" rx="8" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="274" y="298" font-size="12" font-weight="500" fill="var(--foreground)" dominant-baseline="central">数据与安全</text>
+<text x="274" y="317" font-size="11" fill="var(--foreground)" dominant-baseline="central">SQLite · 租户派生密钥</text>
+<text x="274" y="333" font-size="11" fill="var(--foreground)" dominant-baseline="central">出站白名单 · 审计</text>
+<text x="490" y="52" font-size="12" fill="var(--muted-foreground)">外部目标</text>
+<rect x="490" y="66" width="150" height="58" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="565" y="86" text-anchor="middle" font-size="13" font-weight="500" fill="var(--foreground)" dominant-baseline="central">New API</text>
+<text x="565" y="104" text-anchor="middle" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">纯接口签到</text>
+<rect x="490" y="150" width="150" height="58" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="565" y="170" text-anchor="middle" font-size="13" font-weight="500" fill="var(--foreground)" dominant-baseline="central">Zepp Life</text>
+<text x="565" y="188" text-anchor="middle" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">登录 → 写入 → 回读</text>
+<rect x="490" y="234" width="150" height="58" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="565" y="254" text-anchor="middle" font-size="13" font-weight="500" fill="var(--foreground)" dominant-baseline="central">SMTP / Webhook</text>
+<text x="565" y="272" text-anchor="middle" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">邮件 · 企微飞书</text>
+<line x1="190" y1="95" x2="248" y2="95" stroke="var(--muted-foreground)" stroke-width="1.5" fill="none" marker-end="url(#arrowhead2)"/>
+<text x="220" y="86" text-anchor="middle" font-size="11" fill="var(--muted-foreground)">HTTPS</text>
+<line x1="248" y1="179" x2="190" y2="179" stroke="var(--muted-foreground)" stroke-width="1.5" fill="none" marker-end="url(#arrowhead2)"/>
+<text x="220" y="170" text-anchor="middle" font-size="11" fill="var(--muted-foreground)">命令/结果</text>
+<line x1="440" y1="95" x2="488" y2="95" stroke="var(--muted-foreground)" stroke-width="1.5" fill="none" marker-end="url(#arrowhead2)"/>
+<text x="464" y="86" text-anchor="middle" font-size="11" fill="var(--muted-foreground)">出站</text>
+<line x1="440" y1="179" x2="488" y2="179" stroke="var(--muted-foreground)" stroke-width="1.5" fill="none" marker-end="url(#arrowhead2)"/>
+<line x1="440" y1="263" x2="488" y2="263" stroke="var(--muted-foreground)" stroke-width="1.5" fill="none" marker-end="url(#arrowhead2)"/>
+<rect x="40" y="384" width="600" height="58" rx="10" fill="var(--card)" stroke="var(--border)" stroke-width="0.5"/>
+<text x="62" y="406" font-size="12" fill="var(--foreground)" dominant-baseline="central">部署：单机 Docker Compose，Caddy 终止 TLS</text>
+<text x="62" y="426" font-size="11" fill="var(--muted-foreground)" dominant-baseline="central">数据卷 timerbox.db + secrets/master.key，每日 sqlite3 .backup 保留 14 天</text>
+</svg>
+<figcaption>云端只承接「计划镜像 + 凭据密文 + 执行结果」，不承担界面。桌面端不在线时，云端按同一份计划继续跑。</figcaption>
+</figure>
+
+<p>两地分工是硬性的：任务开关 `cloud` 一旦置位，该任务立刻从本地时间表里移除（`app_state::is_schedulable`），避免同一天两边各跑一次。云端被吊销时，桌面端在下一次心跳（≤30s）内把任务改回本地执行并提示。</p>
+
+<h2>三、执行链路</h2>
+
+<h3>A · 本地刷步</h3>
+<ol class="chain">
+<li data-n="01"><code>scheduler</code> 算出下一执行点（星期白名单 + 随机抖动只往后）</li>
+<li data-n="02"><code>commands::trigger_task</code> —— 手动、定时、托盘、补跑、重试共用这一个入口</li>
+<li data-n="03"><code>runner</code> 逐账号串行，账号间隔默认 15s；<code>zepp::auth</code> 优先复用缓存 token</li>
+<li data-n="04">查绑定设备 → `pick_step`（按当日已过分钟放缩到 0.6–1.0）→ 提交 <code>data_json</code> 模板</li>
+<li data-n="05"><code>submit::read_today_steps</code> 回读当日值，对不上判失败，不看 HTTP 200</li>
+<li data-n="06">写 <code>run_log</code>、置 <code>marker</code>；仅存在失败账号时发系统通知</li>
+</ol>
+
+<h3>B · 站点签到</h3>
+<ol class="chain">
+<li data-n="01"><code>checkin::template</code> 解析模板，<code>validate</code> 校验站点地址与形状</li>
+<li data-n="02"><code>browser</code> 启动本机 Edge/Chrome，走 CDP + WebSocket 驱动（按授权各持一把 <code>profile_lock</code>）</li>
+<li data-n="03"><code>ledger</code> 提交前先登记，标记业务日</li>
+<li data-n="04">执行并回查；结果不明只回查、绝不重发</li>
+<li data-n="05">结论落 <code>CheckinResult</code>，失败进通知，待人工确认的进「未核实」列表</li>
+</ol>
+
+<h3>C · 云端代跑</h3>
+<ol class="chain">
+<li data-n="01">桌面端上传凭据密文（租户派生密钥封装）→ <code>cloud::creds</code></li>
+<li data-n="02"><code>cloud::sync</code> 推任务快照：配置变了立即推，没变每小时兜一次</li>
+<li data-n="03">云端 <code>executor::tick</code> 到期取作业 → <code>newapi</code> 或 <code>zepp</code> 执行 → <code>ledger</code> 落定</li>
+<li data-n="04">结论触发 <code>notify</code>（Webhook / SMTP，同任务同日同结论只发一条）</li>
+<li data-n="05">桌面端 <code>cloud_runs</code> 拉回结果写入本地运行日志，界面与本地任务同一套展示</li>
+</ol>
+
+<div class="note">
+反向通道：网页点「立即执行」→ 云端命令队列 → 桌面端 30s 心跳取走 → 本地执行 → <code>ack</code> 回执。同一任务 60 秒内不重复排队。
+</div>
+
+<h2>四、模块清单</h2>
+<table>
+<thead><tr><th>层</th><th>模块</th><th>职责</th></tr></thead>
+<tbody>
+<tr><td>前端</td><td><code>App.tsx</code> / <code>TaskCard.tsx</code> / <code>ScheduleOverview.tsx</code></td><td>页面骨架、任务卡、时间轴总览</td></tr>
+<tr><td>前端</td><td><code>api.ts</code> / <code>normalize.ts</code> / <code>remoteMerge.ts</code></td><td>invoke 封装、配置归一化、远端与本地编辑合并</td></tr>
+<tr><td>前端</td><td><code>checkin.ts</code> / <code>useTwoStep.ts</code> / <code>theme.ts</code></td><td>签到结论判定、两段式确认、三档主题</td></tr>
+<tr><td>后端</td><td><code>commands/</code></td><td>8 组命令：任务、账号、签到、执行、状态、配置、云端、系统</td></tr>
+<tr><td>后端</td><td><code>scheduler.rs</code> / <code>supervisor.rs</code> / <code>runner.rs</code></td><td>轨道调度、panic 自愈、多账号编排</td></tr>
+<tr><td>后端</td><td><code>zepp/</code></td><td>登录、设备、AES 参数、提交、回读</td></tr>
+<tr><td>后端</td><td><code>checkin/</code></td><td>模板、适配器、CDP 浏览器执行器、绑定、账本、探针</td></tr>
+<tr><td>后端</td><td><code>config.rs</code> / <code>store.rs</code> / <code>atomic.rs</code></td><td>配置结构与迁移、AES-128-CBC 落盘、原子写</td></tr>
+<tr><td>后端</td><td><code>update/</code></td><td>三源竞速、断点续传、minisign 验签、强制更新策略</td></tr>
+<tr><td>后端</td><td><code>cloud/</code></td><td>云端客户端、凭据上传、快照与心跳同步</td></tr>
+<tr><td>云端</td><td><code>web*.rs</code> / <code>auth.rs</code></td><td>页面与 API、Argon2id、会话、邀请码、CSRF</td></tr>
+<tr><td>云端</td><td><code>executor.rs</code> / <code>newapi.rs</code> / <code>zepp.rs</code></td><td>作业队列与到期执行</td></tr>
+<tr><td>云端</td><td><code>ledger.rs</code> / <code>quota.rs</code> / <code>notify.rs</code></td><td>业务日去重账本、套餐与站点配额、通知</td></tr>
+<tr><td>云端</td><td><code>crypto.rs</code> / <code>credentials.rs</code> / <code>http.rs</code></td><td>主密钥 → 租户密钥、密文存取、出站内网拦截与 DNS 固定</td></tr>
+</tbody>
+</table>
+
+<h2>五、架构约束</h2>
+<ul class="tight">
+<li><strong>进程退出只有一条路</strong>：托盘「退出」。关窗销毁 WebView2 释放约 90MB，但拦截 <code>ExitRequested</code>，调度不停；有未提交输入时（<code>dirty</code>）改为隐藏，不丢 DOM。</li>
+<li><strong>执行互斥分两级</strong>：<code>run_lock</code> 防全局并发（保护 token 缓存），<code>profile_locks</code> 按站点授权分锁，避免绑定窗口占住所有刷步任务。</li>
+<li><strong>写盘不留半截</strong>：临时文件 + fsync + rename；配置损坏时留档并回退默认，状况通过 <code>get_status</code> 带给界面，不静默。</li>
+<li><strong>三层兜底</strong>：启动补跑（15s 宽限）→ 全账号失败后 30/60 分钟重试 → 每任务随机抖动。</li>
+<li><strong>云端安全边界</strong>：主密钥不进数据库；每租户 <code>HKDF(master,"tenant:&lt;id&gt;")</code> 派生，密文 aad 绑定用途与主体；出站只连公网并钉住解析结果。</li>
+<li><strong>失败策略偏好</strong>：强制更新策略 fail-open（网络或签名异常一律不强制）；签到结果不明只回查不重发。</li>
+</ul>
+
+<h2>六、代码依据</h2>
+<ul class="tight">
+<li>命令注册与生命周期装配：<code>src-tauri/src/lib.rs:246-289</code>、<code>:300-308</code></li>
+<li>共享状态与调度准入：<code>src-tauri/src/app_state.rs:15-68</code>、<code>:123-130</code></li>
+<li>同步线程行为：<code>src-tauri/src/cloud/sync.rs:1-10</code>，快照不含凭据：<code>:45-89</code></li>
+<li>云端模块地图：<code>cloud/README.md:141-167</code></li>
+<li>前端事件通道：<code>src/App.tsx:333-368</code>（<code>run-start</code> / <code>run-complete</code> / <code>site-bind-complete</code> / <code>cloud-runs</code> / <code>cloud-revoked</code>）</li>
+</ul>
+</main>
+</body>
+</html>

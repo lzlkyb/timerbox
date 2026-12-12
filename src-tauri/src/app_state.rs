@@ -116,14 +116,33 @@ pub fn tracks_of(cfg: &AppConfig) -> Vec<TrackSeed> {
 
 /// 任务此刻进不进调度。
 ///
-/// 启用是前提；签到任务还要有授权记录。解绑之后任务还留着（开关是用户的意图，
-/// 不替他做主），但它跑不了 —— 排在时间表上只会在到点时白跑一趟。
+/// 启用是前提；由云端执行的任务不在这台电脑上跑（云端按同一份计划代为执行，
+/// 两边都跑就成了同一天签两次、刷两次步）；签到任务还要有授权记录。
+/// 解绑之后任务还留着（开关是用户的意图，不替他做主），但它跑不了 ——
+/// 排在时间表上只会在到点时白跑一趟。
 pub fn is_schedulable(cfg: &AppConfig, task: &crate::config::TaskConfig) -> bool {
-    task.enabled
+    !task.cloud
+        && task.enabled
         && task
             .spec
             .checkin_ref()
             .is_none_or(|(_, connection)| cfg.site_connections.iter().any(|c| c.id == connection))
+}
+
+/// 这台电脑的时间表上一个任务都没有时，「下次执行」那一栏怎么说。
+///
+/// 启用着的任务都由云端执行时说「由云端按计划执行」：时间是设了的，只是不在这台
+/// 电脑上跑。照搬 [`scheduler::next_run_label`] 的「未设置执行时间」会让人以为计划丢了。
+pub fn idle_label(cfg: &AppConfig) -> &'static str {
+    if cfg
+        .tasks
+        .iter()
+        .any(|t| t.cloud && t.enabled && !t.schedule.times.is_empty())
+    {
+        "由云端按计划执行"
+    } else {
+        "未设置执行时间"
+    }
 }
 
 impl AppState {
@@ -194,5 +213,56 @@ mod tests {
             [crate::config::LoadNote::Unreadable(_)]
         ));
         assert!(notes[0].describe().contains("不会保存"));
+    }
+
+    /// 由云端执行的任务不进本地的时间表：定时、启动补跑、重试都从这张表里取任务。
+    /// 它仍是启用的 —— 开关是用户的意图，不替他做主。
+    #[test]
+    fn a_task_delegated_to_the_cloud_is_not_scheduled_locally() {
+        let mut cfg = AppConfig::default();
+        cfg.tasks.push(crate::config::TaskConfig {
+            id: "zepp-step-2".into(),
+            name: "云端的刷步".into(),
+            cloud: true,
+            ..crate::config::TaskConfig::default_zepp_step()
+        });
+        let tracks = tracks_of(&cfg);
+        assert_eq!(
+            tracks
+                .iter()
+                .map(|t| t.task_id.as_str())
+                .collect::<Vec<_>>(),
+            ["zepp-step"],
+            "云端任务不在时间表上，本地任务照常"
+        );
+        assert!(!is_schedulable(&cfg, &cfg.tasks[1]));
+        assert!(cfg.tasks[1].enabled);
+
+        // 改回本地执行就回到时间表上
+        cfg.tasks[1].cloud = false;
+        assert_eq!(tracks_of(&cfg).len(), 2);
+    }
+
+    /// 启用着的任务全由云端执行时，托盘与状态栏的「下次执行」不能说「未设置执行时间」。
+    #[test]
+    fn an_all_delegated_schedule_says_so_instead_of_no_times_set() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(idle_label(&cfg), "未设置执行时间", "没有任务由云端执行");
+
+        cfg.tasks[0].cloud = true;
+        assert_eq!(idle_label(&cfg), "由云端按计划执行");
+
+        // 云端任务是关着的、或者没设时间：都算不上「由云端按计划执行」
+        cfg.tasks[0].enabled = false;
+        assert_eq!(idle_label(&cfg), "未设置执行时间");
+        cfg.tasks[0].enabled = true;
+        cfg.tasks[0].schedule.times.clear();
+        assert_eq!(idle_label(&cfg), "未设置执行时间");
+
+        let empty = AppConfig {
+            tasks: Vec::new(),
+            ..AppConfig::default()
+        };
+        assert_eq!(idle_label(&empty), "未设置执行时间", "一个任务都没有");
     }
 }

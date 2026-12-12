@@ -1,0 +1,102 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { AppConfig, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, SiteTemplate, Status, TaskKind, UpdateState } from "./types";
+
+export const api = {
+  getConfig: () => invoke<AppConfig>("get_config"),
+  saveConfig: (cfg: AppConfig) => invoke<void>("save_config", { cfg }),
+  /** 执行全部启用任务 */
+  runNow: () => invoke<void>("run_now"),
+  /** 执行单个任务 */
+  runTask: (taskId: string) => invoke<void>("run_task", { taskId }),
+  getStatus: () => invoke<Status>("get_status"),
+  getLogs: () => invoke<RunRecord[]>("get_logs"),
+  clearLogs: () => invoke<void>("clear_logs"),
+  addAccount: (user: string, password: string) =>
+    invoke<void>("add_account", { user, password }),
+  removeAccount: (user: string) => invoke<void>("remove_account", { user }),
+  /** 密码单独写入：getConfig 不回传密码，改密码只能走这条 */
+  setPassword: (user: string, password: string) =>
+    invoke<void>("set_password", { user, password }),
+  setAccountEnabled: (user: string, enabled: boolean) =>
+    invoke<void>("set_account_enabled", { user, enabled }),
+  addTask: (name: string, kind: TaskKind) => invoke<string>("add_task", { name, kind }),
+  removeTask: (taskId: string) => invoke<void>("remove_task", { taskId }),
+  // ---------- 站点签到 ----------
+  listCheckinTemplates: () => invoke<SiteTemplate[]>("list_checkin_templates"),
+  /** 只读探测一个网址：认出它是什么程序、能怎么签到 */
+  probeSite: (url: string) => invoke<ProbeReport>("probe_site", { url }),
+  /** 保存探测生成、用户确认的站点。后端按内置目录再校验一遍 */
+  addCheckinSite: (template: SiteTemplate) =>
+    invoke<void>("add_checkin_site", { template }),
+  /** 移除用户添加的站点。还有授权或任务在用它时后端会拒绝 */
+  removeCheckinSite: (id: string) => invoke<void>("remove_checkin_site", { id }),
+  /** 创建签到任务。授权必须已经存在：任务是绑定成功之后才建的。 */
+  addCheckinTask: (template: string, connection: string, name = "") =>
+    invoke<string>("add_checkin_task", { name, template, connection }),
+  /**
+   * 打开专用浏览器窗口，等用户完成站点登录。结果经 `site-bind-complete` 事件回来。
+   * - `connection`：给这个已有授权重新登录（必须登录成同一个账号）
+   * - `task`：绑定成功后把这个任务指向新的授权（被应用暂停的才恢复启用）
+   * - `newTask`：绑定成功的同时新建一个签到任务
+   * - `origin`：用站点公布的这个入口（主域名或备用域名）。不给时沿用授权上次的
+   *   入口，首次绑定用主域名
+   */
+  startSiteBind: (
+    template: string,
+    method: string,
+    opts: { connection?: string; task?: string; newTask?: boolean; origin?: string } = {},
+  ) =>
+    invoke<void>("start_site_bind", {
+      template,
+      method,
+      connection: opts.connection,
+      task: opts.task,
+      newTask: opts.newTask,
+      origin: opts.origin,
+    }),
+  cancelSiteBind: () => invoke<void>("cancel_site_bind"),
+  /** 解除站点授权：授权记录与浏览器里的会话一并删除，引用它的任务保留 */
+  unbindSiteAccount: (connection: string) =>
+    invoke<void>("unbind_site_account", { connection }),
+  /** 确认核对过某一天的签到：之后不再提醒 */
+  acknowledgeCheckin: (key: string) => invoke<boolean>("acknowledge_checkin", { key }),
+  // ---------- 云端控制面 ----------
+  getCloudState: () => invoke<CloudState>("get_cloud_state"),
+  /** 保存自定义地址；空串恢复默认。已连接时后端会拒绝换服务器 */
+  setCloudOrigin: (origin: string) => invoke<CloudState>("set_cloud_origin", { origin }),
+  /** 只读测试：确认地址是 TimerBox 云端且接口版本兼容 */
+  testCloud: (origin: string) => invoke<CloudMeta>("test_cloud", { origin }),
+  pairDevice: (origin: string, code: string, name: string) =>
+    invoke<CloudState>("pair_device", { origin, code, name }),
+  unpairDevice: () => invoke<CloudState>("unpair_device"),
+  syncNow: () => invoke<CloudState>("sync_now"),
+  /**
+   * 开关某个任务的「由云端执行」。开启时后端先上传凭据（站点签到会开一次无头浏览器
+   * 读登录会话，要等几秒），成功才改配置；失败时配置原样不动。
+   */
+  setTaskCloud: (id: string, enabled: boolean) =>
+    invoke<void>("set_task_cloud", { id, enabled }),
+  getAutostart: () => invoke<boolean>("get_autostart"),
+  setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
+  logFrontendError: (message: string, stack: string) =>
+    invoke<void>("log_frontend_error", { message, stack }),
+  openLogFile: () => invoke<void>("open_log_file"),
+  getLogPath: () => invoke<string>("get_log_path"),
+  /**
+   * 上报「窗口里有未提交的输入」。
+   *
+   * 关窗时后端据此决定销毁还是隐藏。销毁能释放整个 WebView2 进程组（约 90MB），
+   * 代价是会丢掉 DOM 状态，包括用户填了一半的新增账号表单。
+   */
+  setWindowDirty: (dirty: boolean) => invoke<void>("set_window_dirty", { dirty }),
+  // ---------- 更新 ----------
+  checkUpdate: () => invoke<boolean>("check_update"),
+  downloadUpdate: () => invoke<void>("download_update"),
+  installUpdate: (force: boolean) => invoke<void>("install_update", { force }),
+  cancelDownload: () => invoke<void>("cancel_download"),
+  getUpdateState: () => invoke<UpdateState>("get_update_state"),
+  getUpdatePolicy: () => invoke<ForceUpdatePolicy | null>("update_policy_verdict"),
+  quitApp: () => invoke<void>("quit_app"),
+};
+
+/** 账号脱敏展示：按字符切，中文/emoji 不会切在半个字符上 */

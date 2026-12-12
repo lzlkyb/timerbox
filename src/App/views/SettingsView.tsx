@@ -1,0 +1,176 @@
+import { GAP_LIMIT } from "../../normalize";
+import type { CloudCtl } from "../useCloud";
+
+interface Props {
+  active: boolean;
+  autostart: boolean;
+  onAutostart: (enabled: boolean) => void;
+  gapSeconds: number;
+  onGapChange: (raw: string) => void;
+  onGapBlur: () => void;
+  cloud: CloudCtl;
+}
+
+/** 设置：开机自启、任务内账号间隔，以及云端控制面 */
+export default function SettingsView({
+  active,
+  autostart,
+  onAutostart,
+  gapSeconds,
+  onGapChange,
+  onGapBlur,
+  cloud,
+}: Props) {
+  const state = cloud.cloud;
+  return (
+    <section id="view-settings" hidden={!active} aria-labelledby="settings-heading">
+      <div className="page-head">
+        <h1 id="settings-heading">设置</h1>
+      </div>
+      <div className="panel settings-list">
+        <div className="setting-row">
+          <div>
+            <label htmlFor="autostart">开机自启动</label>
+            <p id="autostart-hint">登录 Windows 后启动 TimerBox，让定时任务继续运行。</p>
+          </div>
+          <span className="switch">
+            <input
+              id="autostart"
+              type="checkbox"
+              role="switch"
+              aria-describedby="autostart-hint"
+              checked={autostart}
+              onChange={(event) => onAutostart(event.target.checked)}
+            />
+            <span className="track" />
+          </span>
+        </div>
+        <div className="setting-row">
+          <div>
+            <label htmlFor="account-gap">任务内账号间隔</label>
+            <p id="account-gap-hint">两次账号执行之间的等待时间，可降低请求过于频繁的概率。</p>
+          </div>
+          <div className="setting-unit">
+            <input
+              id="account-gap"
+              aria-describedby="account-gap-unit account-gap-hint"
+              type="number"
+              min={0}
+              max={GAP_LIMIT}
+              value={gapSeconds}
+              onBlur={onGapBlur}
+              onChange={(e) => onGapChange(e.target.value)}
+            />
+            <span id="account-gap-unit">秒</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="panel settings-list cloud-panel" aria-labelledby="cloud-heading">
+        <div className="setting-row">
+          <div>
+            <label id="cloud-heading">云端控制面</label>
+            <p id="cloud-hint">
+              把任务计划同步到自己的服务器，网页上能看结果、点「立即执行」。只有在任务卡上开了「由云端执行」的任务，才会把登录信息加密上传。
+            </p>
+          </div>
+          <span className={`cloud-badge ${state?.paired ? "ok" : ""}`}>
+            {state?.paired ? "已连接" : "未连接"}
+          </span>
+        </div>
+
+        {!state?.paired && (
+          <>
+            <div className="setting-row">
+              <div>
+                <label htmlFor="cloud-origin">服务器</label>
+                <p id="cloud-origin-hint">
+                  默认是官方服务器；自托管就填自己的域名（必须 https）。
+                </p>
+              </div>
+              <div className="cloud-input">
+                <input
+                  id="cloud-origin"
+                  aria-label="云端服务器"
+                  aria-describedby="cloud-origin-hint"
+                  value={cloud.origin}
+                  placeholder={state?.default_origin ?? ""}
+                  onChange={(e) => cloud.setOrigin(e.target.value)}
+                  onBlur={() => cloud.saveOrigin(cloud.origin)}
+                />
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => cloud.saveOrigin("")}
+                  disabled={cloud.busy}
+                >
+                  恢复默认
+                </button>
+                <button className="btn" onClick={cloud.test} disabled={cloud.busy}>
+                  测试连接
+                </button>
+              </div>
+            </div>
+            <div className="setting-row">
+              <div>
+                <label htmlFor="cloud-code">配对码</label>
+                <p id="cloud-code-hint">
+                  在网页「设备」页生成 8 位配对码，10 分钟内有效、只能用一次。
+                </p>
+              </div>
+              <div className="cloud-input">
+                <input
+                  id="cloud-code"
+                  aria-label="配对码"
+                  aria-describedby="cloud-code-hint"
+                  value={cloud.code}
+                  placeholder="ABCD2345"
+                  maxLength={12}
+                  onChange={(e) => cloud.setCode(e.target.value)}
+                />
+                <button
+                  className="btn"
+                  onClick={cloud.pair}
+                  disabled={cloud.busy || cloud.code.trim() === ""}
+                >
+                  连接
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {state?.paired && (
+          <div className="setting-row">
+            <div>
+              <span className="cloud-line">账号 {state.email}</span>
+              <p>
+                设备「{state.device_name}」· 上次同步 {cloud.time(state.last_sync)}
+              </p>
+            </div>
+            <div className="cloud-input">
+              <button className="btn" onClick={cloud.sync} disabled={cloud.busy}>
+                立即同步
+              </button>
+              <button className="btn btn-ghost" onClick={cloud.unpair} disabled={cloud.busy}>
+                断开
+              </button>
+            </div>
+          </div>
+        )}
+
+        {state?.revoked_notice ? (
+          <p className="cloud-notice" role="status">
+            {state.revoked_notice}
+          </p>
+        ) : null}
+        {state?.last_error ? (
+          <p className="cloud-error">同步失败：{state.last_error}</p>
+        ) : null}
+        {cloud.msg ? <p className="cloud-msg">{cloud.msg}</p> : null}
+        <p className="cloud-note">
+          任务卡上开启「由云端执行」后（New API 一族的签到、单个账号的刷步），电脑关机时由云端按计划代为执行，结果会回到「执行日志」。
+        </p>
+      </div>
+    </section>
+  );
+}

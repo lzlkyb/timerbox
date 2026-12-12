@@ -1,0 +1,367 @@
+export interface Account {
+  user: string;
+  password: string;
+  enabled: boolean;
+}
+
+/** 单个任务的时间表。从全局下放到任务级：刷步和签到各有各的时间。 */
+export interface Schedule {
+  times: string[];
+  /** 0=周日 … 6=周六 */
+  weekdays: number[];
+  /** 往后抖动的最大分钟数，0=准点 */
+  jitter_mins: number;
+}
+
+/**
+ * 任务类型的参数。`kind` 是判别字段（后端 `#[serde(tag = "kind")]`）。
+ * 加新任务类型时在这里加一个成员，并在 TaskCard 里加一个参数编辑区。
+ */
+export type TaskSpec =
+  | { kind: "zepp-step"; min_step: number; max_step: number; verify: boolean }
+  | { kind: "site-checkin"; template: string; connection: string };
+
+export type TaskKind = TaskSpec["kind"];
+
+interface TaskBase {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /**
+   * 由云端执行：这台电脑不再跑它，只把计划同步给云端，由云端按计划代为执行。
+   * 只经 `setTaskCloud` 变更（后端先上传凭据、成功才置位），不随 `saveConfig` 改。
+   */
+  cloud: boolean;
+  schedule: Schedule;
+}
+
+/** 刷步任务：TaskSpec 用 serde flatten 平铺进 TaskConfig，这里用交叉类型还原 */
+export type ZeppStepTask = TaskBase & Extract<TaskSpec, { kind: "zepp-step" }>;
+/** 站点签到任务：引用一个站点模板与一条站点授权 */
+export type SiteCheckinTask = TaskBase & Extract<TaskSpec, { kind: "site-checkin" }>;
+
+export type TaskConfig = ZeppStepTask | SiteCheckinTask;
+
+/**
+ * 任务上可以直接改的字段。
+ * 签到任务的模板与授权引用不在其中：它们只经绑定、解绑命令变更。
+ */
+export type TaskPatch = Partial<Pick<TaskBase, "name" | "enabled">> &
+  Partial<Pick<Extract<TaskSpec, { kind: "zepp-step" }>, "min_step" | "max_step" | "verify">>;
+
+/** 把平铺的 TaskConfig 收成带 kind 判别的 spec，便于按类型分支 */
+export function specOf(t: TaskConfig): TaskSpec {
+  if (t.kind === "site-checkin") {
+    return { kind: t.kind, template: t.template, connection: t.connection };
+  }
+  return { kind: t.kind, min_step: t.min_step, max_step: t.max_step, verify: t.verify };
+}
+
+export interface AppConfig {
+  schema: number;
+  accounts: Account[];
+  tasks: TaskConfig[];
+  sleep_gap_secs: number;
+  /** 开机自启（由软件维护注册表） */
+  autostart: boolean;
+  /** 站点授权。只经绑定/解绑命令增删；保存配置时后端以自己手里的为准 */
+  site_connections: SiteConnection[];
+  /** 用户添加的站点（探测生成、确认后保存）。由添加/移除站点命令维护 */
+  site_templates?: SiteTemplate[];
+}
+
+export interface AccountResult {
+  user: string;
+  success: boolean;
+  step: number | null;
+  cloud_step: number | null;
+  device: string;
+  message: string;
+  elapsed_ms: number;
+  from_cache: boolean;
+}
+
+export interface RunRecord {
+  id: string;
+  time: string;
+  trigger: string;
+  /** 旧日志没有这两个字段，读进来是空串 */
+  task_id: string;
+  task_name: string;
+  results: AccountResult[];
+  success: number;
+  failed: number;
+  /** 站点签到记录的结论；刷步记录与加签到之前的旧日志没有这个字段 */
+  checkin?: CheckinResult | null;
+}
+
+export interface LastRun {
+  time: string;
+  trigger: string;
+  task_id: string;
+  task_name: string;
+  results: AccountResult[];
+  success: number;
+  failed: number;
+  checkin?: CheckinResult | null;
+}
+
+/** 每个任务各自的下次执行时间 */
+export interface TaskStatus {
+  task_id: string;
+  next_run: string;
+  has_retry: boolean;
+}
+
+/** 此刻正在执行的任务。`kind` 是任务类型 id；启动时的签到核实用 `recover`。 */
+export interface RunningTask {
+  task_id: string;
+  task_name: string;
+  kind: string;
+}
+
+/** 还需要人去站点核对的某一天签到。不含凭据：账号只有脱敏标签。 */
+export interface UnverifiedDay {
+  /** 确认核对过时原样传回 */
+  key: string;
+  site: string;
+  /** 脱敏账号；授权已解绑时为空串 */
+  account: string;
+  business_day: string;
+  trigger: string;
+  detail: string;
+}
+
+export interface Status {
+  next_run: string;
+  last: LastRun | null;
+  tasks: TaskStatus[];
+  /** 正在进行的账号绑定；没有时为 null */
+  binding: BindProgress | null;
+  /** 此刻正在执行的任务；没有时为 null。界面上的「正在执行」以它为准 */
+  running: RunningTask | null;
+  /** 结果待核实、还没有人确认核对过的签到 */
+  unverified: UnverifiedDay[];
+  /** 这次启动读配置时出的状况（读不出来、损坏留档、找回留档） */
+  config_notes: string[];
+  /** 配置文件读不出来：这次运行的修改不会保存 */
+  config_readonly: boolean;
+}
+
+// ---------- 站点签到 ----------
+
+/** 核验结论。`code` 是判别字段（后端 `CheckinOutcome`），kebab-case。 */
+export type CheckinOutcome =
+  | { code: "checked-in"; receipt: string }
+  | { code: "already-checked-in"; evidence: string }
+  | { code: "unconfirmed"; detail: string }
+  | { code: "skipped"; reason: string }
+  | { code: "needs-verification"; detail: string }
+  | { code: "needs-auth"; reason: string }
+  | { code: "site-rejected"; detail: string }
+  | { code: "refused"; detail: string }
+  | { code: "retryable"; detail: string };
+
+/** 站点额度：余额，以及「多少额度单位等于 1 美元」的换算比例。 */
+export interface Balance {
+  quota: number;
+  per_unit: number;
+}
+
+/** 一次运行读到的站点额度：签到前、签到后。读不到的那一头就没有。 */
+export interface BalanceReading {
+  before?: Balance | null;
+  after?: Balance | null;
+}
+
+/** 一次签到执行的完整结果。不含凭据：账号只有脱敏标签。 */
+export interface CheckinResult {
+  site: string;
+  template_id: string;
+  template_version: number;
+  adapter_version: string;
+  login_method: string;
+  /** 脱敏账号 */
+  account: string;
+  /** 业务日（任务计划日） */
+  business_day: string;
+  outcome: CheckinOutcome;
+  elapsed_ms: number;
+  /** 签到前后读到的余额；模板没声明怎么读、或这次没读到，就没有这个字段 */
+  balance?: BalanceReading;
+  /** 站点限流时要求的最短重试间隔（秒） */
+  retry_after?: number;
+}
+
+/** 站点签到模板。只列界面用得到的字段。 */
+export interface SiteTemplate {
+  id: string;
+  version: number;
+  label: string;
+  origin: string;
+  /** 与主域名等价的备用入口（站点公告里的「备用域名」）。没有就不出现这个字段 */
+  alt_origins?: string[];
+  /**
+   * `Relogin` 退出后重新登录即签到；`Click` 页面上有独立的签到按钮。
+   * `Click` 只列 `status.api`：能不能由云端执行要看它有没有状态查询接口。
+   */
+  action:
+    | { Relogin: object }
+    // `status` 写成可选：自行添加的站点，模板是外部输入，界面上不替它担保字段齐全
+    | { Click: { status?: { api?: string | null } | null } };
+  methods: { id: string; label: string; verified: boolean }[];
+  /**
+   * 模板健康度。只有本机连续跑通过程的站点才是 `verified`；
+   * 探测生成的草稿与尚未实测的内置站点都是 `pending`。
+   */
+  status?: "verified" | "pending" | "stale" | "broken";
+  /** 最近一次本机验证通过的日期（`YYYY-MM-DD`），没有实测记录时为空 */
+  verified_at?: string | null;
+}
+
+/**
+ * 站点授权的引用记录。不含凭据：会话在应用管理的浏览器配置目录里。
+ * 这里只列界面读的字段，其余（账号标识、浏览器标识）由后端保管。
+ */
+export interface SiteConnection {
+  id: string;
+  template: string;
+  /** 绑定时选定的站点入口；没有这个字段表示主域名 */
+  origin?: string;
+  login_method: string;
+  /** 脱敏的账号标签 */
+  account_label: string;
+  /** `ok` / `needs-auth` */
+  auth_state: string;
+  /** 因为这个授权被系统暂停的任务 */
+  paused_tasks: string[];
+}
+
+export interface BindProgress {
+  template: string;
+  site: string;
+  /** 给已有授权重新登录，还是绑定新账号 */
+  reauth: boolean;
+}
+
+/** `site-bind-complete` 事件的负载。 */
+export interface BindComplete {
+  ok: boolean;
+  template: string;
+  site: string;
+  /** 成功时才有 */
+  connection?: string;
+  account?: string;
+  login_method?: string;
+  /** 授权回调是否被直接捕获。false 表示只确认了站点已登录，没有签到回执 */
+  captured?: boolean;
+  /** 这次登录本身的签到结论 */
+  receipt?: CheckinOutcome;
+  /** 给已有授权重新登录，而不是绑定新账号 */
+  reauth?: boolean;
+  /** 涉及的任务：从任务卡片进来的，或者这次绑定新建的 */
+  task?: string | null;
+  /** 这次绑定顺带新建了一个签到任务（任务由后端建，不靠这条事件） */
+  created?: boolean;
+  /** 失败时才有 */
+  error?: string;
+  /** 这次绑定使用的站点入口（主域名或备用域名） */
+  origin?: string;
+}
+
+/** 只读探测认出的签到方式 */
+export type CheckinKind = "independent" | "on-login" | "none";
+
+export interface LoginOffer {
+  id: string;
+  label: string;
+  /** 这个站点开没开 */
+  enabled: boolean;
+}
+
+/**
+ * 只读探测的结果，连同按它生成的站点模板草稿。
+ * 探测只发不带凭据的 GET，认出的是「站点自报的家门」，不是验收。
+ */
+export interface ProbeReport {
+  origin: string;
+  /** 程序类型，如 `new-api` */
+  kind: string;
+  label: string;
+  version: string | null;
+  login_methods: LoginOffer[];
+  checkin: CheckinKind;
+  /** 多少额度单位等于 1 美元 */
+  quota_per_unit: number | null;
+  /** 添加之前应该知道的事 */
+  notes: string[];
+  /** 用户确认后原样交给 `addCheckinSite`，后端会再校验一遍 */
+  template: SiteTemplate;
+}
+
+/** 云端 `/api/meta` 的自报信息：用来确认地址是 TimerBox 云端、接口版本兼容。 */
+export interface CloudMeta {
+  service: string;
+  version: string;
+  api_version: number;
+  registration: "invite" | "open";
+}
+
+/**
+ * 桌面端的云端连接状态。
+ * `origin` 为空表示用编译进二进制的默认地址（`default_origin`）。
+ * 设备令牌不在这个结构里：它只存在后端的加密文件里。
+ */
+export interface CloudState {
+  origin: string;
+  default_origin: string;
+  paired: boolean;
+  email: string;
+  device_name: string;
+  device_id: number;
+  /** Unix 秒；0 = 从未同步 */
+  last_sync: number;
+  last_error: string;
+  /** 云端不再认这台电脑（设备在网页上被吊销）之后留下的说明；重新配对时清掉 */
+  revoked_notice: string;
+}
+
+
+
+/** 更新阶段。与后端 UpdateState.phase 一一对应。 */
+export type UpdatePhase =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "staged"
+  | "installing"
+  | "error";
+
+export interface UpdateInfo {
+  version: string;
+  currentVersion: string;
+  body: string | null;
+  date: string | null;
+}
+
+/** 后端强制更新判定；非 null 即当前版本低于最低支持版本。 */
+export interface ForceUpdatePolicy {
+  message: string;
+  min: string;
+  currentVersion?: string;
+  /** network / cache，仅排查用 */
+  source?: string;
+}
+
+/** 后端序列化为 camelCase，字段名必须完全一致，否则会静默变成 undefined。 */
+export interface UpdateState {
+  phase: UpdatePhase;
+  info: UpdateInfo | null;
+  downloaded: number;
+  total: number;
+  /** 是否命中磁盘缓存（重启后恢复的「已下载待安装」，不必再下载） */
+  cached: boolean;
+  error: string | null;
+  errorKind: string | null;
+}

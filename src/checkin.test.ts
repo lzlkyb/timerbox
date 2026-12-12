@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { CheckinOutcome, SiteCheckinTask, SiteConnection } from "./api";
+import type { CheckinOutcome, SiteCheckinTask, SiteConnection, SiteTemplate } from "./api";
 import {
   checkinAuth,
   checkinLabel,
   checkinMessage,
   checkinTone,
+  cloudBlockReason,
   runBlockReason,
   taskCanRun,
 } from "./checkin";
@@ -26,6 +27,7 @@ function checkinTask(over: Partial<SiteCheckinTask> = {}): SiteCheckinTask {
     id: "site-checkin",
     name: "AgentRouter 签到",
     enabled: true,
+    cloud: false,
     schedule: { times: ["09:00"], weekdays: [0, 1, 2, 3, 4, 5, 6], jitter_mins: 0 },
     kind: "site-checkin",
     template: "agentrouter.daily-login",
@@ -39,6 +41,7 @@ function zeppTask(enabled = true) {
     id: "zepp-step",
     name: "刷步",
     enabled,
+    cloud: false,
     schedule: { times: ["08:30"], weekdays: [0], jitter_mins: 0 },
     kind: "zepp-step" as const,
     min_step: 0,
@@ -133,5 +136,61 @@ describe("执行按钮的可用性", () => {
     const paused = checkinTask({ enabled: false });
     expect(taskCanRun(paused, 1, [conn()])).toBe(false);
     expect(runBlockReason(paused, 1, [])).toBeNull();
+  });
+});
+
+describe("能不能由云端执行", () => {
+  /** New API 一族的站点：有独立的签到接口，能回查状态 */
+  const relay: SiteTemplate = {
+    id: "custom:relay.example",
+    version: 1,
+    label: "Relay",
+    origin: "https://relay.example",
+    action: { Click: { status: { api: "/api/user/self" } } },
+    methods: [],
+  };
+
+  it("刷步：云端只放得下一份账号，必须恰好有一个启用的", () => {
+    expect(cloudBlockReason(zeppTask(), 1, [])).toBeNull();
+    expect(cloudBlockReason(zeppTask(), 0, [])).toBe(
+      "云端刷步目前只支持单个启用的账号（当前启用了 0 个）",
+    );
+    expect(cloudBlockReason(zeppTask(), 2, [])).toBe(
+      "云端刷步目前只支持单个启用的账号（当前启用了 2 个）",
+    );
+  });
+
+  it("靠「退出后重新登录」签到的站点：云端没有浏览器，做不了", () => {
+    const agentrouter: SiteTemplate = {
+      ...relay,
+      id: "agentrouter.daily-login",
+      label: "AgentRouter",
+      action: { Relogin: {} },
+    };
+    expect(cloudBlockReason(checkinTask(), 0, [agentrouter])).toBe(
+      "「AgentRouter」靠「退出后重新登录」签到，必须在浏览器里完成，暂不支持由云端执行",
+    );
+  });
+
+  it("有独立签到接口并能回查状态的站点可以；状态接口是空的、或者找不到模板，都不行", () => {
+    expect(cloudBlockReason(checkinTask({ template: relay.id }), 0, [relay])).toBeNull();
+    const noStatus: SiteTemplate = { ...relay, action: { Click: { status: { api: "  " } } } };
+    expect(cloudBlockReason(checkinTask({ template: relay.id }), 0, [noStatus])).toBe(
+      "「Relay」没有签到状态查询接口，云端无法确认结果，暂不支持由云端执行",
+    );
+    expect(cloudBlockReason(checkinTask({ template: "gone" }), 0, [relay])).toBe(
+      "找不到「AgentRouter 签到」的签到模板，无法由云端执行",
+    );
+  });
+
+  it("由云端执行的任务不在这台电脑上跑，「执行」按钮说明原因", () => {
+    const cloudZepp = { ...zeppTask(), cloud: true };
+    expect(taskCanRun(cloudZepp, 1, [])).toBe(false);
+    expect(runBlockReason(cloudZepp, 1, [])).toBe("这个任务由云端执行，不会在这台电脑上运行");
+    const cloudCheckin = checkinTask({ cloud: true });
+    expect(taskCanRun(cloudCheckin, 0, [conn()])).toBe(false);
+    expect(runBlockReason(cloudCheckin, 0, [conn()])).toBe("这个任务由云端执行，不会在这台电脑上运行");
+    // 暂停的任务照旧不必解释
+    expect(runBlockReason({ ...zeppTask(false), cloud: true }, 1, [])).toBeNull();
   });
 });

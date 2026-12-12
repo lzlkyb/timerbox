@@ -1,0 +1,311 @@
+import { act } from "react";
+import { describe, expect, it } from "vitest";
+import type { ProbeReport, SiteTemplate } from "../api";
+import {
+  answer,
+  argsOf,
+  backend,
+  button,
+  calls,
+  checkin,
+  click,
+  config,
+  connection,
+  emit,
+  host,
+  input,
+  mocks,
+  mount,
+  press,
+  resetBackend,
+  setupAppTest,
+  signed,
+  status,
+  toast,
+  tpl,
+  type,
+  zepp,
+} from "./harness";
+
+setupAppTest();
+
+describe("结果待核实的签到常驻提醒", () => {
+  it("列出来，点「已核对」告诉后端，提醒随之消失", async () => {
+    const day = {
+      key: `${tpl.id}|42|daily|2026-12-11`,
+      site: "AgentRouter",
+      account: "ab***wxyz",
+      business_day: "2026-12-11",
+      trigger: "定时",
+      detail: "提交后连接断开",
+    };
+    backend.status = status({ unverified: [day] });
+    await mount();
+    expect(host.textContent).toContain("有 1 次签到结果需要你去站点核对");
+    expect(host.textContent).toContain("2026-12-11");
+
+    await click("已核对");
+
+    expect(argsOf("acknowledge_checkin")).toEqual({ key: day.key });
+    expect(host.textContent).not.toContain("需要你去站点核对");
+  });
+
+  it("没有待核实的就不出现", async () => {
+    await mount();
+    expect(host.querySelector(".notice-banner")).toBeNull();
+  });
+});
+
+describe("有授权、没有任务的站点账号", () => {
+  it("列在任务列表底下，可以直接给它建任务", async () => {
+    backend.config = config({ site_connections: [connection] });
+    await mount();
+
+    expect(host.textContent).toContain("已授权、但没有任务在用的站点账号");
+    await click("创建签到任务");
+
+    expect(argsOf("add_checkin_task")).toEqual({
+      name: "",
+      template: tpl.id,
+      connection: "c1",
+    });
+  });
+
+  it("有任务在用的授权不会出现在这里", async () => {
+    backend.config = config({ tasks: [zepp, checkin], site_connections: [connection] });
+    await mount();
+
+    expect(host.textContent).not.toContain("已授权、但没有任务在用的站点账号");
+  });
+});
+
+describe("新建签到任务", () => {
+  it("任务由后端随绑定一起建：绑定请求带着 newTask，界面不在事件回调里建任务", async () => {
+    await mount();
+    await click("新建任务");
+    await click("签到");
+    await click("绑定账号并创建");
+
+    expect(argsOf("start_site_bind")).toMatchObject({
+      template: tpl.id,
+      method: "github",
+      newTask: true,
+    });
+
+    // 主窗口在绑定期间被关掉、完成事件丢了也没关系：任务已经随授权记录落盘
+    backend.config = config({ tasks: [zepp, checkin], site_connections: [connection] });
+    await emit("site-bind-complete", {
+      ok: true,
+      template: tpl.id,
+      site: "AgentRouter",
+      connection: "c1",
+      account: "ab***wxyz",
+      receipt: signed.outcome,
+      created: true,
+      task: "site-checkin",
+    });
+
+    expect(calls("add_checkin_task")).toHaveLength(0);
+    expect(toast()).toContain("已创建「AgentRouter 签到」任务");
+    expect(input('input[aria-label="启用任务 AgentRouter 签到"]')).toBeDefined();
+  });
+
+  it("绑定没能开始时表单留着，选到一半的东西不丢", async () => {
+    mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === "start_site_bind") throw "已有账号绑定正在进行";
+      return answer(name, args);
+    });
+    await mount();
+    await click("新建任务");
+    await click("签到");
+    await click("绑定账号并创建");
+
+    expect(toast()).toContain("已有账号绑定正在进行");
+    expect(button("绑定账号并创建")).toBeDefined();
+  });
+
+  it("站点公布了备用域名时可以选入口，绑定请求带着选中的那个", async () => {
+    backend.templates = [{ ...tpl, alt_origins: ["https://ps.air-outer.com"] }];
+    await mount();
+    await click("新建任务");
+    await click("签到");
+
+    const field = [...host.querySelectorAll("label.field")].find(
+      (el) => el.querySelector("span")?.textContent === "站点入口",
+    );
+    const select = field!.querySelector("select")!;
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      "agentrouter.org",
+      "ps.air-outer.com",
+    ]);
+    expect(select.value, "默认用主域名").toBe(tpl.origin);
+
+    await act(async () => {
+      select.value = "https://ps.air-outer.com";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click("绑定账号并创建");
+
+    expect(argsOf("start_site_bind")).toMatchObject({
+      template: tpl.id,
+      method: "github",
+      newTask: true,
+      origin: "https://ps.air-outer.com",
+    });
+  });
+
+  it("站点没有备用域名时不出入口选择，绑定请求也不带入口", async () => {
+    await mount();
+    await click("新建任务");
+    await click("签到");
+
+    expect(
+      [...host.querySelectorAll("label.field")].some(
+        (el) => el.querySelector("span")?.textContent === "站点入口",
+      ),
+    ).toBe(false);
+    await click("绑定账号并创建");
+    expect(argsOf("start_site_bind").origin).toBeUndefined();
+  });
+});
+
+describe("添加其它站点", () => {
+  const relay: SiteTemplate = {
+    id: "custom:relay.example",
+    version: 1,
+    label: "Relay",
+    origin: "https://relay.example",
+    action: { Click: {} },
+    methods: [{ id: "github", label: "GitHub", verified: false }],
+  };
+  const report: ProbeReport = {
+    origin: "https://relay.example",
+    kind: "new-api",
+    label: "Relay",
+    version: "v1.2.3",
+    login_methods: [
+      { id: "github", label: "GitHub", enabled: true },
+      { id: "linuxdo", label: "Linux DO", enabled: false },
+    ],
+    checkin: "independent",
+    quota_per_unit: 500_000,
+    notes: ["这个站点开着人机验证。"],
+    template: relay,
+  };
+
+  function siteSelect(): HTMLSelectElement | null {
+    const field = [...host.querySelectorAll("label.field")].find(
+      (el) => el.querySelector("span")?.textContent === "签到站点",
+    );
+    return field?.querySelector("select") ?? null;
+  }
+
+  it("填网址识别：结果摆出来；确认后保存的是后端给的草稿，并选中新站点", async () => {
+    backend.probe = report;
+    await mount();
+    await click("新建任务");
+    await click("签到");
+    await click("添加其它站点");
+    await type(input('input[placeholder="https://…"]'), "  https://relay.example  ");
+    await click("识别");
+
+    expect(argsOf("probe_site").url).toBe("https://relay.example");
+    expect(host.textContent).toContain("https://relay.example · 版本 v1.2.3");
+    expect(host.textContent).toContain("签到方式：页面上有独立的签到按钮，签完可以回查");
+    expect(host.textContent).toContain("Linux DO（未开通）");
+    expect(host.textContent).toContain("这个站点开着人机验证。");
+    expect(calls("add_checkin_site")).toHaveLength(0);
+
+    await click("添加这个站点");
+    expect(argsOf("add_checkin_site").template).toEqual(relay);
+    expect(siteSelect()?.value).toBe("custom:relay.example");
+    expect(host.textContent).toContain("Relay（自行添加）");
+    expect(toast()).toContain("已添加「Relay」");
+  });
+
+  it("识别不了就说清楚原因，不留下可以点「添加」的半截结果", async () => {
+    backend.probeError = "192.168.1.4 不是公网域名，不能添加";
+    await mount();
+    await click("新建任务");
+    await click("签到");
+    await click("添加其它站点");
+    await type(input('input[placeholder="https://…"]'), "https://192.168.1.4");
+    await click("识别");
+
+    expect(host.textContent).toContain("不是公网域名，不能添加");
+    expect(button("添加这个站点")).toBeUndefined();
+    expect(calls("add_checkin_site")).toHaveLength(0);
+  });
+});
+
+describe("从任务卡片绑定账号", () => {
+  it("任务是被用户自己暂停的：绑定后说一声它还是暂停的", async () => {
+    const paused = { ...checkin, enabled: false, connection: "gone" };
+    backend.config = config({ tasks: [zepp, paused] });
+    await mount();
+    await click("绑定账号");
+    expect(argsOf("start_site_bind")).toMatchObject({ task: "site-checkin" });
+
+    backend.config = config({ tasks: [zepp, paused], site_connections: [connection] });
+    await emit("site-bind-complete", {
+      ok: true,
+      template: tpl.id,
+      site: "AgentRouter",
+      connection: "c1",
+      account: "ab***wxyz",
+      task: "site-checkin",
+    });
+
+    expect(toast()).toContain("仍是暂停状态");
+  });
+
+  it("任务是被应用暂停的：重新授权后它回来了，不用多解释", async () => {
+    backend.config = config({
+      tasks: [zepp, { ...checkin, enabled: false }],
+      site_connections: [{ ...connection, auth_state: "needs-auth", paused_tasks: ["site-checkin"] }],
+    });
+    await mount();
+    await click("重新授权");
+
+    backend.config = config({ tasks: [zepp, checkin], site_connections: [connection] });
+    await emit("site-bind-complete", {
+      ok: true,
+      reauth: true,
+      template: tpl.id,
+      site: "AgentRouter",
+      connection: "c1",
+      account: "ab***wxyz",
+      task: "site-checkin",
+    });
+
+    expect(toast()).not.toContain("仍是暂停状态");
+    expect(input('input[aria-label="启用任务 AgentRouter 签到"]').checked).toBe(true);
+  });
+
+  it("站点有好几种登录方式时让人挑，不替他定第一种", async () => {
+    const two: SiteTemplate = {
+      ...tpl,
+      methods: [
+        { id: "github", label: "GitHub", verified: false },
+        { id: "linuxdo", label: "LinuxDO", verified: false },
+      ],
+    };
+    resetBackend({
+      config: config({ tasks: [zepp, { ...checkin, connection: "gone" }] }),
+      status: status(),
+      templates: [two],
+      probe: null,
+      probeError: null,
+    });
+    await mount();
+    await click("绑定账号");
+
+    // 表单出来了：是给这个任务绑账号，不是新建任务
+    expect(button("绑定账号并创建")).toBeUndefined();
+    expect(button("添加其它站点")).toBeUndefined();
+    await click("LinuxDO");
+    await press(host.querySelector<HTMLButtonElement>("form.checkin-form button[type=submit]"), "绑定账号");
+
+    expect(argsOf("start_site_bind")).toMatchObject({ method: "linuxdo", task: "site-checkin" });
+  });
+});

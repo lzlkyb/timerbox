@@ -1,0 +1,272 @@
+use super::*;
+
+/// 站点任务的模板与授权。
+pub(super) fn site_of<'a>(
+    cfg: &'a AppConfig,
+    task: &TaskConfig,
+) -> Result<(SiteTemplate, &'a SiteConnection), String> {
+    let TaskSpec::SiteCheckin {
+        template,
+        connection,
+    } = &task.spec
+    else {
+        return Err("这不是站点签到任务".into());
+    };
+    let tpl =
+        template::resolve(cfg, template).ok_or_else(|| format!("找不到签到模板 {template}"))?;
+    let conn = cfg
+        .site_connections
+        .iter()
+        .find(|c| c.id == *connection)
+        .ok_or("这个任务还没有绑定站点账号，先绑定再开启云端执行")?;
+    Ok((tpl, conn))
+}
+
+/// 站点任务的凭据：当前会话的 Cookie、站点账号 id，以及云端照着做的接口与字段。
+///
+/// 用绑定时那个浏览器配置目录开一次**无头**浏览器，打开模板声明的签到页，在页面里
+/// 读一次登录态接口：必须 `success == true`，且账号就是绑定的那个。确认无误后经 CDP
+/// 读出站点入口上适用的 Cookie（见 [`Flow::cookies`]）。
+///
+/// **调用方必须先拿住这个授权的会话锁**（`AppState::profile_lock`）：同一个配置目录
+/// 同一时刻只能有一个浏览器进程。返回值含明文会话，只该交给上传那一步。
+///
+/// [`Flow::cookies`]: crate::checkin::browser::Flow::cookies
+pub fn site_payload(data_dir: &Path, cfg: &AppConfig, task: &TaskConfig) -> Result<Value, String> {
+    let (tpl, conn) = site_of(cfg, task)?;
+    let Action::Click {
+        action_api,
+        receipt_field,
+        status,
+        ..
+    } = &tpl.action
+    else {
+        return Err("这个站点的签到方式不能由云端执行".into());
+    };
+    // 云端要求用户 id 是数字（New API 一族的 `id`）
+    let user_id: i64 = conn
+        .account_id
+        .trim()
+        .parse()
+        .map_err(|_| "站点账号标识不是数字，云端用不了这个会话".to_string())?;
+
+    let input = RunInput {
+        tpl: &tpl,
+        conn,
+        profile_dir: browser::profile_dir(data_dir, &conn.id),
+        headless: true,
+    };
+    // 会话是按域名存的：用绑定时选定的那个入口，云端也只访问它
+    let entry = tpl.origin_for(&conn.origin).to_string();
+    let urls = api_urls(&entry, &tpl.self_api, action_api.as_str());
+
+    let mut browser = Browser::open(&adapter::launch_options(&input))
+        .map_err(|e| format!("无法启动浏览器: {e}"))?;
+    // 读会话的每一步都可能失败。无论成败浏览器都要关：它带着用户的登录会话。
+    let cookies = adapter::with_bound_session(&mut browser, &input, |flow, session| {
+        flow.cookies(session, &urls)
+            .map_err(|e| format!("读取站点登录会话失败: {e}"))
+    });
+    browser.close();
+    let cookies = cookies?;
+
+    let cookie = cookie_header(&cookies, &host_of(&entry), chrono::Utc::now().timestamp());
+    if cookie.is_empty() {
+        return Err("没有读到站点的登录会话，请先重新连接站点账号".into());
+    }
+    Ok(json!({
+        "cookie": cookie,
+        "user_id": user_id,
+        "identity": conn.account_label,
+        "done_field": status.done_field,
+        "receipt_field": receipt_field,
+        "checkin_path": action_api,
+        "self_path": tpl.self_api,
+    }))
+}
+
+/// 把凭据交给云端。`payload` 按值传入：发完这次请求它就离开作用域，调用方手里不再有副本。
+pub(super) fn upload(
+    client: &CloudClient,
+    key: &CredentialKey,
+    label: String,
+    origin: String,
+    payload: Value,
+) -> Result<(), String> {
+    let meta = client.put_credential(json!({
+        "kind": key.kind,
+        "subject": key.subject,
+        "label": label,
+        "origin": origin,
+        "payload": payload,
+    }));
+    // 明文只到这一步：请求已经发完，立刻丢掉
+    drop(payload);
+    // 服务器回的元数据只用来判断成没成，失败原因原样往上传。
+    // 其中的指纹是对**明文**算的摘要，不记日志：日志文件是明文落盘的，
+    // Zepp 密码这种强度不高的秘密不该多一个可被离线比对的入口
+    meta?;
+    // 只记「哪一份」：用途与主体（授权引用或 default），不含任何凭据内容
+    log::info!("已上传云端凭据（{} {}）", key.kind, key.subject);
+    Ok(())
+}
+
+/// 改一个任务的「由云端执行」并落盘。成功后它随之进出本地的时间表。
+pub(super) fn set_cloud(state: &AppState, task_id: &str, cloud: bool) -> Result<(), String> {
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let task = cfg
+        .tasks
+        .iter_mut()
+        .find(|t| t.id == task_id)
+        .ok_or("任务不存在（可能已删除）")?;
+    task.cloud = cloud;
+    config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
+    // guard 还在手上，直接读，不能再 lock 一次
+    state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+    Ok(())
+}
+
+/// 读出 `task` 所用授权的站点会话，连同上传时要带的展示信息。
+///
+/// 整个过程占着那个授权的会话锁（与绑定、签到执行互斥），浏览器关掉才放。
+/// 返回 (标签, 站点入口, 明文凭据)。
+pub(super) fn export_site(
+    state: &AppState,
+    cfg: &AppConfig,
+    task: &TaskConfig,
+) -> Result<(String, String, Value), String> {
+    let (tpl, conn) = site_of(cfg, task)?;
+    // 读会话要开这个授权的浏览器配置目录。等不到锁就明说，不硬闯 ——
+    // 两个浏览器抢同一个配置目录，谁也说不清会话是谁的。
+    let lock = state.profile_lock(&conn.id);
+    let _lease = try_acquire(&lock, SESSION_LOCK_WAIT)
+        .ok_or("站点会话正被占用（可能正在绑定账号或执行签到），请稍后再试")?;
+    let payload = site_payload(&state.data_dir, cfg, task)?;
+    Ok((
+        conn.account_label.clone(),
+        tpl.origin_for(&conn.origin).to_string(),
+        payload,
+    ))
+}
+
+/// 开启某个任务的云端执行：检查前提 → 取凭据 → 上传 → 上传成功才改配置。
+///
+/// 任何一步失败都返回错误，配置原样不动。站点签到会开一次无头浏览器读会话，
+/// 整个过程占着那个授权的会话锁（与绑定、签到执行互斥）。
+pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let data_dir = state.data_dir.clone();
+    if state.installing.load(Ordering::SeqCst) {
+        return Err("正在安装更新，请重启后再试".into());
+    }
+    let st = store::load(&data_dir);
+    if !st.paired() {
+        return Err("还没有连接云端".into());
+    }
+    let client = CloudClient::new(&st.server_origin(), &st.token)?;
+    let cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(task) = cfg.tasks.iter().find(|t| t.id == task_id) else {
+        return Err("任务不存在（可能已删除）".into());
+    };
+    if let Some(reason) = cfg.cloud_blocker(task) {
+        return Err(reason);
+    }
+    let key = CredentialKey::of(task);
+
+    let (label, origin, payload) = match &task.spec {
+        TaskSpec::ZeppStep { .. } => {
+            let payload = zepp_payload(&cfg, task)?;
+            let label = config::mask_user(text(&payload, "username"));
+            (label, String::new(), payload)
+        }
+        TaskSpec::SiteCheckin { .. } => export_site(&state, &cfg, task)?,
+    };
+    upload(&client, &key, label, origin, payload)?;
+
+    if let Err(e) = set_cloud(&state, task_id, true) {
+        // 凭据传上去了，任务却没能标成云端执行（配置只读、任务刚被删掉）：把刚传的
+        // 那份收回来，别在服务器上留一份没人认领的会话
+        log::warn!("凭据已上传，但任务没能改成云端执行：{e}；收回刚上传的那份");
+        let _ = client.delete_credential(key.kind, &key.subject);
+        return Err(e);
+    }
+    log::info!("任务 {task_id} 改由云端执行");
+    refresh_tray_title(app);
+    if let Err(e) = sync::push(app) {
+        log::warn!("开启云端执行后同步失败，稍后会自动重试: {e}");
+    }
+    Ok(())
+}
+
+/// 关闭某个任务的云端执行：改回本地执行 → 推快照 → 删掉服务器上的凭据。
+///
+/// 顺序有讲究：快照先到，云端先知道「这个任务不再由我执行」，服务器上的会话才真正
+/// 没有用处。删凭据失败时本地照样是关闭的 —— 错误里说清楚，服务器上的那份可能还在。
+pub fn disable(app: &AppHandle, task_id: &str) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let (key, still_used) = {
+        // 拿一次 guard，原地改，改完存；改完绝不回头再 lock 一次
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        let task = cfg
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .ok_or("任务不存在（可能已删除）")?;
+        let key = CredentialKey::of(task);
+        // 一个任务、一把锁：改完存盘，再数还有谁在用同一份凭据
+        for t in cfg.tasks.iter_mut().filter(|t| t.id == task_id) {
+            t.cloud = false;
+        }
+        config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
+        state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+        let still_used = key.tasks_using(&cfg).into_iter().any(|id| id != task_id);
+        (key, still_used)
+    };
+    log::info!("任务 {task_id} 改回在这台电脑上执行");
+    refresh_tray_title(app);
+    if let Err(e) = sync::push(app) {
+        log::warn!("关闭云端执行后同步失败，稍后会自动重试: {e}");
+    }
+    if still_used {
+        log::info!(
+            "还有别的任务在用这份云端凭据（{} {}），留着",
+            key.kind,
+            key.subject
+        );
+        return Ok(());
+    }
+    revoke(app, &key).map_err(|failure| {
+        format!(
+            "{failure}。已改为在这台电脑上执行；可以稍后重新开启再关闭一次，或到云端网页手动删除"
+        )
+    })
+}
+
+/// 删掉服务器上的一份凭据。失败时返回的只是失败本身，怎么办由调用方按场景补上。
+///
+/// 没连接云端时无从删起，只记一笔：本地早已不再由云端执行，那份要到云端网页手动删。
+pub(super) fn revoke(app: &AppHandle, key: &CredentialKey) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let data_dir = state.data_dir.clone();
+    let st = store::load(&data_dir);
+    if !st.paired() {
+        log::info!(
+            "没有连接云端，服务器上的凭据（{} {}）需要到云端网页手动删除",
+            key.kind,
+            key.subject
+        );
+        return Ok(());
+    }
+    let client = CloudClient::new(&st.server_origin(), &st.token)?;
+    client
+        .delete_credential(key.kind, &key.subject)
+        .map_err(|e| {
+            let failure = format!("服务器上的凭据没有删掉：{e}");
+            store::note_error(&data_dir, &failure);
+            failure
+        })
+}

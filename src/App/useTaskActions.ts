@@ -1,0 +1,174 @@
+import { api, type AppConfig, type Schedule, type TaskConfig, type TaskPatch } from "../api";
+import { normalizeConfig } from "../normalize";
+import { SETTINGS_EDIT, taskEdit, type PendingEdits } from "../remoteMerge";
+import { useTwoStep } from "../useTwoStep";
+
+interface Deps {
+  cfg: AppConfig;
+  setCfg: React.Dispatch<React.SetStateAction<AppConfig>>;
+  unsaved: React.RefObject<PendingEdits>;
+  notify: (msg: string) => void;
+  loadAll: () => Promise<void>;
+  refreshStatus: () => Promise<void>;
+  running: boolean;
+  setPendingRun: (value: boolean) => void;
+}
+
+/** 任务卡上的动作：改配置、删任务、跑一次、开关云端执行；外加两个设置项 */
+export function useTaskActions({
+  cfg,
+  setCfg,
+  unsaved,
+  notify,
+  loadAll,
+  refreshStatus,
+  running,
+  setPendingRun,
+}: Deps) {
+  /** 保存配置。失败要回滚界面，否则显示与磁盘不一致 */
+  async function persist(next: AppConfig) {
+    const safe = normalizeConfig(next);
+    setCfg(safe);
+    try {
+      await api.saveConfig(safe);
+      await refreshStatus();
+    } catch (e) {
+      notify(`保存失败: ${e}`);
+      await loadAll();
+    }
+  }
+
+  function patchTask(id: string, patch: TaskPatch) {
+    // 这个任务上开始有没提交的输入了：后台重读配置时要留住它
+    unsaved.current.add(taskEdit(id));
+    setCfg((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+    }));
+  }
+
+  function patchSchedule(id: string, patch: Partial<Schedule>) {
+    unsaved.current.add(taskEdit(id));
+    setCfg((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((t) =>
+        t.id === id ? { ...t, schedule: { ...t.schedule, ...patch } } : t
+      ),
+    }));
+  }
+
+  function commitCfg() {
+    // 这次提交会把整份配置存下去，之前记下的「还没提交」到此为止
+    unsaved.current.clear();
+    // 用函数式读取最新状态：onBlur 与 onChange 可能在同一帧内连续触发
+    setCfg((cur) => {
+      persist(cur);
+      return cur;
+    });
+  }
+
+  // 两段式确认的删除：第一次点只是进入待确认，第二次（隔一小会儿的）才真删。
+  // 比 window.confirm 温和，也不会像原生弹窗那样在 Tauri 里阻塞主线程。
+  const [confirmRemove, tapRemove] = useTwoStep<string>();
+
+  async function removeTask(t: TaskConfig) {
+    const tap = tapRemove(t.id);
+    if (tap === "arm") {
+      notify(`再点一次「删除」以确认移除「${t.name}」`);
+      return;
+    }
+    if (tap === "ignored") return;
+    try {
+      await api.removeTask(t.id);
+      await loadAll();
+      // 删掉任务不等于解除授权：那是另一次有意的操作（会清掉浏览器里的登录）。
+      // 留下的授权在任务列表底下看得到，也解除得了。
+      notify(`已删除「${t.name}」${t.kind === "site-checkin" ? "，它的站点授权还留着，可在下方解除" : ""}`);
+    } catch (e) {
+      notify(`删除失败: ${e}`);
+    }
+  }
+
+  /** 点了「执行」：后端把这次运行登记上之前，先由界面占着「执行中」，挡住重复触发 */
+  function holdRunning() {
+    setPendingRun(true);
+    // 兜底：事件和状态都没回来时，别让「执行中…」一直卡着
+    window.setTimeout(() => setPendingRun(false), 15_000);
+  }
+
+  async function runTask(t: TaskConfig) {
+    if (running) return;
+    holdRunning();
+    try {
+      await api.runTask(t.id);
+    } catch (e) {
+      setPendingRun(false);
+      notify(`触发失败: ${e}`);
+    }
+  }
+
+  async function doRunAll() {
+    if (running) return;
+    holdRunning();
+    try {
+      await api.runNow();
+    } catch (e) {
+      setPendingRun(false);
+      notify(`触发失败: ${e}`);
+    }
+  }
+
+  /**
+   * 开关「由云端执行」。没成时把后端的原因原样抛给任务卡 —— 原因要留在卡片上，
+   * 不走一闪而过的 toast。关闭时哪怕云端删凭据没成，本地也已改回，所以照样重读配置。
+   */
+  async function setTaskCloud(t: TaskConfig, enabled: boolean) {
+    try {
+      await api.setTaskCloud(t.id, enabled);
+    } catch (e) {
+      await loadAll();
+      throw e;
+    }
+    await loadAll();
+    notify(
+      enabled
+        ? `「${t.name}」改由云端执行，这台电脑上不再运行`
+        : `「${t.name}」改回在这台电脑上执行`,
+    );
+  }
+
+  /** 账号间隔改了但还没提交：先记一笔，等离开输入框再落盘 */
+  function changeGap(raw: string) {
+    unsaved.current.add(SETTINGS_EDIT);
+    setCfg({
+      ...cfg,
+      sleep_gap_secs: Number(raw === "" ? cfg.sleep_gap_secs : raw) || 0,
+    });
+  }
+
+  /** 自启开关以配置为唯一真相：后端会同步写注册表并落盘，失败要回滚界面 */
+  async function toggleAutostart(v: boolean) {
+    const prev = cfg.autostart;
+    setCfg({ ...cfg, autostart: v });
+    try {
+      await api.setAutostart(v);
+      notify(v ? "已开启开机自启" : "已关闭开机自启");
+    } catch (e) {
+      setCfg({ ...cfg, autostart: prev });
+      notify(`开机自启设置失败: ${e}`);
+    }
+  }
+
+  return {
+    confirmRemove,
+    patchTask,
+    patchSchedule,
+    commitCfg,
+    removeTask,
+    runTask,
+    doRunAll,
+    setTaskCloud,
+    changeGap,
+    toggleAutostart,
+  };
+}

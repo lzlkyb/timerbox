@@ -1,0 +1,46 @@
+{
+  "registry_version": 1,
+  "protocol": "newapi.v1",
+  "sites": [
+    {
+      "id": "agentrouter.daily-login",
+      "label": "AgentRouter",
+      "protocol": "newapi.v1",
+      "origin": "https://agentrouter.org",
+      "alt_origins": ["https://ps.air-outer.com"],
+      "methods": ["github", "linuxdo"],
+      "action": {
+        "relogin": {
+          "receipt_field": "checked_in",
+          "receipt_text": "签到成功，新增额度已到账",
+          "already_messages": []
+        }
+      },
+      "balance": { "field": "quota", "per_unit": 500000 },
+      "version": 2,
+      "status": "pending",
+      "verified_at": null,
+      "//": "2026-12-12 实测（经本机系统代理）：/api/status 返回 200，system_name=Agent Router，quota_per_unit=500000，与 new-api 形状一致；备用域名 ps.air-outer.com 同源同内容。/api/user/checkin 与 /api/user/self 都回 401「未登录且未提供 access token」——这是全站登录守卫，不能当成「有独立签到接口」的证据，所以仍按登录触发处理。签到链路要登录态才能验证，状态保持 pending。"
+    },
+    {
+      "id": "anyrouter.daily-checkin",
+      "label": "AnyRouter",
+      "protocol": "newapi.v1",
+      "origin": "https://anyrouter.top",
+      "alt_origins": [],
+      "methods": ["github", "linuxdo"],
+      "action": {
+        "relogin": {
+          "receipt_field": "checked_in",
+          "receipt_text": "签到成功",
+          "already_messages": []
+        }
+      },
+      "balance": { "field": "quota", "per_unit": 500000 },
+      "version": 1,
+      "status": "pending",
+      "verified_at": null,
+      "//": "2026-12-12 实测（经本机系统代理）：域名存活，但 /api/status 返回的是 JS 反爬挑战页（Content-Type: text/html，混淆脚本），不是 JSON。结论有两条：① 靠「粘地址自动识别」进不来，会报「认不出是什么站点」，这类站点只能从内置列表里直接选；② 签到执行走内嵌浏览器，能跑 JS 过挑战，所以条目本身仍然可用。协议细节与签到方式仍未验证，状态保持 pending。"
+    }
+  ]
+}

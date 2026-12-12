@@ -1,0 +1,194 @@
+/* tasks.css：从 App.css 拆出来的同一份样式，顺序即层叠顺序 */
+
+
+.schedule-board {
+  color: var(--stage-text);
+  background: var(--stage);
+  border: 1px solid var(--stage-edge);
+  border-radius: var(--r-lg);
+}
+.schedule-board-body {
+  display: grid;
+  grid-template-columns: minmax(190px, .44fr) minmax(0, 1fr);
+}
+.next-execution, .day-ruler { padding: 20px 25px 18px; }
+.next-execution h2, .day-heading h2 { margin: 0; font-size: var(--fs-base); font-weight: 650; }
+.next-execution h2 { color: var(--stage-muted); }
+.next-clock {
+  margin: 10px 0 3px;
+  color: var(--stage-accent);
+  font-size: 54px;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -.04em;
+  font-variant-numeric: tabular-nums;
+}
+.next-context, .next-message { margin: 8px 0 0; overflow-wrap: anywhere; }
+.next-context { color: var(--stage-muted); font-size: var(--fs-sm); }
+.next-message { font-size: 22px; font-weight: 600; }
+
+.day-ruler { margin: 0; border-left: 1px solid var(--stage-rule); }
+.day-heading, .day-legend { display: flex; justify-content: space-between; gap: 8px; }
+.day-heading { align-items: baseline; }
+.day-heading > span { color: var(--stage-muted); font-size: var(--fs-xs); }
+.day-plot { position: relative; height: 57px; margin: 15px 4px 5px; }
+.day-track, .day-ticks { position: absolute; inset-inline: 0; }
+.day-track { top: 15px; height: 2px; background: var(--stage-track); }
+.day-elapsed { display: block; height: 100%; background: var(--stage-elapsed); }
+.day-ticks {
+  top: 19px;
+  height: 12px;
+  border-right: 1px solid var(--stage-tick);
+  background: repeating-linear-gradient(to right, var(--stage-tick) 0 1px, transparent 1px calc(100% / 24));
+}
+.day-slot {
+  position: absolute;
+  z-index: 1;
+  top: 16px;
+  width: 9px;
+  height: 9px;
+  background: var(--stage-accent);
+  border-radius: 2px;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.day-now {
+  position: absolute;
+  z-index: 2;
+  top: 4px;
+  width: 2px;
+  height: 29px;
+  border-radius: 2px;
+  background: var(--stage-text);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.axis-labels { position: absolute; inset: 37px 0 auto; font: var(--fs-xs)/1.2 var(--font-mono); color: var(--stage-muted); }
+.axis-labels span { position: absolute; white-space: nowrap; transform: translateX(-50%); }
+.axis-labels span:first-child { transform: none; }
+.axis-labels span:last-child { transform: translateX(-100%); }
+.day-legend {
+  flex-wrap: wrap;
+  color: var(--stage-muted);
+  font-size: var(--fs-xs);
+}
+.day-legend > span { display: inline-flex; align-items: center; gap: 7px; }
+.day-legend time { font-family: var(--font-mono); }
+.slot-key, .now-key { display: inline-block; flex: none; background: var(--stage-accent); }
+.slot-key { width: 6px; height: 6px; border-radius: 1px; transform: rotate(45deg); }
+.now-key { width: 2px; height: 10px; background: var(--stage-text); }
+
+.previous-execution {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 12px;
+  min-height: 42px;
+  padding: 8px 25px;
+  border-top: 1px solid var(--stage-rule);
+  font-size: var(--fs-xs);
+}
+.previous-label { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; }
+.previous-detail { flex: 1; color: var(--stage-muted); overflow-wrap: anywhere; }
+.stage-ok { color: var(--stage-ok); }
+.stage-warn { color: var(--stage-warn); }
+
+.list-section { margin-top: 23px; }
+.section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.section-heading h2 { margin: 0; font-size: var(--fs-lg); font-weight: 650; }
+.section-heading > span { color: var(--text-3); font-size: var(--fs-xs); }
+.panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--r-lg); }
+.empty {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 31px 14px;
+  text-align: center;
+  color: var(--text-3);
+}
+.empty svg { color: var(--accent-ink); }
+.empty strong { margin-top: 3px; color: var(--text); font-weight: 650; }
+.empty > span { font-size: var(--fs-sm); }
+
+.task-list { --task-columns: minmax(0, .91fr) minmax(0, 1.09fr) 180px; }
+.task-head, .task-column-head {
+  display: grid;
+  grid-template-columns: var(--task-columns);
+  align-items: center;
+  column-gap: 14px;
+  padding-inline: 18px;
+}
+.task-column-head {
+  padding-block: 8px;
+  color: var(--text-3);
+  background: var(--surface-2);
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  font-size: var(--fs-xs);
+}
+.task { border-top: 1px solid var(--border-subtle); }
+.task-head { min-height: 74px; padding-block: 10px; }
+.task-head:focus-within { background: var(--surface-2); }
+.task-identity { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.task-main { min-width: 0; }
+.task-name {
+  width: 100%;
+  padding: 2px 5px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-base);
+  font-weight: 650;
+  text-overflow: ellipsis;
+}
+.task-name:hover, .task-name:focus { border-color: var(--border); background: var(--surface-1); }
+.task-tags { display: flex; gap: 5px; flex-wrap: wrap; padding-inline: 6px; }
+.tag, .task-paused {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--r-sm);
+  padding: 2px 6px;
+  background: var(--surface-3);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.tag-warn { color: var(--warn); background: var(--warn-soft); }
+.task-paused { background: transparent; padding-inline: 1px; }
+.task-meta { min-width: 0; display: flex; align-items: baseline; gap: 2px 9px; flex-wrap: wrap; font-size: var(--fs-xs); }
+.task-times {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font: 600 var(--fs-sm)/1.5 var(--font-mono);
+}
+.task-next { color: var(--accent-ink); overflow-wrap: anywhere; }
+.task-actions, .account-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; }
+.expand-task[aria-expanded="true"] svg { transform: rotate(180deg); }
+.expand-task[aria-expanded="true"] { color: var(--accent-ink); background: var(--accent-soft); }
+.task-kind-form {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-2);
+}
+.task-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px 26px;
+  margin-inline: 18px;
+  padding-block: 15px 18px;
+  border-top: 1px solid var(--border-subtle);
+}
+.task-body > .hint { grid-column: 1 / -1; margin: 0; }
+/* 「执行位置」里等待云端上传时的转圈：.spinner 自己不带 display，放在行内文字里要摆正 */
+.toggle-row .spinner { display: inline-block; vertical-align: -2px; margin-right: 5px; }
+/* 开关「由云端执行」没成时，后端给的原因留在卡片上（toast 一闪而过，来不及读） */
+.hint.task-cloud-error { color: var(--danger); }

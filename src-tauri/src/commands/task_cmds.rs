@@ -66,6 +66,7 @@ pub fn add_task_core(state: &AppState, name: &str, kind: &str) -> Result<String,
         id: id.clone(),
         name: shown,
         enabled: true,
+        cloud: false,
         schedule: config::Schedule::default(),
         spec,
     });
@@ -85,8 +86,9 @@ pub fn add_checkin_task_core(
     template_id: &str,
     connection_id: &str,
 ) -> Result<String, String> {
-    let tpl = template::find(template_id).ok_or_else(|| format!("未知签到模板: {template_id}"))?;
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let tpl = template::resolve(&cfg, template_id)
+        .ok_or_else(|| format!("未知签到模板: {template_id}"))?;
     let owned = cfg
         .site_connections
         .iter()
@@ -108,6 +110,7 @@ pub fn add_checkin_task_core(
         id: id.clone(),
         name: shown,
         enabled: true,
+        cloud: false,
         schedule: config::Schedule::default_checkin(),
         spec,
     });
@@ -119,8 +122,21 @@ pub fn add_checkin_task_core(
 
 #[tauri::command]
 pub fn remove_task(app: AppHandle, state: State<AppState>, task_id: String) -> Result<(), String> {
+    // 删之前先看清它是不是由云端执行：任务一删就查不到了，服务器上的凭据却还在
+    let delegated = {
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        cfg.tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .filter(|t| t.cloud)
+            .map(crate::cloud::creds::CredentialKey::of)
+    };
     remove_task_core(&state, &task_id)?;
     refresh_tray_title(&app);
+    // 没有别的任务再用那份凭据就删掉它。要联网，另起线程，不占界面线程
+    if let Some(key) = delegated {
+        crate::cloud::creds::forget_if_unused(app, key);
+    }
     Ok(())
 }
 

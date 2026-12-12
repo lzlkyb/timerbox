@@ -17,14 +17,22 @@ pub mod adapter;
 pub mod bind;
 pub mod browser;
 pub mod execute;
+pub mod health;
 pub mod ledger;
+pub mod net;
+pub mod probe;
+pub mod registry;
 pub mod result;
 pub mod template;
+pub mod unsupported;
 
 #[cfg(test)]
 mod e2e;
 
 #[cfg(test)]
 pub(crate) mod mock_site;
+
+#[cfg(test)]
+pub(crate) mod test_registry;
 
 pub use result::{CheckinOutcome, CheckinResult};

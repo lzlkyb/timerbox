@@ -1,0 +1,108 @@
+import { useCallback, useEffect } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { api, type BindComplete } from "../api";
+import { checkinLabel, checkinMessage } from "../checkin";
+import type { LiveResult } from "./meta";
+import type { AppData } from "./useAppData";
+
+/**
+ * 后端事件的订阅：运行开始/结束、绑定完成、云端代跑结果、设备被吊销。
+ * 界面不自己推断「跑没跑完」，只按后端的登记刷新。
+ */
+export function useEvents(
+  notify: (msg: string) => void,
+  data: AppData,
+  /** useCloud().reload，稳定引用：cloud 整个对象每帧都变，放进依赖会反复重订阅 */
+  cloudReload: () => void,
+) {
+  const { loadAll, refreshConfig, refreshStatus, refreshLogs, setTemplates } = data;
+
+  /** 绑定结束：成败都会改界面状态（授权、任务的启用与否），配置重新读一遍。 */
+  const onBindComplete = useCallback(
+    async (p: BindComplete) => {
+      const next = await refreshConfig();
+      await refreshStatus();
+      await refreshLogs();
+      if (!p.ok) {
+        notify(`绑定没有完成：${p.error ?? "未知原因"}`);
+        return;
+      }
+      const label = p.receipt ? ` · ${checkinLabel(p.receipt)}` : "";
+      if (p.created) {
+        // 任务由后端随授权记录一起建好了，不靠这条事件；这里只是说一声
+        const note =
+          p.receipt?.code === "checked-in"
+            ? "，首次登录已领到今天的额度"
+            : p.captured === false
+              ? "（未捕获到授权回调，只确认了站点已登录）"
+              : "";
+        notify(`已创建「${p.site} 签到」任务${note}${label}`);
+        return;
+      }
+      const task = p.task ? next?.tasks.find((t) => t.id === p.task) : undefined;
+      const who = `「${p.site}」${p.reauth ? "已重新授权" : "已绑定"} ${p.account ?? ""}${label}`;
+      // 只有「被应用暂停」的任务会随绑定恢复。用户自己关掉的还是关着的：
+      // 不说一声，他会以为绑定没生效。
+      const stillPaused = task && !task.enabled ? `。「${task.name}」仍是暂停状态，确认无误后请手动打开` : "";
+      notify(`${who}${stillPaused}`);
+    },
+    [refreshConfig, refreshStatus, refreshLogs, notify],
+  );
+
+  useEffect(() => {
+    loadAll();
+    // 站点模板是内置数据，读一次就够
+    api.listCheckinTemplates().then(setTemplates).catch((e) => notify(`读取签到模板失败: ${e}`));
+    // 跑没跑完只看后端的登记：占位由 refreshStatus 在「没有任务在跑」时撤，
+    // 这样一个接一个跑的多任务之间不会闪一下「没在跑」
+    const offStart = listen("run-start", () => {
+      refreshStatus();
+    });
+    const offDone = listen("run-complete", (event) => {
+      const p = event.payload as LiveResult;
+      if (p.checkin) {
+        // 签到的结论是一整句话，照原样说
+        const who = p.task_name ? `「${p.task_name}」` : "";
+        notify(`${who}${checkinMessage(p.checkin.outcome)}`);
+      } else {
+        const who = p.task_name ? `「${p.task_name}」` : "";
+        notify(
+          `${who}执行完成：成功 ${p.success} / 失败 ${p.failed}${
+            p.message ? ` · ${p.message}` : ""
+          }`
+        );
+      }
+      // 签到可能暂停了任务、或把授权标成失效：界面上的配置要跟上。
+      // 用户敲到一半的输入不能被这次重读抹掉（见 mergeRemote）。
+      if (p.checkin) void refreshConfig();
+      // 「执行全部」是一个接一个跑的：这次结束不代表都结束了，跑没跑完看后端的登记
+      refreshStatus();
+      refreshLogs();
+    });
+    const offBind = listen("site-bind-complete", (event) => {
+      void onBindComplete(event.payload as BindComplete);
+    });
+    // 云端代为执行的结果记进了运行日志（开机后会一起到）。只刷新列表，不弹提示：
+    // 一条条弹出来只会刷屏。
+    const offCloudRuns = listen("cloud-runs", () => {
+      void refreshLogs();
+      void refreshStatus();
+    });
+    // 云端不再认这台电脑（设备在网页上被吊销）：后端已经把任务改回本机执行并断开。
+    // 这不是用户在界面上做的操作，不说一声，任务就无声无息地换了地方跑。
+    const offCloudRevoked = listen("cloud-revoked", (event) => {
+      const p = event.payload as { notice: string };
+      notify(p.notice);
+      void refreshConfig();
+      void refreshStatus();
+      cloudReload();
+    });
+    return () => {
+      offStart.then((f) => f());
+      offDone.then((f) => f());
+      offBind.then((f) => f());
+      offCloudRuns.then((f) => f());
+      offCloudRevoked.then((f) => f());
+    };
+  }, [loadAll, notify, refreshStatus, refreshLogs, refreshConfig, onBindComplete, setTemplates, cloudReload]);
+}

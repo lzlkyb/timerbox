@@ -1,0 +1,208 @@
+//! 云端 HTTP 客户端：只在同步线程与命令里用，全部阻塞调用。
+//!
+//! 不发 Cookie 头、不跟随重定向；设备接口只带设备令牌。唯一的例外是上传凭据
+//! （[`CloudClient::put_credential`]）：站点会话或 Zepp 账号密码作为请求体发给云端，
+//! 由云端加密保存 —— 请求体不记日志、不出现在任何返回值里（见 `creds`）。
+
+use reqwest::blocking::Client;
+use reqwest::redirect::Policy;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+const TIMEOUT: Duration = Duration::from_secs(15);
+/// 拉云端执行记录时一页要多少条。服务器上限 200；一次要满，离线期间攒下的结果
+/// 几轮就能补齐。
+const RUNS_PAGE: u16 = 200;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Meta {
+    pub service: String,
+    pub version: String,
+    pub api_version: u32,
+    pub registration: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Paired {
+    pub token: String,
+    pub device_id: i64,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Command {
+    pub id: String,
+    pub task: String,
+}
+
+pub struct CloudClient {
+    base: String,
+    token: String,
+    http: Client,
+    /// 带着令牌请求却被云端拒了：它已经不认这台电脑。见 [`CloudClient::revoked`]。
+    revoked: AtomicBool,
+}
+
+impl CloudClient {
+    pub fn new(origin: &str, token: &str) -> Result<Self, String> {
+        let http = Client::builder()
+            .timeout(TIMEOUT)
+            .redirect(Policy::none())
+            .user_agent(concat!(
+                "TimerBox/",
+                env!("CARGO_PKG_VERSION"),
+                " (cloud sync)"
+            ))
+            .build()
+            .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
+        Ok(Self {
+            base: origin.trim_end_matches('/').to_string(),
+            token: token.to_string(),
+            http,
+            revoked: AtomicBool::new(false),
+        })
+    }
+
+    /// 云端已经不认这台电脑的令牌：设备在网页上被吊销，或者账号被停用、被注销。
+    ///
+    /// 只认「带着令牌、被 401 拒绝、且回的是云端自己的错误形状（JSON 带 `error`）」。
+    /// 反向代理或网关的 401 通常是网页或纯文本，那是环境问题，过一会儿可能就好了；
+    /// 误判成吊销会让任务白白改回本地、配对也被清掉。
+    pub fn revoked(&self) -> bool {
+        self.revoked.load(Ordering::Relaxed)
+    }
+
+    pub fn meta(&self) -> Result<Meta, String> {
+        let v = self.get("/api/meta")?;
+        serde_json::from_value(v).map_err(|e| format!("服务端返回的版本信息不对: {e}"))
+    }
+
+    /// 配对不需要令牌，所以用不带令牌的实例调用。
+    pub fn pair(&self, code: &str, name: &str) -> Result<Paired, String> {
+        let v = self.post("/api/device/pair", &json!({"code": code, "name": name}))?;
+        serde_json::from_value(v).map_err(|e| format!("配对响应不对: {e}"))
+    }
+
+    pub fn snapshot(&self, tasks: &Value) -> Result<usize, String> {
+        let v = self.post(
+            "/api/device/snapshot",
+            &json!({"schema": 1, "tasks": tasks}),
+        )?;
+        Ok(v["accepted"].as_u64().unwrap_or_default() as usize)
+    }
+
+    pub fn heartbeat(&self) -> Result<Vec<Command>, String> {
+        let v = self.post("/api/device/heartbeat", &json!({}))?;
+        serde_json::from_value(v["commands"].clone()).map_err(|e| format!("心跳响应不对: {e}"))
+    }
+
+    pub fn ack(&self, id: &str, status: &str, detail: &str) -> Result<(), String> {
+        self.post(
+            &format!("/api/device/commands/{id}"),
+            &json!({"status": status, "detail": detail}),
+        )?;
+        Ok(())
+    }
+
+    /// 上传（或替换）一份凭据，返回服务器给的元数据：用途、主体、标签、指纹。
+    ///
+    /// `body` 是 `{kind, subject, label, origin, payload}`，`payload` 里是明文。
+    /// 调用方用完即弃；这个方法不记日志，返回值里也不带回任何明文。
+    /// 元数据里的指纹是服务器对明文算的摘要，调用方不要把它写进日志（见 `creds::upload`）。
+    pub fn put_credential(&self, body: Value) -> Result<Value, String> {
+        self.post("/api/device/credentials", &body)
+    }
+
+    /// 删除一份凭据，服务器上的密文随即消失。本来就不存在也算成功 ——
+    /// 要的是「不在了」，重复删除不该报错。
+    pub fn delete_credential(&self, kind: &str, subject: &str) -> Result<(), String> {
+        let path = format!(
+            "/api/device/credentials/{}/{}",
+            path_segment(kind),
+            path_segment(subject)
+        );
+        self.delete(&path).map(|_| ())
+    }
+
+    /// 云端执行的结果：`created_at` 晚于 `since`（Unix 秒）的运行，从旧到新、
+    /// 一页最多 200 条。攒得比一页多时，游标挪到这批的最后一条，下一轮接着取。
+    /// 每项是 `{id, task_local_id, outcome, created_at}`，不带任何凭据。
+    pub fn cloud_runs(&self, since: i64) -> Result<Vec<Value>, String> {
+        let v = self.get(&format!("/api/device/runs?since={since}&limit={RUNS_PAGE}"))?;
+        // 不是数组说明服务器不是预期的形状：按「没有新记录」处理，下一轮再看
+        Ok(v.as_array().cloned().unwrap_or_default())
+    }
+
+    fn get(&self, path: &str) -> Result<Value, String> {
+        let mut req = self.http.get(format!("{}{}", self.base, path));
+        if !self.token.is_empty() {
+            req = req.bearer_auth(&self.token);
+        }
+        let resp = req.send().map_err(request_error)?;
+        self.parse(resp)
+    }
+
+    fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let mut req = self.http.post(format!("{}{}", self.base, path)).json(body);
+        if !self.token.is_empty() {
+            req = req.bearer_auth(&self.token);
+        }
+        let resp = req.send().map_err(request_error)?;
+        self.parse(resp)
+    }
+
+    fn delete(&self, path: &str) -> Result<Value, String> {
+        let mut req = self.http.delete(format!("{}{}", self.base, path));
+        if !self.token.is_empty() {
+            req = req.bearer_auth(&self.token);
+        }
+        let resp = req.send().map_err(request_error)?;
+        self.parse(resp)
+    }
+
+    /// 不成功的应答：原因原样交回去（服务器给了 `error` 就用它）。
+    /// 顺带认出「令牌已失效」，见 [`CloudClient::revoked`]。
+    fn parse(&self, resp: reqwest::blocking::Response) -> Result<Value, String> {
+        let status = resp.status();
+        let text = resp.text().unwrap_or_default();
+        let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if !status.is_success() {
+            if status.as_u16() == 401 && !self.token.is_empty() && value["error"].is_string() {
+                self.revoked.store(true, Ordering::Relaxed);
+            }
+            let msg = value["error"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("云端返回 HTTP {}", status.as_u16()));
+            return Err(msg);
+        }
+        Ok(value)
+    }
+}
+
+/// 放进 URL 路径的一段。凭据主体是连接 id 或 `default`，本来只有字母数字与连字符；
+/// 转义是防御性的 —— 万一混进 `/`、`?`、`#`，也不能让它改变路径的结构。
+fn path_segment(s: &str) -> String {
+    /// URL 的「非保留字符」，转义时原样保留
+    const UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    percent_encoding::utf8_percent_encode(s, UNRESERVED).to_string()
+}
+
+fn request_error(e: reqwest::Error) -> String {
+    if e.is_timeout() {
+        "连接云端超时".into()
+    } else if e.is_connect() {
+        "连不上云端，请检查地址与网络".into()
+    } else {
+        format!("请求云端失败: {e}")
+    }
+}
+
+#[cfg(test)]
+mod tests;

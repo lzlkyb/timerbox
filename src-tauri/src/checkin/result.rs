@@ -116,6 +116,32 @@ impl CheckinOutcome {
     }
 }
 
+/// 站点额度：用户对象里的余额，连同站点的换算比例。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Balance {
+    /// 余额，站点自己的额度单位
+    pub quota: u64,
+    /// 多少额度单位等于 1 美元
+    pub per_unit: u64,
+}
+
+impl Balance {
+    /// 折成美元。换算比例为 0 时折不了。
+    pub fn dollars(&self) -> Option<f64> {
+        (self.per_unit > 0).then(|| self.quota as f64 / self.per_unit as f64)
+    }
+}
+
+/// 这次运行读到的站点额度：签到前、签到后。读不到的那一头就没有。
+///
+/// 只记站点原样报的数，不去推「这次拿了多少」：站点偶尔会把余额显示成 0
+/// （官网自己都把它列进常见问题），拿两次读数相减会得出耸人听闻的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BalanceReading {
+    pub before: Option<Balance>,
+    pub after: Option<Balance>,
+}
+
 /// 一次签到执行的完整结果。不含任何凭据：账号只有脱敏标签。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckinResult {
@@ -130,6 +156,12 @@ pub struct CheckinResult {
     pub business_day: String,
     pub outcome: CheckinOutcome,
     pub elapsed_ms: u64,
+    /// 签到前后的站点额度。模板声明了怎么读、而且这次读到了才有。
+    #[serde(default)]
+    pub balance: BalanceReading,
+    /// 站点限流时在 `Retry-After` 里要求的间隔（秒），重试至少要等这么久。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<i64>,
 }
 
 impl CheckinResult {
@@ -261,5 +293,35 @@ mod tests {
             reason: "GitHub 会话已过期".into(),
         };
         assert_eq!(o.message(), "需要重新授权 · GitHub 会话已过期");
+    }
+
+    /// 额度换算按站点自己的比例来；比例为 0 的坏数据折不出美元。
+    #[test]
+    fn balance_is_converted_with_the_site_rate() {
+        // AgentRouter 的公开配置：50 万额度单位等于 1 美元
+        let b = Balance {
+            quota: 12_500_000,
+            per_unit: 500_000,
+        };
+        assert_eq!(b.dollars(), Some(25.0));
+        assert_eq!(
+            Balance {
+                quota: 1,
+                per_unit: 0
+            }
+            .dollars(),
+            None
+        );
+    }
+
+    /// 旧运行记录没有余额与重试间隔字段：读不回来会让整份日志打不开。
+    #[test]
+    fn a_result_without_the_new_fields_still_loads() {
+        let json = r#"{"site":"AgentRouter","template_id":"agentrouter.daily-login","template_version":1,
+            "adapter_version":"browser-v1","login_method":"github","account":"ab***cd",
+            "business_day":"2026-12-12","outcome":{"code":"checked-in","receipt":"r"},"elapsed_ms":10}"#;
+        let r: CheckinResult = serde_json::from_str(json).expect("旧记录应能读回");
+        assert_eq!(r.balance, BalanceReading::default());
+        assert_eq!(r.retry_after, None);
     }
 }

@@ -1,6 +1,7 @@
 //! 状态查询与运行日志命令。
 //!
 //! 从 `commands.rs` 单文件拆出，纯搬移，逻辑未改。
+//! 之后因「由云端执行」改过一处：时间表空着时「下次执行」的文案（见 `exec::next_run_text`）。
 
 use tauri::State;
 
@@ -10,7 +11,7 @@ use crate::scheduler;
 
 #[tauri::command]
 pub fn get_status(state: State<AppState>) -> Result<serde_json::Value, String> {
-    let next = scheduler::next_run_label(state.sched.next_run_ts());
+    let next = super::exec::next_run_text(&state);
     let last = state
         .last
         .lock()

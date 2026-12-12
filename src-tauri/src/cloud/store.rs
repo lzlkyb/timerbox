@@ -1,0 +1,279 @@
+//! 云端连接状态：地址、设备令牌、上次同步。落盘走 `cloud.dat`（整体加密）。
+//!
+//! 默认地址编译进二进制（`TIMERBOX_CLOUD_ORIGIN`），用户可以改；空地址表示用默认。
+//! 这里不碰 `config.dat`：设备令牌是凭据，不进那份「界面会回传」的配置。
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use url::Url;
+
+/// 官方云端地址。发布构建用 `TIMERBOX_CLOUD_ORIGIN` 覆盖；没设时用占位常量。
+pub const DEFAULT_ORIGIN: &str = match option_env!("TIMERBOX_CLOUD_ORIGIN") {
+    Some(v) => v,
+    None => "https://timerbox.example.com",
+};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CloudState {
+    /// 用户自定义地址；空串 = 用默认
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub device_id: i64,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub paired_at: i64,
+    #[serde(default)]
+    pub last_sync: i64,
+    #[serde(default)]
+    pub last_error: String,
+    /// 云端执行记录读到哪了：已经记下的那一条的 `created_at`（Unix 秒）。
+    ///
+    /// 0 = 还没开始读。配对成功时置成「现在」，更早的记录不回放 —— 那些不是这台
+    /// 设备托付给云端跑出来的。
+    #[serde(default)]
+    pub cloud_runs_since: i64,
+    /// `cloud_runs_since` 那一秒里已经记下的运行 id。
+    ///
+    /// 拉记录时固定回看一秒（同一秒里晚写入的记录，严格大于的查询会永远漏掉），
+    /// 靠这份名单把那一秒里记过的认出来。只存最新那一秒的，不会越积越多。
+    #[serde(default)]
+    pub cloud_run_edge: Vec<String>,
+    /// 云端不再认这台电脑之后留下的一句说明：设备被吊销了，任务已改回本机执行。
+    /// 给设置页的云端面板看，重新配对时清掉。
+    #[serde(default)]
+    pub revoked_notice: String,
+}
+
+impl CloudState {
+    pub fn paired(&self) -> bool {
+        !self.token.is_empty()
+    }
+
+    /// 从「现在」开始读云端执行记录：更早的不回放。
+    pub fn start_cloud_runs_at(&mut self, now: i64) {
+        // 0 是「还没开始读」的记号，时钟再离谱也不能存成它
+        self.cloud_runs_since = now.max(1);
+        self.cloud_run_edge.clear();
+    }
+
+    /// 实际使用的地址：自定义优先，否则默认。
+    pub fn server_origin(&self) -> String {
+        if self.origin.is_empty() {
+            DEFAULT_ORIGIN.to_string()
+        } else {
+            self.origin.clone()
+        }
+    }
+}
+
+pub fn file(data_dir: &Path) -> PathBuf {
+    data_dir.join("cloud.dat")
+}
+
+/// 断开后的状态：只留用户填的地址（方便再连别的服务器），令牌、账号、同步游标都清掉。
+pub fn disconnected(st: &CloudState) -> CloudState {
+    CloudState {
+        origin: st.origin.clone(),
+        ..Default::default()
+    }
+}
+
+/// 读连接状态。文件不存在、损坏、解不开都退回默认值：这只是一条连接记录，
+/// 丢了最多重新配对，不能因此让整个应用起不来。
+pub fn load(data_dir: &Path) -> CloudState {
+    let Ok(raw) = std::fs::read(file(data_dir)) else {
+        return CloudState::default();
+    };
+    let Ok(text) = String::from_utf8(raw) else {
+        log::warn!("cloud.dat 不是文本，忽略");
+        return CloudState::default();
+    };
+    let Ok(plain) = crate::store::decrypt(text.trim()) else {
+        log::warn!("cloud.dat 解不开（密钥或文件损坏），按未连接处理");
+        return CloudState::default();
+    };
+    serde_json::from_slice(&plain).unwrap_or_else(|e| {
+        log::warn!("cloud.dat 内容不合法，按未连接处理: {e}");
+        CloudState::default()
+    })
+}
+
+pub fn save(data_dir: &Path, st: &CloudState) -> Result<()> {
+    let json = serde_json::to_vec(st)?;
+    let enc = crate::store::encrypt(&json)?;
+    crate::atomic::write(&file(data_dir), enc.as_bytes())?;
+    Ok(())
+}
+
+/// 只更新错误状态：不动令牌与地址。
+pub fn note_error(data_dir: &Path, message: &str) {
+    let mut st = load(data_dir);
+    if st.last_error == message {
+        return;
+    }
+    st.last_error = message.chars().take(300).collect();
+    if let Err(e) = save(data_dir, &st) {
+        log::warn!("记录云端错误状态失败: {e}");
+    }
+}
+
+/// 把用户填的地址规范成 origin。空串合法（表示用默认）。
+///
+/// 只认 https；http 只放行回环地址（本地调试）。不带路径、查询串、用户信息。
+pub fn normalize_origin(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(String::new());
+    }
+    let with_scheme = if raw.contains("://") {
+        raw.to_string()
+    } else {
+        format!("https://{raw}")
+    };
+    let url = Url::parse(&with_scheme).map_err(|_| "云端地址格式不对".to_string())?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("云端地址不能带用户名或密码".into());
+    }
+    let host = url.host_str().unwrap_or_default();
+    let loopback = matches!(host, "127.0.0.1" | "localhost" | "::1");
+    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
+        return Err("云端地址必须用 https".into());
+    }
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return Err("只填站点地址，不要带路径或参数".into());
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+/// 配对码：去掉空白与横线，统一大写。
+pub fn normalize_code(code: &str) -> String {
+    code.trim().to_ascii_uppercase().replace([' ', '-'], "")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("timerbox_cloud_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn origin_normalization_is_strict() {
+        assert_eq!(
+            normalize_origin("timerbox.example.com").unwrap(),
+            "https://timerbox.example.com"
+        );
+        assert_eq!(
+            normalize_origin("https://timerbox.example.com/").unwrap(),
+            "https://timerbox.example.com"
+        );
+        assert_eq!(normalize_origin("").unwrap(), "");
+        assert!(normalize_origin("http://timerbox.example.com").is_err());
+        assert!(normalize_origin("http://127.0.0.1:8080").is_ok());
+        assert!(normalize_origin("https://timerbox.example.com/api").is_err());
+        assert!(normalize_origin("https://u:p@timerbox.example.com").is_err());
+    }
+
+    /// 令牌不能以明文躺在 cloud.dat 里。
+    #[test]
+    fn token_is_not_stored_in_plaintext() {
+        let dir = tmp();
+        let st = CloudState {
+            origin: String::new(),
+            device_id: 7,
+            token: "secret-device-token".into(),
+            email: "a@b.co".into(),
+            ..Default::default()
+        };
+        save(&dir, &st).unwrap();
+        let raw = std::fs::read_to_string(file(&dir)).unwrap();
+        assert!(!raw.contains("secret-device-token"));
+
+        let back = load(&dir);
+        assert_eq!(back, st, "字段要能原样读回");
+        assert_eq!(back.server_origin(), DEFAULT_ORIGIN);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 文件坏了不 panic，按未连接处理。
+    #[test]
+    fn corrupt_state_falls_back_to_unpaired() {
+        let dir = tmp();
+        std::fs::write(file(&dir), b"not a valid cipher").unwrap();
+        let st = load(&dir);
+        assert!(!st.paired());
+        assert_eq!(st.server_origin(), DEFAULT_ORIGIN);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pairing_code_is_normalized() {
+        assert_eq!(normalize_code(" ab-12 cd "), "AB12CD");
+    }
+
+    /// 加云端执行之前的 cloud.dat 没有游标这两个字段：读进来是「还没开始读」。
+    #[test]
+    fn cloud_run_cursor_roundtrips_and_defaults_to_not_started() {
+        let dir = tmp();
+        let mut st = CloudState {
+            token: "t".into(),
+            ..Default::default()
+        };
+        save(&dir, &st).unwrap();
+        let back = load(&dir);
+        assert_eq!(back.cloud_runs_since, 0);
+        assert!(back.cloud_run_edge.is_empty());
+
+        st.start_cloud_runs_at(1_700_000_000);
+        st.cloud_run_edge = vec!["r1".into(), "r2".into()];
+        save(&dir, &st).unwrap();
+        assert_eq!(load(&dir), st, "游标要能原样读回，重启后不重复记");
+
+        st.start_cloud_runs_at(0);
+        assert_eq!(st.cloud_runs_since, 1, "0 是记号，不能当成时间戳存");
+        assert!(st.cloud_run_edge.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 断开只留地址：令牌、账号、游标、吊销说明都不带走。
+    #[test]
+    fn disconnecting_keeps_only_the_address() {
+        let st = CloudState {
+            origin: "https://cloud.example.com".into(),
+            token: "t".into(),
+            email: "a@b.co".into(),
+            last_error: "设备令牌无效或已吊销".into(),
+            revoked_notice: "被吊销了".into(),
+            ..Default::default()
+        };
+        let next = disconnected(&st);
+        assert_eq!(next.origin, "https://cloud.example.com");
+        assert!(!next.paired());
+        assert!(next.last_error.is_empty());
+        assert!(next.revoked_notice.is_empty());
+    }
+
+    /// 吊销说明要能落盘、重启后还在；加这个字段之前的 cloud.dat 读出来是空的。
+    #[test]
+    fn revoked_notice_roundtrips_and_defaults_to_empty() {
+        let dir = tmp();
+        let mut st = CloudState::default();
+        save(&dir, &st).unwrap();
+        assert!(load(&dir).revoked_notice.is_empty());
+
+        st.revoked_notice = "设备已在网页上被吊销".into();
+        save(&dir, &st).unwrap();
+        assert_eq!(load(&dir).revoked_notice, "设备已在网页上被吊销");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

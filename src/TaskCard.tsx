@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { ChevronDown, KeyRound, Play, Trash2 } from "lucide-react";
 import TimePicker from "./TimePicker";
-import { JITTER_LIMIT, STEP_LIMIT } from "./normalize";
+import ZeppFields from "./TaskCard/ZeppFields";
+import IntervalFill from "./TaskCard/IntervalFill";
 import {
   KIND_LABEL,
   type Schedule,
@@ -13,18 +14,16 @@ import {
   type TaskStatus,
   specOf,
 } from "./api";
-import { checkinAuth, runBlockReason, taskCanRun } from "./checkin";
+import { cloudBlockReason, checkinAuth, runBlockReason, taskCanRun } from "./checkin";
 import { useTwoStep } from "./useTwoStep";
 
 const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
 
+/** 「由云端执行」下面那行说明：开启之前先讲清楚这意味着什么 */
+const CLOUD_HINT =
+  "电脑关机时由云端按计划代为执行；开启会把该站点的登录会话加密上传到你的云端服务器（Zepp 则是账号密码），可随时关闭并删除。";
+
 /** 输入框读数：清空或非法时保留原值，避免存入 NaN / 0 */
-function readNumber(raw: string, fallback: number): number {
-  // Number("") 是 0 而不是 NaN，直接判断会让「清空输入框」变成「设为 0」
-  if (raw.trim() === "") return fallback;
-  const v = Number(raw);
-  return Number.isFinite(v) ? v : fallback;
-}
 
 interface Props {
   task: TaskConfig;
@@ -44,6 +43,11 @@ interface Props {
   /** 签到任务：绑定账号，或给已有授权重新登录 */
   onBind?: (task: SiteCheckinTask, mode: "bind" | "reauth") => void;
   onUnbind?: (task: SiteCheckinTask) => void;
+  /**
+   * 开关「由云端执行」。开启时后端要先上传凭据（站点签到会开一次无头浏览器读登录会话），
+   * 要等几秒；没成时带着后端给的原因 reject，原因留在这张卡片上。
+   */
+  onSetCloud?: (task: TaskConfig, enabled: boolean) => Promise<void>;
   /** 删除已进入待确认态：按钮要显式变成「确认删除」，否则用户会重复误点 */
   removeArmed?: boolean;
   onNotify: (msg: string) => void;
@@ -64,6 +68,7 @@ export default function TaskCard({
   onRemove,
   onBind,
   onUnbind,
+  onSetCloud,
   removeArmed = false,
   onNotify,
 }: Props) {
@@ -71,6 +76,10 @@ export default function TaskCard({
   const [intervalHours, setIntervalHours] = useState(4);
   /** 解除授权的两段式确认：解绑会连同浏览器里的登录会话一起删掉 */
   const [unbindArmed, tapUnbind] = useTwoStep<string>();
+  /** 「由云端执行」正在处理：开关先停住，免得连点两次、上传两遍 */
+  const [cloudBusy, setCloudBusy] = useState<"on" | "off" | null>(null);
+  /** 上一次开关没成时后端给的原因。留在卡片上，不像 toast 那样一闪而过 */
+  const [cloudError, setCloudError] = useState<string | null>(null);
   const spec = specOf(task);
 
   const checkin = task.kind === "site-checkin" ? task : null;
@@ -85,6 +94,25 @@ export default function TaskCard({
   const canRun = taskCanRun(task, accountCount, connections);
   const blockReason = runBlockReason(task, accountCount, connections);
   const needsAuth = auth !== null && auth.state !== "bound";
+  const cloudOn = task.cloud;
+  const cloudReason = cloudBlockReason(task, accountCount, templates);
+  // 不满足条件的任务不提供开关，只把原因淡淡地写在那里；
+  // 已经开着的一律留开关 —— 总得关得掉
+  const cloudOffered = cloudOn || cloudReason === null;
+
+  /** 开关「由云端执行」。后端给的原因原样留在卡片上：toast 一闪而过，来不及读 */
+  async function setCloud(enabled: boolean) {
+    if (!onSetCloud || cloudBusy !== null) return;
+    setCloudError(null);
+    setCloudBusy(enabled ? "on" : "off");
+    try {
+      await onSetCloud(task, enabled);
+    } catch (e) {
+      setCloudError(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+    } finally {
+      setCloudBusy(null);
+    }
+  }
 
   /** 时间点由 TimePicker 直接给出合法值，这里只负责落库，不再做字符串解析 */
   function setTimes(times: string[]) {
@@ -161,6 +189,7 @@ export default function TaskCard({
                     {auth.state === "reauth" ? "需重新授权" : "待授权"}
                   </span>
                 ))}
+              {cloudOn && <span className="tag">云端执行</span>}
               {task.enabled ? (
                 status?.has_retry && <span className="tag tag-warn">待重试</span>
               ) : (
@@ -261,6 +290,56 @@ export default function TaskCard({
             </div>
           </div>
 
+          {cloudOffered ? (
+            <div className="field">
+              <span>执行位置</span>
+              <div className="toggle-row">
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label="由云端执行"
+                    aria-describedby={`cloud-hint-${task.id}`}
+                    checked={cloudOn}
+                    disabled={cloudBusy !== null}
+                    onChange={(e) => void setCloud(e.target.checked)}
+                  />
+                  <span className="track" />
+                </label>
+                <span className="muted" aria-live="polite">
+                  {cloudBusy === null ? (
+                    cloudOn ? "云端执行" : "这台电脑"
+                  ) : (
+                    <>
+                      <span className="spinner" aria-hidden="true" />
+                      {cloudBusy === "on"
+                        ? checkin
+                          ? "正在读取站点登录会话并上传…"
+                          : "正在上传账号信息…"
+                        : "正在关闭…"}
+                    </>
+                  )}
+                </span>
+              </div>
+              <p className="hint" id={`cloud-hint-${task.id}`}>
+                {CLOUD_HINT}
+              </p>
+              {/* 已经开着、可条件已经不满足：多半是别处的修改绕过了检查。说出来，别让它悄悄不跑 */}
+              {cloudOn && cloudReason && (
+                <p className="hint task-cloud-error" role="alert">
+                  云端执行的条件已不满足：{cloudReason}
+                </p>
+              )}
+              {cloudError && (
+                <p className="hint task-cloud-error" role="alert">
+                  {cloudError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="hint">{cloudReason}</p>
+          )}
+
           {checkin && (
             <div className="field">
               <span>站点账号</span>
@@ -290,108 +369,20 @@ export default function TaskCard({
             </div>
           )}
 
-          <div className="field">
-            <span>按间隔快速填充</span>
-            <div className="field-row">
-              <select
-                aria-label="快速填充的时间间隔"
-                value={intervalHours}
-                onChange={(e) => setIntervalHours(Number(e.target.value))}
-              >
-                {[2, 3, 4, 6].map((h) => (
-                  <option key={h} value={h}>
-                    每 {h} 小时
-                  </option>
-                ))}
-              </select>
-              <button className="btn btn-ghost" onClick={fillInterval}>
-                填充 08:00–22:00
-              </button>
-            </div>
-          </div>
+          <IntervalFill
+            hours={intervalHours}
+            onHours={setIntervalHours}
+            onFill={fillInterval}
+          />
 
           {spec.kind === "zepp-step" && (
-            <div className="field-grid">
-              <label className="field">
-                <span>定时抖动（分钟，0=准点）</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={JITTER_LIMIT}
-                  value={task.schedule.jitter_mins}
-                  onBlur={onCommit}
-                  onChange={(e) =>
-                    onChangeSchedule({
-                      jitter_mins: readNumber(
-                        e.target.value,
-                        task.schedule.jitter_mins
-                      ),
-                    })
-                  }
-                />
-              </label>
-
-              <div className="field">
-                <span>写入后回读校验</span>
-                <div className="toggle-row">
-                  <label className="switch">
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      aria-label="写入后回读校验"
-                      checked={spec.verify}
-                      onChange={(e) => {
-                        onChange({ verify: e.target.checked });
-                        onCommit();
-                      }}
-                    />
-                    <span className="track" />
-                  </label>
-                  <span className="muted">{spec.verify ? "已开启" : "已关闭"}</span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {spec.kind === "zepp-step" && (
-            <>
-              <div className="field-grid">
-                <label className="field">
-                  <span>最小步数</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={STEP_LIMIT}
-                    value={spec.min_step}
-                    onBlur={onCommit}
-                    onChange={(e) =>
-                      onChange({
-                        min_step: readNumber(e.target.value, spec.min_step),
-                      })
-                    }
-                  />
-                </label>
-                <label className="field">
-                  <span>最大步数</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={STEP_LIMIT}
-                    value={spec.max_step}
-                    onBlur={onCommit}
-                    onChange={(e) =>
-                      onChange({
-                        max_step: readNumber(e.target.value, spec.max_step),
-                      })
-                    }
-                  />
-                </label>
-              </div>
-
-              <p className="hint">
-                步数区间按执行时间折算，22:00 后使用完整区间。
-              </p>
-            </>
+            <ZeppFields
+              spec={spec}
+              schedule={task.schedule}
+              onChange={onChange}
+              onChangeSchedule={onChangeSchedule}
+              onCommit={onCommit}
+            />
           )}
 
           {checkin && (

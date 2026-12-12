@@ -1,0 +1,213 @@
+use super::*;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::mpsc;
+
+#[test]
+fn client_never_follows_redirects_or_keeps_cookies() {
+    // 构建参数不便断言，这里守住「不 panic、能构造」以及错误信息是人话
+    let c = CloudClient::new("http://127.0.0.1:1", "t").unwrap();
+    assert_eq!(c.base, "http://127.0.0.1:1");
+    let e = c.meta().unwrap_err();
+    assert!(e.contains("连不上云端"), "得到: {e}");
+}
+
+#[test]
+fn subject_is_escaped_before_it_is_put_in_the_path() {
+    // 连接 id 本来就用不着转义；真混进分隔符时不能让它改变路径的结构
+    assert_eq!(path_segment("conn-1a2b.~_"), "conn-1a2b.~_");
+    assert_eq!(path_segment("a/b c?d#e"), "a%2Fb%20c%3Fd%23e");
+}
+
+/// 假云端收到的一条请求。
+#[derive(Clone)]
+struct Request {
+    method: String,
+    /// 请求行里的路径与查询串
+    target: String,
+    authorization: String,
+    body: String,
+}
+
+/// 起一个只应答一条请求的假云端。返回客户端与「收到的那条请求」；
+/// `reply` 拿到请求，给出 (状态码, JSON 正文)。
+fn fake_cloud(
+    reply: impl FnOnce(&Request) -> (u16, String) + Send + 'static,
+) -> (CloudClient, mpsc::Receiver<Request>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_request(&mut stream);
+        let _ = tx.send(request.clone());
+        let (status, body) = reply(&request);
+        write!(
+            stream,
+            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    (
+        CloudClient::new(&format!("http://127.0.0.1:{port}"), "device-token").unwrap(),
+        rx,
+    )
+}
+
+/// 读完整的一条 HTTP/1.1 请求（头 + 按 Content-Length 定长的正文）。
+fn read_request(stream: &mut TcpStream) -> Request {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        let n = stream.read(&mut chunk).unwrap();
+        assert!(n > 0, "连接在请求头读完之前就关了");
+        buf.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let lines: Vec<&str> = head.lines().collect();
+    let value_of = |name: &str| {
+        lines
+            .iter()
+            .find_map(|l| {
+                let (key, value) = l.split_once(':')?;
+                key.eq_ignore_ascii_case(name).then(|| value.trim())
+            })
+            .unwrap_or_default()
+    };
+    let len: usize = value_of("content-length").parse().unwrap_or(0);
+    while buf.len() < head_end + len {
+        let n = stream.read(&mut chunk).unwrap();
+        assert!(n > 0, "连接在正文读完之前就关了");
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    let mut request_line = lines[0].split(' ');
+    Request {
+        method: request_line.next().unwrap_or_default().to_string(),
+        target: request_line.next().unwrap_or_default().to_string(),
+        authorization: value_of("authorization").to_string(),
+        body: String::from_utf8_lossy(&buf[head_end..head_end + len]).to_string(),
+    }
+}
+
+/// 上传凭据：POST 到凭据接口，带设备令牌，正文原样是调用方给的那份 JSON；
+/// 服务器回的元数据原样返回。
+#[test]
+fn an_upload_carries_the_device_token_and_the_whole_body() {
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            r#"{"kind":"newapi-token","subject":"conn-1","label":"ab***wxyz",
+                    "origin":"https://relay.example","fingerprint":"fp","created_at":7}"#
+                .to_string(),
+        )
+    });
+    let meta = client
+        .put_credential(json!({
+            "kind": "newapi-token", "subject": "conn-1", "label": "ab***wxyz",
+            "origin": "https://relay.example", "payload": { "cookie": "session=secret" }
+        }))
+        .unwrap();
+    assert_eq!(meta["fingerprint"], "fp");
+    assert_eq!(meta["created_at"], 7);
+
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/api/device/credentials");
+    assert_eq!(req.authorization, "Bearer device-token");
+    // 正文原样送到：服务器靠这些字段决定怎么加密、放在谁名下
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["kind"], "newapi-token");
+    assert_eq!(body["subject"], "conn-1");
+    assert_eq!(body["origin"], "https://relay.example");
+    assert_eq!(body["payload"], json!({ "cookie": "session=secret" }));
+}
+
+/// 服务器拒绝（400 参数不对、403 套餐限额）时，把它给的说明原样交回去。
+#[test]
+fn rejections_come_back_as_the_servers_own_message() {
+    for (status, message) in [(400, "不支持的凭据类型"), (403, "凭据数量已达套餐上限")]
+    {
+        let (client, _) =
+            fake_cloud(move |_| (status, serde_json::json!({ "error": message }).to_string()));
+        let err = client
+            .put_credential(json!({"kind": "other", "subject": "s", "payload": {}}))
+            .unwrap_err();
+        assert_eq!(err, message);
+    }
+}
+
+/// 带着令牌被 401 拒绝、且回的是云端自己的错误形状：这台电脑已被吊销。
+/// 别的失败（服务器出错、套餐限额、网关的纯文本 401、没带令牌的配对）都不算。
+#[test]
+fn only_the_clouds_own_rejection_of_the_token_counts_as_revoked() {
+    let (client, _) = fake_cloud(|_| (401, r#"{"error":"设备令牌无效或已吊销"}"#.to_string()));
+    assert_eq!(client.heartbeat().unwrap_err(), "设备令牌无效或已吊销");
+    assert!(client.revoked());
+
+    for (status, body) in [
+        (401, "Unauthorized".to_string()),
+        (401, "<html>401</html>".to_string()),
+        (403, r#"{"error":"凭据数量已达套餐上限"}"#.to_string()),
+        (500, r#"{"error":"服务器内部错误"}"#.to_string()),
+    ] {
+        let (client, _) = fake_cloud(move |_| (status, body));
+        assert!(client.heartbeat().is_err());
+        assert!(!client.revoked(), "HTTP {status} 不该当成吊销");
+    }
+
+    // 配对不带令牌：配对码不对也是 401，与吊销无关
+    let (client, _) = fake_cloud(|_| (401, r#"{"error":"配对码无效或已过期"}"#.to_string()));
+    let anonymous = CloudClient::new(&client.base, "").unwrap();
+    assert_eq!(
+        anonymous.pair("BAD", "x").unwrap_err(),
+        "配对码无效或已过期"
+    );
+    assert!(!anonymous.revoked());
+}
+
+/// 删除凭据打在「类型/主体」那条路径上；服务器说「本来就没有」也算删掉了。
+#[test]
+fn a_revoke_targets_the_credential_and_tolerates_a_missing_one() {
+    let (client, got) = fake_cloud(|_| (200, r#"{"ok":false}"#.to_string()));
+    client.delete_credential("newapi-token", "conn-1").unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "DELETE");
+    assert_eq!(req.target, "/api/device/credentials/newapi-token/conn-1");
+    assert_eq!(req.authorization, "Bearer device-token");
+
+    let (client, _) = fake_cloud(|_| (500, r#"{"error":"服务器内部错误"}"#.to_string()));
+    assert_eq!(
+        client
+            .delete_credential("zepp-account", "default")
+            .unwrap_err(),
+        "服务器内部错误"
+    );
+}
+
+#[test]
+fn runs_are_asked_for_by_timestamp_and_returned_as_a_list() {
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            r#"[{"id":"r2","task_local_id":"zepp-step","outcome":"checked-in","created_at":1701},
+                    {"id":"r1","task_local_id":"zepp-step","outcome":"failed","created_at":1700}]"#
+                .to_string(),
+        )
+    });
+    let runs = client.cloud_runs(1_699).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0]["outcome"], "checked-in");
+    assert_eq!(
+        got.recv().unwrap().target,
+        format!("/api/device/runs?since=1699&limit=200")
+    );
+
+    // 形状不对的应答不当成记录，也不 panic
+    let (client, _) = fake_cloud(|_| (200, r#"{"runs":[]}"#.to_string()));
+    assert!(client.cloud_runs(0).unwrap().is_empty());
+}

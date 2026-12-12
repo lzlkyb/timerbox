@@ -1,7 +1,22 @@
-import type { CheckinOutcome, SiteCheckinTask, SiteConnection, TaskConfig } from "./api";
+import type {
+  CheckinKind,
+  CheckinOutcome,
+  CheckinResult,
+  SiteCheckinTask,
+  SiteConnection,
+  SiteTemplate,
+  TaskConfig,
+} from "./api";
 
 /** 结论对应的展示色调：成功 / 需要注意 / 无需打扰 */
 export type CheckinTone = "ok" | "warn" | "muted";
+
+/** 探测认出的签到方式，一句人话。 */
+export const CHECKIN_KIND_LABEL: Record<CheckinKind, string> = {
+  independent: "页面上有独立的签到按钮，签完可以回查",
+  "on-login": "退出后重新登录即签到",
+  none: "没有可用的签到",
+};
 
 const LABEL: Record<CheckinOutcome["code"], string> = {
   "checked-in": "签到成功",
@@ -39,6 +54,34 @@ export function checkinMessage(o: CheckinOutcome): string {
   return `${checkinLabel(o)} · ${checkinDetail(o)}`;
 }
 
+/** 站点入口显示成主机名：下拉框里只需要让人认出是哪个域名。 */
+export function hostOf(origin: string): string {
+  try {
+    return new URL(origin).hostname;
+  } catch {
+    return origin;
+  }
+}
+
+/**
+ * 这次运行读到的余额，一句人话；没读到就是 null。
+ * 只显示站点原样报的数，不拿签到前后相减推「这次赚了多少」——
+ * 站点偶尔会把余额报成 0，相减会得出耸人听闻的结果。
+ */
+export function balanceText(r: CheckinResult): string | null {
+  const b = r.balance?.after ?? r.balance?.before ?? null;
+  if (!b) return null;
+  if (!b.per_unit) return `余额 ${b.quota} 额度`;
+  return `余额 $${(b.quota / b.per_unit).toFixed(2)}`;
+}
+
+/** 站点限流时要求的最短等待，一句人话；没有限流就是 null。 */
+export function retryText(r: CheckinResult): string | null {
+  const s = r.retry_after;
+  if (!s || s <= 0) return null;
+  return s >= 60 ? `站点要求至少等 ${Math.ceil(s / 60)} 分钟` : `站点要求至少等 ${s} 秒`;
+}
+
 /** 与后端 `is_success` / `is_failure` 同一口径：
  *  待确认与已跳过既不算成功也不算失败，不打扰用户。 */
 export function checkinTone(o: CheckinOutcome): CheckinTone {
@@ -67,9 +110,12 @@ export function checkinAuth(
   return { state: "bound", connection };
 }
 
+/** 由云端执行的任务不在这台电脑上跑：「执行」按钮的说明，也是「全部执行一次」跳过它的原因 */
+const CLOUD_RUN_REASON = "这个任务由云端执行，不会在这台电脑上运行";
+
 /**
  * 「执行」是否可用。刷步要有启用的 Zepp 账号，签到要有可用的站点授权 ——
- * 授权失效时再执行只会再撞一次登录页。
+ * 授权失效时再执行只会再撞一次登录页。由云端执行的任务不在这台电脑上跑。
  */
 export function taskCanRun(
   task: TaskConfig,
@@ -77,6 +123,7 @@ export function taskCanRun(
   connections: SiteConnection[],
 ): boolean {
   if (!task.enabled) return false;
+  if (task.cloud) return false;
   if (task.kind === "site-checkin") return checkinAuth(task, connections).state === "bound";
   return enabledAccounts > 0;
 }
@@ -88,6 +135,7 @@ export function runBlockReason(
   connections: SiteConnection[],
 ): string | null {
   if (!task.enabled) return null;
+  if (task.cloud) return CLOUD_RUN_REASON;
   if (task.kind === "site-checkin") {
     const auth = checkinAuth(task, connections);
     if (auth.state === "unbound") return "先绑定站点账号";
@@ -95,4 +143,33 @@ export function runBlockReason(
     return null;
   }
   return enabledAccounts === 0 ? "先添加并启用账号" : null;
+}
+
+/**
+ * 这个任务此刻能不能由云端执行；不能时返回原因。与后端 `cloud_blocker` 是同一套规则、
+ * 同一句话（任务卡原样显示它）：
+ * - 刷步：云端每个用户名下只放得下一份 Zepp 账号，必须恰好有一个启用的账号；
+ * - 站点签到：云端没有浏览器，只有「独立签到接口 + 能回查状态」的站点靠接口就能完成。
+ *
+ * 不看任务是否启用、授权是否还在，与后端口径一致。
+ */
+export function cloudBlockReason(
+  task: TaskConfig,
+  enabledAccounts: number,
+  templates: SiteTemplate[],
+): string | null {
+  if (task.kind !== "site-checkin") {
+    return enabledAccounts === 1
+      ? null
+      : `云端刷步目前只支持单个启用的账号（当前启用了 ${enabledAccounts} 个）`;
+  }
+  // 自行添加的站点模板存在配置里，所以只认后端给的模板列表
+  const tpl = templates.find((t) => t.id === task.template);
+  if (!tpl) return `找不到「${task.name}」的签到模板，无法由云端执行`;
+  if (!("Click" in tpl.action)) {
+    return `「${tpl.label}」靠「退出后重新登录」签到，必须在浏览器里完成，暂不支持由云端执行`;
+  }
+  const statusApi = tpl.action.Click?.status?.api;
+  if (typeof statusApi === "string" && statusApi.trim() !== "") return null;
+  return `「${tpl.label}」没有签到状态查询接口，云端无法确认结果，暂不支持由云端执行`;
 }
