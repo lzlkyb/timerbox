@@ -71,6 +71,8 @@ pub(super) async fn dashboard(
                 label: c.label.clone(),
                 origin: c.origin.clone(),
                 fingerprint: c.fingerprint.clone(),
+                device_id: c.device_id.unwrap_or_default(),
+                device: c.device.clone(),
             })
             .collect(),
     };

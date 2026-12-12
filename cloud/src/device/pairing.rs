@@ -63,58 +63,35 @@ pub async fn revoke(
     .fetch_all(&mut *tx)
     .await?;
 
+    // 这台设备专用的凭据：先查出来只为了审计里说清楚删了哪几份，
+    // 实际删除随 devices 的外键级联走（0006 起凭据带 device_id）。
+    let mut orphaned: Vec<(String, String)> = sqlx::query_as(
+        "SELECT kind, subject FROM credentials WHERE tenant_id = ? AND device_id = ?",
+    )
+    .bind(tenant.0)
+    .bind(device_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    orphaned.sort();
+
+    // 排着没跑的作业也作废：它跟着设备走，别的设备的同名任务不受影响
+    for (local_id, _, _) in &cloud_tasks {
+        sqlx::query(
+            "DELETE FROM cloud_jobs WHERE tenant_id = ? AND device_id = ? AND task_local_id = ? \
+             AND status = 'queued'",
+        )
+        .bind(tenant.0)
+        .bind(device_id)
+        .bind(local_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
     sqlx::query("DELETE FROM devices WHERE tenant_id = ? AND id = ?")
         .bind(tenant.0)
         .bind(device_id)
         .execute(&mut *tx)
         .await?;
-
-    let mut orphaned = Vec::new();
-    if !cloud_tasks.is_empty() {
-        for (local_id, _, _) in &cloud_tasks {
-            sqlx::query(
-                "DELETE FROM cloud_jobs \
-                 WHERE tenant_id = ? AND task_local_id = ? AND status = 'queued'",
-            )
-            .bind(tenant.0)
-            .bind(local_id)
-            .execute(&mut *tx)
-            .await?;
-        }
-        let used: HashSet<(String, String)> = cloud_tasks
-            .iter()
-            .map(|(local_id, kind, connection)| {
-                crate::credentials::key_for(kind, connection.as_deref(), local_id)
-            })
-            .collect();
-        let remaining: Vec<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT local_id, kind, connection_local_id FROM tasks \
-             WHERE tenant_id = ? AND executor = 'cloud'",
-        )
-        .bind(tenant.0)
-        .fetch_all(&mut *tx)
-        .await?;
-        let still_used: HashSet<(String, String)> = remaining
-            .iter()
-            .map(|(local_id, kind, connection)| {
-                crate::credentials::key_for(kind, connection.as_deref(), local_id)
-            })
-            .collect();
-        let mut gone: Vec<(String, String)> = used
-            .into_iter()
-            .filter(|key| !still_used.contains(key))
-            .collect();
-        gone.sort();
-        for (kind, subject) in &gone {
-            sqlx::query("DELETE FROM credentials WHERE tenant_id = ? AND kind = ? AND subject = ?")
-                .bind(tenant.0)
-                .bind(kind)
-                .bind(subject)
-                .execute(&mut *tx)
-                .await?;
-        }
-        orphaned = gone;
-    }
     tx.commit().await?;
 
     // 审计在事务外补记：它不是秘密，记漏一行也比让吊销失败强

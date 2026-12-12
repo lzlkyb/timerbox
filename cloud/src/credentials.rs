@@ -53,6 +53,11 @@ pub struct CredentialMeta {
     pub origin: String,
     pub fingerprint: String,
     pub created_at: i64,
+    /// 上传它的设备。设备接口上只列自己的，所以那里没填 id 与名字。
+    #[serde(default)]
+    pub device_id: Option<i64>,
+    #[serde(default)]
+    pub device: String,
 }
 
 /// 提交给执行器的已解密凭据。
@@ -133,10 +138,14 @@ pub fn normalize_origin(raw: &str) -> Result<String> {
         .to_string())
 }
 
+/// 凭据属于上传它的那台设备：Zepp 的主体是固定值，两台电脑各自一份账号密码，
+/// 不按设备分开就会互相覆盖（用着别人的账号登录）。站点授权的引用是 UUID，
+/// 跨设备本来就不重名，带上设备只是为了「同一条记录只能由它的主人改」。
 pub async fn upsert(
     pool: &SqlitePool,
     keys: &Keyring,
     tenant: TenantId,
+    device: i64,
     actor: &str,
     input: &CredentialInput,
 ) -> Result<CredentialMeta> {
@@ -145,6 +154,8 @@ pub async fn upsert(
     let label = input.label.trim().to_string();
     let fp = fingerprint(payload.as_bytes());
     let version = crate::settings::current_key_version(pool).await?;
+    // aad 只绑用途与主体，不绑设备：密文从一行挪到另一行就解不开的本事已经由这两样保证，
+    // 而把设备塞进去会让旧的密文在迁移后全部失效。
     let sealed = keys.seal_at(
         tenant,
         version,
@@ -153,13 +164,14 @@ pub async fn upsert(
     )?;
     let now = chrono::Utc::now().timestamp();
     sqlx::query(
-        "INSERT INTO credentials (tenant_id, kind, subject, ciphertext, key_version, fingerprint, \
-         label, origin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
-         ON CONFLICT(tenant_id, kind, subject) DO UPDATE SET \
+        "INSERT INTO credentials (tenant_id, device_id, kind, subject, ciphertext, key_version, \
+         fingerprint, label, origin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(tenant_id, device_id, kind, subject) DO UPDATE SET \
            ciphertext = excluded.ciphertext, key_version = excluded.key_version, \
            fingerprint = excluded.fingerprint, label = excluded.label, origin = excluded.origin",
     )
     .bind(tenant.0)
+    .bind(device)
     .bind(&input.kind)
     .bind(&subject)
     .bind(sealed)
@@ -185,15 +197,38 @@ pub async fn upsert(
         origin,
         fingerprint: fp,
         created_at: now,
+        device_id: Some(device),
+        device: String::new(),
     })
 }
 
+/// 看板用：这个账号下所有设备的凭据，带上设备名（人看得出是谁的）。
 pub async fn list(pool: &SqlitePool, tenant: TenantId) -> Result<Vec<CredentialMeta>> {
     let rows = sqlx::query_as::<_, CredentialMeta>(
-        "SELECT kind, subject, label, origin, fingerprint, created_at FROM credentials \
-         WHERE tenant_id = ? ORDER BY created_at",
+        "SELECT c.kind, c.subject, c.label, c.origin, c.fingerprint, c.created_at, \
+                c.device_id AS device_id, COALESCE(d.name, '') AS device \
+         FROM credentials c LEFT JOIN devices d ON d.id = c.device_id \
+         WHERE c.tenant_id = ? AND c.device_id IS NOT NULL ORDER BY d.name, c.created_at",
     )
     .bind(tenant.0)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+/// 设备接口用：只列自己的。另一台电脑的凭据与它无关。
+pub async fn list_for_device(
+    pool: &SqlitePool,
+    tenant: TenantId,
+    device: i64,
+) -> Result<Vec<CredentialMeta>> {
+    let rows = sqlx::query_as::<_, CredentialMeta>(
+        "SELECT kind, subject, label, origin, fingerprint, created_at, \
+                device_id AS device_id, '' AS device \
+         FROM credentials WHERE tenant_id = ? AND device_id = ? ORDER BY created_at",
+    )
+    .bind(tenant.0)
+    .bind(device)
     .fetch_all(pool)
     .await?;
     Ok(rows)
@@ -204,14 +239,16 @@ pub async fn open(
     pool: &SqlitePool,
     keys: &Keyring,
     tenant: TenantId,
+    device: i64,
     kind: &str,
     subject: &str,
 ) -> Result<Option<Opened>> {
     let row: Option<(Vec<u8>, i64, String, String)> = sqlx::query_as(
         "SELECT ciphertext, key_version, label, origin FROM credentials \
-         WHERE tenant_id = ? AND kind = ? AND subject = ?",
+         WHERE tenant_id = ? AND device_id = ? AND kind = ? AND subject = ?",
     )
     .bind(tenant.0)
+    .bind(device)
     .bind(kind)
     .bind(subject)
     .fetch_optional(pool)
@@ -231,21 +268,45 @@ pub async fn open(
 }
 
 /// 撤销即删除密文。任务下次执行时会因为找不到凭据而进入「需重新授权」。
+///
+/// `device` 为空表示网页上按租户撤销（看板里那一行来自哪个设备已经写在表单里，
+/// 正常都有值；空值只用于「清掉迁移前没有归属的旧行」）。
 pub async fn revoke(
     pool: &SqlitePool,
     tenant: TenantId,
+    device: Option<i64>,
     actor: &str,
     kind: &str,
     subject: &str,
 ) -> Result<bool> {
-    let done =
-        sqlx::query("DELETE FROM credentials WHERE tenant_id = ? AND kind = ? AND subject = ?")
+    let done = match device {
+        Some(device) => {
+            sqlx::query(
+                "DELETE FROM credentials \
+                 WHERE tenant_id = ? AND device_id = ? AND kind = ? AND subject = ?",
+            )
+            .bind(tenant.0)
+            .bind(device)
+            .bind(kind)
+            .bind(subject)
+            .execute(pool)
+            .await?
+        }
+        None => {
+            // 只清迁移前没有归属的旧行。不带 device 的删除绝不能碰有归属的记录，
+            // 否则会把别的设备正在用的那份一起删掉。
+            sqlx::query(
+                "DELETE FROM credentials \
+                 WHERE tenant_id = ? AND device_id IS NULL AND kind = ? AND subject = ?",
+            )
             .bind(tenant.0)
             .bind(kind)
             .bind(subject)
             .execute(pool)
-            .await?;
-    let deleted = done.rows_affected() == 1;
+            .await?
+        }
+    };
+    let deleted = done.rows_affected() > 0;
     if deleted {
         audit::record(
             pool,
@@ -262,13 +323,16 @@ pub async fn revoke(
 pub async fn exists(
     pool: &SqlitePool,
     tenant: TenantId,
+    device: i64,
     kind: &str,
     subject: &str,
 ) -> Result<bool> {
     let row: Option<(i64,)> = sqlx::query_as(
-        "SELECT 1 FROM credentials WHERE tenant_id = ? AND kind = ? AND subject = ?",
+        "SELECT 1 FROM credentials \
+         WHERE tenant_id = ? AND device_id = ? AND kind = ? AND subject = ?",
     )
     .bind(tenant.0)
+    .bind(device)
     .bind(kind)
     .bind(subject)
     .fetch_optional(pool)

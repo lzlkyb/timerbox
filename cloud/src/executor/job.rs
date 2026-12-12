@@ -3,15 +3,19 @@ use super::*;
 /// 给所有「已到点」的云端任务补上今天的作业。任务表里没有的、停用的都不建；
 /// 租户被封的也不建 —— 封禁要即时生效，不能等到它解封那天才停。
 pub(super) async fn seed_due_jobs(pool: &SqlitePool) -> Result<()> {
-    let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(
-        "SELECT tenant_id, local_id, kind, schedule_json, timezone FROM tasks \
-         WHERE executor = 'cloud' AND enabled = 1 \
+    let rows: Vec<(i64, Option<i64>, String, String, String, String)> = sqlx::query_as(
+        "SELECT tenant_id, device_id, local_id, kind, schedule_json, timezone FROM tasks \
+         WHERE executor = 'cloud' AND enabled = 1 AND device_id IS NOT NULL \
            AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active')",
     )
     .fetch_all(pool)
     .await?;
     let now = Utc::now().timestamp();
-    for (tenant_id, local_id, kind, schedule_json, timezone) in rows {
+    for (tenant_id, device_id, local_id, kind, schedule_json, timezone) in rows {
+        // 迁移前没有归属的镜像不再执行：分不清是哪台电脑的任务
+        let Some(device_id) = device_id else {
+            continue;
+        };
         let Ok(schedule) = serde_json::from_str::<Value>(&schedule_json) else {
             continue;
         };
@@ -39,11 +43,13 @@ pub(super) async fn seed_due_jobs(pool: &SqlitePool) -> Result<()> {
         }
         sqlx::query(
             "INSERT OR IGNORE INTO cloud_jobs \
-             (id, tenant_id, task_local_id, kind, business_day, status, attempts, run_at, \
-              trigger, detail, updated_at) VALUES (?, ?, ?, ?, ?, 'queued', 0, ?, 'schedule', '', ?)",
+             (id, tenant_id, device_id, task_local_id, kind, business_day, status, attempts, run_at, \
+              trigger, detail, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'schedule', '', ?)",
         )
         .bind(new_id())
         .bind(tenant_id)
+        .bind(device_id)
         .bind(&local_id)
         .bind(&kind)
         .bind(&day)
@@ -89,11 +95,18 @@ pub(super) async fn run_task(
     cfg: &Config,
     job: &Job,
 ) -> Result<Verdict> {
+    // 同一账号下两台电脑可能有同名任务（默认任务都叫 `zepp-step`），所以一定要按设备取。
+    let Some(device_id) = job.device_id else {
+        return Ok(Verdict::Failed {
+            detail: "这个作业没有设备归属（迁移前的旧数据），请让桌面端重新推一次快照".into(),
+        });
+    };
     let task: Option<(String, String, Option<String>, String)> = sqlx::query_as(
         "SELECT kind, schedule_json, connection_local_id, timezone FROM tasks \
-         WHERE tenant_id = ? AND local_id = ? AND executor = 'cloud'",
+         WHERE tenant_id = ? AND device_id = ? AND local_id = ? AND executor = 'cloud'",
     )
     .bind(job.tenant_id)
+    .bind(device_id)
     .bind(&job.task_local_id)
     .fetch_optional(pool)
     .await?;
@@ -106,7 +119,7 @@ pub(super) async fn run_task(
     let tenant = TenantId(job.tenant_id);
     let (cred_kind, subject) =
         credentials::key_for(&kind, connection.as_deref(), &job.task_local_id);
-    let opened = credentials::open(pool, keys, tenant, &cred_kind, &subject).await?;
+    let opened = credentials::open(pool, keys, tenant, device_id, &cred_kind, &subject).await?;
     let Some(opened) = opened else {
         return Ok(Verdict::NeedsAuth {
             detail: "凭据未上传或已撤销，请在桌面端重新开启云端执行".into(),

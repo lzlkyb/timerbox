@@ -40,6 +40,9 @@ pub const MAX_STEP_LIMIT: u32 = 100_000;
 pub struct Job {
     #[serde(skip)]
     pub tenant_id: i64,
+    /// 这个作业是哪台设备的任务。迁移前留下的行没有归属（`None`），不再执行。
+    #[serde(skip)]
+    pub device_id: Option<i64>,
     pub id: String,
     pub task_local_id: String,
     pub kind: String,
@@ -129,9 +132,9 @@ pub async fn tick(pool: &SqlitePool, keys: &Keyring, cfg: &Config) -> Result<usi
     reclaim_stale(pool).await?;
     let now = Utc::now().timestamp();
     let due: Vec<Job> = sqlx::query_as(
-        "SELECT tenant_id, id, task_local_id, kind, business_day, status, attempts, run_at, \
-                trigger, detail, updated_at \
-         FROM cloud_jobs WHERE status = 'queued' AND run_at <= ? \
+        "SELECT tenant_id, device_id, id, task_local_id, kind, business_day, status, attempts, \
+                run_at, trigger, detail, updated_at \
+         FROM cloud_jobs WHERE status = 'queued' AND run_at <= ? AND device_id IS NOT NULL \
            AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active') \
          ORDER BY run_at LIMIT 8",
     )

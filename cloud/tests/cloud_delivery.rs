@@ -41,6 +41,8 @@ async fn webhook_receives_alerts_but_not_unwanted_success_notes() {
     let day = "2026-12-12";
     let job = executor::Job {
         tenant_id: t.tenant.0,
+        // 这个用例只验通知投递，不执行任务，所以作业不需要设备归属
+        device_id: None,
         id: "j1".into(),
         task_local_id: "site-checkin-1".into(),
         kind: "site-checkin".into(),

@@ -1,12 +1,20 @@
 use super::*;
 
 /// 网页「立即执行」：云端任务不走设备命令，直接排今天的作业。
-pub async fn trigger(pool: &SqlitePool, tenant: TenantId, task_local_id: &str) -> Result<Trigger> {
+///
+/// 一定要带设备：同一账号下两台电脑可能有同名任务，只凭任务标识分不清是哪一台。
+pub async fn trigger(
+    pool: &SqlitePool,
+    tenant: TenantId,
+    device: i64,
+    task_local_id: &str,
+) -> Result<Trigger> {
     let task: Option<(String, String)> = sqlx::query_as(
         "SELECT kind, timezone FROM tasks \
-         WHERE tenant_id = ? AND local_id = ? AND executor = 'cloud'",
+         WHERE tenant_id = ? AND device_id = ? AND local_id = ? AND executor = 'cloud'",
     )
     .bind(tenant.0)
+    .bind(device)
     .bind(task_local_id)
     .fetch_optional(pool)
     .await?;
@@ -19,9 +27,10 @@ pub async fn trigger(pool: &SqlitePool, tenant: TenantId, task_local_id: &str) -
     }
     let existing: Option<(String, i64)> = sqlx::query_as(
         "SELECT status, attempts FROM cloud_jobs \
-         WHERE tenant_id = ? AND task_local_id = ? AND business_day = ?",
+         WHERE tenant_id = ? AND device_id = ? AND task_local_id = ? AND business_day = ?",
     )
     .bind(tenant.0)
+    .bind(device)
     .bind(task_local_id)
     .bind(&day)
     .fetch_optional(pool)
@@ -33,11 +42,13 @@ pub async fn trigger(pool: &SqlitePool, tenant: TenantId, task_local_id: &str) -
         Some(_) => {
             sqlx::query(
                 "UPDATE cloud_jobs SET status = 'queued', run_at = ?, attempts = 0, detail = '', \
-                 updated_at = ? WHERE tenant_id = ? AND task_local_id = ? AND business_day = ?",
+                 updated_at = ? \
+                 WHERE tenant_id = ? AND device_id = ? AND task_local_id = ? AND business_day = ?",
             )
             .bind(now)
             .bind(now)
             .bind(tenant.0)
+            .bind(device)
             .bind(task_local_id)
             .bind(&day)
             .execute(pool)
@@ -45,12 +56,13 @@ pub async fn trigger(pool: &SqlitePool, tenant: TenantId, task_local_id: &str) -
         }
         None => {
             sqlx::query(
-                "INSERT INTO cloud_jobs (id, tenant_id, task_local_id, kind, business_day, status, \
-                 attempts, run_at, trigger, detail, updated_at) \
-                 VALUES (?, ?, ?, ?, ?, 'queued', 0, ?, 'web', '', ?)",
+                "INSERT INTO cloud_jobs (id, tenant_id, device_id, task_local_id, kind, \
+                 business_day, status, attempts, run_at, trigger, detail, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'web', '', ?)",
             )
             .bind(new_id())
             .bind(tenant.0)
+            .bind(device)
             .bind(task_local_id)
             .bind(&kind)
             .bind(&day)
@@ -65,8 +77,8 @@ pub async fn trigger(pool: &SqlitePool, tenant: TenantId, task_local_id: &str) -
 
 pub async fn recent_jobs(pool: &SqlitePool, tenant: TenantId, limit: i64) -> Result<Vec<Job>> {
     let rows = sqlx::query_as::<_, Job>(
-        "SELECT tenant_id, id, task_local_id, kind, business_day, status, attempts, run_at, \
-                trigger, detail, updated_at \
+        "SELECT tenant_id, device_id, id, task_local_id, kind, business_day, status, attempts, \
+                run_at, trigger, detail, updated_at \
          FROM cloud_jobs WHERE tenant_id = ? ORDER BY updated_at DESC LIMIT ?",
     )
     .bind(tenant.0)

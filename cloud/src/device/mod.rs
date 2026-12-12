@@ -9,7 +9,6 @@ use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use std::collections::HashSet;
 
 mod command;
 mod pairing;
@@ -140,14 +139,18 @@ pub struct RunItem {
 pub async fn runs_since(
     pool: &SqlitePool,
     tenant: TenantId,
+    device: i64,
     since: i64,
     limit: i64,
 ) -> Result<Vec<RunItem>> {
+    // 按设备取：同一账号下两台电脑可能有同名任务，桌面端只该看到自己那台的记录。
     let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
         "SELECT id, task_local_id, outcome, created_at FROM runs \
-         WHERE tenant_id = ? AND created_at > ? ORDER BY created_at, rowid LIMIT ?",
+         WHERE tenant_id = ? AND device_id = ? AND created_at > ? \
+         ORDER BY created_at, rowid LIMIT ?",
     )
     .bind(tenant.0)
+    .bind(device)
     .bind(since)
     .bind(limit.clamp(1, 200))
     .fetch_all(pool)

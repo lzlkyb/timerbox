@@ -42,12 +42,13 @@ async fn revoking_a_device_clears_its_mirror_jobs_and_credentials() {
 
     // A 的站点任务有一条排着还没执行的作业
     sqlx::query(
-        "INSERT INTO cloud_jobs (id, tenant_id, task_local_id, kind, business_day, status, \
-         attempts, run_at, trigger, detail, updated_at) \
-         VALUES ('job-a-site', ?, 'a-site', 'site-checkin', '2026-12-12', 'queued', 0, 1, \
+        "INSERT INTO cloud_jobs (id, tenant_id, device_id, task_local_id, kind, business_day, \
+         status, attempts, run_at, trigger, detail, updated_at) \
+         VALUES ('job-a-site', ?, ?, 'a-site', 'site-checkin', '2026-12-12', 'queued', 0, 1, \
          'schedule', '', 1)",
     )
     .bind(t.tenant.0)
+    .bind(device_a)
     .execute(&t.pool)
     .await
     .unwrap();
@@ -83,20 +84,15 @@ async fn revoking_a_device_clears_its_mirror_jobs_and_credentials() {
     .unwrap();
     assert_eq!(jobs.0, 0, "排着没跑的作业要作废");
 
-    // 凭据：站点那份只有 A 在用，删了；刷步 B 还在用，留着
+    // 凭据是设备私有的（两台电脑各传各的），随设备一起删。
+    // 别的设备要用，得自己再传一份 —— 共用一份就成了「用着别人的账号」。
     let keys: Vec<(String, String)> = credentials::list(&t.pool, t.tenant)
         .await
         .unwrap()
         .into_iter()
         .map(|c| (c.kind, c.subject))
         .collect();
-    assert_eq!(
-        keys,
-        [(
-            credentials::KIND_ZEPP.to_string(),
-            credentials::ZEPP_SUBJECT.to_string()
-        )]
-    );
+    assert!(keys.is_empty(), "A 传上去的凭据要跟着 A 走：{keys:?}");
 
     // 审计里说得清撤了哪份
     let rows: Vec<(String, String)> =
@@ -110,7 +106,7 @@ async fn revoking_a_device_clears_its_mirror_jobs_and_credentials() {
         "newapi-token conn-1".to_string()
     )));
     assert!(rows.iter().any(|(action, detail)| {
-        action == "device.revoke" && detail.contains("A 的电脑") && detail.contains("1 条")
+        action == "device.revoke" && detail.contains("A 的电脑") && detail.contains("2 条")
     }));
 
     // 已经吊销的设备再吊一次不算成功
@@ -164,15 +160,17 @@ async fn run_page(t: &TestApp, token: &str, since: i64, limit: i64) -> Vec<i64> 
 #[tokio::test]
 async fn device_runs_are_oldest_first_so_a_backlog_can_be_paged_through() {
     let t = setup().await;
-    let (_, token) = pair(&t, "A 的电脑").await;
+    let (dev, token) = pair(&t, "A 的电脑").await;
+    let device_id = dev["device_id"].as_i64().unwrap();
     for (id, at) in [("run-1", 10), ("run-2", 20), ("run-3", 30)] {
         sqlx::query(
-            "INSERT INTO runs (id, tenant_id, task_local_id, business_day, outcome, detail, trigger, \
-             elapsed_ms, created_at) VALUES (?, ?, 'task-1', '2026-12-12', 'checked-in', '', \
-             'schedule', 1, ?)",
+            "INSERT INTO runs (id, tenant_id, device_id, task_local_id, business_day, outcome, \
+             detail, trigger, elapsed_ms, created_at) \
+             VALUES (?, ?, ?, 'task-1', '2026-12-12', 'checked-in', '', 'schedule', 1, ?)",
         )
         .bind(id)
         .bind(t.tenant.0)
+        .bind(device_id)
         .bind(at)
         .execute(&t.pool)
         .await

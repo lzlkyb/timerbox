@@ -131,11 +131,14 @@ pub(super) async fn write_run(
 ) -> Result<()> {
     let (site, account) = match job.kind.as_str() {
         "site-checkin" => {
+            // 上一条同一条任务的记录：按设备取，别把另一台电脑的站点/账号继承过来
             let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                "SELECT site, account FROM runs WHERE tenant_id = ? AND task_local_id = ? \
+                "SELECT site, account FROM runs \
+                 WHERE tenant_id = ? AND device_id = ? AND task_local_id = ? \
                  ORDER BY created_at DESC LIMIT 1",
             )
             .bind(job.tenant_id)
+            .bind(job.device_id)
             .bind(&job.task_local_id)
             .fetch_optional(pool)
             .await?;
@@ -144,12 +147,13 @@ pub(super) async fn write_run(
         _ => (Some("zepp".to_string()), None),
     };
     sqlx::query(
-        "INSERT INTO runs (id, tenant_id, task_local_id, site, account, business_day, outcome, \
-         detail, balance_json, retry_after, trigger, elapsed_ms, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO runs (id, tenant_id, device_id, task_local_id, site, account, business_day, \
+         outcome, detail, balance_json, retry_after, trigger, elapsed_ms, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(new_id())
     .bind(job.tenant_id)
+    .bind(job.device_id)
     .bind(&job.task_local_id)
     .bind(site)
     .bind(account)

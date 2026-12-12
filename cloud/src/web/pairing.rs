@@ -61,7 +61,9 @@ pub(super) async fn trigger_task(
         return Ok((StatusCode::NOT_FOUND, notice("这台设备上没有这个任务")).into_response());
     };
     if executor == "cloud" {
-        let msg = match crate::executor::trigger(&state.pool, auth.tenant, &form.task).await? {
+        let msg = match crate::executor::trigger(&state.pool, auth.tenant, form.device, &form.task)
+            .await?
+        {
             crate::executor::Trigger::Queued => "已排进云端队列，一分钟内执行",
             crate::executor::Trigger::AlreadyQueued => "今天的作业已经在队列里了",
             crate::executor::Trigger::AlreadyDone => "今天已经执行过",
@@ -234,6 +236,7 @@ pub(super) async fn api_device_runs(
     match device::runs_since(
         &state.pool,
         dev.tenant,
+        dev.device_id,
         q.since.unwrap_or(0),
         q.limit.unwrap_or(50),
     )

@@ -271,6 +271,15 @@ pub fn snapshot_task(kind: &str, connection: Option<&str>) -> device::SnapshotTa
     }
 }
 
+/// 这个租户下第一台设备的 id。测试里一般只配一台，够用。
+pub async fn device_id_of(t: &T) -> i64 {
+    sqlx::query_scalar("SELECT id FROM devices WHERE tenant_id = ? ORDER BY id LIMIT 1")
+        .bind(t.tenant.0)
+        .fetch_one(&t.pool)
+        .await
+        .unwrap()
+}
+
 pub async fn cloud_device(t: &T, kind: &str, connection: Option<&str>) -> device::DeviceAuth {
     let code = device::new_pairing_code(&t.pool, t.tenant).await.unwrap();
     let paired = device::pair(&t.pool, &code, "测试机")
@@ -340,10 +349,17 @@ pub async fn newapi_ready() -> (T, Shared) {
     let t = setup().await;
     let shared: Shared = Arc::new(Mutex::new(Mock::default()));
     let origin = spawn(upstream(shared.clone())).await;
-    cloud_device(&t, "site-checkin", Some("conn-1")).await;
-    credentials::upsert(&t.pool, &t.keys, t.tenant, "测试机", &newapi_input(&origin))
-        .await
-        .unwrap();
+    let dev = cloud_device(&t, "site-checkin", Some("conn-1")).await;
+    credentials::upsert(
+        &t.pool,
+        &t.keys,
+        t.tenant,
+        dev.device_id,
+        "测试机",
+        &newapi_input(&origin),
+    )
+    .await
+    .unwrap();
     (t, shared)
 }
 
@@ -356,11 +372,12 @@ pub async fn zepp_ready() -> (T, Shared) {
         account: origin.clone(),
         mifit: origin,
     };
-    cloud_device(&t, "zepp-step", None).await;
+    let dev = cloud_device(&t, "zepp-step", None).await;
     credentials::upsert(
         &t.pool,
         &t.keys,
         t.tenant,
+        dev.device_id,
         "测试机",
         &credentials::CredentialInput {
             kind: credentials::KIND_ZEPP.into(),

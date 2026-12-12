@@ -9,23 +9,45 @@ use common::*;
 async fn credentials_never_cross_tenants() {
     let t = setup().await;
     let origin = "https://api.example.com";
-    credentials::upsert(&t.pool, &t.keys, t.tenant, "测试机", &newapi_input(origin))
-        .await
-        .unwrap();
+    let dev = cloud_device(&t, "site-checkin", Some("conn-1")).await;
+    credentials::upsert(
+        &t.pool,
+        &t.keys,
+        t.tenant,
+        dev.device_id,
+        "测试机",
+        &newapi_input(origin),
+    )
+    .await
+    .unwrap();
     let other = auth::create_tenant(&t.pool, "b@example.com", "password-123", false)
         .await
         .unwrap();
     assert!(
-        credentials::open(&t.pool, &t.keys, other, credentials::KIND_NEWAPI, "conn-1")
-            .await
-            .unwrap()
-            .is_none()
+        credentials::open(
+            &t.pool,
+            &t.keys,
+            other,
+            dev.device_id,
+            credentials::KIND_NEWAPI,
+            "conn-1"
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
     assert!(credentials::list(&t.pool, other).await.unwrap().is_empty());
     assert!(
-        !credentials::revoke(&t.pool, other, "b", credentials::KIND_NEWAPI, "conn-1")
-            .await
-            .unwrap()
+        !credentials::revoke(
+            &t.pool,
+            other,
+            Some(dev.device_id),
+            "b",
+            credentials::KIND_NEWAPI,
+            "conn-1"
+        )
+        .await
+        .unwrap()
     );
     assert_eq!(credentials::count(&t.pool, t.tenant).await.unwrap(), 1);
 
@@ -45,11 +67,12 @@ async fn free_plan_quotas_are_enforced() {
         .execute(&t.pool)
         .await
         .unwrap();
+    let dev = cloud_device(&t, "site-checkin", Some("conn-1")).await;
     let limit = timerbox_cloud::quota::limits("free").credentials;
     for i in 0..limit {
         let mut input = newapi_input("https://api.example.com");
         input.subject = format!("conn-{i}");
-        credentials::upsert(&t.pool, &t.keys, t.tenant, "测试机", &input)
+        credentials::upsert(&t.pool, &t.keys, t.tenant, dev.device_id, "测试机", &input)
             .await
             .unwrap();
     }
@@ -92,6 +115,7 @@ async fn key_rotation_keeps_every_credential_readable() {
         &t.pool,
         &t.keys,
         t.tenant,
+        device_id_of(&t).await,
         credentials::KIND_NEWAPI,
         "conn-1",
     )
@@ -102,9 +126,16 @@ async fn key_rotation_keeps_every_credential_readable() {
     // 新上传的凭据直接用新版本封
     let mut input = newapi_input("https://api.example.com");
     input.subject = "conn-2".into();
-    credentials::upsert(&t.pool, &t.keys, t.tenant, "测试机", &input)
-        .await
-        .unwrap();
+    credentials::upsert(
+        &t.pool,
+        &t.keys,
+        t.tenant,
+        device_id_of(&t).await,
+        "测试机",
+        &input,
+    )
+    .await
+    .unwrap();
     let v: i64 = sqlx::query_scalar(
         "SELECT key_version FROM credentials WHERE tenant_id = ? AND subject = 'conn-2'",
     )
@@ -219,11 +250,12 @@ async fn banned_tenant_stops_cloud_execution_until_unbanned() {
         .date_naive()
         .to_string();
     sqlx::query(
-        "INSERT INTO cloud_jobs (id, tenant_id, task_local_id, kind, business_day, status, attempts, \
-         run_at, trigger, detail, updated_at) \
-         VALUES ('job-early', ?, 'site-checkin-1', 'site-checkin', ?, 'queued', 0, 1, 'schedule', '', 1)",
+        "INSERT INTO cloud_jobs (id, tenant_id, device_id, task_local_id, kind, business_day, \
+         status, attempts, run_at, trigger, detail, updated_at) \
+         VALUES ('job-early', ?, ?, 'site-checkin-1', 'site-checkin', ?, 'queued', 0, 1, 'schedule', '', 1)",
     )
     .bind(t.tenant.0)
+    .bind(device_id_of(&t).await)
     .bind(&today)
     .execute(&t.pool)
     .await
@@ -302,14 +334,6 @@ async fn web_trigger_runs_a_cloud_task_once() {
     .await;
     assert!(body_text(res).await.contains("今天已经执行过"));
     assert_eq!(shared.lock().unwrap().posts, 1);
-}
-
-async fn device_id_of(t: &T) -> i64 {
-    sqlx::query_scalar("SELECT id FROM devices WHERE tenant_id = ?")
-        .bind(t.tenant.0)
-        .fetch_one(&t.pool)
-        .await
-        .unwrap()
 }
 
 #[tokio::test]

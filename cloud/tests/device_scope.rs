@@ -1,0 +1,169 @@
+//! 同一账号下的两台电脑：任务标识可能撞名（默认任务都叫 `zepp-step`），
+//! 云端执行的作业、运行记录与凭据都要按设备分开。
+//!
+//! 这三样早期都是租户级的，两台电脑会抢同一个作业、互相覆盖账号密码、
+//! 把对方的执行结果记进自己的日志。
+
+mod device_common;
+use device_common::*;
+
+/// 两台电脑推同一个 `zepp-step`：各有一份镜像、各有一份凭据，读回来的是自己的账号。
+#[tokio::test]
+async fn two_devices_sharing_a_task_id_keep_their_own_credentials() {
+    let t = setup().await;
+    let (a, token_a) = pair(&t, "A 的电脑").await;
+    let (b, token_b) = pair(&t, "B 的电脑").await;
+    let device_a = a["device_id"].as_i64().unwrap();
+    let device_b = b["device_id"].as_i64().unwrap();
+
+    for token in [&token_a, &token_b] {
+        let res = send_device(
+            &t,
+            token,
+            snapshot(json!([cloud_task("zepp-step", "zepp-step", None)])),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK, "{}", body_json(res).await);
+    }
+
+    // 两边都用同一个主体（Zepp 的凭据主体固定是 default），账号却各不相同
+    for (token, user) in [(&token_a, "a@example.com"), (&token_b, "b@example.com")] {
+        let res = send_device(
+            &t,
+            token,
+            Request::builder()
+                .method("POST")
+                .uri("/api/device/credentials")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "kind": credentials::KIND_ZEPP,
+                        "subject": credentials::ZEPP_SUBJECT,
+                        "label": user,
+                        "payload": {"username": user, "password": "pw"},
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK, "{}", body_json(res).await);
+    }
+    assert_eq!(
+        credentials::count(&t.pool, t.tenant).await.unwrap(),
+        2,
+        "两台电脑各有一份，不能互相覆盖"
+    );
+
+    for (device, user) in [(device_a, "a@example.com"), (device_b, "b@example.com")] {
+        let opened = credentials::open(
+            &t.pool,
+            &t.keys,
+            t.tenant,
+            device,
+            credentials::KIND_ZEPP,
+            credentials::ZEPP_SUBJECT,
+        )
+        .await
+        .unwrap()
+        .expect("自己那份要在");
+        assert_eq!(opened.payload["username"], user, "不能拿到另一台的账号");
+    }
+
+    // 设备接口只列自己的，看不到对方的标签
+    let res = send_device(
+        &t,
+        &token_a,
+        Request::builder()
+            .uri("/api/device/credentials")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let list = body_json(res).await;
+    assert_eq!(list.as_array().map(Vec::len), Some(1));
+    assert_eq!(list[0]["label"], "a@example.com");
+}
+
+/// 同一天、同一个任务标识，两台电脑各能排一单；同一台电脑的同一单不会被重复排。
+#[tokio::test]
+async fn the_same_task_id_can_be_queued_for_both_devices() {
+    let t = setup().await;
+    let (a, _) = pair(&t, "A 的电脑").await;
+    let (b, _) = pair(&t, "B 的电脑").await;
+    let device_a = a["device_id"].as_i64().unwrap();
+    let device_b = b["device_id"].as_i64().unwrap();
+
+    let enqueue = |id: &str, device: i64| {
+        sqlx::query(
+            "INSERT INTO cloud_jobs (id, tenant_id, device_id, task_local_id, kind, business_day, \
+             status, attempts, run_at, trigger, detail, updated_at) \
+             VALUES (?, ?, ?, 'zepp-step', 'zepp-step', '2026-12-12', 'queued', 0, 1, 'schedule', '', 1)",
+        )
+        .bind(id.to_string())
+        .bind(t.tenant.0)
+        .bind(device)
+        .execute(&t.pool)
+    };
+
+    enqueue("job-a", device_a).await.expect("A 的作业要能排");
+    enqueue("job-b", device_b)
+        .await
+        .expect("B 的同名任务也要能排");
+    assert!(
+        enqueue("job-a-again", device_a).await.is_err(),
+        "同一台设备的同一天只能有一个作业"
+    );
+
+    let jobs: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT device_id, id FROM cloud_jobs WHERE tenant_id = ? ORDER BY device_id",
+    )
+    .bind(t.tenant.0)
+    .fetch_all(&t.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        jobs,
+        [
+            (device_a, "job-a".to_string()),
+            (device_b, "job-b".to_string())
+        ]
+    );
+}
+
+/// 拉执行记录只拿自己那台的：两台电脑的同名任务都有记录时不能串。
+#[tokio::test]
+async fn a_device_only_sees_its_own_execution_records() {
+    let t = setup().await;
+    let (a, token_a) = pair(&t, "A 的电脑").await;
+    let (b, _) = pair(&t, "B 的电脑").await;
+    let device_a = a["device_id"].as_i64().unwrap();
+    let device_b = b["device_id"].as_i64().unwrap();
+
+    for (id, device) in [("run-a", device_a), ("run-b", device_b)] {
+        sqlx::query(
+            "INSERT INTO runs (id, tenant_id, device_id, task_local_id, business_day, outcome, \
+             detail, trigger, elapsed_ms, created_at) \
+             VALUES (?, ?, ?, 'zepp-step', '2026-12-12', 'checked-in', '', 'schedule', 1, 100)",
+        )
+        .bind(id)
+        .bind(t.tenant.0)
+        .bind(device)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+    }
+
+    let res = send_device(
+        &t,
+        &token_a,
+        Request::builder()
+            .uri("/api/device/runs?since=99")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let runs = body_json(res).await;
+    assert_eq!(runs.as_array().map(Vec::len), Some(1));
+    assert_eq!(runs[0]["id"], "run-a");
+}

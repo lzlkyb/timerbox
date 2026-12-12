@@ -85,10 +85,11 @@
       <p class="muted">云端没有保存任何凭据。</p>
     {% else %}
       <table>
-        <thead><tr><th>类型</th><th>账号</th><th>站点</th><th>指纹</th><th></th></tr></thead>
+        <thead><tr><th>设备</th><th>类型</th><th>账号</th><th>站点</th><th>指纹</th><th></th></tr></thead>
         <tbody>
         {% for c in creds %}
           <tr>
+            <td class="detail">{% if c.device.is_empty() %}—{% else %}{{ c.device }}{% endif %}</td>
             <td>{{ c.kind }}</td>
             <td>{% if c.label.is_empty() %}{{ c.subject }}{% else %}{{ c.label }}{% endif %}</td>
             <td class="detail">{{ c.origin }}</td>
@@ -96,6 +97,7 @@
             <td>
               <form method="post" action="/credentials/{{ c.kind_id }}/{{ c.subject }}/revoke">
                 <input type="hidden" name="_csrf" value="{{ csrf }}">
+                <input type="hidden" name="device" value="{{ c.device_id }}">
                 <button class="link danger" type="submit">撤销</button>
               </form>
             </td>

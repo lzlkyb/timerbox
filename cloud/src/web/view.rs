@@ -46,6 +46,9 @@ pub(super) struct CredRow {
     pub(super) label: String,
     pub(super) origin: String,
     pub(super) fingerprint: String,
+    /// 上传它的设备：这份凭据属于哪台电脑，撤销时也按它删
+    pub(super) device_id: i64,
+    pub(super) device: String,
 }
 
 pub(super) struct RunRow {

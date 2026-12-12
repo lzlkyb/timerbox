@@ -19,6 +19,8 @@ pub struct TestApp {
     pub app: Router,
     pub pool: SqlitePool,
     pub tenant: TenantId,
+    /// 与线上那台共用的主密钥：解密凭据的用例要它
+    pub keys: Keyring,
     pub _dir: tempfile::TempDir,
 }
 
@@ -30,11 +32,13 @@ pub async fn setup() -> TestApp {
         .await
         .unwrap();
     let cfg = config::for_tests(db_path, dir.path().join("master.key"));
-    let app = web::router(AppState::new(pool.clone(), Keyring::random(), cfg));
+    let keys = Keyring::new([7u8; 32]);
+    let app = web::router(AppState::new(pool.clone(), Keyring::new([7u8; 32]), cfg));
     TestApp {
         app,
         pool,
         tenant,
+        keys,
         _dir: dir,
     }
 }
