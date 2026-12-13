@@ -55,15 +55,23 @@ async fn webhook_receives_alerts_but_not_unwanted_success_notes() {
         updated_at: 0,
     };
     // 成功类：没勾「成功也通知」，不投递
-    timerbox_cloud::events::after_run(&t.pool, &t.keys, &job, "checked-in").await;
+    timerbox_cloud::events::after_run(&t.pool, &t.keys, &job, "checked-in", "").await;
     notify::deliver_pending(&t.pool, &t.keys, &t.cfg)
         .await
         .unwrap();
     assert!(received.lock().unwrap().is_empty());
 
-    // 需要重新授权：告警，投递；同一件事同一天只发一条
+    // 需要重新授权：告警，投递；同一件事同一天只发一条。原因要进正文 ——
+    // 只写「凭据失效」的话，用户得自己去翻执行日志才知道是哪一种
     for _ in 0..3 {
-        timerbox_cloud::events::after_run(&t.pool, &t.keys, &job, "needs-auth").await;
+        timerbox_cloud::events::after_run(
+            &t.pool,
+            &t.keys,
+            &job,
+            "needs-auth",
+            "凭据未上传或已撤销，请在桌面端重新开启云端执行",
+        )
+        .await;
     }
     notify::deliver_pending(&t.pool, &t.keys, &t.cfg)
         .await
@@ -71,12 +79,9 @@ async fn webhook_receives_alerts_but_not_unwanted_success_notes() {
     let got = received.lock().unwrap().clone();
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0]["msgtype"], "text");
-    assert!(
-        got[0]["text"]["content"]
-            .as_str()
-            .unwrap()
-            .contains("需要重新授权")
-    );
+    let content = got[0]["text"]["content"].as_str().unwrap();
+    assert!(content.contains("需要重新授权"), "{content}");
+    assert!(content.contains("凭据未上传或已撤销"), "{content}");
 
     let failed: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM notifications WHERE status = 'sent'")

@@ -10,7 +10,11 @@ use crate::executor::Job;
 use crate::models::TenantId;
 use crate::notify;
 
-pub async fn after_run(pool: &SqlitePool, keys: &Keyring, job: &Job, outcome: &str) {
+/// 一次执行结束：把结论排进通知队列。
+///
+/// `detail` 必须是**这一次**的结论里的原因，由调用方从 `Verdict` 取 —— 不能读
+/// `job.detail`：作业是执行前取出的一行，那里躺着的是上一次的原因，甚至可能是空的。
+pub async fn after_run(pool: &SqlitePool, keys: &Keyring, job: &Job, outcome: &str, detail: &str) {
     let task = &job.task_local_id;
     let (level, title, body) = match outcome {
         "checked-in" => (
@@ -23,22 +27,22 @@ pub async fn after_run(pool: &SqlitePool, keys: &Keyring, job: &Job, outcome: &s
             format!("今天已签到：{task}"),
             "站点显示今天已经签过，云端没有重复提交。".to_string(),
         ),
-        "needs-auth" => (
-            "alert",
-            format!("需要重新授权：{task}"),
-            "云端执行时发现站点凭据失效或已被撤销。请打开桌面端，重新开启这个任务的云端执行。"
-                .to_string(),
-        ),
+        "needs-auth" => {
+            let (title, body) = needs_auth(&job.kind, task, detail);
+            ("alert", title, body)
+        }
         "uncertain" => (
             "alert",
             format!("结果待核实：{task}"),
-            "提交后没有拿到可信回执。为避免重复提交，云端已经停手，请到站点确认今天的签到状态。"
-                .to_string(),
+            with_detail(
+                "提交后没有拿到可信回执，云端已经停手。为避免重复提交，请到站点确认今天的签到状态",
+                detail,
+            ),
         ),
         _ => (
             "alert",
             format!("云端执行失败：{task}"),
-            job.detail.chars().take(200).collect::<String>(),
+            with_detail("云端没能完成这次执行", detail),
         ),
     };
     let dedup = format!("{task}:{outcome}:{}", job.business_day);
@@ -54,5 +58,83 @@ pub async fn after_run(pool: &SqlitePool, keys: &Keyring, job: &Job, outcome: &s
     .await
     {
         tracing::warn!("通知排队失败: {e:#}");
+    }
+}
+
+/// 「云端拿着的登录信息用不了」这条通知怎么措辞。
+///
+/// 刷步与站点是两种不同的东西：Zepp 是账号密码，没有「授权」可以重新给 —— 用户要做的
+/// 是回去重新填一次密码；站点才需要重新授权一次会话。一律说「重新授权」，刷步用户会
+/// 去找一个不存在的入口。
+fn needs_auth(kind: &str, task: &str, detail: &str) -> (String, String) {
+    let reason = match detail.trim() {
+        "" => "云端拿着的登录信息不能用了",
+        d => d,
+    };
+    if kind == "zepp-step" {
+        (
+            format!("云端刷步登录失败：{task}"),
+            format!(
+                "{reason}。请在这台电脑上重新保存一次 Zepp 密码（关掉再开一次这个任务的「由云端执行」也行），云端就会拿到新的账号。"
+            ),
+        )
+    } else {
+        (
+            format!("需要重新授权：{task}"),
+            format!(
+                "{reason}。请打开桌面端，给这个站点重新授权，然后重新开启这个任务的「由云端执行」。"
+            ),
+        )
+    }
+}
+
+/// 一句话后面补上原始原因。`detail` 由适配器给出、不含任何凭据；截断免得通知太长。
+fn with_detail(base: &str, detail: &str) -> String {
+    match detail.trim() {
+        "" => format!("{base}。"),
+        d => format!("{base}（{}）。", d.chars().take(200).collect::<String>()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 刷步登录被拒绝时不能说「站点凭据」「重新授权」：Zepp 是账号密码，用户要回去
+    /// 重新填密码。原因也要原样带上，别用一句笼统的话盖住。
+    #[test]
+    fn a_zepp_login_failure_asks_for_the_password_not_for_authorization() {
+        let (title, body) = needs_auth("zepp-step", "zepp-step", "Zepp 登录被拒绝：邮箱或密码错误");
+        assert!(title.contains("刷步"), "{title}");
+        assert!(!title.contains("重新授权"), "{title}");
+        assert!(body.contains("邮箱或密码错误"), "{body}");
+        assert!(body.contains("重新保存"), "{body}");
+        assert!(!body.contains("站点"), "{body}");
+    }
+
+    /// 站点那条保持原样：它确实是一次会话失效，重新授权是对的。
+    #[test]
+    fn a_site_failure_keeps_the_reauthorize_wording() {
+        let (title, body) = needs_auth("site-checkin", "site-checkin-1", "凭据未上传或已撤销");
+        assert_eq!(title, "需要重新授权：site-checkin-1");
+        assert!(body.contains("凭据未上传或已撤销"), "{body}");
+        assert!(body.contains("站点"), "{body}");
+    }
+
+    /// 没有原因时也要是一句人话，不能出现空括号或没头没尾的句子。
+    #[test]
+    fn an_empty_detail_still_reads_like_a_sentence() {
+        let (_, body) = needs_auth("zepp-step", "t", "   ");
+        assert!(body.contains("登录信息不能用了"), "{body}");
+        assert!(!body.contains("（）"), "{body}");
+
+        assert_eq!(
+            with_detail("云端没能完成这次执行", ""),
+            "云端没能完成这次执行。"
+        );
+        assert_eq!(
+            with_detail("云端没能完成这次执行", " HTTP 502 "),
+            "云端没能完成这次执行（HTTP 502）。"
+        );
     }
 }

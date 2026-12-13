@@ -114,7 +114,9 @@ pub(super) async fn apply(
             elapsed_ms,
         )
         .await?;
-        crate::events::after_run(pool, keys, job, outcome).await;
+        // 通知里的原因要用**这一次**的结论：作业是执行前取出的那行，`job.detail`
+        // 还是上一次留下的
+        crate::events::after_run(pool, keys, job, outcome, &detail).await;
     }
     Ok(())
 }
