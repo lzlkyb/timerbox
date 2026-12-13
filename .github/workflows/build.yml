@@ -152,21 +152,64 @@ jobs:
   #   · 测试内部 300 秒看门狗（浏览器/CDP 在外部进程，Rust 侧超时抓不到）
   #   · scripts/run-e2e.mjs 单轮 900 秒硬上限 + 允许重跑一轮（浏览器抖动）
   #   · job 级 `timeout-minutes`，再怎么坏也只是一次有限的红
+  # 先判断这一版改动是否可能影响签到链路。单独一个 job 是为了让「要不要跑」
+  # 这个结论出现在依赖图里，而不是藏在 e2e 的 shell 里 —— 后者会让 job 明明
+  # 什么都没做却显示成「跑过了」。
+  #
+  # 判定只做减法：命中「与签到运行时无关」的路径清单（文档、设计稿、前端 src/）
+  # 才跳过；`src-tauri`、`scripts`、`.github`、根配置一律跑。打 tag 与手动触发
+  # 无条件跑 —— 发布链的 `publish` 依赖 `e2e`，这里绝不能把它省掉。
+  e2e-scope:
+    name: 端到端要不要跑
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # 要比对改动文件，需要 base 提交
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 判定范围
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$IS_TAG" = "true" ] || [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "tag 或手动触发：无条件跑"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node scripts/e2e-scope.mjs --base "$BASE" --head "$HEAD_SHA" --github-output
+
   e2e:
     name: 签到浏览器端到端
+    needs: e2e-scope
+    # 注意：这里不能用 `if:`。`publish` 的 needs 里有 e2e，job 级 if 一旦为假，
+    # 依赖它的 publish 会一起被跳过 —— 打 tag 时就发不出来了。所以「跳过」的
+    # 实现方式是 job 照常跑、内部早退，用下面两步的 if 决定真正跑不跑。
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
+      # 跳过时不该白装 Rust：安装与缓存都带上同样的条件。
       # 端到端不起 Tauri 应用，但 cargo test 会编整个 lib（含 tauri），
-      # 所以 Rust 与缓存照旧要有
+      # 所以真跑的时候 Rust 与缓存照旧要有
       - name: 安装 Rust
+        if: needs.e2e-scope.outputs.run == 'true'
         uses: dtolnay/rust-toolchain@1.96.0
         with:
           components: rustfmt, clippy
 
       - name: 缓存 Rust 构建
+        if: needs.e2e-scope.outputs.run == 'true'
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -174,11 +217,17 @@ jobs:
           shared-key: timerbox-ci
 
       - name: 安装 Node
+        if: needs.e2e-scope.outputs.run == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
+      - name: 这次改动不需要跑端到端
+        if: needs.e2e-scope.outputs.run != 'true'
+        run: echo "端到端跳过：这一版改动没有碰到签到运行时（判定见 e2e-scope job）"
+
       - name: 跑浏览器端到端（含一轮重试）
+        if: needs.e2e-scope.outputs.run == 'true'
         run: node scripts/run-e2e.mjs
 
   # mac 专属的原生窗口代码（`mac_window` / `window_guard` 的 mac 调用点）在
