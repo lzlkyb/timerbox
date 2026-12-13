@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { CalendarClock, KeyRound, Play, Plus, Trash2, X } from "lucide-react";
+import { CalendarClock, Footprints, KeyRound, Play, Plus, Trash2, X } from "lucide-react";
 import {
   KIND_LABEL,
   type AppConfig,
@@ -34,7 +34,7 @@ interface Props {
   showAddTask: boolean;
   onToggleAddTask: () => void;
   newCheckin: NewCheckin | null;
-  onNewCheckin: (value: NewCheckin) => void;
+  onNewCheckin: (value: NewCheckin | null) => void;
   onAddTask: (kind: TaskKind) => void;
   onCreateCheckin: () => void;
   checkinForm: React.RefObject<HTMLFormElement | null>;
@@ -178,39 +178,85 @@ export default function PlanView({
               </button>
             </div>
           )}
-          {showAddTask && (
-            <div className="task-kind-form">
-              <span>任务类型</span>
-              {(Object.keys(KIND_LABEL) as TaskKind[]).map((kind) => (
-                <button
-                  key={kind}
-                  className="btn btn-ghost"
-                  aria-pressed={kind === "site-checkin" ? newCheckin !== null : undefined}
-                  onClick={() => onAddTask(kind)}
-                >
-                  {KIND_LABEL[kind]}
-                </button>
-              ))}
+          {showAddTask && !newCheckin?.task && (
+            <div className="task-create-flow">
+              <div className="task-flow-head">
+                <span className="task-flow-step">01</span>
+                <div className="task-flow-copy">
+                  <strong>选择任务类型</strong>
+                  <span>创建后还可以调整执行时间、星期和运行位置。</span>
+                </div>
+              </div>
+              <div className="task-kind-form task-kind-picker">
+                {(Object.keys(KIND_LABEL) as TaskKind[]).map((kind) => {
+                  const Icon = kind === "site-checkin" ? KeyRound : Footprints;
+                  const description = kind === "site-checkin"
+                    ? "连接站点账号，按计划自动签到"
+                    : "使用已启用的 Zepp Life 账号同步步数";
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      className="task-kind-choice"
+                      aria-label={
+                        KIND_LABEL[kind] + "，" + description + "，" +
+                        (kind === "site-checkin" ? "继续" : "创建")
+                      }
+                      data-description={description}
+                      data-action={kind === "site-checkin" ? "继续" : "创建"}
+                      aria-pressed={kind === "site-checkin" ? newCheckin !== null : undefined}
+                      onClick={() => onAddTask(kind)}
+                    >
+                      <span className="task-kind-icon"><Icon size={19} aria-hidden="true" /></span>
+                      <span className="task-kind-copy">
+                        <strong>{KIND_LABEL[kind]}</strong>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
           {showAddTask && newCheckin && (
-            <CheckinForm
-              templates={templates}
-              value={newCheckin}
-              onChange={onNewCheckin}
-              onTemplates={onTemplates}
-              hint={statusHint}
-              formRef={checkinForm}
-              onSubmit={onCreateCheckin}
-              notify={onNotify}
-            />
+            <div className="task-create-flow task-create-flow-step2">
+              <div className="task-flow-head">
+                <span className="task-flow-step">02</span>
+                <div className="task-flow-copy">
+                  <strong>{newCheckin.task ? "为任务绑定站点账号" : "选择站点并授权"}</strong>
+                  <span>
+                    {newCheckin.task
+                      ? "登录完成后，当前任务将使用这个站点账号。"
+                      : "登录会在独立浏览器窗口中完成，成功后自动创建任务。"}
+                  </span>
+                </div>
+                {!newCheckin.task && (
+                  <button
+                    type="button"
+                    className="link-btn task-flow-back"
+                    onClick={() => onNewCheckin(null)}
+                  >
+                    上一步
+                  </button>
+                )}
+              </div>
+              <CheckinForm
+                templates={templates}
+                value={newCheckin}
+                onChange={onNewCheckin}
+                onTemplates={onTemplates}
+                hint={statusHint}
+                formRef={checkinForm}
+                onSubmit={onCreateCheckin}
+                notify={onNotify}
+              />
+            </div>
           )}
           {tasks.length > 0 && (
             <div className="task-column-head" aria-hidden="true">
               <span>任务</span><span>定时</span><span>操作</span>
             </div>
           )}
-          {tasks.length === 0 && (
+          {tasks.length === 0 && !showAddTask && (
             <div className="empty">
               <CalendarClock size={24} aria-hidden="true" />
               <strong>还没有任务</strong>

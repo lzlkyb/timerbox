@@ -3,10 +3,14 @@
 {% block body %}
 <header class="top">
   <strong>TimerBox</strong>
-  <a href="/">看板</a>
-  <a href="/devices">设备</a>
-  <a href="/notify">通知</a>
-  {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  <span class="spacer"></span>
+  <nav class="nav-links" aria-label="主导航">
+    <a href="/">看板</a>
+    <a href="/devices">设备</a>
+    <a href="/notify">通知</a>
+    <a href="/account" aria-current="page">账号</a>
+    {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  </nav>
   <span class="spacer"></span>
   <span class="muted">{{ email }}</span>
   <form method="post" action="/logout" class="inline">
@@ -15,6 +19,10 @@
   </form>
 </header>
 <main>
+  <header class="page-heading">
+    <h1>账号与数据</h1>
+    <p>查看账号使用情况、导出个人数据，并管理操作记录。</p>
+  </header>
   <section class="stats">
     <div class="stat"><b>{{ task_count }}</b><span>任务</span></div>
     <div class="stat"><b>{{ device_count }}</b><span>已配对设备</span></div>
@@ -53,9 +61,13 @@
   <section class="panel danger-zone">
     <h2>注销账号</h2>
     <p class="muted small">会删除你的全部任务、设备、运行记录与凭据密文，且无法恢复。桌面端需要重新配对才能再次使用云端功能。</p>
-    <form method="post" action="/account/delete" onsubmit="return confirm('确定要注销并删除全部数据吗？此操作无法恢复。');">
+    <form method="post" action="/account/delete">
       <input type="hidden" name="_csrf" value="{{ csrf }}">
-      <button type="submit" class="danger-btn">注销并删除全部数据</button>
+      <details class="confirm-action">
+        <summary>注销账号</summary>
+        <p>这会永久删除全部任务、设备、运行记录和云端凭据，桌面端之后需要重新配对。</p>
+        <button type="submit" class="danger-btn">确认注销并删除全部数据</button>
+      </details>
     </form>
   </section>
   {% endif %}

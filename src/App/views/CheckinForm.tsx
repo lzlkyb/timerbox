@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type ProbeReport, type SiteTemplate } from "../../api";
 import { CHECKIN_KIND_LABEL, hostOf } from "../../checkin";
 import type { NewCheckin } from "../meta";
@@ -34,6 +34,14 @@ export default function CheckinForm({
   const [probing, setProbing] = useState(false);
   const [probe, setProbe] = useState<ProbeReport | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const tpl = templates.find((t) => t.id === value.template);
   if (!tpl) return null;
@@ -45,11 +53,12 @@ export default function CheckinForm({
     setProbe(null);
     setProbeError(null);
     try {
-      setProbe(await api.probeSite(url));
+      const next = await api.probeSite(url);
+      if (mounted.current) setProbe(next);
     } catch (e) {
-      setProbeError(`${e}`);
+      if (mounted.current) setProbeError(String(e));
     } finally {
-      setProbing(false);
+      if (mounted.current) setProbing(false);
     }
   }
 
@@ -59,7 +68,9 @@ export default function CheckinForm({
     const site = probe.template;
     try {
       await api.addCheckinSite(site);
+      if (!mounted.current) return;
       const list = await api.listCheckinTemplates();
+      if (!mounted.current) return;
       onTemplates(list);
       const added = list.find((t) => t.id === site.id);
       onChange({ template: site.id, method: added?.methods[0]?.id ?? "" });
@@ -77,7 +88,9 @@ export default function CheckinForm({
     const label = tpl.label;
     try {
       await api.removeCheckinSite(tpl.id);
+      if (!mounted.current) return;
       const list = await api.listCheckinTemplates();
+      if (!mounted.current) return;
       onTemplates(list);
       const first = list[0];
       onChange({ template: first.id, method: first.methods[0]?.id ?? "" });

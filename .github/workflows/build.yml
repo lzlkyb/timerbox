@@ -120,9 +120,9 @@ jobs:
       - name: 前端测试
         run: npm test
 
-      # 通配符而不是逐个文件：新增一个发布脚本测试时不用再回来改 CI
-      - name: 更新发布脚本回归
-        run: node --test scripts/*.test.mjs
+      # 脚本与交互稿测试统一从 package script 入口跑，新增测试不会漏进 CI
+      - name: 更新脚本与交互稿回归
+        run: npm run test:scripts
 
       # 开发期只要求「已经写下的 Unreleased 段合格」；发版时另有一道强校验，
       # 见 release job。这样版本号刚 bump、CHANGELOG 还没写的中间态不会把分支打红。
@@ -541,7 +541,7 @@ jobs:
   publish:
     name: 合并清单并发布
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [preflight, check, e2e, mac, release-windows, release-macos]
+    needs: [preflight, check, cloud, e2e, mac, release-windows, release-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

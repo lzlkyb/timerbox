@@ -3,10 +3,14 @@
 {% block body %}
 <header class="top">
   <strong>TimerBox</strong>
-  <a href="/">看板</a>
-  <a href="/devices">设备</a>
-  <a href="/account">账号</a>
-  {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  <span class="spacer"></span>
+  <nav class="nav-links" aria-label="主导航">
+    <a href="/">看板</a>
+    <a href="/devices">设备</a>
+    <a href="/notify" aria-current="page">通知</a>
+    <a href="/account">账号</a>
+    {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  </nav>
   <span class="spacer"></span>
   <span class="muted">{{ email }}</span>
   <form method="post" action="/logout" class="inline">
@@ -15,6 +19,10 @@
   </form>
 </header>
 <main>
+  <header class="page-heading">
+    <h1>通知设置</h1>
+    <p>配置 Webhook 或邮件渠道，设置成功通知与免打扰时段。</p>
+  </header>
   {% if !message.is_empty() %}<p class="{{ message_class }}">{{ message }}</p>{% endif %}
 
   <section class="panel">
@@ -42,7 +50,10 @@
               </form>
               <form method="post" action="/notify/{{ c.kind }}/delete" class="inline">
                 <input type="hidden" name="_csrf" value="{{ csrf }}">
-                <button class="link danger" type="submit">删除</button>
+                <details class="confirm-action">
+                  <summary>删除</summary>
+                  <button class="danger-btn" type="submit">确认删除</button>
+                </details>
               </form>
             </td>
           </tr>

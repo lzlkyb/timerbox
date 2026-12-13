@@ -45,3 +45,38 @@ async fn favicon_route_serves_the_svg() {
         "返回的不是品牌标"
     );
 }
+
+#[tokio::test]
+async fn pairing_copy_script_is_served_as_same_origin_javascript() {
+    let res = app()
+        .await
+        .oneshot(
+            Request::builder()
+                .uri("/pairing-copy.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()[header::CONTENT_TYPE],
+        "text/javascript; charset=utf-8"
+    );
+    let csp = res.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(csp.contains("script-src 'self'"));
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&body).contains("navigator.clipboard.writeText"));
+}
+
+#[test]
+fn devices_template_references_the_pairing_copy_script() {
+    let template = include_str!("../templates/devices.html");
+    assert!(
+        template.contains(r#"src="/pairing-copy.js""#),
+        "设备页没有加载配对码复制脚本"
+    );
+}

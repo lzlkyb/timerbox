@@ -3,10 +3,13 @@
 {% block body %}
 <header class="top">
   <strong>TimerBox</strong>
-  <span class="muted">管理</span>
   <span class="spacer"></span>
-  <a href="/admin/ops">运维</a>
-  <a href="/">返回看板</a>
+  <nav class="nav-links" aria-label="管理导航">
+    <a href="/admin" aria-current="page">管理</a>
+    <a href="/admin/ops">运维</a>
+    <a href="/">返回看板</a>
+  </nav>
+  <span class="spacer"></span>
   <span class="muted">{{ email }}</span>
   <form method="post" action="/logout" class="inline">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
@@ -14,6 +17,10 @@
   </form>
 </header>
 <main>
+  <header class="page-heading">
+    <h1>租户与邀请</h1>
+    <p>管理云端账号状态，并为新用户生成一次性邀请码。</p>
+  </header>
   {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
 
   {% if !new_code.is_empty() %}
@@ -52,7 +59,15 @@
             <form method="post" action="/admin/tenant/{{ t.id }}/status">
               <input type="hidden" name="_csrf" value="{{ csrf }}">
               <input type="hidden" name="status" value="{% if t.status == "active" %}disabled{% else %}active{% endif %}">
-              <button class="link {% if t.status == "active" %}danger{% endif %}" type="submit">{% if t.status == "active" %}封禁{% else %}解封{% endif %}</button>
+              {% if t.status == "active" %}
+              <details class="confirm-action">
+                <summary>封禁</summary>
+                <p>该租户会立即退出，现有设备令牌也将失效。</p>
+                <button class="danger-btn" type="submit">确认封禁</button>
+              </details>
+              {% else %}
+              <button class="link" type="submit">解封</button>
+              {% endif %}
             </form>
             {% endif %}
           </td>

@@ -4,10 +4,14 @@
 <header class="top">
   <strong>TimerBox</strong>
   <span class="spacer"></span>
-  <a href="/devices">设备</a>
-  <a href="/notify">通知</a>
-  <a href="/account">账号</a>
-  {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  <nav class="nav-links" aria-label="主导航">
+    <a href="/" aria-current="page">看板</a>
+    <a href="/devices">设备</a>
+    <a href="/notify">通知</a>
+    <a href="/account">账号</a>
+    {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  </nav>
+  <span class="spacer"></span>
   <span class="muted">{{ email }}</span>
   <form method="post" action="/logout" class="inline">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
@@ -15,6 +19,10 @@
   </form>
 </header>
 <main>
+  <header class="page-heading">
+    <h1>看板</h1>
+    <p>查看同步到云端的任务、作业进度和最近执行结果。</p>
+  </header>
   <section class="stats">
     <div class="stat"><b>{{ task_count }}</b><span>任务</span></div>
     <div class="stat"><b>{{ runs_today }}</b><span>今天执行</span></div>
@@ -98,7 +106,11 @@
               <form method="post" action="/credentials/{{ c.kind_id }}/{{ c.subject }}/revoke">
                 <input type="hidden" name="_csrf" value="{{ csrf }}">
                 <input type="hidden" name="device" value="{{ c.device_id }}">
-                <button class="link danger" type="submit">撤销</button>
+                <details class="confirm-action">
+                  <summary>撤销</summary>
+                  <p>服务器上的凭据密文会被删除，使用它的任务需要重新授权。</p>
+                  <button class="danger-btn" type="submit">确认撤销</button>
+                </details>
               </form>
             </td>
           </tr>

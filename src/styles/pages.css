@@ -72,7 +72,9 @@
 .cloud-error-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .cloud-error-row > span { min-width: 0; flex: 1 1 auto; }
 .cloud-notice { margin: 4px 18px 12px; color: var(--warn); font-size: var(--fs-sm); }
-.cloud-msg { margin: 4px 18px 12px; color: var(--text-2); font-size: var(--fs-sm); }
+.cloud-msg { margin: 4px 18px 12px; padding: 8px 12px; border: 1px solid transparent; border-radius: var(--r-sm); font-size: var(--fs-sm); }
+.cloud-msg-success { border-color: color-mix(in srgb, var(--ok) 24%, transparent); background: color-mix(in srgb, var(--ok) 9%, transparent); color: var(--ok); }
+.cloud-msg-error { border-color: color-mix(in srgb, var(--danger) 26%, transparent); background: color-mix(in srgb, var(--danger) 9%, transparent); color: var(--danger); }
 .cloud-note { margin: 0 18px 14px; color: var(--text-3); font-size: var(--fs-sm); }
 .log-row > .tag { justify-self: end; }
 
@@ -158,6 +160,7 @@
   .task-meta { grid-column: 1 / -1; grid-row: 2; margin-inline-start: 47px; }
   .task-actions { grid-column: 2; grid-row: 1; }
   .task-body { grid-template-columns: minmax(0, 1fr); }
+  .task-kind-picker, .checkin-form { grid-template-columns: minmax(0, 1fr); }
   .schedule-board-body { grid-template-columns: minmax(145px, .44fr) minmax(0, 1fr); }
   .day-heading { align-items: flex-start; flex-direction: column; gap: 3px; }
   .next-clock { font-size: 44px; }
@@ -265,5 +268,6 @@ button.status-pill:hover { border-color: var(--border-strong); }
 @media (prefers-reduced-motion: reduce) {
   .spinner, .update-bar.indeterminate { animation: none; }
   .update-bar.indeterminate { width: 65%; opacity: .65; }
-  .btn, .icon-btn, .workspace-nav button, .theme-switch button, .track, .track::before, .update-bar { transition: none; }
+  .workspace > section:not([hidden]) { animation: none; }
+  .btn, .icon-btn, .workspace-nav button, .theme-switch button, .track, .track::before, .update-bar, .task-kind-choice { transition: none; }
 }

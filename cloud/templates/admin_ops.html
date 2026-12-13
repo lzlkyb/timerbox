@@ -3,10 +3,13 @@
 {% block body %}
 <header class="top">
   <strong>TimerBox</strong>
-  <span class="muted">运维</span>
   <span class="spacer"></span>
-  <a href="/admin">租户与邀请</a>
-  <a href="/">返回看板</a>
+  <nav class="nav-links" aria-label="管理导航">
+    <a href="/admin">租户与邀请</a>
+    <a href="/admin/ops" aria-current="page">运维</a>
+    <a href="/">返回看板</a>
+  </nav>
+  <span class="spacer"></span>
   <span class="muted">{{ email }}</span>
   <form method="post" action="/logout" class="inline">
     <input type="hidden" name="_csrf" value="{{ csrf }}">
@@ -14,18 +17,30 @@
   </form>
 </header>
 <main>
-  {% if !message.is_empty() %}<p class="error">{{ message }}</p>{% endif %}
+  <header class="page-heading">
+    <h1>云端运维</h1>
+    <p>调整注册方式、按站点设置执行配额，并查看安全操作审计。</p>
+  </header>
+  {% if !message.is_empty() %}
+    {% if message_is_error %}
+      <p class="error" role="alert">{{ message }}</p>
+    {% else %}
+      <p class="success" role="status">{{ message }}</p>
+    {% endif %}
+  {% endif %}
 
   <section class="panel">
     <h2>注册方式</h2>
     <p class="muted small">当前：{{ registration }}。开放注册需要先配置系统发信邮箱，新用户默认是 free 套餐（任务、凭据、每日云端执行都有配额）。</p>
     <form method="post" action="/admin/registration" class="inline-form">
       <input type="hidden" name="_csrf" value="{{ csrf }}">
-      <select name="mode">
-        <option value="invite" {% if registration == "invite" %}selected{% endif %}>邀请制</option>
-        <option value="open" {% if registration == "open" %}selected{% endif %}>开放注册</option>
-        <option value="closed" {% if registration == "closed" %}selected{% endif %}>关闭注册</option>
-      </select>
+      <label for="registration-mode">注册方式
+        <select id="registration-mode" name="mode">
+          <option value="invite" {% if registration == "invite" %}selected{% endif %}>邀请制</option>
+          <option value="open" {% if registration == "open" %}selected{% endif %}>开放注册</option>
+          <option value="closed" {% if registration == "closed" %}selected{% endif %}>关闭注册</option>
+        </select>
+      </label>
       <button type="submit">保存</button>
     </form>
   </section>
@@ -52,12 +67,18 @@
     {% endif %}
     <form method="post" action="/admin/sites" class="inline-form">
       <input type="hidden" name="_csrf" value="{{ csrf }}">
-      <input name="site" placeholder="站点域名，如 api.example.com" required>
-      <input name="daily_cap" type="number" min="1" max="100000" value="200" style="max-width:120px">
-      <select name="status">
-        <option value="open">正常</option>
-        <option value="paused">暂停</option>
-      </select>
+      <label for="site-name">站点域名
+        <input id="site-name" name="site" placeholder="如 api.example.com" required>
+      </label>
+      <label for="site-daily-cap">每日上限
+        <input id="site-daily-cap" class="site-cap-input" name="daily_cap" type="number" min="1" max="100000" value="200">
+      </label>
+      <label for="site-status">站点状态
+        <select id="site-status" name="status">
+          <option value="open">正常</option>
+          <option value="paused">暂停</option>
+        </select>
+      </label>
       <button type="submit">设置</button>
     </form>
   </section>
@@ -67,7 +88,11 @@
     <p class="muted small">当前凭据密钥版本：<b>{{ key_version }}</b>。点击后会把所有凭据与通知渠道的密文重新封装到下一版密钥，期间不需要停机。建议每 3 到 6 个月做一次，或在怀疑密钥泄露时立即执行。</p>
     <form method="post" action="/admin/rotate-keys">
       <input type="hidden" name="_csrf" value="{{ csrf }}">
-      <button type="submit">立即轮换</button>
+      <details class="confirm-action confirm-action-neutral">
+        <summary>开始密钥轮换</summary>
+        <p>系统会重新封装所有凭据与通知渠道密文，并将结果写入审计记录。</p>
+        <button type="submit">确认轮换密钥</button>
+      </details>
     </form>
   </section>
 

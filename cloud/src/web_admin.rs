@@ -33,6 +33,7 @@ struct OpsView {
     key_version: i64,
     audit: Vec<AuditRow>,
     message: String,
+    message_is_error: bool,
 }
 
 struct SiteRow {
@@ -63,6 +64,7 @@ async fn render(
     auth: &Auth,
     csrf: String,
     message: String,
+    message_is_error: bool,
 ) -> Result<Response, AppError> {
     let registration =
         crate::settings::registration_mode(&state.pool, &state.config.registration_default).await?;
@@ -124,6 +126,7 @@ async fn render(
             })
             .collect(),
         message,
+        message_is_error,
     };
     Ok(axum::response::Html(view.render()?).into_response())
 }
@@ -136,7 +139,7 @@ async fn ops_page(
     if let Err(r) = require_admin(&auth) {
         return Ok(r);
     }
-    render(&state, &auth, csrf, String::new()).await
+    render(&state, &auth, csrf, String::new(), false).await
 }
 
 #[derive(Deserialize)]
@@ -217,10 +220,10 @@ async fn site_limit(
     }
     let site = form.site.trim().to_lowercase();
     if site.is_empty() || site.len() > 253 || !site.contains('.') {
-        return render(&state, &auth, csrf, "站点域名不对".into()).await;
+        return render(&state, &auth, csrf, "站点域名不对".into(), true).await;
     }
     if !matches!(form.status.as_str(), "open" | "paused") {
-        return render(&state, &auth, csrf, "站点状态不对".into()).await;
+        return render(&state, &auth, csrf, "站点状态不对".into(), true).await;
     }
     let cap = form.daily_cap.unwrap_or(200).clamp(1, 100_000);
     sqlx::query(
@@ -240,7 +243,14 @@ async fn site_limit(
         &format!("{site} 每日上限 {cap}，{}", form.status),
     )
     .await?;
-    render(&state, &auth, csrf, format!("已更新 {site} 的站点配额")).await
+    render(
+        &state,
+        &auth,
+        csrf,
+        format!("已更新 {site} 的站点配额"),
+        false,
+    )
+    .await
 }
 
 async fn rotate_keys(
@@ -255,7 +265,7 @@ async fn rotate_keys(
     if form.csrf != csrf {
         return Ok((StatusCode::BAD_REQUEST, "页面已过期，请刷新后重试").into_response());
     }
-    let msg = match crate::rotation::rotate(&state.pool, &state.keys).await {
+    let (msg, message_is_error) = match crate::rotation::rotate(&state.pool, &state.keys).await {
         Ok((n, version)) => {
             audit::record(
                 &state.pool,
@@ -265,14 +275,28 @@ async fn rotate_keys(
                 &format!("重包 {n} 条密文到第 {version} 版"),
             )
             .await?;
-            format!("已把 {n} 条密文重新封装到第 {version} 版密钥")
+            (
+                format!("已把 {n} 条密文重新封装到第 {version} 版密钥"),
+                false,
+            )
         }
         Err(e) => {
             tracing::error!("密钥轮换中止: {e:#}");
-            format!("轮换中止（已换过的行仍然可用）：{e}")
+            if let Err(audit_error) = audit::record(
+                &state.pool,
+                None,
+                &auth.email,
+                "keys.rotate.failed",
+                "密钥轮换中止",
+            )
+            .await
+            {
+                tracing::error!("记录密钥轮换失败审计也失败: {audit_error:#}");
+            }
+            (format!("轮换中止（已换过的行仍然可用）：{e}"), true)
         }
     };
-    render(&state, &auth, csrf, msg).await
+    render(&state, &auth, csrf, msg, message_is_error).await
 }
 
 #[derive(Deserialize)]
@@ -295,7 +319,7 @@ async fn registration(
         return Ok((StatusCode::BAD_REQUEST, "页面已过期，请刷新后重试").into_response());
     }
     if !matches!(form.mode.as_str(), "invite" | "open" | "closed") {
-        return render(&state, &auth, csrf, "注册方式不对".into()).await;
+        return render(&state, &auth, csrf, "注册方式不对".into(), true).await;
     }
     if form.mode == "open" && state.config.smtp.is_none() {
         return render(
@@ -303,6 +327,7 @@ async fn registration(
             &auth,
             csrf,
             "开放注册需要先配置系统发信邮箱（TIMERBOX_SMTP_URL 与 TIMERBOX_SMTP_FROM）".into(),
+            true,
         )
         .await;
     }
@@ -320,6 +345,7 @@ async fn registration(
         &auth,
         csrf,
         format!("注册方式已改为「{}」", mode_label(&form.mode)),
+        false,
     )
     .await
 }

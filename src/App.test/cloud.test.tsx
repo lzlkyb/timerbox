@@ -1,5 +1,6 @@
 import { act } from "react";
 import { describe, expect, it } from "vitest";
+import type { CloudState } from "../api";
 import {
   answer,
   argsOf,
@@ -39,6 +40,48 @@ describe("云端控制面", () => {
     await click("测试连接");
     expect(argsOf("test_cloud")).toMatchObject({ origin: "" });
     expect(host.textContent).toContain("连接成功：timerbox-cloud 0.1.0");
+    expect(host.querySelector(".cloud-msg-success[role='status']")?.textContent).toContain("连接成功");
+  });
+
+  it("连接测试失败时以错误提示播报原因", async () => {
+    backend.cloudError = "云端地址不可用";
+    await mount();
+    await click("设置");
+
+    await click("测试连接");
+
+    expect(host.querySelector(".cloud-msg-error[role='alert']")?.textContent).toContain("云端地址不可用");
+  });
+
+  it("失焦保存服务器地址完成后再测试连接，迟到的保存反馈不覆盖测试结果", async () => {
+    let resolveSave!: (value: CloudState) => void;
+    const savePending = new Promise<CloudState>((resolve) => { resolveSave = resolve; });
+    let rejectTest!: (reason: string) => void;
+    const testPending = new Promise<never>((_, reject) => { rejectTest = reject; });
+    mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === "set_cloud_origin") return savePending;
+      if (name === "test_cloud") return testPending;
+      return answer(name, args);
+    });
+
+    await mount();
+    await click("设置");
+    const origin = input('input[aria-label="云端服务器"]');
+    origin.focus();
+    await type(origin, "https://cloud.example");
+    await act(async () => { origin.blur(); });
+    await settle();
+    await click("测试连接");
+
+    expect(calls("set_cloud_origin")).toHaveLength(1);
+    expect(calls("test_cloud")).toHaveLength(0);
+    await act(async () => { resolveSave(cloudState({ origin: "https://cloud.example" })); });
+    await settle();
+    expect(argsOf("test_cloud")).toMatchObject({ origin: "https://cloud.example" });
+
+    await act(async () => { rejectTest("云端地址不可用"); });
+    await settle();
+    expect(host.querySelector(".cloud-msg-error[role='alert']")?.textContent).toContain("云端地址不可用");
   });
 
   // 开发包与还没配官方服务器的构建会走到这里：不能再把用户往示例域名上引，

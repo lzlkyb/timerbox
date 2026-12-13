@@ -196,7 +196,14 @@ export default function SettingsView({
             </button>
           </div>
         ) : null}
-        {cloud.msg ? <p className="cloud-msg">{cloud.msg}</p> : null}
+        {cloud.msg ? (
+          <p
+            className={`cloud-msg cloud-msg-${cloud.msg.kind}`}
+            role={cloud.msg.kind === "error" ? "alert" : "status"}
+          >
+            {cloud.msg.text}
+          </p>
+        ) : null}
         <p className="cloud-note">
           任务卡上开启「由云端执行」后（New API 一族的签到、单个账号的刷步），电脑关机时由云端按计划代为执行，结果会回到「执行日志」。
         </p>

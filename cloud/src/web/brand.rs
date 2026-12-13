@@ -1,4 +1,4 @@
-//! 品牌资源：目前只有一个 favicon。
+//! 品牌图标与少量同源静态资源。
 //!
 //! 为什么走路由而不是把图标内联进模板：`<link rel="icon">` 要一个稳定 URL；
 //! 内联 data URI 会让每张页面多几百字节，而且换图要改模板。
@@ -13,6 +13,7 @@ use axum::response::IntoResponse;
 /// 与桌面端 `public/timerbox.svg` 同一份标。`scripts/check-brand.mjs` 会比对
 /// 两者字节一致 —— 网页端和安装包用两个不同的标是最难发现的那种不一致。
 const FAVICON: &[u8] = include_bytes!("../../assets/timerbox.svg");
+const PAIRING_COPY_SCRIPT: &str = include_str!("../../assets/pairing-copy.js");
 
 pub async fn favicon() -> impl IntoResponse {
     (
@@ -22,6 +23,16 @@ pub async fn favicon() -> impl IntoResponse {
             (header::CACHE_CONTROL, "public, max-age=86400"),
         ],
         FAVICON,
+    )
+}
+
+pub async fn pairing_copy_script() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        PAIRING_COPY_SCRIPT,
     )
 }
 

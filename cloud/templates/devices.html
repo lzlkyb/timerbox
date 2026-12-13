@@ -3,8 +3,14 @@
 {% block body %}
 <header class="top">
   <strong>TimerBox</strong>
-  <a href="/">看板</a>
-  {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  <span class="spacer"></span>
+  <nav class="nav-links" aria-label="主导航">
+    <a href="/">看板</a>
+    <a href="/devices" aria-current="page">设备</a>
+    <a href="/notify">通知</a>
+    <a href="/account">账号</a>
+    {% if is_admin %}<a href="/admin">管理</a>{% endif %}
+  </nav>
   <span class="spacer"></span>
   <span class="muted">{{ email }}</span>
   <form method="post" action="/logout" class="inline">
@@ -13,6 +19,10 @@
   </form>
 </header>
 <main>
+  <header class="page-heading">
+    <h1>设备管理</h1>
+    <p>配对桌面端、查看在线状态，并管理网页触发任务的设备。</p>
+  </header>
   {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
 
   <section class="panel">
@@ -20,8 +30,12 @@
     <p class="muted small">在桌面端「设置 → 云端控制面」里填这个配对码。10 分钟内有效，只能用一次。</p>
     {% if !new_code.is_empty() %}
       <div class="codebox">
-        <b>{{ new_code }}</b>
+        <div class="pairing-code">
+          <b id="pairing-code">{{ new_code }}</b>
+          <button type="button" data-copy-pairing-code>复制配对码</button>
+        </div>
         <p class="muted small">把这 8 位填进桌面端；成功后这个码作废。</p>
+        <p id="pairing-copy-status" class="muted small pairing-copy-status" aria-live="polite"></p>
       </div>
     {% endif %}
     <form method="post" action="/devices/pairing">
@@ -47,14 +61,18 @@
             <td>
               <form method="post" action="/devices/{{ d.id }}/revoke">
                 <input type="hidden" name="_csrf" value="{{ csrf }}">
-                <button class="link danger" type="submit">吊销</button>
+                <details class="confirm-action">
+                  <summary>吊销</summary>
+                  <p>令牌会立即失效，设备凭据与云端作业将被清理，相关任务回到本机执行。</p>
+                  <button class="danger-btn" type="submit">确认吊销</button>
+                </details>
               </form>
             </td>
           </tr>
         {% endfor %}
         </tbody>
       </table>
-      <p class="muted small">吊销后这台电脑的令牌立刻失效，需要重新配对。</p>
+      <p class="muted small">重新连接这台电脑时，需要生成新的配对码。</p>
     {% endif %}
   </section>
 
@@ -80,3 +98,4 @@
   </section>
 </main>
 {% endblock %}
+{% block scripts %}<script src="/pairing-copy.js" defer></script>{% endblock %}

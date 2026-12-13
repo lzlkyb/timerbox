@@ -49,6 +49,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/favicon.svg", get(favicon))
+        .route("/pairing-copy.js", get(pairing_copy_script))
         .route("/login", get(login_form).post(login))
         .route("/logout", post(logout))
         .route("/join", get(join_form).post(join))
@@ -230,7 +231,7 @@ async fn security_headers(req: Request, next: Next) -> Response {
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; \
+            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; \
              form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         ),
     );

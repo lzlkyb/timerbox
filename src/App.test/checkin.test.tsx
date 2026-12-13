@@ -18,6 +18,7 @@ import {
   mount,
   press,
   resetBackend,
+  settle,
   setupAppTest,
   signed,
   status,
@@ -80,6 +81,36 @@ describe("有授权、没有任务的站点账号", () => {
 });
 
 describe("新建签到任务", () => {
+  it("类型选择先给出明确动作；签到步骤可以返回，不会提前创建任务", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    await click("新建任务");
+
+    expect(host.querySelector(".task-list > .empty")).toBeNull();
+    expect(host.querySelectorAll(".task-kind-choice")).toHaveLength(2);
+    const choices = [...host.querySelectorAll<HTMLButtonElement>(".task-kind-choice")];
+    expect(choices.map((choice) => choice.dataset.description)).toContain(
+      "使用已启用的 Zepp Life 账号同步步数",
+    );
+    expect(choices.map((choice) => choice.dataset.description)).toContain(
+      "连接站点账号，按计划自动签到",
+    );
+    expect(choices.find((choice) => choice.textContent?.includes("签到"))?.getAttribute("aria-label"))
+      .toContain("继续");
+    expect(choices.find((choice) => choice.textContent?.includes("刷步"))?.getAttribute("aria-label"))
+      .toContain("创建");
+
+    await click("签到");
+    expect(host.querySelector(".task-create-flow-step2")).not.toBeNull();
+    expect(calls("add_task")).toHaveLength(0);
+    expect(calls("start_site_bind")).toHaveLength(0);
+
+    await click("上一步");
+    expect(host.querySelector(".task-create-flow-step2")).toBeNull();
+    expect(host.querySelectorAll(".task-kind-choice")).toHaveLength(2);
+    expect(host.querySelector(".task-list > .empty")).toBeNull();
+  });
+
   it("任务由后端随绑定一起建：绑定请求带着 newTask，界面不在事件回调里建任务", async () => {
     await mount();
     await click("新建任务");
@@ -221,6 +252,33 @@ describe("添加其它站点", () => {
     expect(siteSelect()?.value).toBe("custom:relay.example");
     expect(host.textContent).toContain("Relay（自行添加）");
     expect(toast()).toContain("已添加「Relay」");
+  });
+
+  it("添加站点请求期间返回上一步，迟到响应不会重新打开签到步骤", async () => {
+    backend.probe = report;
+    let resolveAdd!: () => void;
+    const addPending = new Promise<void>((resolve) => { resolveAdd = resolve; });
+    mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === "add_checkin_site") {
+        await addPending;
+        return answer(name, args);
+      }
+      return answer(name, args);
+    });
+
+    await mount();
+    await click("新建任务");
+    await click("签到");
+    await click("添加其它站点");
+    await type(input('input[placeholder="https://…"]'), "https://relay.example");
+    await click("识别");
+    await click("添加这个站点");
+    await click("上一步");
+    expect(host.querySelector(".task-create-flow-step2")).toBeNull();
+
+    await act(async () => { resolveAdd(); });
+    await settle();
+    expect(host.querySelector(".task-create-flow-step2")).toBeNull();
   });
 
   it("识别不了就说清楚原因，不留下可以点「添加」的半截结果", async () => {

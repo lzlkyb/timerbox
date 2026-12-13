@@ -87,6 +87,17 @@ test("outputs 声明了但没有任何带 id 的 step：必须报出来", () => 
   assert.match(problems[0], /没有任何带 id 的 step/);
 });
 
+test("job output 引用不存在的 step id：必须报出来", () => {
+  const text = workflow().replace(
+    "steps.scope.outputs.run",
+    "steps.missing.outputs.run",
+  );
+  const problems = checkWiring(text);
+  assert.equal(problems.length, 1, problems.join("\n"));
+  assert.match(problems[0], /不存在的 step/);
+  assert.match(problems[0], /missing/);
+});
+
 test("声明 outputs 的那行表达式不算「读了别的 job」", () => {
   // `${{ steps.scope.outputs.run }}` 读的是 step，不该触发 needs 校验
   const jobs = parseJobs(workflow());
@@ -111,11 +122,12 @@ test("真实工作流里 e2e 确实读了 e2e-scope 的输出", () => {
   assert.deepEqual([...new Set(refs.map((r) => r.name))], ["run"]);
 });
 
-test("真实工作流的 publish 仍然依赖 e2e", () => {
-  // 端到端可以「跳过」，但发布链不能少它 —— job 级 if 会把 publish 一起 skip
+test("真实工作流的 publish 等待 e2e 与云端门禁", () => {
+  // 端到端按范围跳过时 job 仍保持 success，发布仍要等 e2e 与云端门禁。
   const jobs = parseJobs(realWorkflow);
   assert.ok(jobs.publish, "publish job 不见了");
   assert.ok(jobs.publish.needs.includes("e2e"), "publish 丢了 e2e 依赖");
+  assert.ok(jobs.publish.needs.includes("cloud"), "publish 丢了 cloud 依赖");
   assert.ok(jobs.e2e, "e2e job 不见了");
   assert.ok(jobs.e2e.needs.includes("e2e-scope"), "e2e 没接上 e2e-scope");
 });

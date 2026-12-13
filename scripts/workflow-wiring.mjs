@@ -39,7 +39,7 @@ function stripComment(line) {
 /**
  * 极简 YAML 结构提取：只认 `jobs:` 下的两级结构，不引依赖。
  *
- * 返回 `{ [jobName]: { needs: string[], outputs: string[], stepIds: string[] } }`。
+ * 返回 `{ [jobName]: { needs: string[], outputs: string[], stepIds: string[], stepRefs: object[] } }`。
  * 看起来像手写解析器，但工作流文件是我们自己维护的固定形状 —— 引入 yaml 库
  * 只为了读这一种结构不划算，而且它会在 CI 里多装一个包。
  */
@@ -83,7 +83,7 @@ export function parseJobs(text) {
       if (m) {
         jobIndent = indent;
         current = m[1];
-        jobs[current] = { needs: [], outputs: [], stepIds: [] };
+        jobs[current] = { needs: [], outputs: [], stepIds: [], stepRefs: [] };
         section = null;
         sectionIndent = -1;
         continue;
@@ -138,7 +138,11 @@ export function parseJobs(text) {
     }
     if (section === "outputs" && indent > sectionIndent) {
       const m = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(trimmed);
-      if (m) jobs[current].outputs.push(m[1]);
+      if (m) {
+        jobs[current].outputs.push(m[1]);
+        const ref = /\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)/.exec(m[2]);
+        if (ref) jobs[current].stepRefs.push({ step: ref[1], output: ref[2] });
+      }
       continue;
     }
     if (section === "steps") {
@@ -156,6 +160,10 @@ export function parseJobs(text) {
     job.needs = [...new Set(job.needs)];
     job.outputs = [...new Set(job.outputs)];
     job.stepIds = [...new Set(job.stepIds)];
+    job.stepRefs = job.stepRefs.filter(
+      (ref, i, all) =>
+        all.findIndex((other) => other.step === ref.step && other.output === ref.output) === i,
+    );
   }
   return jobs;
 }
@@ -190,6 +198,13 @@ export function checkWiring(text) {
   }
 
   // 2) 每个 output 引用都要有着落
+  for (const [name, job] of Object.entries(jobs)) {
+    for (const ref of job.stepRefs) {
+      if (job.stepIds.length > 0 && !job.stepIds.includes(ref.step)) {
+        problems.push(`${name}: outputs 引用了不存在的 step "${ref.step}"`);
+      }
+    }
+  }
   const seen = new Set();
   for (const ref of outputRefs(text)) {
     const key = `${ref.job}.${ref.name}`;
