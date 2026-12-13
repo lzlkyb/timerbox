@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, KeyRound, Play, Trash2 } from "lucide-react";
 import TimePicker from "./TimePicker";
+import CloudField from "./TaskCard/CloudField";
 import ZeppFields from "./TaskCard/ZeppFields";
 import IntervalFill from "./TaskCard/IntervalFill";
 import {
@@ -19,10 +20,6 @@ import { cloudBlockReason, checkinAuth, runBlockReason, taskCanRun } from "./che
 import { useTwoStep } from "./useTwoStep";
 
 const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
-
-/** 「由云端执行」下面那行说明：开启之前先讲清楚这意味着什么 */
-const CLOUD_HINT =
-  "电脑关机时由云端按计划代为执行；开启会把该站点的登录会话加密上传到你的云端服务器（Zepp 则是账号密码），可随时关闭并删除。";
 
 /** 输入框读数：清空或非法时保留原值，避免存入 NaN / 0 */
 
@@ -300,75 +297,18 @@ export default function TaskCard({
             </div>
           </div>
 
-          {cloudOffered ? (
-            <div className="field">
-              <span>执行位置</span>
-              <div className="toggle-row">
-                <label className="switch">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    aria-label="由云端执行"
-                    aria-describedby={`cloud-hint-${task.id}`}
-                    checked={cloudOn}
-                    disabled={cloudBusy !== null}
-                    onChange={(e) => void setCloud(e.target.checked)}
-                  />
-                  <span className="track" />
-                </label>
-                <span className="muted" aria-live="polite">
-                  {cloudBusy === null ? (
-                    cloudOn ? "云端执行" : "这台电脑"
-                  ) : (
-                    <>
-                      <span className="spinner" aria-hidden="true" />
-                      {cloudBusy === "on"
-                        ? checkin
-                          ? "正在读取站点登录会话并上传…"
-                          : "正在上传账号信息…"
-                        : "正在关闭…"}
-                    </>
-                  )}
-                </span>
-              </div>
-              <p className="hint" id={`cloud-hint-${task.id}`}>
-                {CLOUD_HINT}
-              </p>
-              {/* 云端手里拿的是哪个账号：本地换了账号而云端还是旧的时候，用户
-                  只会在第二天收到一条「登录失败」。这里先说出来，并给一键补救 */}
-              {cloudOn && cloudCred?.label ? (
-                <p className="hint task-cloud-cred">
-                  云端使用：{cloudCred.label}
-                  {cloudCred.current && cloudCred.current !== cloudCred.label ? (
-                    <>
-                      {" · "}本地已换成 {cloudCred.current}，
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={onRetryCloud}
-                        disabled={cloudBusy !== null}
-                      >
-                        重新上传
-                      </button>
-                    </>
-                  ) : null}
-                </p>
-              ) : null}
-              {/* 已经开着、可条件已经不满足：多半是别处的修改绕过了检查。说出来，别让它悄悄不跑 */}
-              {cloudOn && cloudReason && (
-                <p className="hint task-cloud-error" role="alert">
-                  云端执行的条件已不满足：{cloudReason}
-                </p>
-              )}
-              {cloudError && (
-                <p className="hint task-cloud-error" role="alert">
-                  {cloudError}
-                </p>
-              )}
-            </div>
-          ) : (
-            <p className="hint">{cloudReason}</p>
-          )}
+          <CloudField
+            taskId={task.id}
+            checkin={checkin !== null}
+            offered={cloudOffered}
+            on={cloudOn}
+            busy={cloudBusy}
+            reason={cloudReason}
+            error={cloudError}
+            cred={cloudCred}
+            onToggle={(enabled) => void setCloud(enabled)}
+            onRetry={onRetryCloud}
+          />
 
           {checkin && (
             <div className="field">
