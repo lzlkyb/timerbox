@@ -1,35 +1,18 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowUpCircle, X } from "lucide-react";
 import { busyWarning, progressPercent, updateErrorHint } from "./api";
 import ReleaseNotes from "./ReleaseNotes";
 import type { UpdateController } from "./useUpdate";
+import { useUpdateRestartSafety } from "./useUpdateRestartSafety";
+import ActivityHint, { needsForce } from "./update/ActivityHint";
+import UpdateProgress from "./update/UpdateProgress";
+import { formatCheckedAt, humanSize } from "./update/progress";
 
 const RELEASES_URL = "https://github.com/lzlkyb/timerbox/releases/latest";
 
 interface Props {
   update: UpdateController;
-}
-
-/** 字节数转人读格式。总量未知时不显示，避免出现 "0 / 0 B"。 */
-function humanSize(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
-
-/** 速度转人读格式。低于 1KB/s 视为还没开始（首字节都没到）。 */
-function humanSpeed(bytesPerSec: number): string {
-  if (!Number.isFinite(bytesPerSec) || bytesPerSec < 1024) return "";
-  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
-  return `${(bytesPerSec / 1024 / 1024).toFixed(2)} MB/s`;
-}
-
-function formatCheckedAt(time: number | null): string {
-  if (!time) return "尚未检查";
-  const d = new Date(time);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `上次检查 ${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /**
@@ -50,6 +33,7 @@ export default function UpdatePanel({ update }: Props) {
     sourceIndex,
     policy,
     lastCheckedAt,
+    openSignal,
     check,
     download,
     install,
@@ -60,14 +44,24 @@ export default function UpdatePanel({ update }: Props) {
   } = update;
   const [open, setOpen] = useState(false);
 
-  // 普通更新只显示入口，不因后台检查/恢复缓存强弹；强制策略单独决定遮罩。
+  // 设置页的状态胶囊点一下要能回到弹框。用递增信号而不是布尔：
+  // 用户关掉之后又点一次，布尔还是 true，弹不出来。
+  useEffect(() => {
+    if (!openSignal) return;
+    setOpen(true);
+  }, [openSignal]);
+
+  // 只在弹窗打开时轮询。关着的时候问「有没有任务在跑」没有意义，白耗 IPC。
+  // 结论用于**点之前**就告诉用户：现在更新会打断什么。
+  const { safety } = useUpdateRestartSafety(open);
 
   const percent = progressPercent(state);
   const forced = policy !== null;
-  const speedLabel = humanSpeed(speed);
   // 版本在「看到更新」和「点下载」之间被撤回：不是故障，标题别说成「更新失败」
   const upToDate = state.phase === "error" && state.errorKind === "up-to-date";
+  // 强制遮罩下没有「稍后」可选，只认后端当场拒绝的那条
   const warn = busyTask ? busyWarning(busyTask) : null;
+  const mustForce = needsForce(safety, busyTask);
 
   const close = () => {
     dismiss();
@@ -110,20 +104,7 @@ export default function UpdatePanel({ update }: Props) {
           <p className="muted">
             最低支持版本 <code>{policy.min}</code>，当前版本 <code>{current}</code>
           </p>
-          {state.phase === "downloading" && (
-            <div className="update-progress">
-              <div
-                className={`update-bar ${percent === null ? "indeterminate" : ""}`}
-                style={percent === null ? undefined : { width: `${percent}%` }}
-              />
-              <span className="update-size">
-                {percent === null
-                  ? humanSize(state.downloaded)
-                  : `${percent}% · ${humanSize(state.downloaded)}`}
-                {speedLabel && ` · ${speedLabel}`}
-              </span>
-            </div>
-          )}
+          <UpdateProgress state={state} percent={percent} speed={speed} sourceIndex={sourceIndex} />
           <div className="update-actions">
             {state.phase === "staged" ? (
               <button className="btn btn-primary" onClick={() => install(false)}>
@@ -213,28 +194,14 @@ export default function UpdatePanel({ update }: Props) {
 
             <div className="update-body" tabIndex={0} role="region" aria-label="更新内容">
               {state.info && state.phase !== "error" && <ReleaseNotes info={state.info} />}
+              <UpdateProgress state={state} percent={percent} speed={speed} sourceIndex={sourceIndex} />
 
               {state.phase === "downloading" && (
-                <>
-                  <div className="update-progress">
-                    <div
-                      className={`update-bar ${percent === null ? "indeterminate" : ""}`}
-                      style={percent === null ? undefined : { width: `${percent}%` }}
-                    />
-                    <span className="update-size">
-                      {percent === null
-                        ? humanSize(state.downloaded)
-                        : `${percent}% · ${humanSize(state.downloaded)}`}
-                      {speedLabel && ` · ${speedLabel}`}
-                      {sourceIndex > 1 && ` · 已切换到第 ${sourceIndex} 个源`}
-                    </span>
-                  </div>
-                  <div className="update-actions">
-                    <button className="btn btn-ghost" onClick={cancel}>
-                      取消下载
-                    </button>
-                  </div>
-                </>
+                <div className="update-actions">
+                  <button className="btn btn-ghost" onClick={cancel}>
+                    取消下载
+                  </button>
+                </div>
               )}
 
               {/* 重启后从磁盘恢复「已下载」，用户会疑惑「我什么时候下的」——说明白 */}
@@ -252,29 +219,30 @@ export default function UpdatePanel({ update }: Props) {
                 </p>
               )}
               {upToDate && <p className="muted">{updateErrorHint(state.errorKind)}</p>}
-
-              {warn && (
-                <div className="update-warn">
-                  <strong>{warn.title}</strong>
-                  <p>{warn.consequence}</p>
-                  <div className="update-actions">
-                    <button className="btn btn-ghost" onClick={() => install(false)}>
-                      等它跑完
-                    </button>
-                    <button className="btn btn-danger" onClick={() => install(true)}>
-                      仍要更新
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
 
-            {!busyTask && state.phase !== "downloading" && (
+            {/* 固定区，不随内容滚动：代价说明必须挨着按钮，否则用户滚下去只看到
+                「安装并重启」，点完才发现任务被打断。 */}
+            <ActivityHint safety={safety} rejected={busyTask} />
+
+            {/* 下载中不显示这组按钮：取消下载在滚动区里，避免与「稍后更新」并排混淆 */}
+            {state.phase !== "downloading" && (
               <div className="update-actions">
                 {state.phase === "staged" ? (
-                  <button className="btn btn-primary" onClick={() => install(false)}>
-                    安装并重启
-                  </button>
+                  mustForce && busyTask ? (
+                    // 后端当场拒过：两条路各给一个按钮，比让主按钮改个名字清楚
+                    <>
+                      <button className="btn btn-ghost" onClick={close}>等它跑完</button>
+                      <button className="btn btn-danger" onClick={() => install(true)}>仍要更新</button>
+                    </>
+                  ) : (
+                    <button
+                      className={`btn ${mustForce ? "btn-danger" : "btn-primary"}`}
+                      onClick={() => install(mustForce)}
+                    >
+                      {mustForce ? "仍要更新" : "安装并重启"}
+                    </button>
+                  )
                 ) : state.phase === "error" ? (
                   <button
                     className="btn btn-primary"
@@ -290,7 +258,9 @@ export default function UpdatePanel({ update }: Props) {
                     下载更新
                   </button>
                 ) : null}
-                {(state.phase === "available" || state.phase === "staged") && (
+                {/* 有忙碌警告时不再给「稍后更新」：它和「等它跑完」是同一件事，
+                    并排放两个会让人以为有区别 */}
+                {(state.phase === "available" || state.phase === "staged") && !busyTask && (
                   <button className="btn btn-ghost" onClick={close}>稍后更新</button>
                 )}
                 <button className="btn btn-ghost" onClick={check} disabled={busy}>

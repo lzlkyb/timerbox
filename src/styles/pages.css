@@ -235,6 +235,29 @@
 .about-chevron { transition: transform var(--t-fast); }
 .about-chevron.is-open { transform: rotate(180deg); }
 
+/* 「关于」里的更新状态：药丸 + 检查更新。颜色只取现有语义色，
+   与更新弹框里的提示同一套口径（ok / warn / danger）。 */
+.about-update { display: inline-flex; align-items: center; gap: 10px; margin-top: 6px; }
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  line-height: 1.7;
+}
+button.status-pill { cursor: pointer; transition: border-color var(--t-fast), background var(--t-fast); }
+button.status-pill:hover { border-color: var(--border-strong); }
+.status-pill.tone-ok { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+.status-pill.tone-warn { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn); }
+.status-pill.tone-danger { border-color: var(--danger-line); background: var(--danger-soft); color: var(--danger); }
+.status-pill.tone-progress { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); }
+.status-pill.tone-muted { color: var(--text-3); }
+
 /* 更新弹框里：跨版本时，被跳过的那几个版本接在本次说明下面 */
 .release-notes { margin-bottom: 12px; }
 .release-notes-more { margin: 12px 0 6px; color: var(--text-3); font-size: var(--fs-xs); }

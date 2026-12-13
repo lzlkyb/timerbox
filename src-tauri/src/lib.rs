@@ -287,6 +287,7 @@ pub fn run() {
             update::install_update,
             update::cancel_download,
             update::get_update_state,
+            update::update_activity,
             update::update_policy_verdict,
             update::quit_app,
         ])

@@ -52,6 +52,10 @@ export interface UpdateController {
   lastCheckedAt: number | null;
   /** 是否已点过「稍后」抑制当前版本 */
   isDismissed: (version?: string) => boolean;
+  /** 打开请求的递增信号：设置页的状态胶囊点一下就回到弹框 */
+  openSignal: number;
+  /** 请求打开更新弹框。递增而不是布尔：连点两次也要能响应 */
+  openPanel: () => void;
   check: () => void;
   download: () => void;
   install: (force?: boolean) => void;
@@ -75,6 +79,7 @@ export function useUpdate(onNotify: (msg: string) => void): UpdateController {
   const [policy, setPolicy] = useState<ForceUpdatePolicy | null>(null);
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(readLastCheck);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(readDismissed);
+  const [openSignal, setOpenSignal] = useState(0);
 
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -232,6 +237,8 @@ export function useUpdate(onNotify: (msg: string) => void): UpdateController {
     []
   );
 
+  const openPanel = useCallback(() => setOpenSignal((n) => n + 1), []);
+
   const quitApp = useCallback(() => {
     api.quitApp().catch((e) => onNotify(`退出失败: ${e}`));
   }, [onNotify]);
@@ -260,6 +267,8 @@ export function useUpdate(onNotify: (msg: string) => void): UpdateController {
     policy,
     lastCheckedAt,
     isDismissed,
+    openSignal,
+    openPanel,
     check,
     download,
     install,

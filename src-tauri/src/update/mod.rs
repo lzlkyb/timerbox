@@ -55,6 +55,16 @@ pub mod race_policy;
 
 pub mod safety;
 
+/// 安装前预检：现在有没有任务在跑。
+///
+/// 前端在更新弹框打开期间轮询它，好在用户**点之前**就说明「现在更新会打断什么」。
+/// 命令定义在这里（而不是 `safety` 里）是为了注册表路径统一：`#[tauri::command]`
+/// 生成的宏符号只在定义它的模块可见，`pub use` 带不出来。
+#[tauri::command]
+pub fn update_activity(app_state: tauri::State<'_, AppState>) -> safety::UpdateActivity {
+    safety::activity(&app_state)
+}
+
 pub mod sources;
 
 pub mod transfer;

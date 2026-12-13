@@ -51,6 +51,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   mocks.invoke.mockReset().mockImplementation(async (name: string) => {
     if (name === "get_update_state") return idle;
+    // 预检默认空闲：真实后端永远返回结构化结果，null 会被前端判成「读不到」
+    if (name === "update_activity") return { state: "idle", task: "" };
     return null;
   });
   mocks.openUrl.mockReset().mockResolvedValue(undefined);
@@ -198,6 +200,44 @@ describe("真实更新状态与按钮链", () => {
     // 两条路都在：等，或者明知后果仍要更新
     expect(host.textContent).toContain("等它跑完");
     expect(host.textContent).toContain("仍要更新");
+  });
+
+  // 预检的价值就在「点之前」：等用户点了安装再看报错，等于让他先失败一次。
+  it("弹框一打开就报出正在跑的任务，主按钮直接变成「仍要更新」", async () => {
+    mocks.invoke.mockImplementation(async (name: string) => {
+      if (name === "get_update_state") return idle;
+      if (name === "update_activity") return { state: "zepp", task: "每日刷步" };
+      return null;
+    });
+    await mount();
+    await emit({ ...available, phase: "staged", total: 1024 });
+    await click("有新版本 0.3.0");
+    // 轮询在挂载后异步落地
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+
+    expect(host.textContent).toContain("正在执行「每日刷步」");
+    expect(host.textContent).toContain("云端步数可能只写了一半");
+    // 没被拒绝过，所以没有「等它跑完」，只有主按钮的分叉
+    expect(host.textContent).toContain("仍要更新");
+    expect(host.textContent).not.toContain("安装并重启");
+  });
+
+  // 「读不到」必须区别于「空闲」。当成空闲，用户就会看到写着可以更新、
+  // 点下去却被后端拒 —— 比什么都不说更糟。
+  it("预检读不到状态时说「读不到」，且不把主按钮改成仍要更新", async () => {
+    mocks.invoke.mockImplementation(async (name: string) => {
+      if (name === "get_update_state") return idle;
+      if (name === "update_activity") throw new Error("command not found");
+      return null;
+    });
+    await mount();
+    await emit({ ...available, phase: "staged", total: 1024 });
+    await click("有新版本 0.3.0");
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+
+    expect(host.textContent).toContain("暂时读不到任务状态");
+    expect(host.textContent).toContain("安装并重启");
+    expect(host.textContent).not.toContain("仍要更新");
   });
 
   it("版本在点下载之前被撤回：说「已是最新版本」，不报「更新失败」", async () => {

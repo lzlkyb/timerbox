@@ -384,3 +384,14 @@ export interface UpdateState {
   error: string | null;
   errorKind: string | null;
 }
+
+/**
+ * 安装前预检：现在有没有任务在跑。
+ *
+ * 与后端 `update_activity` 同形。`state` 为 `idle` 时 `task` 是空串。
+ * 分类码与 `BUSY:` 错误里的那套完全一致，前端不必维护两份映射。
+ */
+export interface UpdateActivity {
+  state: "idle" | "zepp" | "checkin" | "bind" | "other";
+  task: string;
+}

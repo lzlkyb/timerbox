@@ -164,4 +164,80 @@
 }
 .update-warn { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn); }
 .update-warn p { margin: 4px 0 0; }
+/* 安装前的活动提示：和 .update-warn 同一套观感，但它出现在**点之前**，
+   所以位置固定在按钮上方（不在滚动区里），确保用户一定看得到。 */
+.update-activity {
+  padding: 9px 11px;
+  margin: 9px 0 0;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-md);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--fs-sm);
+}
+.update-activity p { margin: 4px 0 0; line-height: 1.55; }
+.update-activity.is-unknown {
+  padding: 0;
+  margin: 9px 0 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
 .update-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+
+/* 升级后首次启动的欢迎条：fixed 浮层不占布局，9 秒自动隐去。
+   z-index 低于更新弹框（900）—— 用户正在更新时不该被它盖住。 */
+.upgrade-welcome {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--footer-height) + 14px);
+  transform: translateX(-50%);
+  z-index: 800;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-pill);
+  background: var(--surface-elevated);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  box-shadow: 0 8px 24px rgba(40, 30, 15, 0.16);
+  animation: welcome-rise 220ms ease-out;
+}
+.upgrade-welcome svg { flex: none; color: var(--accent-ink); }
+.uw-text { display: inline-flex; align-items: baseline; gap: 6px; }
+.uw-text b { color: var(--text-strong); }
+.uw-text em { color: var(--text-3); font-size: var(--fs-xs); font-style: normal; }
+.uw-link {
+  padding: 0;
+  margin-left: 2px;
+  border: 0;
+  background: none;
+  color: var(--accent-ink);
+  font-size: var(--fs-sm);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.uw-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+}
+.uw-close:hover { background: var(--surface-2); }
+/* 关键帧里必须带上 translateX：只写 translateY 会把居中的 left:50% 丢掉 */
+@keyframes welcome-rise {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@media (prefers-reduced-motion: reduce) { .upgrade-welcome { animation: none; } }

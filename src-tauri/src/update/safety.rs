@@ -26,6 +26,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, TryLockError};
 
+use serde::Serialize;
+
 use crate::app_state::AppState;
 
 /// 忙碌的原因。前端据此给出**对得上**的后果说明 ——
@@ -73,6 +75,44 @@ impl InstallDecision {
             Self::Busy { kind, task } => format!("BUSY:{}:{task}", kind.code()),
         }
     }
+}
+
+/// 给前端看的活动快照。
+///
+/// 和 `BUSY:` 约定是同一套分类码，只是换了形状：那条是「点了安装被拒之后」才知道，
+/// 这个是**打开弹框就查**，用户不必先失败一次。`state` 为 `idle` 时 `task` 是空串。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateActivity {
+    /// idle / zepp / checkin / bind / other
+    pub state: String,
+    pub task: String,
+}
+
+impl From<InstallDecision> for UpdateActivity {
+    fn from(decision: InstallDecision) -> Self {
+        match decision {
+            InstallDecision::Proceed => Self {
+                state: "idle".into(),
+                task: String::new(),
+            },
+            InstallDecision::Busy { kind, task } => Self {
+                state: kind.code().into(),
+                task,
+            },
+        }
+    }
+}
+
+/// 主动预检：现在忙不忙、忙的是哪一个。
+///
+/// 走 [`probe`]，只判定不占位 —— 弹框开着的时候每 5 秒查一次，绝不能因此
+/// 把执行锁拿住，否则定时任务在用户看更新的时候全部跑不了。
+///
+/// 这里只放纯逻辑；Tauri 命令定义在 `update::mod`，好让注册表里的路径
+/// 统一成 `update::xxx`（`#[tauri::command]` 生成的宏符号不会随 `pub use` 走）。
+pub fn activity(state: &AppState) -> UpdateActivity {
+    probe(state).into()
 }
 
 /// 「安装中」标记的守卫。
@@ -186,142 +226,5 @@ fn running(state: &AppState) -> InstallDecision {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-
-    fn state() -> AppState {
-        AppState::new(PathBuf::from("."), crate::config::AppConfig::default())
-    }
-
-    #[test]
-    fn idle_state_proceeds() {
-        let s = state();
-        assert_eq!(probe(&s), InstallDecision::Proceed);
-    }
-
-    #[test]
-    fn running_task_blocks_install() {
-        let s = state();
-        let _held = s.run_lock.lock().unwrap();
-        assert!(matches!(probe(&s), InstallDecision::Busy { .. }));
-    }
-
-    #[test]
-    fn probe_releases_lock_so_execution_can_start() {
-        // 探测后必须放手：否则「检查完可以更新 → 用户取消 → 定时任务再也跑不了」
-        let s = state();
-        assert_eq!(probe(&s), InstallDecision::Proceed);
-        assert!(s.run_lock.try_lock().is_ok(), "探测不应留下持锁");
-    }
-
-    #[test]
-    fn poisoned_lock_does_not_block_forever() {
-        // 执行线程 panic 会毒化 run_lock；不能让更新按钮永久失效
-        let s = std::sync::Arc::new(state());
-        let clone = std::sync::Arc::clone(&s);
-        let _ = std::thread::spawn(move || {
-            let _g = clone.run_lock.lock().unwrap();
-            panic!("模拟执行时崩溃");
-        })
-        .join();
-        assert_eq!(probe(&s), InstallDecision::Proceed);
-    }
-
-    /// 绑定只持按授权的会话锁、不占 `run_lock`。只看执行锁会把它判成空闲，
-    /// 进程一退浏览器窗口就成了孤儿。
-    #[test]
-    fn account_binding_counts_as_busy_even_without_run_lock() {
-        let s = state();
-        *s.bind.lock().unwrap() = Some(crate::app_state::BindProgress {
-            template: "agentrouter.daily-login".into(),
-            site: "AgentRouter".into(),
-            reauth: false,
-        });
-        assert!(s.run_lock.try_lock().is_ok(), "绑定不占执行锁");
-        assert_eq!(
-            probe(&s),
-            InstallDecision::Busy {
-                kind: BusyKind::Bind,
-                task: "AgentRouter 账号绑定".into()
-            }
-        );
-    }
-
-    /// 名字要报此刻在跑的那个，不能拿上一轮的结果充数；刷步与签到分开报，
-    /// 前端的后果说明才对得上。
-    #[test]
-    fn busy_report_names_the_running_task_not_the_previous_run() {
-        let s = state();
-        *s.last.lock().unwrap() = Some(crate::app_state::LastRun {
-            time: "08:30".into(),
-            trigger: "定时".into(),
-            task_id: "zepp-step".into(),
-            task_name: "上一轮的刷步".into(),
-            results: Vec::new(),
-            success: 1,
-            failed: 0,
-            checkin: None,
-        });
-        let _held = s.run_lock.lock().unwrap();
-        *s.running.lock().unwrap() = Some(crate::app_state::RunningTask {
-            task_id: "site-checkin".into(),
-            task_name: "每日签到".into(),
-            kind: crate::config::SITE_CHECKIN_ID.into(),
-        });
-        assert_eq!(
-            probe(&s),
-            InstallDecision::Busy {
-                kind: BusyKind::Checkin,
-                task: "每日签到".into()
-            }
-        );
-    }
-
-    /// 判定与立标记一步完成：拿到 `Ok` 的那一刻起，执行入口就该看到标记。
-    #[test]
-    fn arming_raises_the_flag_atomically_and_dropping_it_clears() {
-        let s = state();
-        assert!(!s.installing.load(Ordering::SeqCst));
-        let armed = arm(&s, false).expect("空闲时应放行");
-        assert!(
-            s.installing.load(Ordering::SeqCst),
-            "判定通过的同一刻标记必须已立起"
-        );
-        drop(armed);
-        assert!(
-            !s.installing.load(Ordering::SeqCst),
-            "安装失败返回时要放倒标记"
-        );
-    }
-
-    /// 忙碌且没有强制：不放行，也不立标记（否则任务从此再也跑不了）。
-    #[test]
-    fn busy_without_force_never_raises_the_flag() {
-        let s = state();
-        let _held = s.run_lock.lock().unwrap();
-        let refused = arm(&s, false).expect_err("有任务在跑时应拦下");
-        assert_eq!(
-            refused,
-            InstallDecision::Busy {
-                kind: BusyKind::Other,
-                task: "定时任务".into()
-            }
-        );
-        assert!(
-            !s.installing.load(Ordering::SeqCst),
-            "被拦下时不能立标记，否则任务从此再也跑不了"
-        );
-    }
-
-    /// 「仍要更新」压过忙碌：照常立标记，此后到进程退出不再放新任务进来。
-    #[test]
-    fn force_overrides_busy_and_still_arms() {
-        let s = state();
-        let _held = s.run_lock.lock().unwrap();
-        let armed = arm(&s, true).expect("强制应放行");
-        assert!(s.installing.load(Ordering::SeqCst));
-        drop(armed);
-        assert!(!s.installing.load(Ordering::SeqCst));
-    }
-}
+#[path = "safety_tests.rs"]
+mod tests;

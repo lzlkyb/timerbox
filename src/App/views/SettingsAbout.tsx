@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import ChangelogView from "../../ChangelogView";
+import StatusPill from "../../update/StatusPill";
+import type { UpdateController } from "../../useUpdate";
 import pkg from "../../../package.json";
 
 interface Props {
@@ -9,6 +11,7 @@ interface Props {
    * 用信号而不是布尔值，是为了「已经在设置页、再点一次红点」也能响应。
    */
   focusSignal: number;
+  update: UpdateController;
 }
 
 /**
@@ -17,7 +20,7 @@ interface Props {
  * 版本号直接读 package.json：三处版本由 scripts/sync-version.mjs 保证一致，
  * 再引一个注入变量只会多一处能对不上的地方。
  */
-export default function SettingsAbout({ focusSignal }: Props) {
+export default function SettingsAbout({ focusSignal, update }: Props) {
   const [open, setOpen] = useState(false);
   const historyRef = useRef<HTMLDivElement>(null);
   // 首次挂载时 focusSignal 还是 0，不该自动展开——只有「被要求」时才展开
@@ -43,6 +46,8 @@ export default function SettingsAbout({ focusSignal }: Props) {
           <p>
             TimerBox v{pkg.version} · 任务按时间表执行，电脑关着也能交给云端代跑。
           </p>
+          {/* 是否最新版是「关于」该回答的第一个问题，不该只藏在页脚徽章里 */}
+          <StatusPill update={update} />
         </div>
         <button
           type="button"

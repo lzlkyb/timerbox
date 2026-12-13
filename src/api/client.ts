@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppConfig, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, SiteTemplate, Status, TaskKind, UpdateState } from "./types";
+import type { AppConfig, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState } from "./types";
 
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
@@ -101,6 +101,7 @@ export const api = {
   installUpdate: (force: boolean) => invoke<void>("install_update", { force }),
   cancelDownload: () => invoke<void>("cancel_download"),
   getUpdateState: () => invoke<UpdateState>("get_update_state"),
+  getUpdateActivity: () => invoke<UpdateActivity>("update_activity"),
   getUpdatePolicy: () => invoke<ForceUpdatePolicy | null>("update_policy_verdict"),
   quitApp: () => invoke<void>("quit_app"),
 };

@@ -1,5 +1,6 @@
 import { GAP_LIMIT } from "../../normalize";
 import type { CloudCtl } from "../useCloud";
+import type { UpdateController } from "../../useUpdate";
 import SettingsAbout from "./SettingsAbout";
 
 interface Props {
@@ -12,6 +13,7 @@ interface Props {
   cloud: CloudCtl;
   /** 导航上点了「有更新」的红点：展开并滚到更新历史 */
   aboutFocus: number;
+  update: UpdateController;
 }
 
 /** 设置：开机自启、任务内账号间隔、云端控制面，以及关于与更新历史 */
@@ -24,6 +26,7 @@ export default function SettingsView({
   onGapBlur,
   cloud,
   aboutFocus,
+  update,
 }: Props) {
   const state = cloud.cloud;
   return (
@@ -188,7 +191,7 @@ export default function SettingsView({
         </p>
       </div>
 
-      <SettingsAbout focusSignal={aboutFocus} />
+      <SettingsAbout focusSignal={aboutFocus} update={update} />
     </section>
   );
 }

@@ -24,6 +24,8 @@ fn update_commands_are_registered() {
         "install_update",
         "cancel_download",
         "get_update_state",
+        // 前端靠它「点之前」就知道有没有任务在跑；漏注册会静默退化成永远读不到状态
+        "update_activity",
         "update_policy_verdict",
         "quit_app",
     ] {

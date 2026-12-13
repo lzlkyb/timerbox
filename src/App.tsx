@@ -2,6 +2,8 @@ import { useRef, useState } from "react";
 import { CircleAlert, Clock3, FileText } from "lucide-react";
 import { api } from "./api";
 import UpdatePanel from "./UpdatePanel";
+import UpgradeWelcomeBar from "./update/UpgradeWelcomeBar";
+import pkg from "../package.json";
 import { markSeen, unreadCount } from "./changelog";
 import { MODE_HINT, MODE_LABEL, THEME_MODES, useTheme } from "./theme";
 import { useUpdate } from "./useUpdate";
@@ -86,6 +88,21 @@ export default function App() {
       markSeen();
       setUnread(0);
     }
+  }
+
+  /**
+   * 升级欢迎条上的「查看更新内容」。
+   *
+   * 不复用 `navigate`：它在 `view === next` 时早退，而升级后用户很可能本来就停在
+   * 设置页 —— 那样点了会毫无反应。这里直接用递增信号驱动展开。
+   */
+  function openHistory() {
+    if (main.current) main.current.scrollTop = 0;
+    setView("settings");
+    setAboutFocus((value) => value + 1);
+    // 用户正在看历史，等同于已读
+    markSeen();
+    setUnread(0);
   }
 
   async function doClearLogs() {
@@ -286,6 +303,7 @@ export default function App() {
             onGapBlur={tasks.commitCfg}
             cloud={cloud}
             aboutFocus={aboutFocus}
+            update={update}
           />
         </div>
       </main>
@@ -311,6 +329,8 @@ export default function App() {
       </footer>
 
       {toast && <div className="toast" role="status">{toast}</div>}
+
+      <UpgradeWelcomeBar currentVersion={pkg.version} onOpenHistory={openHistory} />
     </div>
   );
 }
