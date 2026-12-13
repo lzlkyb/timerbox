@@ -2197,6 +2197,7 @@ dependencies = [
  "chrono-tz",
  "hex",
  "hkdf",
+ "hmac",
  "http-body-util",
  "lettre",
  "rand 0.8.8",

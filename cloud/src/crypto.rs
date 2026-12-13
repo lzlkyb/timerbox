@@ -107,6 +107,31 @@ impl Keyring {
             .decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad })
             .map_err(|_| anyhow::anyhow!("解密失败（密钥或密文不对）"))
     }
+
+    /// 指纹用的密钥：与租户数据密钥分开派生，且**不带版本号** ——
+    /// 主密钥轮换后指纹不该跟着变，否则界面上一眼认不出还是同一份凭据。
+    fn fingerprint_key(&self, tenant: TenantId) -> Result<[u8; 32]> {
+        let hk = Hkdf::<Sha256>::new(Some(HKDF_SALT), &self.master);
+        let mut okm = [0u8; 32];
+        hk.expand(format!("fingerprint:{}", tenant.0).as_bytes(), &mut okm)
+            .map_err(|_| anyhow::anyhow!("派生指纹密钥失败"))?;
+        Ok(okm)
+    }
+
+    /// 凭据指纹：只给人眼核对，8 位十六进制。
+    ///
+    /// 用租户密钥做 HMAC，而不是对明文做哈希：库被拿走时，无盐哈希对弱密码
+    /// （站点密码之类）是现成的离线比对面；HMAC 的密钥不在库里。
+    /// 同一个明文在不同租户下指纹不同，也挡住了跨租户的「这份是不是同一个密码」。
+    pub fn fingerprint(&self, tenant: TenantId, plaintext: &[u8]) -> Result<String> {
+        use hmac::{Hmac, Mac};
+        let key = self.fingerprint_key(tenant)?;
+        // 模块里还导入了 aes_gcm 的 KeyInit，同名方法会撞车，这里写全限定名
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key)
+            .map_err(|_| anyhow::anyhow!("指纹密钥长度不对"))?;
+        mac.update(plaintext);
+        Ok(hex::encode(&mac.finalize().into_bytes()[..4]))
+    }
 }
 
 fn seal_with(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
@@ -126,13 +151,6 @@ fn seal_with(key: &[u8; 32], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&ct);
     Ok(out)
-}
-
-/// 凭据指纹：只给人眼核对，不泄露明文。
-pub fn fingerprint(plaintext: &[u8]) -> String {
-    use sha2::Digest;
-    let digest = Sha256::digest(plaintext);
-    hex::encode(&digest[..4])
 }
 
 fn parse_key(raw: &[u8]) -> Result<[u8; 32]> {
@@ -179,7 +197,40 @@ mod tests {
             k.open(t, b"newapi-token:x", &sealed).unwrap(),
             b"secret-token"
         );
-        assert_eq!(fingerprint(b"secret-token").len(), 8);
+        let fp = k.fingerprint(t, b"secret-token").unwrap();
+        assert_eq!(fp.len(), 8);
+        assert_eq!(
+            fp,
+            k.fingerprint(t, b"secret-token").unwrap(),
+            "同一份凭据的指纹要稳定"
+        );
+        assert_ne!(
+            fp,
+            k.fingerprint(t, b"secret-tokeN").unwrap(),
+            "改一个字符指纹就该变"
+        );
+    }
+
+    /// 指纹带租户密钥：同一个明文在两个租户下指纹不同 ——
+    /// 库被拿走也没法跨租户比对「这两份是不是同一个密码」。
+    #[test]
+    fn fingerprints_are_keyed_per_tenant() {
+        let k = ring();
+        let a = k.fingerprint(TenantId(1), b"same-password").unwrap();
+        let b = k.fingerprint(TenantId(2), b"same-password").unwrap();
+        assert_ne!(a, b);
+    }
+
+    /// 轮换换的是数据密钥的版本，指纹不跟着变。
+    #[test]
+    fn rotation_does_not_change_the_fingerprint() {
+        let k = ring();
+        let t = TenantId(5);
+        let before = k.fingerprint(t, b"x").unwrap();
+        // 第 2 版的密文用新版本密钥才打得开，但指纹仍走那把不带版本的指纹密钥
+        let v2 = k.seal_at(t, 2, b"x", b"x").unwrap();
+        assert!(k.open_at(t, 2, b"x", &v2).is_ok());
+        assert_eq!(k.fingerprint(t, b"x").unwrap(), before);
     }
 
     /// 每个租户一把密钥：A 的密文 B 解不开。

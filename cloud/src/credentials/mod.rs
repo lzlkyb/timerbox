@@ -9,7 +9,7 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use crate::audit;
-use crate::crypto::{Keyring, fingerprint};
+use crate::crypto::Keyring;
 use crate::models::TenantId;
 
 pub const KIND_NEWAPI: &str = "newapi-token";
@@ -152,7 +152,9 @@ pub async fn upsert(
     let (origin, payload) = validate(input)?;
     let subject = input.subject.trim().to_string();
     let label = input.label.trim().to_string();
-    let fp = fingerprint(payload.as_bytes());
+    // 指纹是租户密钥的 HMAC：库被拿走也猜不出明文，换个租户也对不上同一个密码。
+    // 这次改动之前存下的指纹仍是旧算法算的，只用于显示，不影响解密与撤销
+    let fp = keys.fingerprint(tenant, payload.as_bytes())?;
     let version = crate::settings::current_key_version(pool).await?;
     // aad 只绑用途与主体，不绑设备：密文从一行挪到另一行就解不开的本事已经由这两样保证，
     // 而把设备塞进去会让旧的密文在迁移后全部失效。

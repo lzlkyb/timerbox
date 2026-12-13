@@ -31,12 +31,18 @@ pub async fn rotate(pool: &SqlitePool, keys: &Keyring) -> Result<(usize, i64)> {
             .open_at(tenant, version, &aad, &sealed)
             .with_context(|| format!("凭据 {kind}/{subject} 用第 {version} 版密钥解不开"))?;
         let resealed = keys.seal_at(tenant, next, &aad, &plain)?;
-        sqlx::query("UPDATE credentials SET ciphertext = ?, key_version = ? WHERE id = ?")
-            .bind(resealed)
-            .bind(next)
-            .bind(id)
-            .execute(pool)
-            .await?;
+        // 顺手把指纹重算成现在的算法（每租户密钥的 HMAC）：更早的行可能是无盐哈希，
+        // 轮换是唯一既有明文又不用用户重传的时机，过一遍就补齐了
+        let fp = keys.fingerprint(tenant, &plain)?;
+        sqlx::query(
+            "UPDATE credentials SET ciphertext = ?, key_version = ?, fingerprint = ? WHERE id = ?",
+        )
+        .bind(resealed)
+        .bind(next)
+        .bind(fp)
+        .bind(id)
+        .execute(pool)
+        .await?;
         count += 1;
     }
 

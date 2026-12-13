@@ -15,7 +15,7 @@ pub(super) fn defaults_are_reasonable() {
 pub(super) fn mask_user_handles_non_ascii_without_panic() {
     // 历史上按字节切片，中文账号会落在字符中间直接 panic
     assert_eq!(mask_user("张三丰"), "***");
-    assert_eq!(mask_user("1914520160@qq.com"), "191***.com");
+    assert_eq!(mask_user("user1234@example.com"), "use***.com");
 }
 
 /// 短昵称不能等于原样显示。以前固定露「前 3 后 4」，六七个字符的昵称
@@ -36,7 +36,7 @@ pub(super) fn mask_user_never_reveals_a_short_name() {
     assert_eq!(mask_user("alicexy"), "a***y");
     // 手机号、邮箱这类长账号仍然认得出来
     assert_eq!(mask_user("13800138000"), "138***8000");
-    assert_eq!(mask_user("1914520160@qq.com"), "191***.com");
+    assert_eq!(mask_user("user1234@example.com"), "use***.com");
     assert_eq!(mask_user("someone"), "s***e");
 }
 

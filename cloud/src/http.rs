@@ -6,7 +6,7 @@
 
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 use url::Url;
 
@@ -62,6 +62,10 @@ fn is_public(ip: IpAddr) -> bool {
                 || v4.is_documentation()
                 || o[0] == 0
                 || (o[0] == 100 && (64..=127).contains(&o[1]))
+                // 198.18.0.0/15 是基准测试段，部分 VPN / 代理会拿它当内网用
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+                // 192.0.0.0/24 是 IETF 协议分配段（含 PCP/DNS anycast），不是普通主机
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
                 || o[0] >= 240)
         }
         IpAddr::V6(v6) => {
@@ -69,6 +73,16 @@ fn is_public(ip: IpAddr) -> bool {
                 return is_public(IpAddr::V4(v4));
             }
             let s = v6.segments();
+            // NAT64（64:ff9b::/96）与 6to4（2002::/16）里嵌着 IPv4：按嵌进去的那个地址判断，
+            // 否则拿 64:ff9b::a00:1 这种写法就能绕过内网检查
+            if s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
+                let v4 = Ipv4Addr::from((u32::from(s[6]) << 16) | u32::from(s[7]));
+                return is_public(IpAddr::V4(v4));
+            }
+            if s[0] == 0x2002 {
+                let v4 = Ipv4Addr::from((u32::from(s[1]) << 16) | u32::from(s[2]));
+                return is_public(IpAddr::V4(v4));
+            }
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
@@ -95,10 +109,23 @@ mod tests {
             "100.64.0.1",
             "0.0.0.0",
             "224.0.0.1",
+            "198.18.0.1",
+            "198.19.255.254",
+            "192.0.0.9",
+            // 嵌着私网 IPv4 的 IPv6 写法：NAT64 与 6to4
+            "64:ff9b::a00:1",
+            "2002:a00:1::",
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip} 不该放行");
         }
-        for ip in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+        for ip in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "2606:4700:4700::1111",
+            // 嵌进去的是公网地址就照常放行
+            "64:ff9b::808:808",
+            "2002:808:808::",
+        ] {
             assert!(is_public(ip.parse().unwrap()), "{ip} 应该放行");
         }
         assert!(!is_public("::ffff:127.0.0.1".parse().unwrap()));

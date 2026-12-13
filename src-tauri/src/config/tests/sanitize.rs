@@ -91,7 +91,7 @@ pub(super) fn merge_missing_passwords_keeps_saved_secret() {
     let source = AppConfig {
         accounts: vec![
             Account {
-                user: "1914520160@qq.com".into(),
+                user: "user1234@example.com".into(),
                 password: "saved-pwd".into(),
                 enabled: true,
             },
@@ -106,7 +106,7 @@ pub(super) fn merge_missing_passwords_keeps_saved_secret() {
     let mut target = AppConfig {
         accounts: vec![
             Account {
-                user: "1914520160@qq.com".into(),
+                user: "user1234@example.com".into(),
                 password: String::new(),
                 enabled: true,
             },
