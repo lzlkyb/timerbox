@@ -13,12 +13,13 @@
 #   sudo chown -R 10001:10001 data
 #   docker compose up -d --build
 #
-# ⚠️ build.context 指向 /home/ubuntu/tb-build：这是服务器上的**源码+编译产物**目录。
-#    之所以不在 cloud/ 里直接 build，是因为这台 1.9G 内存的机器跑不动
-#    Dockerfile 的两段构建（要连编两遍全部依赖）。流程是：
+# ⚠️ build.context 指向 /home/ubuntu/tb-runtime：这是一个**只放二进制**的目录。
+#    之所以不在 cloud/ 里直接 build，一是这台 1.9G 内存的机器跑不动
+#    Dockerfile 的两段构建（要连编两遍全部依赖），二是 .dockerignore 排除了
+#    target/，拿 cloud/ 当上下文会 COPY 不到产物。流程是：
 #      1. 把 cloud/ 源码传到 ~/tb-build
 #      2. 用 rust:1.96.0-bookworm 容器 cargo build --release（产物落在 ~/tb-build/target）
-#      3. 这里用 Dockerfile.runtime 只打包二进制
+#      3. 产物复制到 ~/tb-runtime/，用 Dockerfile.runtime 只打包
 #    在有 CI 产镜像的环境里，把 build 段删掉、image 换成 ghcr.io/lzlkyb/timerbox-cloud:latest 即可。
 
 services:
