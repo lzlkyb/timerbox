@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) async fn login_form(
     State(state): State<AppState>,
+    IsInsecure(insecure): IsInsecure,
     Csrf(csrf): Csrf,
 ) -> Result<Html<String>, AppError> {
     let view = LoginView {
@@ -9,12 +10,15 @@ pub(super) async fn login_form(
         csrf,
         email: String::new(),
         error: String::new(),
+        insecure,
     };
     Ok(Html(view.render()?))
 }
 
 pub(super) async fn login(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    IsInsecure(insecure): IsInsecure,
     Csrf(csrf): Csrf,
     Form(form): Form<LoginForm>,
 ) -> Result<Response, AppError> {
@@ -25,22 +29,38 @@ pub(super) async fn login(
             csrf,
             email: form.email,
             error: "页面已过期，请刷新后重试".into(),
+            insecure,
         };
         return Ok((StatusCode::BAD_REQUEST, Html(view.render()?)).into_response());
     }
     let email = auth::normalize_email(&form.email);
-    if !state.login_failures.allowed(&email) {
+
+    // 两把尺子一起量：
+    //   email 维度 —— 挡住针对某个账号的定向爆破
+    //   ip    维度 —— 挡住「换邮箱不停试」的撞库，单靠 email 计数拦不住
+    // 拿不到 IP 时只按 email 计，不做 IP 判断（见 ClientIp 的注释，绝不共用同一个桶）。
+    let ip_key = ip.map(|ip| format!("ip:{ip}"));
+    let over_email = !state.login_failures.allowed(&email);
+    let over_ip = ip_key
+        .as_deref()
+        .is_some_and(|k| !state.login_failures.allowed_with(k, auth::IP_FAIL_LIMIT));
+    if over_email || over_ip {
         let view = LoginView {
             registration_open,
             csrf,
             email,
             error: "尝试次数过多，请 15 分钟后再试".into(),
+            insecure,
         };
         return Ok((StatusCode::TOO_MANY_REQUESTS, Html(view.render()?)).into_response());
     }
     match auth::login_tenant(&state.pool, &email, &form.password).await? {
         Some(tenant) => {
             state.login_failures.clear(&email);
+            // 登录成功也清 IP 计数：同一出口下的正常用户不该被别人的失败连累。
+            if let Some(k) = ip_key.as_deref() {
+                state.login_failures.clear(k);
+            }
             let csrf_token = auth::random_token(16);
             let token = auth::create_session(&state.pool, tenant, &csrf_token).await?;
             let cookie = auth::cookie_header(
@@ -54,12 +74,19 @@ pub(super) async fn login(
         }
         None => {
             state.login_failures.note_failure(&email);
-            tracing::warn!("登录失败: {email}");
+            if let Some(k) = ip_key.as_deref() {
+                state.login_failures.note_failure(k);
+            }
+            tracing::warn!(
+                "登录失败: {email} (来源 {})",
+                ip.map_or_else(|| "-".into(), |v| v.to_string())
+            );
             let view = LoginView {
                 registration_open,
                 csrf,
                 email,
                 error: "邮箱或密码不对".into(),
+                insecure,
             };
             Ok((StatusCode::UNAUTHORIZED, Html(view.render()?)).into_response())
         }

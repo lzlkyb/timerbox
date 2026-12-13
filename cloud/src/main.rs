@@ -41,9 +41,14 @@ async fn main() -> Result<()> {
     tokio::spawn(executor::run_forever(state));
     let listener = TcpListener::bind(&addr).await.context("监听端口失败")?;
     tracing::info!("timerbox-cloud 监听 {addr}");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    // with_connect_info：把 TCP 对端地址放进请求扩展，供 client_ip 判断
+    // 「这次请求是不是来自可信代理」。不加的话拿不到对端，只能盲信 X-Forwarded-For。
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
     Ok(())
 }
 

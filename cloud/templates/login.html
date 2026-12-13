@@ -4,6 +4,9 @@
 <main class="card">
   <h1>TimerBox</h1>
   <p class="muted">云端控制面 · 登录</p>
+  {% if insecure %}
+  <p class="error">当前连接没有加密（http）。你的密码会以明文经过网络，请勿使用你在别处用过的密码。</p>
+  {% endif %}
   {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
   <form method="post" action="/login">
     <input type="hidden" name="_csrf" value="{{ csrf }}">

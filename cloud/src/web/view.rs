@@ -7,6 +7,8 @@ pub(super) struct LoginView {
     pub(super) email: String,
     pub(super) error: String,
     pub(super) registration_open: bool,
+    /// 明文连接时为 true，页面顶部显示「密码会明文传输」的警告。
+    pub(super) insecure: bool,
 }
 
 #[derive(Template)]

@@ -28,6 +28,7 @@ use payload::*;
 use view::*;
 
 mod brand;
+pub mod client_ip;
 mod session;
 
 mod console;
@@ -75,6 +76,13 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::web_account::routes())
         .merge(crate::web_admin::routes())
         .merge(crate::web_register::routes())
+        // 请求体上限 64 KiB。这个服务收的全是表单和小 JSON（任务快照、
+        // 心跳），几十 KB 都算大的；不设上限时 axum 默认 2 MiB，
+        // 明文入口开着的时候够被人塞垃圾进来。
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+        // 放在最外层：ClientIp 要能被后面所有 handler 读到，
+        // 也要能在 csrf_guard 之前就准备好。
+        .layer(middleware::from_fn(client_ip_middleware))
         .layer(middleware::from_fn_with_state(state.clone(), csrf_guard))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
@@ -102,6 +110,62 @@ where
 }
 
 // ---------- CSRF ----------
+
+/// 客户端 IP：由 [`client_ip_middleware`] 提前算好放进请求扩展。
+///
+/// 为什么不在这里直接读 `ConnectInfo`：`ConnectInfo<SocketAddr>` 只在
+/// **handler 参数**位置能被提取，在 `FromRequestParts` 里通过
+/// `parts.extensions.get()` 拿不到（中间件链上它还没被插入）。
+/// 所以改由中间件统一算出结果，这里只做读取。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ClientIp(pub(crate) Option<std::net::IpAddr>);
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let ip = parts.extensions.get::<ClientIp>().and_then(|c| c.0);
+        Ok(ClientIp(ip))
+    }
+}
+
+/// 把客户端 IP 解析好放进请求扩展，供 [`ClientIp`] 读取。
+pub(crate) async fn client_ip_middleware(mut req: Request, next: Next) -> Response {
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0);
+    let ip = client_ip::client_ip(peer, req.headers());
+    req.extensions_mut().insert(ClientIp(ip));
+    next.run(req).await
+}
+
+/// 这次请求是不是走的明文 http。
+///
+/// 判据是 `X-Forwarded-Proto`（Caddy 反代时会设），而不是配置里的
+/// `public_url`：配置可能写错或忘记改，而这里看的是**这一请求的真实情况**。
+/// 拿不到该头时退回连接本身是否 TLS —— 两个都没有就按明文算（宁可多警告）。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct IsInsecure(pub(crate) bool);
+
+impl<S: Send + Sync> FromRequestParts<S> for IsInsecure {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        let proto = parts
+            .headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.split(',').next().unwrap_or(v).trim().to_ascii_lowercase());
+        let insecure = match proto.as_deref() {
+            Some("https") => false,
+            Some("http") => true,
+            // 没有该头：看连接是否 TLS（axum 没有直接暴露，用 Uri scheme 兜底）
+            _ => parts.uri.scheme_str() != Some("https"),
+        };
+        Ok(IsInsecure(insecure))
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Csrf(pub(crate) String);

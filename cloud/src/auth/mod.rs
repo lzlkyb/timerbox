@@ -25,6 +25,13 @@ pub const SESSION_SECS: i64 = 30 * 24 * 3600;
 const FAIL_WINDOW_SECS: i64 = 15 * 60;
 const FAIL_LIMIT: u32 = 5;
 
+/// 按来源 IP 的阈值比按邮箱的更宽松。
+///
+/// 原因：一个出口 IP 后面可能有多个正常用户（公司 NAT、手机运营商 CGNAT）。
+/// 用 5 次会把无辜的人一起锁掉，所以给 20 次。它要拦的是「换着邮箱不停试」
+/// 这种扫库行为——正常用户不会在 15 分钟内失败 20 次。
+pub const IP_FAIL_LIMIT: u32 = 20;
+
 pub fn normalize_email(s: &str) -> String {
     s.trim().to_ascii_lowercase()
 }
@@ -327,10 +334,16 @@ struct FailWindow {
 
 impl LoginFailures {
     pub fn allowed(&self, key: &str) -> bool {
+        self.allowed_with(key, FAIL_LIMIT)
+    }
+
+    /// 用自定义阈值判断。按 IP 计数时传 [`IP_FAIL_LIMIT`]，
+    /// 因为同一个出口 IP 后面可能有多个正常用户。
+    pub fn allowed_with(&self, key: &str, limit: u32) -> bool {
         let now = Utc::now().timestamp();
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match m.get(key) {
-            Some(w) if now - w.first < FAIL_WINDOW_SECS => w.count < FAIL_LIMIT,
+            Some(w) if now - w.first < FAIL_WINDOW_SECS => w.count < limit,
             Some(_) => {
                 m.remove(key);
                 true

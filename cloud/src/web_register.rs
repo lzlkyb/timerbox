@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use crate::auth;
 use crate::state::AppState;
-use crate::web::{AppError, Csrf, notice};
+use crate::web::{AppError, Csrf, IsInsecure, notice};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -38,15 +38,25 @@ struct RegisterView {
     code: String,
     error: String,
     message: String,
+    /// 明文连接时为 true，页面上提醒「密码会明文传输」。
+    insecure: bool,
 }
 
-fn view(csrf: String, email: String, code: String, error: String, message: String) -> Response {
+fn view(
+    csrf: String,
+    email: String,
+    code: String,
+    error: String,
+    message: String,
+    insecure: bool,
+) -> Response {
     match (RegisterView {
         csrf,
         email,
         code,
         error,
         message,
+        insecure,
     })
     .render()
     {
@@ -63,6 +73,7 @@ async fn open(state: &AppState) -> bool {
 
 async fn register_form(
     State(state): State<AppState>,
+    IsInsecure(insecure): IsInsecure,
     Csrf(csrf): Csrf,
     axum::extract::Query(q): axum::extract::Query<CodeQuery>,
 ) -> Response {
@@ -75,6 +86,7 @@ async fn register_form(
         q.code.unwrap_or_default(),
         String::new(),
         String::new(),
+        insecure,
     )
 }
 
@@ -93,6 +105,7 @@ struct SendCodeForm {
 
 async fn send_code(
     State(state): State<AppState>,
+    IsInsecure(insecure): IsInsecure,
     Csrf(csrf): Csrf,
     Form(form): Form<SendCodeForm>,
 ) -> Result<Response, AppError> {
@@ -110,6 +123,7 @@ async fn send_code(
             String::new(),
             "邮箱格式不对".into(),
             String::new(),
+            insecure,
         ));
     }
     if !state.login_failures.allowed(&format!("code:{email}")) {
@@ -122,6 +136,7 @@ async fn send_code(
                     code: String::new(),
                     error: "验证码发得太频繁，请 15 分钟后再试".into(),
                     message: String::new(),
+                    insecure,
                 }
                 .render()
                 .unwrap_or_default(),
@@ -143,6 +158,7 @@ async fn send_code(
             String::new(),
             "验证码发送太频繁，请稍后再试".into(),
             String::new(),
+            insecure,
         ));
     }
     let taken: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM tenants WHERE email = ?")
@@ -178,6 +194,7 @@ async fn send_code(
                     String::new(),
                     "验证码没能发出去，请稍后再试或联系管理员".into(),
                     String::new(),
+                    insecure,
                 ));
             }
         }
@@ -188,6 +205,7 @@ async fn send_code(
         String::new(),
         String::new(),
         "如果这个邮箱可以注册，验证码已经发出，10 分钟内有效。".into(),
+        insecure,
     ))
 }
 
@@ -204,6 +222,7 @@ struct RegisterForm {
 
 async fn register(
     State(state): State<AppState>,
+    IsInsecure(insecure): IsInsecure,
     Csrf(csrf): Csrf,
     Form(form): Form<RegisterForm>,
 ) -> Result<Response, AppError> {
@@ -221,6 +240,7 @@ async fn register(
             String::new(),
             error,
             String::new(),
+            insecure,
         )
     };
     if form.terms.as_deref() != Some("on") {
