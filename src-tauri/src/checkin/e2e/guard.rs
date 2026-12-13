@@ -97,6 +97,7 @@ pub(super) fn real_site_login_entry_is_reachable() {
         profile_dir: &profile,
         headless: true,
         user_agent: None,
+        no_proxy: true,
     })
     .expect("浏览器应能启动");
     let mut flow = Flow::new(&mut browser.cdp, tpl, vec![tpl.self_api.clone()], None);

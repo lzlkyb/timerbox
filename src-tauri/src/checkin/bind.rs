@@ -25,8 +25,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// 等用户完成授权的时限
-const BIND_TIMEOUT: Duration = Duration::from_secs(600);
+/// 等用户完成授权的时限。生产用这个值：够慢慢填验证码、掏手机扫码。
+///
+/// 端到端测试**不能**用它——见 [`BindOptions::timeout`]。
+pub const BIND_TIMEOUT: Duration = Duration::from_secs(600);
 /// 登录态探测的间隔：从 [`PROBE_MIN`] 起，没探测到登录态就逐次加倍，到 [`PROBE_MAX`] 封顶。
 /// 页面发生跳转时不等间隔、立刻探测。
 const PROBE_MIN: Duration = Duration::from_secs(2);
@@ -49,6 +51,12 @@ pub struct BindOptions<'a> {
     /// 重新授权：必须登录成同一个账号。
     pub reauth_for: Option<&'a SiteConnection>,
     pub cancel: &'a AtomicBool,
+    /// 等登录完成的时限。
+    ///
+    /// 必须由调用方给，而不是像以前那样固定读 [`BIND_TIMEOUT`]：生产要的是
+    /// 「给人留足十分钟」，自动化测试等十分钟就是灾难——一个假站点的小毛病能把
+    /// CI 拖成一个小时。生产传 `BIND_TIMEOUT`，端到端测试传几十秒。
+    pub timeout: Duration,
     /// 生产环境一律 false：绑定需要用户在窗口里操作。
     /// 只有端到端测试会置 true，让模拟站点自动放行、全程无人值守地跑完。
     pub headless: bool,
@@ -57,6 +65,8 @@ pub struct BindOptions<'a> {
     /// **生产一律传 `None`**：站点登录由用户在窗口里完成，应用不代替用户操作。
     /// 端到端测试用它扮演「点击登录按钮的人」。
     pub on_ready: Option<LoginActor<'a>>,
+    /// 浏览器不走系统代理。生产 false；端到端测试 true，理由见 `LaunchOptions::no_proxy`。
+    pub no_proxy: bool,
 }
 
 pub struct BindSuccess {
@@ -83,6 +93,7 @@ pub fn bind(opts: &mut BindOptions) -> Result<BindSuccess, String> {
         profile_dir: opts.profile_dir,
         headless: opts.headless,
         user_agent: None,
+        no_proxy: opts.no_proxy,
     })
     .map_err(|e| format!("无法启动浏览器: {e}"))?;
     let result = drive(&mut browser, opts, selected);
@@ -129,7 +140,7 @@ fn drive(
         actor(&mut flow, &session);
     }
 
-    let deadline = Instant::now() + BIND_TIMEOUT;
+    let deadline = Instant::now() + opts.timeout;
     let mut handled = 0usize;
     let mut probe_at = Instant::now();
     // 页面一跳转就探测一次（登录成功通常伴随跳转），平时按退避的节奏来：
@@ -225,10 +236,21 @@ fn drive(
         }
 
         if flow.obs().gone {
+            if std::env::var_os("TIMERBOX_BIND_TRACE").is_some() {
+                let o = flow.obs();
+                let hits: Vec<&str> = o.hits.iter().map(|h| h.api.as_str()).collect();
+                eprintln!(
+                    "[bind-trace] gone 时：nav={:?} nav_failed={:?} hits={:?} blocked={:?}",
+                    o.nav, o.nav_failed, hits, o.blocked
+                );
+            }
             return Err("授权窗口已关闭，还没有完成站点登录".into());
         }
         if Instant::now() >= deadline {
-            return Err("等待授权超时（10 分钟），请重新绑定".into());
+            return Err(format!(
+                "等待授权超时（{} 秒），请重新绑定",
+                opts.timeout.as_secs()
+            ));
         }
     }
 }

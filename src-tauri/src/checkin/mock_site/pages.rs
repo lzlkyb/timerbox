@@ -100,8 +100,8 @@ pub(super) fn callback_page(path: &str) -> String {
         r#"<!doctype html><meta charset="utf-8"><title>callback</title>
 <h1>回调页</h1><p id="msg"></p>
 <script>
-pub(super) const q = new URLSearchParams(location.search);
-pub(super) const mode = localStorage.getItem('oauth_mode') || 'login';
+const q = new URLSearchParams(location.search);
+const mode = localStorage.getItem('oauth_mode') || 'login';
 fetch('/api/oauth/{provider}?code=' + encodeURIComponent(q.get('code')) +
       '&state=' + encodeURIComponent(q.get('state')) + '&mode=' + mode,
       {{ credentials: 'include' }})
@@ -152,4 +152,50 @@ async function doCheckin() {
 }
 </script>"#
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 页面里的 `<script>` 是 JavaScript。混进 Rust 语法后浏览器会整段拒绝执行，
+    /// 表现成「页面打开了但什么都没发生」——曾经就是这么把回调接口憋死的：
+    /// 回调页脚本第一行是 `pub(super) const q = ...`，于是 `/api/oauth/*` 从来没被
+    /// 调用过，端到端每个用例都等满生产的 10 分钟授权超时，CI 挂了整整一小时。
+    #[test]
+    fn scripts_contain_no_rust_syntax() {
+        let state = MockState::default();
+        let pages = [
+            ("登录页", login_page(&state)),
+            ("回调页", callback_page("/oauth/github")),
+            ("控制台页", console_page()),
+            ("New API 控制台页", newapi_console_page()),
+        ];
+        for (name, html) in pages {
+            for (i, block) in html.split("<script>").skip(1).enumerate() {
+                let js = block.split("</script>").next().unwrap_or_default();
+                for bad in ["pub(super)", "pub(crate)", "let mut ", "fn ", "&mut "] {
+                    assert!(
+                        !js.contains(bad),
+                        "{name} 第 {} 段脚本里混进了 Rust 语法：{bad}",
+                        i + 1
+                    );
+                }
+            }
+        }
+    }
+
+    /// 回调页必须真的去调回调接口：端到端的「登录完成」全靠这一条请求。
+    #[test]
+    fn callback_page_calls_the_callback_api() {
+        let html = callback_page("/oauth/linuxdo");
+        assert!(
+            html.contains("fetch('/api/oauth/linuxdo"),
+            "回调页没有调用回调接口"
+        );
+        assert!(
+            html.contains("const q = new URLSearchParams"),
+            "参数解析被改坏了"
+        );
+    }
 }

@@ -154,7 +154,14 @@ pub fn start() -> MockSite {
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(20));
                     }
-                    Err(_) => break,
+                    // Interrupted：信号打断，接着收。
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    // 其余错误**不能 break**：浏览器会提前建好连接又立刻掐掉（预连接、
+                    // 关闭标签页），Windows 上这种连接在 accept 时可能直接返回
+                    // WSAECONNRESET。以前这里一 break 就把整个站点下线，后面的页面
+                    // 全部 ERR_SOCKET_NOT_CONNECTED —— 表现为随机失败，重跑又好了。
+                    // 单个异常连接不该让站点停摆，睡一下继续收即可。
+                    Err(_) => std::thread::sleep(Duration::from_millis(20)),
                 }
             }
         });

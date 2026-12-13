@@ -191,9 +191,13 @@ pub(super) fn run_bind(
         method_id: job.method.clone(),
         reauth_for: job.reauth.as_ref(),
         cancel,
+        // 给人留足时间：填验证码、掏手机扫码都可能要好几分钟
+        timeout: crate::checkin::bind::BIND_TIMEOUT,
         headless: false,
         // 登录由用户在窗口里完成，应用不代替用户操作
         on_ready: None,
+        // 生产必须跟随系统代理：很多用户只能靠代理打开站点
+        no_proxy: false,
     });
     if bound.is_err() && job.reauth.is_none() {
         // 首次绑定没有成功：这个配置目录是刚为它建的，里面只可能有输了一半的

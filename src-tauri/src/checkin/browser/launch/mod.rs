@@ -23,6 +23,12 @@ pub struct LaunchOptions<'a> {
     pub headless: bool,
     /// 与首次绑定时的浏览器保持同一 UA，避免授权来源把自动执行当成另一台设备。
     pub user_agent: Option<&'a str>,
+    /// 不走系统代理。
+    ///
+    /// 只有端到端测试置 true：模拟站点在 127.0.0.1 上，而开发机常挂着系统代理；
+    /// 浏览器若把回环请求交给代理，代理一拒绝就报 ERR_SOCKET_NOT_CONNECTED，
+    /// 用例随机失败、重跑又好了。生产必须走系统代理（很多用户只能靠它出网）。
+    pub no_proxy: bool,
 }
 
 pub struct BrowserProcess {
@@ -164,6 +170,9 @@ pub fn launch(opts: &LaunchOptions) -> Result<BrowserProcess> {
     }
     if let Some(ua) = opts.user_agent {
         args.push(format!("--user-agent={ua}"));
+    }
+    if opts.no_proxy {
+        args.push("--no-proxy-server".into());
     }
     args.push("about:blank".into());
 

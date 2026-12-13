@@ -33,7 +33,9 @@ pub fn headed_override() -> bool {
 ///
 /// 测试里一律不准悄悄启动浏览器：那会拉起真实浏览器、打开真实站点，又慢又不可重复。
 /// 单元测试靠模拟数据覆盖逻辑，只有显式启用的端到端测试才真的开浏览器。
-#[cfg(test)]
+///
+/// 不加 `#[cfg(test)]`：生产代码也要读它——判断要不要绕过系统代理（见
+/// `adapter::launch_options`）。只读一个环境变量，留在正式构建里没有代价。
 pub(crate) fn browser_tests_enabled() -> bool {
     std::env::var("TIMERBOX_BROWSER_TESTS").is_ok_and(|v| !v.is_empty() && v != "0")
 }

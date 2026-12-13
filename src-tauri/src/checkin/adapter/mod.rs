@@ -95,6 +95,8 @@ pub(crate) fn launch_options<'a>(input: &'a RunInput<'a>) -> LaunchOptions<'a> {
         profile_dir: &input.profile_dir,
         headless: input.headless,
         user_agent: (!input.conn.user_agent.is_empty()).then_some(input.conn.user_agent.as_str()),
+        // 端到端测试的模拟站点在回环上，不能被系统代理接管；生产照常走系统代理
+        no_proxy: crate::checkin::browser::browser_tests_enabled(),
     }
 }
 

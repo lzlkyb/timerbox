@@ -46,6 +46,7 @@ fn launch_is_refused_in_tests_unless_explicitly_enabled() {
         profile_dir: &dir,
         headless: true,
         user_agent: None,
+        no_proxy: false,
     })
     .err()
     .expect("未启用浏览器时 launch 应失败");

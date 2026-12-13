@@ -26,6 +26,7 @@ jobs:
     name: 发版前置检查（tag 归属 / 版本号 / 更新日志）
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,8 +54,9 @@ jobs:
         run: node scripts/preflight-release.mjs --expect "$GITHUB_REF_NAME"
 
   check:
-    name: 门禁（fmt / clippy / test / 浏览器端到端 / tsc / vitest）
+    name: 门禁（fmt / clippy / test / tsc / vitest）
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -123,15 +125,47 @@ jobs:
         run: cargo test
         working-directory: src-tauri
 
-      # 签到这条链路只有真浏览器才测得出来：选择器点不点得中、弹窗关不关得上。
-      # 用的是无头浏览器加本机回环上的假站点，不需要桌面会话，也不访问真实站点；
-      # 运行器自带的 Edge 就能跑。本机默认不跑（要显式设 TIMERBOX_BROWSER_TESTS），
-      # 所以这里必须单独打开，否则这条链路在门禁里一直是空的。
-      - name: 签到浏览器端到端
-        env:
-          TIMERBOX_BROWSER_TESTS: "1"
-        run: cargo test checkin::e2e -- --test-threads=1
-        working-directory: src-tauri
+      # 签到链路的真浏览器测试不在这里：它只能串行、要起无头浏览器，20 个用例
+      # 三到五分钟，塞进来会把每次 push 的门禁从 2 分钟拖到 8 分钟。单独一个
+      # `e2e` job 跑，见下面。`check` 的价值是「几十秒内告诉你能不能推」。
+
+  # 签到链路的真浏览器测试：选择器点不点得中、弹窗关不关得上，只有真浏览器
+  # 测得出来。用无头浏览器 + 本机回环上的假站点，不碰桌面会话，也不访问真站点。
+  #
+  # 单独一条线，因为：①用例共享进程级全局状态，`--test-threads` 一开就几乎全红，
+  # 只能串行；②20 个用例串行 3~5 分钟，并进 `check` 会把每次 push 拖成 8 分钟。
+  # 它照样卡发布：`publish.needs` 里有它。
+  #
+  # 三道保险，缺一不可：
+  #   · 测试内部 300 秒看门狗（浏览器/CDP 在外部进程，Rust 侧超时抓不到）
+  #   · scripts/run-e2e.mjs 单轮 900 秒硬上限 + 允许重跑一轮（浏览器抖动）
+  #   · job 级 `timeout-minutes`，再怎么坏也只是一次有限的红
+  e2e:
+    name: 签到浏览器端到端
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # 端到端不起 Tauri 应用，但 cargo test 会编整个 lib（含 tauri），
+      # 所以 Rust 与缓存照旧要有
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: rustfmt, clippy
+
+      - name: 缓存 Rust 构建
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 跑浏览器端到端（含一轮重试）
+        run: node scripts/run-e2e.mjs
 
   # mac 专属的原生窗口代码（`mac_window` / `window_guard` 的 mac 调用点）在
   # Windows 上被 `cfg` 整段跳过，普通门禁根本编译不到它们 —— 不单独跑一台 mac，
@@ -139,6 +173,7 @@ jobs:
   mac:
     name: mac 门禁（fmt / clippy / 单元测试）
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -170,6 +205,7 @@ jobs:
   cloud:
     name: 云端（fmt / clippy / test）
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -207,6 +243,7 @@ jobs:
     # 十分钟门禁摆在关键路径最前面。check 是否绿改由 publish 的 needs 兜住。
     needs: preflight
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -304,6 +341,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: preflight
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -421,8 +459,9 @@ jobs:
   publish:
     name: 合并清单并发布
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [preflight, check, mac, release-windows, release-macos]
+    needs: [preflight, check, e2e, mac, release-windows, release-macos]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -554,6 +593,7 @@ jobs:
     needs: publish
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -620,6 +660,7 @@ jobs:
     name: 预热 release 缓存（Windows）
     if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.96.0
@@ -635,6 +676,7 @@ jobs:
     name: 预热 release 缓存（macOS universal）
     if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
     runs-on: macos-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.96.0

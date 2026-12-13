@@ -35,9 +35,49 @@ fn enabled() -> bool {
     std::env::var("TIMERBOX_BROWSER_TESTS").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
+/// 端到端里等一次登录完成的时限。
+///
+/// 模拟站点是自动放行的，正常一两秒就完；给 20 秒是留机器慢的余量。绝不能沿用
+/// 生产那 10 分钟 —— 一个坏掉的用例会让每个用例各等 10 分钟。
+const E2E_BIND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// 整轮端到端的总看门狗。
+///
+/// 浏览器与 CDP 连接是外部进程，卡住时 Rust 这边没有任何超时会触发，测试二进制
+/// 会一直「在跑」——CI 上表现成门禁挂一小时（真发生过：20 个用例里有 7 个失败，
+/// 每个等满生产的 10 分钟授权超时）。到点直接以失败退出，宁可少跑几个用例，
+/// 也不让整条流水线陪着等。
+const E2E_WATCHDOG: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// 看门狗时长，可用 `TIMERBOX_E2E_WATCHDOG_SECS` 覆盖（本地排查卡死时用）。
+fn watchdog_limit() -> std::time::Duration {
+    std::env::var("TIMERBOX_E2E_WATCHDOG_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(std::time::Duration::from_secs)
+        .unwrap_or(E2E_WATCHDOG)
+}
+
+fn arm_watchdog() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let limit = watchdog_limit();
+        std::thread::spawn(move || {
+            std::thread::sleep(limit);
+            eprintln!(
+                "端到端测试超过 {} 秒没有跑完，直接把这一轮判为失败（避免 CI 挂死）",
+                limit.as_secs()
+            );
+            std::process::exit(1);
+        });
+    });
+}
+
 /// 没开开关就静默通过：不让常规的 `cargo test` 悄悄拉起浏览器。
 fn guard() -> bool {
     if enabled() {
+        arm_watchdog();
         true
     } else {
         eprintln!("跳过：设置 TIMERBOX_BROWSER_TESTS=1 启用浏览器端到端测试");
@@ -235,13 +275,16 @@ fn do_bind_at(
         .expect("模板提供这种登录方式")
         .label
         .clone();
-    bind(&mut BindOptions {
+    let result = bind(&mut BindOptions {
         tpl: sb.tpl,
         origin: origin.to_string(),
         profile_dir: &profile,
         method_id: method.to_string(),
         reauth_for: reauth,
         cancel,
+        // 自动化测试只等 20 秒。生产那 10 分钟是留给人填验证码的，测试等满它
+        // 只会让一个坏掉的用例把整条门禁拖成一小时。
+        timeout: E2E_BIND_TIMEOUT,
         headless: true,
         // 扮演用户：登录页出来后点选中的那个登录按钮。生产没有这一步 —— 由人点。
         on_ready: Some(Box::new(move |flow: &mut Flow<'_>, session: &str| {
@@ -252,7 +295,18 @@ fn do_bind_at(
             )
             .expect("点击登录按钮");
         })),
-    })
+        // 模拟站点在回环上，不能被系统代理接管
+        no_proxy: true,
+    });
+    if result.is_err() && std::env::var_os("TIMERBOX_BIND_TRACE").is_some() {
+        let s = st(&sb.site);
+        eprintln!(
+            "[bind-trace] 站点收到的请求（{} 条）：{:?}",
+            s.requests.len(),
+            s.requests.iter().take(12).collect::<Vec<_>>()
+        );
+    }
+    result
 }
 
 /// 完成一次首次绑定（模拟站点自动放行，相当于用户在窗口里登录完），
