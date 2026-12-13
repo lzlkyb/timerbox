@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { INTERACTIVE_SELECTOR, shouldStartDrag } from "./titlebar";
+import { isMacRuntime, requestMacWindowAction } from "./macWindow";
 
 /**
  * 顶栏接管窗口拖拽与双击最大化。
@@ -55,7 +56,12 @@ export function useTitlebarDrag() {
     try {
       const win = getCurrentWindow();
       if (event.detail === 2) {
-        void win.toggleMaximize().catch(() => {});
+        // mac 的窗口是原生 Overlay 标题栏，最大化交给后端状态机：全屏/最大化
+        // 过渡期间它要能拦住后续的关闭与最小化。
+        void (isMacRuntime()
+          ? requestMacWindowAction("toggle-maximize")
+          : win.toggleMaximize()
+        ).catch(() => {});
       } else {
         void win.startDragging().catch(() => {});
       }

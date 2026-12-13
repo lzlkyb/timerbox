@@ -1,0 +1,16 @@
+# 固定到一个**具体版本**，而不是 `stable` 通道。
+#
+# 位置说明：放在仓库根目录。rustup 从**当前目录**逐级向上找 toolchain 文件 ——
+# 在根目录跑 `cargo test --manifest-path src-tauri/Cargo.toml` 会命中它，
+# 在 src-tauri/ 下直接跑 cargo 也会向上找到，两处都覆盖。
+#
+# 为什么不写 `channel = "stable"`：
+# stable 是滚动标签。CI runner 每天现拉（当天可能是 1.97），本地是本机上次
+# `rustup update` 的（1.96）。两边都叫 stable，却不是同一个快照 —— clippy 新版
+# 新增的 lint 本地完全看不见，本地门禁全绿、推上去 CI 红，白等一轮。
+#
+# 版本号必须与 `.github/workflows/build.yml` 里的 `dtolnay/rust-toolchain@1.96.0`
+# 完全一致。改版本时两处一起改，`scripts/toolchain-pin.mjs` 会拦住漏改。
+[toolchain]
+channel = "1.96.0"
+components = ["rustfmt", "clippy"]

@@ -69,6 +69,27 @@ regex = "1"
 anyhow = "1"
 percent-encoding = "2"
 
+# 仅 macOS：Overlay 标题栏要直接操作 NSWindow —— 订阅全屏过渡通知、隐藏系统
+# 交通灯。版本全部沿用 tauri 依赖树里已锁定的那一份（objc2 0.6 / app-kit 0.3 /
+# foundation 0.3），不引入第二套 objc2 类型。
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSButton",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+    "block2",
+] }
+
 # 仅 Windows：清理改名前的旧自启注册表项（注册表项名 = 旧 productName）
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

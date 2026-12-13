@@ -11,6 +11,7 @@ pub mod commands;
 pub mod config;
 pub mod diag;
 pub mod logger;
+pub mod mac_window;
 pub mod marker;
 pub mod migrate;
 pub mod notify;
@@ -22,6 +23,7 @@ pub mod supervisor;
 pub mod token_cache;
 pub mod update;
 pub mod window;
+pub mod window_guard;
 pub mod zepp;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -32,6 +34,26 @@ use app_state::AppState;
 
 /// 展示名，统一从这里取，避免窗口/托盘/通知各写一遍导致不一致。
 pub const APP_NAME: &str = "TimerBox";
+
+/// 生成 Tauri 上下文，并在 mac 上把主窗口改写成 Overlay 标题栏。
+///
+/// **必须在 `Builder::build()` 之前**：窗口就是按这份 config 创建的。两个入口
+/// （正常运行 / 更新通道诊断）共用，避免诊断模式建出一个带系统标题栏的窗口。
+///
+/// mac 为什么不用无边框：tao 对无边框窗口的最大化走 setFrame 硬铺而不是 zoom，
+/// 会丢掉原生全屏与窗口动画，并让 `is_maximized()` 失效。详见 `mac_window`。
+fn app_context() -> tauri::Context<tauri::Wry> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut context = tauri::generate_context!();
+        mac_window::configure(&mut context);
+        context
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tauri::generate_context!()
+    }
+}
 
 /// 跑一次更新通道诊断并退出。
 ///
@@ -48,7 +70,7 @@ fn run_verify_channel() {
             logger::init(&data_dir);
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(app_context())
         .expect("构建诊断上下文失败");
 
     // manage 必须在 build 之后：`setup` 闭包里拿到的是 `&mut App`，
@@ -221,28 +243,71 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                // 几何必须在销毁前记下：窗口没了就读不到 inner_size / outer_position
-                window::save_prefs(window);
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    // 几何必须在销毁前记下：窗口没了就读不到 inner_size / outer_position
+                    window::save_prefs(window);
 
-                // 前端有未提交输入时不销毁，本次退化成隐藏（保留 WebView 里的内容）。
-                // 判断放后端而不是让前端 preventDefault，是因为「是否销毁」是窗口
-                // 生命周期决策，由一处统一掌握比前后端各拦一半更难出错。
-                let dirty = window
-                    .app_handle()
-                    .try_state::<AppState>()
-                    .map(|s| s.dirty.load(std::sync::atomic::Ordering::SeqCst))
-                    .unwrap_or(false);
+                    // mac 惯例：关窗只隐藏，应用继续留在 Dock / 菜单栏。
+                    // 全屏时必须走状态机（先退出全屏、再隐藏）：直接 hide 会把窗口
+                    // 留在已经进入的全屏 Space 上，用户看到的是一个空的桌面空间。
+                    #[cfg(target_os = "macos")]
+                    {
+                        api.prevent_close();
+                        mac_window::hide();
+                        log::info!("关窗：macOS 隐藏到托盘（保留窗口状态）");
+                    }
 
-                if dirty {
-                    api.prevent_close();
-                    let _ = window.hide();
-                    log::info!("关窗：检测到未提交输入，改为隐藏到托盘（保留窗口状态）");
-                } else {
-                    // 不调 prevent_close：窗口连同 WebView2 进程组一起销毁。
-                    // 调度线程只用 AppState 与 trigger_task，不依赖窗口存在。
-                    log::info!("关窗：销毁窗口以释放 WebView2 内存");
+                    // Windows：前端有未提交输入时不销毁，本次退化成隐藏（保留
+                    // WebView 里的内容）；干净时才真正销毁，释放约 90MB。
+                    // 判断放后端而不是让前端 preventDefault，是因为「是否销毁」是
+                    // 窗口生命周期决策，由一处统一掌握比前后端各拦一半更难出错。
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let dirty = window
+                            .app_handle()
+                            .try_state::<AppState>()
+                            .map(|s| s.dirty.load(std::sync::atomic::Ordering::SeqCst))
+                            .unwrap_or(false);
+
+                        if dirty {
+                            api.prevent_close();
+                            let _ = window.hide();
+                            log::info!("关窗：检测到未提交输入，改为隐藏到托盘（保留窗口状态）");
+                        } else {
+                            // 不调 prevent_close：窗口连同 WebView2 进程组一起销毁。
+                            // 调度线程只用 AppState 与 trigger_task，不依赖窗口存在。
+                            log::info!("关窗：销毁窗口以释放 WebView2 内存");
+                        }
+                    }
                 }
+                // mac 专属：系统换屏 / Dock 显隐 / 台前调度都会改工作区，窗口可能
+                // 被摆到工作区外，右上角的自绘按钮跟着跑出屏幕。详见 `window_guard`。
+                //
+                // `cfg` 只包住匹配臂、不包住整个 match：Windows 上这些分支不参与
+                // 编译，也不会让 `event` 变成「没被匹配过」的未使用值。
+                #[cfg(target_os = "macos")]
+                WindowEvent::Resized(_) if window.label() == window::MAIN => {
+                    window_guard::guard(window, window_guard::Trigger::Resize);
+                }
+                #[cfg(target_os = "macos")]
+                WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }
+                    if window.label() == window::MAIN =>
+                {
+                    window_guard::guard(window, window_guard::Trigger::Resize);
+                }
+                #[cfg(target_os = "macos")]
+                WindowEvent::Focused(true) if window.label() == window::MAIN => {
+                    // 必须当场修：切应用回来可能只来这一个事件，等不到第二次。
+                    window_guard::guard(window, window_guard::Trigger::Focus);
+                }
+                #[cfg(target_os = "macos")]
+                WindowEvent::Destroyed if window.label() == window::MAIN => {
+                    // 观察者绑定在 NSWindow 上，窗口销毁后必须摘掉，否则重建时
+                    // 会留下指向旧窗口的引用。
+                    mac_window::detach();
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -290,8 +355,11 @@ pub fn run() {
             update::update_activity,
             update::update_policy_verdict,
             update::quit_app,
+            // 跨平台注册：mac 上走原生全屏状态机，其它平台是空实现。
+            mac_window::mac_main_window_action,
+            mac_window::mac_main_window_mode,
         ])
-        .build(tauri::generate_context!())
+        .build(app_context())
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {

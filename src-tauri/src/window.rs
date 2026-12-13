@@ -37,10 +37,16 @@ const DEFAULT_H: u32 = 760;
 /// Some` 会静默什么都不做，表现为「点托盘没反应」，而且不报错。
 pub fn ensure(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
-        // 最小化状态下只 show() 不会还原，任务栏里仍是缩略图
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+        // mac 走同一套显示流程，顺带把可能被 AppKit 重新摆出来的交通灯藏回去。
+        #[cfg(target_os = "macos")]
+        crate::mac_window::show(&window);
+        #[cfg(not(target_os = "macos"))]
+        {
+            // 最小化状态下只 show() 不会还原，任务栏里仍是缩略图
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
         return;
     }
 
@@ -60,16 +66,32 @@ pub fn ensure(app: &AppHandle) {
 fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let prefs = read_prefs(app);
 
-    let window = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+    let mut builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title(crate::APP_NAME)
         .inner_size(DEFAULT_W as f64, DEFAULT_H as f64)
         .min_inner_size(MIN_WIN_W as f64, MIN_WIN_H as f64)
         .resizable(true)
-        // 与 `tauri.conf.json` 保持一致：无边框是「壳体」的一部分，这里漏了，
-        // 销毁后重建出来的窗口就会带着系统标题栏，界面上多出一条我们没画的灰条。
-        .decorations(false)
-        .visible(false)
-        .build()?;
+        .visible(false);
+
+    // 与 `tauri.conf.json` 保持一致（mac 上那份配置在启动前被
+    // `mac_window::configure` 改写过，见该函数）。这里漏一段，销毁后重建出来的
+    // 窗口就会退回系统标题栏 / 退回 mac 的无边框，界面上突然多出一条没画的灰条。
+    //
+    // mac 故意**不用**无边框：tao 对无边框窗口的最大化走 setFrame 硬铺而不是
+    // zoom，会丢掉原生全屏、窗口动画，并让 is_maximized() 失效。
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .decorations(true)
+            .title_bar_style(tauri::TitleBarStyle::Overlay)
+            .hidden_title(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.decorations(false);
+    }
+
+    let window = builder.build()?;
 
     apply_geometry(&window, &prefs, app);
     apply_round_corners(&window);
@@ -89,19 +111,23 @@ fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 /// 漏了这一步就是「启动后桌面上什么都没有」，而且不报错。
 pub fn reveal(window: &WebviewWindow) {
     apply_background(window);
+    // mac 的显示不能只 `show()`：Overlay 标题栏要装全屏观察者、把系统交通灯藏掉，
+    // 否则用户会看到一排原生红黄绿按钮压在我们自绘的按钮上面。
+    #[cfg(target_os = "macos")]
+    crate::mac_window::show(window);
+    #[cfg(not(target_os = "macos"))]
     let _ = window.show();
 }
 
-#[cfg(windows)]
+/// 首帧底色，与 `src/tokens.css` 的 `--bg` 保持一致（浅色 #f4f1eb / 深色 #191817）。
+///
+/// 无边框/Overlay 窗口在 WebView 首帧到达之前露出来的就是窗口背景色，留着系统
+/// 默认白底，深色用户每次启动都会先白一下。
 fn apply_background(window: &WebviewWindow) {
     let dark = matches!(window.theme(), Ok(tauri::Theme::Dark));
-    // 与 src/tokens.css 的 --bg 保持一致：浅色 #f4f1eb / 深色 #191817
     let (r, g, b) = if dark { (25, 24, 23) } else { (244, 241, 235) };
     let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
 }
-
-#[cfg(not(windows))]
-fn apply_background(_window: &WebviewWindow) {}
 
 /// 启动时把记忆的几何应用到 `tauri.conf.json` 已经建好的主窗口上。
 ///

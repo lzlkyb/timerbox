@@ -101,8 +101,17 @@ svg { vertical-align: middle; }
   transition: background var(--t-fast), color var(--t-fast);
 }
 .window-controls .win-btn:hover { background: var(--surface-3); color: var(--text); }
+/* 全屏进出期间（mac 的 Space 切换）动作要排队，按钮先置灰，避免用户连点。
+   禁用时也不能有 hover 反馈，否则看起来仍然可点。 */
+.window-controls .win-btn:disabled {
+  opacity: .45;
+  cursor: default;
+  background: transparent;
+  color: inherit;
+}
 /* 关闭是全窗口唯一带破坏性的按钮，hover 用系统级红 */
 .window-controls .win-close:hover { background: var(--close-hover); color: #fff; }
+.window-controls .win-close:disabled:hover { background: transparent; color: inherit; }
 
 .app-footer { border-top: 1px solid var(--border); }
 .footer-inner, .footer-status, .footer-actions, .footer-button, .update-badge {
