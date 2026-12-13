@@ -10,10 +10,35 @@ use std::path::{Path, PathBuf};
 use url::Url;
 
 /// 官方云端地址。发布构建用 `TIMERBOX_CLOUD_ORIGIN` 覆盖；没设时用占位常量。
+///
+/// 占位值只服务于开发与自托管：`is_placeholder()` 能认出它，界面据此提示
+/// 「官方服务器还没配，请填自己的地址」，而不是让用户对着一个不存在的域名点
+/// 「测试连接」。发布包不该带着它 —— CI 里由 `check-cloud-origin.mjs` 拦。
 pub const DEFAULT_ORIGIN: &str = match option_env!("TIMERBOX_CLOUD_ORIGIN") {
-    Some(v) => v,
-    None => "https://timerbox.example.com",
+    // 空白与空串一律当作没设：`TIMERBOX_CLOUD_ORIGIN= ` 编译出来的地址连不上，
+    // 却会让「有没有配」这件事看起来像是配了
+    Some(v) if !is_blank(v) => v,
+    _ => "https://timerbox.example.com",
 };
+
+/// 编译期常量里判断「是否空白」：`str::trim` 不是 const，用逐字节写法代替。
+const fn is_blank(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\t' | b'\n' | b'\r' => i += 1,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// 这个地址是不是那个示例域名：是的话说明官方服务器没配。
+pub fn is_placeholder(origin: &str) -> bool {
+    let origin = origin.trim();
+    origin.is_empty() || origin.contains("timerbox.example.com")
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CloudState {
@@ -276,6 +301,23 @@ mod tests {
     #[test]
     fn pairing_code_is_normalized() {
         assert_eq!(normalize_code(" ab-12 cd "), "AB12CD");
+    }
+
+    /// 占位地址要能被认出来：界面靠它提示「请填自己的服务器」。
+    #[test]
+    fn placeholder_origin_is_recognized() {
+        assert!(is_placeholder("https://timerbox.example.com"));
+        assert!(is_placeholder("https://timerbox.example.com/"));
+        assert!(is_placeholder("  "));
+        // 真域名不能被误判：contains 只匹配那个具体主机名
+        assert!(!is_placeholder("https://timerbox.mydomain.cn"));
+        assert!(!is_placeholder("https://example.com"));
+    }
+
+    /// 编译期常量里不能出现只有空白的情况：那种地址连不上，却看起来像「配了」。
+    #[test]
+    fn compile_time_origin_is_never_blank() {
+        assert!(!DEFAULT_ORIGIN.trim().is_empty());
     }
 
     /// 加云端执行之前的 cloud.dat 没有游标这两个字段：读进来是「还没开始读」。

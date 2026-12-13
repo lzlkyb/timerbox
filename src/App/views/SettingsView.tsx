@@ -91,9 +91,16 @@ export default function SettingsView({
             <div className="setting-row">
               <div>
                 <label htmlFor="cloud-origin">服务器</label>
-                <p id="cloud-origin-hint">
-                  默认是官方服务器；自托管就填自己的域名（必须 https）。
-                </p>
+                {state?.default_is_placeholder ? (
+                  // 官方服务器没配：不能再写「默认是官方服务器」，那等于指一个不存在的域名
+                  <p id="cloud-origin-hint">
+                    这个版本没有内置官方服务器地址，请填你自己的云端地址（必须 https）。
+                  </p>
+                ) : (
+                  <p id="cloud-origin-hint">
+                    默认是官方服务器；自托管就填自己的域名（必须 https）。
+                  </p>
+                )}
               </div>
               <div className="cloud-input">
                 <input
@@ -101,17 +108,21 @@ export default function SettingsView({
                   aria-label="云端服务器"
                   aria-describedby="cloud-origin-hint"
                   value={cloud.origin}
-                  placeholder={state?.default_origin ?? ""}
+                  placeholder={
+                    state?.default_is_placeholder ? "https://你的域名" : (state?.default_origin ?? "")
+                  }
                   onChange={(e) => cloud.setOrigin(e.target.value)}
                   onBlur={() => cloud.saveOrigin(cloud.origin)}
                 />
-                <button
-                  className="btn btn-ghost"
-                  onClick={() => cloud.saveOrigin("")}
-                  disabled={cloud.busy}
-                >
-                  恢复默认
-                </button>
+                {!state?.default_is_placeholder && (
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => cloud.saveOrigin("")}
+                    disabled={cloud.busy}
+                  >
+                    恢复默认
+                  </button>
+                )}
                 <button className="btn" onClick={cloud.test} disabled={cloud.busy}>
                   测试连接
                 </button>

@@ -1,5 +1,10 @@
 # 两段构建：先把依赖编好，再编应用。运行镜像是 debian-slim + 非 root。
-FROM rust:1-bookworm AS build
+#
+# 版本钉死，不用 `rust:1-bookworm`：那是「当天最新的 1.x」。本地与 CI 都钉在
+# rust-toolchain.toml 的 1.96.0，服务器却现拉一个新版编译 —— clippy 与 edition
+# 的行为差别会让「CI 绿、docker build 挂」或者反过来，且只在部署那一刻暴露。
+# 改版本时与 rust-toolchain.toml 一起改，`scripts/toolchain-pin.mjs` 会拦住漏改。
+FROM rust:1.96.0-bookworm AS build
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 # 依赖层缓存：占位源码先编一次依赖，换真源码时只重编本 crate

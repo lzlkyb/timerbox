@@ -16,6 +16,11 @@ pub struct CloudView {
     pub origin: String,
     /// 编译进二进制的官方地址
     pub default_origin: String,
+    /// 官方地址是不是还没配（编译时没设 `TIMERBOX_CLOUD_ORIGIN`）。
+    ///
+    /// 界面据此提示「请填自己的服务器」，而不是让用户对着一个示例域名点
+    /// 「测试连接」然后收到 DNS 报错 —— 那种错误看起来像产品坏了。
+    pub default_is_placeholder: bool,
     pub paired: bool,
     pub email: String,
     pub device_name: String,
@@ -46,6 +51,7 @@ fn view(st: &CloudState, cfg: &AppConfig) -> CloudView {
     CloudView {
         origin: st.origin.clone(),
         default_origin: store::DEFAULT_ORIGIN.to_string(),
+        default_is_placeholder: store::is_placeholder(store::DEFAULT_ORIGIN),
         paired: st.paired(),
         email: st.email.clone(),
         device_name: st.device_name.clone(),

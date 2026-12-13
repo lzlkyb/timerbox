@@ -41,6 +41,7 @@ import { stdin as input, stdout as output } from "node:process";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { validateChangelog } from "./check-release-notes.mjs";
+import { problemsWith } from "./check-cloud-origin.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CARGO = path.join(root, "src-tauri", "Cargo.toml");
@@ -268,6 +269,17 @@ async function main() {
 
   // 0. 门禁先过，且必须在改任何文件之前：不合格就一个字节都不动，
   //    避免留下「版本号已 bump、发布说明却没写」的半成品。
+  step("校验默认云端地址");
+  // 构建时没传这个变量，装出来的客户端会指到示例域名 —— 构建不报错，用户点
+  // 「测试连接」拿到 DNS 错误。CI 的 preflight 也会拦，但本地手工发版同样要拦。
+  {
+    const problems = problemsWith(process.env.TIMERBOX_CLOUD_ORIGIN);
+    if (problems.length) {
+      fail(`TIMERBOX_CLOUD_ORIGIN 不能用于发布：\n  ${problems.join("\n  ")}`);
+    }
+    console.log(`  ✅ ${process.env.TIMERBOX_CLOUD_ORIGIN.trim()}`);
+  }
+
   step("校验 CHANGELOG 的 [Unreleased]");
   const source = readText(CHANGELOG);
   const verdict = validateChangelog(source, { stage: "unreleased", file: "CHANGELOG.md" });

@@ -26,6 +26,8 @@ setupAppTest();
 
 describe("云端控制面", () => {
   it("默认展示官方地址；测试连接把当前输入交给后端", async () => {
+    // 官方服务器已配好（发布包就是这样）：显示地址占位符，并给「恢复默认」
+    backend.cloud = cloudState({ default_is_placeholder: false });
     await mount();
     await click("设置");
 
@@ -37,6 +39,17 @@ describe("云端控制面", () => {
     await click("测试连接");
     expect(argsOf("test_cloud")).toMatchObject({ origin: "" });
     expect(host.textContent).toContain("连接成功：timerbox-cloud 0.1.0");
+  });
+
+  // 开发包与还没配官方服务器的构建会走到这里：不能再把用户往示例域名上引，
+  // 那个域名永远不会解析，报出来的 DNS 错误看起来像产品坏了
+  it("官方服务器没配时提示填自己的地址，不给「恢复默认」", async () => {
+    await mount();
+    await click("设置");
+
+    expect(input('input[aria-label="云端服务器"]').placeholder).toBe("https://你的域名");
+    expect(host.textContent).toContain("这个版本没有内置官方服务器地址");
+    expect(button("恢复默认")).toBeUndefined();
   });
 
   it("配对成功后显示账号与设备；断开后回到未连接", async () => {

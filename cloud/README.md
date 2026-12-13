@@ -36,6 +36,7 @@ $EDITOR .env                     # 域名、管理员邮箱、初始密码（≥
 mkdir -p data secrets
 openssl rand -out secrets/master.key 32
 chmod 400 secrets/master.key
+openssl rand -hex 24             # 复制到 .env 的 TIMERBOX_METRICS_TOKEN
 sudo chown -R 10001:10001 data   # 容器里的应用以 uid 10001 运行
 
 docker compose up -d --build
@@ -61,7 +62,8 @@ docker compose logs -f app       # 看到 "监听 0.0.0.0:3000" 与管理员创�
 docker compose ps
 docker compose logs -f app
 ./backup.sh                       # 建议宿主 cron 每天跑一次
-curl -s https://你的域名/metrics | head   # Prometheus 文本格式
+curl -s -H "Authorization: Bearer $TIMERBOX_METRICS_TOKEN" \
+  https://你的域名/metrics | head   # Prometheus 文本格式
 ```
 
 备份是 `sqlite3 .backup` 出来的完整库（gzip，保留 14 天），恢复：
@@ -97,6 +99,7 @@ docker compose up -d --build
 | `TIMERBOX_ADMIN_EMAIL` / `TIMERBOX_ADMIN_PASSWORD` | — | 首次启动创建管理员 |
 | `TIMERBOX_REGISTRATION` | `invite` | `invite` / `open` / `closed`；页面上的设置优先 |
 | `TIMERBOX_SMTP_URL` / `TIMERBOX_SMTP_FROM` | — | 系统发信邮箱，开放注册必需；必须同时给 |
+| `TIMERBOX_METRICS_TOKEN` | — | `/metrics` 的 Bearer 口令。**不配就不提供该端点（404）**；指标含租户数、设备数与失败率，不要裸奔 |
 | `TIMERBOX_ALLOW_EPHEMERAL_KEY` | `0` | 仅开发：密钥文件缺失时用进程内随机密钥 |
 | `TIMERBOX_ALLOW_PRIVATE_SITES` | `0` | 仅开发：放行回环与内网地址，让 mock 上游能跑 |
 

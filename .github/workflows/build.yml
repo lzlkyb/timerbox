@@ -53,6 +53,15 @@ jobs:
       - name: 三处版本号 == tag，且 CHANGELOG 有这一版
         run: node scripts/preflight-release.mjs --expect "$GITHUB_REF_NAME"
 
+      # 到这里就说「要发版了」，那就得确认默认云端地址是真实可达的。
+      # 缺了它，装出来的客户端会指向示例域名，而构建、签名、冒烟全都发现不了 ——
+      # 用户点「测试连接」收到 DNS 错误，看起来像产品坏了。
+      # 放在 preflight 而不是两个构建 job 里：早失败，也只需要配一次。
+      - name: 默认云端地址已配置
+        env:
+          TIMERBOX_CLOUD_ORIGIN: ${{ vars.TIMERBOX_CLOUD_ORIGIN }}
+        run: node scripts/check-cloud-origin.mjs
+
   check:
     name: 门禁（fmt / clippy / test / tsc / vitest）
     runs-on: windows-latest
@@ -281,6 +290,9 @@ jobs:
           # 私钥与密码存 GitHub Secrets，绝不能进仓库
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # 编译期常量：客户端的默认云端地址。preflight 已经验过它可用，
+          # 这里再传一次 —— 两个平台的产物都要带，否则那半边用户连不上。
+          TIMERBOX_CLOUD_ORIGIN: ${{ vars.TIMERBOX_CLOUD_ORIGIN }}
         run: npx tauri build
 
       - name: 生成 updater.json
@@ -429,6 +441,9 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # 与 Windows 同一个值：两个平台的默认云端地址必须一致，
+          # 否则同一次发版里 mac 用户与 Windows 用户连的是两台服务器
+          TIMERBOX_CLOUD_ORIGIN: ${{ vars.TIMERBOX_CLOUD_ORIGIN }}
         run: npx tauri build --target universal-apple-darwin --bundles app,dmg
 
       # --target 让脚本去 universal 目录找产物；架构由 lipo 读出来，

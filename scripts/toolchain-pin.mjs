@@ -8,8 +8,9 @@
  * 两边都叫 stable，却不是同一个快照 —— clippy 新版新增的 lint 本地完全看不见，
  * 本地门禁全绿、推上去 CI 红，白等一轮。
  *
- * 所以版本钉在 `rust-toolchain.toml`，其余位置（CI 的 dtolnay action、README）
- * 必须与它一致。人记不住「改版本要改几处」，交给这道检查。
+ * 所以版本钉在 `rust-toolchain.toml`，其余位置（CI 的 dtolnay action、
+ * 云端 Dockerfile 的基础镜像）必须与它一致。人记不住「改版本要改几处」，
+ * 交给这道检查。
  *
  * ## 用法
  *
@@ -39,6 +40,27 @@ export function mismatchedWorkflowVersions(workflow, version) {
   workflow.split(/\r?\n/).forEach((line, index) => {
     const match = /dtolnay\/rust-toolchain@([\w.\-]+)/.exec(line);
     if (match && match[1] !== version) out.push({ line: index + 1, found: match[1] });
+  });
+  return out;
+}
+
+/**
+ * 找出 Dockerfile 里所有与 `version` 不一致的 Rust 基础镜像。
+ *
+ * 只认 `FROM rust:<tag>` 这一种写法（云端 Dockerfile 用的是它）。`rust:1-bookworm`
+ * 这种「主版本号」也算不一致 —— Docker 会把它解析成当天最新的 1.x。
+ *
+ * 返回 `{ line, found }[]`：行号从 1 开始。
+ */
+export function mismatchedDockerfileVersions(dockerfile, version) {
+  const out = [];
+  dockerfile.split(/\r?\n/).forEach((line, index) => {
+    const match = /^\s*FROM\s+rust:([\w.\-]+)/i.exec(line);
+    if (!match) return;
+    // rust:1.96.0-bookworm → 1.96.0
+    const tag = match[1];
+    const ver = /^(\d+\.\d+\.\d+)/.exec(tag)?.[1];
+    if (ver !== version) out.push({ line: index + 1, found: tag });
   });
   return out;
 }
@@ -73,13 +95,36 @@ export function checkPin(rootDir = root) {
     if (!/dtolnay\/rust-toolchain@/.test(workflow)) {
       problems.push(`${path.relative(rootDir, workflowPath)}: 找不到 dtolnay/rust-toolchain 引用`);
     }
-    return problems;
+  } else {
+    for (const { line, found } of bad) {
+      problems.push(
+        `${path.relative(rootDir, workflowPath)}:${line} 用的是 @${found}，` +
+          `rust-toolchain.toml 是 ${version}`,
+      );
+    }
   }
-  for (const { line, found } of bad) {
-    problems.push(
-      `${path.relative(rootDir, workflowPath)}:${line} 用的是 @${found}，` +
-        `rust-toolchain.toml 是 ${version}`,
-    );
+
+  // 云端 Dockerfile 的基础镜像。运行时镜像 debian 不在此列，只看 `FROM rust:`。
+  const dockerPath = path.join(rootDir, "cloud", "Dockerfile");
+  let dockerfile;
+  try {
+    dockerfile = fs.readFileSync(dockerPath, "utf8");
+  } catch (error) {
+    return [...problems, `${path.relative(rootDir, dockerPath)}: ${error.message}`];
+  }
+  const badImages = mismatchedDockerfileVersions(dockerfile, version);
+  if (badImages.length === 0) {
+    // 同样：找不到 FROM rust: 说明检查失效了（有人改成了别的构建方式）
+    if (!/^\s*FROM\s+rust:/im.test(dockerfile)) {
+      problems.push(`${path.relative(rootDir, dockerPath)}: 找不到 FROM rust: 基础镜像`);
+    }
+  } else {
+    for (const { line, found } of badImages) {
+      problems.push(
+        `${path.relative(rootDir, dockerPath)}:${line} 用的是 rust:${found}，` +
+          `rust-toolchain.toml 是 ${version}`,
+      );
+    }
   }
   return problems;
 }

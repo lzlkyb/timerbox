@@ -24,6 +24,8 @@ services:
       TIMERBOX_REGISTRATION: ${TIMERBOX_REGISTRATION:-invite}
       TIMERBOX_SMTP_URL: ${TIMERBOX_SMTP_URL:-}
       TIMERBOX_SMTP_FROM: ${TIMERBOX_SMTP_FROM:-}
+      # 不填就不提供 /metrics（404）；填了必须带 Bearer
+      TIMERBOX_METRICS_TOKEN: ${TIMERBOX_METRICS_TOKEN:-}
       TZ: Asia/Shanghai
       RUST_LOG: timerbox_cloud=info
     volumes:

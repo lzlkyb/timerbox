@@ -34,11 +34,14 @@ mod console;
 
 mod api;
 
+mod metrics;
+
 mod pairing;
 
 use api::*;
 use brand::*;
 use console::*;
+use metrics::*;
 use pairing::*;
 use session::*;
 
@@ -217,65 +220,8 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
     )
 }
 
-/// Prometheus 文本格式。只给聚合数字，不带邮箱、域名以外的任何业务内容。
-async fn metrics(State(state): State<AppState>) -> Response {
-    let text = match collect_metrics(&state.pool).await {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::error!("读取指标失败: {e:#}");
-            "metrics unavailable\n".to_string()
-        }
-    };
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        text,
-    )
-        .into_response()
-}
-
-async fn collect_metrics(pool: &sqlx::SqlitePool) -> anyhow::Result<String> {
-    use std::fmt::Write as _;
-    let mut out = String::new();
-    let single = |sql: &'static str| {
-        let pool = pool.clone();
-        async move { sqlx::query_scalar::<_, i64>(sql).fetch_one(&pool).await }
-    };
-    for (name, sql) in [
-        ("timerbox_tenants", "SELECT COUNT(*) FROM tenants"),
-        ("timerbox_devices", "SELECT COUNT(*) FROM devices"),
-        ("timerbox_credentials", "SELECT COUNT(*) FROM credentials"),
-        ("timerbox_tasks", "SELECT COUNT(*) FROM tasks"),
-    ] {
-        if let Ok(n) = single(sql).await {
-            let _ = writeln!(out, "{name} {n}");
-        }
-    }
-    for (metric, table) in [("timerbox_runs", "runs")] {
-        let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
-            "SELECT outcome AS k, COUNT(*) FROM {table} GROUP BY outcome"
-        ))
-        .fetch_all(pool)
-        .await?;
-        for (k, n) in rows {
-            let _ = writeln!(out, "{metric}_total{{outcome=\"{k}\"}} {n}");
-        }
-    }
-    for (metric, table) in [
-        ("timerbox_jobs", "cloud_jobs"),
-        ("timerbox_notifications", "notifications"),
-    ] {
-        let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
-            "SELECT status AS k, COUNT(*) FROM {table} GROUP BY status"
-        ))
-        .fetch_all(pool)
-        .await?;
-        for (k, n) in rows {
-            let _ = writeln!(out, "{metric}{{status=\"{k}\"}} {n}");
-        }
-    }
-    Ok(out)
-}
+// `/metrics` 的实现搬到 `metrics.rs`：它要读配置里的口令、做定长比对，
+// 放在这里会让本文件越过 400 行。
 
 /// 安全响应头。页面只用内联样式，所以 CSP 允许 style-src 'unsafe-inline'，其余全禁。
 async fn security_headers(req: Request, next: Next) -> Response {

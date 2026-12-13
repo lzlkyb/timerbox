@@ -28,6 +28,11 @@ pub struct Config {
     pub smtp: Option<SmtpSettings>,
     /// 库里没设过注册方式时的默认值：invite | open | closed
     pub registration_default: String,
+    /// `/metrics` 的 Bearer 口令。`None` = 不提供这个端点（404）。
+    ///
+    /// 刻意做成「没配就没有」而不是「没配就放行」：漏配一次不该等于把租户数、
+    /// 设备数、凭据数、失败率公开一次。
+    pub metrics_token: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +94,7 @@ impl Config {
                     _ => "invite".to_string(),
                 }
             },
+            metrics_token: non_empty("TIMERBOX_METRICS_TOKEN"),
         })
     }
 
@@ -192,6 +198,7 @@ pub fn for_tests(db: PathBuf, master_key: PathBuf) -> Config {
         zepp: ZeppEndpoints::default(),
         smtp: None,
         registration_default: "invite".into(),
+        metrics_token: None,
     }
 }
 
