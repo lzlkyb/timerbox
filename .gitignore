@@ -16,6 +16,9 @@ dist-ssr
 src-tauri/target
 target
 
+# Miora 画布索引文件：拖图误存产生的几百字节空壳，不进仓库
+*.miora
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
