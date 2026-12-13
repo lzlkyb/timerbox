@@ -220,6 +220,18 @@ function writePolicy(enforced, min) {
 }
 
 // ---------- 主流程 ----------
+/** 发版提交只碰这些文件。顺序固定，便于 review 与回滚。 */
+const RELEASE_FILES = [
+  "CHANGELOG.md",
+  "README.md",
+  "release-policy.json",
+  "src-tauri/Cargo.toml",
+  "src-tauri/Cargo.lock",
+  "src-tauri/tauri.conf.json",
+  "package.json",
+  "src/changelog.generated.ts",
+];
+
 async function main() {
   const current = cargoVersion();
   const next = bumpVersion(current, bump, explicit);
@@ -235,6 +247,24 @@ async function main() {
     }
   }
   console.log(`\x1b[32m发版计划：\x1b[0m ${current} → ${next}${DRY_RUN ? "（dry-run）" : ""}`);
+
+  // 暂存区必须先干净：下面虽然按路径 add，但 `git commit` 在不带 --only 时会把
+  // **整个暂存区**一起提交 —— 另一个会话刚 add 的文件、构建钩子回写的生成物
+  // 都会混进发版提交，事后很难拆干净。这里提前拦住，让人先处理掉。
+  if (!DRY_RUN) {
+    const staged = execFileSync("git", ["diff", "--cached", "--name-only"], {
+      cwd: root,
+      encoding: "utf8",
+    }).trim();
+    if (staged) {
+      fail(
+        `暂存区已有改动，先处理再发版：\n${staged
+          .split("\n")
+          .map((file) => `  - ${file}`)
+          .join("\n")}`,
+      );
+    }
+  }
 
   // 0. 门禁先过，且必须在改任何文件之前：不合格就一个字节都不动，
   //    避免留下「版本号已 bump、发布说明却没写」的半成品。
@@ -297,10 +327,10 @@ async function main() {
   }
 
   step("提交");
-  run("git", ["add", "-A", "--", "CHANGELOG.md", "README.md", "release-policy.json",
-    "src-tauri/Cargo.toml", "src-tauri/Cargo.lock", "src-tauri/tauri.conf.json",
-    "package.json", "src/changelog.generated.ts"]);
-  run("git", ["commit", "-m", `chore(release): v${next}`]);
+  run("git", ["add", "-A", "--", ...RELEASE_FILES]);
+  // --only + 路径：只提交这 8 个文件的工作区状态，暂存区里别的改动原样留着。
+  // 不带 --only 时哪怕上面按路径 add 过，git 也会把整个暂存区一起提交。
+  run("git", ["commit", "--only", "-m", `chore(release): v${next}`, "--", ...RELEASE_FILES]);
   run("git", ["tag", `v${next}`]);
 
   const push = await ask(`推送到两个远端并推送 tag v${next}？（y/N）`, "y");

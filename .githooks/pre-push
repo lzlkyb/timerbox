@@ -19,6 +19,42 @@ cd "$(git rev-parse --show-toplevel)"
 
 TOTAL=10
 
+# ── 快通道：同一组提交已经在本机验过 ─────────────────────────────────
+# 发版脚本要推两个远端（origin 与 gitee），推的是同一组 refs。第一次 push 时
+# 已经把 clippy 与 cargo test 全跑过，第二次再跑一遍纯属重复（约 5~6 分钟）。
+#
+# 只认「同一组提交 + 工作区干净」这两个条件，缺一退回全量：
+#   · 工作区脏时，cargo test 验的是脏状态，与提交内容不是一回事，不能给它背书
+#   · sha 变了说明提交内容变了，本来就应该重验
+# 只看**已跟踪文件**：未跟踪文件（草稿、临时产物）不会进这次 push，
+# 不该因为它们让快通道失效。
+# 记录落在 .git 目录里（不进版本库，也不跨机器），只留最近 20 组。
+PUSH_REFS=$(cat 2>/dev/null || true)
+SKIP_RUST_TESTS=0
+VERIFIED_FILE="$(git rev-parse --git-dir)/timerbox-prepush-verified"
+REF_SIG=""
+WORKTREE_CLEAN=1
+if [ -n "$(git status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+  WORKTREE_CLEAN=0
+fi
+if [ -n "$PUSH_REFS" ] && [ "$WORKTREE_CLEAN" = 1 ]; then
+  # 只取 local sha：两个远端的 remote ref 名不同，提交内容却完全相同。
+  # 全 0 的 sha 是「删除远端 ref」，没有内容要验，先滤掉。
+  SHAS=$(printf '%s\n' "$PUSH_REFS" | awk '{print $2}' | grep -v '^0*$' | sort -u || true)
+  if [ -n "$SHAS" ]; then
+    REF_SIG=$(printf '%s\n' "$SHAS" | git hash-object --stdin)
+  fi
+  if [ -n "$REF_SIG" ] && [ -f "$VERIFIED_FILE" ] && grep -qx "$REF_SIG" "$VERIFIED_FILE" 2>/dev/null; then
+    SKIP_RUST_TESTS=1
+    echo ""
+    echo "  ⏭  这组提交已在本机验过（工作区干净），跳过第 9、10 项"
+    echo "     约省 5~6 分钟；首个远端那次是跑的，CI 也会再用 release 形态全量跑一遍"
+  fi
+elif [ -n "$PUSH_REFS" ] && [ "$WORKTREE_CLEAN" = 0 ]; then
+  echo ""
+  echo "  ⓘ  工作区有未提交改动：cargo 门禁验的是工作区，不能给提交背书，走全量"
+fi
+
 echo ""
 echo "══════════════════════════════════════════════"
 echo "  Pre-push: 运行门禁（${TOTAL} 项）"
@@ -96,21 +132,32 @@ fi
 echo "  ✅ 前端测试通过"
 
 # ── 9. clippy（零警告是纪律，不是建议）──
-step 9 "cargo clippy -D warnings ..."
-CLIPPY_OUT=$(cd src-tauri && cargo clippy --all-targets -- -D warnings 2>&1) || {
-  echo "$CLIPPY_OUT" | grep -E "^(error|warning)" -A6 | head -40
-  echo "  ❌ clippy 有问题（上面是摘要）。"
-  exit 1
-}
-echo "  ✅ clippy 零警告"
-
 # ── 10. Rust 测试 ──
-step 10 "cargo test ..."
-if ! (cd src-tauri && cargo test --quiet >/dev/null 2>&1); then
-  echo "  ❌ Rust 测试失败。在 src-tauri 下跑 'cargo test' 查看详情。"
-  exit 1
+if [ "$SKIP_RUST_TESTS" = 1 ]; then
+  step 9 "cargo clippy -D warnings ...  ⏭ 跳过（同一组提交已验过）"
+  step 10 "cargo test ...  ⏭ 跳过（同一组提交已验过）"
+else
+  step 9 "cargo clippy -D warnings ..."
+  CLIPPY_OUT=$(cd src-tauri && cargo clippy --all-targets -- -D warnings 2>&1) || {
+    echo "$CLIPPY_OUT" | grep -E "^(error|warning)" -A6 | head -40
+    echo "  ❌ clippy 有问题（上面是摘要）。"
+    exit 1
+  }
+  echo "  ✅ clippy 零警告"
+
+  step 10 "cargo test ..."
+  if ! (cd src-tauri && cargo test --quiet >/dev/null 2>&1); then
+    echo "  ❌ Rust 测试失败。在 src-tauri 下跑 'cargo test' 查看详情。"
+    exit 1
+  fi
+  echo "  ✅ Rust 测试通过"
 fi
-echo "  ✅ Rust 测试通过"
+
+# 门禁全过才记账：记录「这组提交在本机验过」，供第二个远端 push 走快通道。
+if [ -n "$REF_SIG" ] && [ "$WORKTREE_CLEAN" = 1 ]; then
+  { printf '%s\n' "$REF_SIG"; cat "$VERIFIED_FILE" 2>/dev/null; } | head -n 20 > "$VERIFIED_FILE.tmp"
+  mv "$VERIFIED_FILE.tmp" "$VERIFIED_FILE"
+fi
 
 echo ""
 echo "══════════════════════════════════════════════"

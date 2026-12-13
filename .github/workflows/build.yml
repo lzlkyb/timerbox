@@ -12,6 +12,46 @@ on:
   workflow_dispatch:
 
 jobs:
+  # ── 发版前置检查（仅 tag，约 20 秒，不编译任何东西）──────────────────
+  # 目的不是「再加一道检查」，而是让**配置类错误在 20 秒内失败**。这些错误
+  # 以前只有本地 release.mjs 拦得住，`--no-verify`、在开发分支打 tag、手改
+  # 版本号都能绕过去；绕过去之后要白烧十分钟编译，或者更糟 —— 静默发一份
+  # 版本号对不上 tag 的产物，客户端从此检测不到更新。
+  #
+  # 三条断言各自对应一次真实可能：版本号三处不一致 / tag 没合进默认分支 /
+  # CHANGELOG 缺这一版（Release 页面和更新弹框都会空着）。
+  # 第 4 条「tag 提交在默认分支历史内」要 git 对象，所以放在 shell 步骤里；
+  # 其余三条在 scripts/preflight-release.mjs 里，本地能直接跑、也有单测。
+  preflight:
+    name: 发版前置检查（tag 归属 / 版本号 / 更新日志）
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0     # 判 tag 归属要默认分支的历史
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: tag 必须指向默认分支历史内的提交
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$DEFAULT_BRANCH"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD; then
+            echo "::error::tag $GITHUB_REF_NAME 的提交不在 $DEFAULT_BRANCH 历史内"
+            echo "先把提交合进 $DEFAULT_BRANCH 再打 tag：否则这份产物没有任何主线门禁背书。"
+            exit 1
+          fi
+          echo "✅ tag 提交在 $DEFAULT_BRANCH 历史内"
+
+      - name: 三处版本号 == tag，且 CHANGELOG 有这一版
+        run: node scripts/preflight-release.mjs --expect "$GITHUB_REF_NAME"
+
   check:
     name: 门禁（fmt / clippy / test / 浏览器端到端 / tsc / vitest）
     runs-on: windows-latest
@@ -158,7 +198,9 @@ jobs:
     name: Windows 打包
     # 只在打 tag 时构建产物。日常 push 只跑门禁，省 CI 时间
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: check
+    # 等前置检查，而不是等 check：check 与构建在 tag 时都要跑，串起来等于把
+    # 十分钟门禁摆在关键路径最前面。check 是否绿改由 publish 的 needs 兜住。
+    needs: preflight
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -170,6 +212,9 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # 与 warm-windows / warm-macos 共用 key：tag 的缓存作用域与默认分支
+          # 隔离，只有主分支上预热过的那份才读得到。见 warm-windows 的注释。
+          shared-key: timerbox-release
 
       - name: 安装 Node
         uses: actions/setup-node@v4
@@ -179,11 +224,8 @@ jobs:
 
       - run: npm ci
 
-      # 打 tag 之后第一道闸：这一版的用户向说明必须存在且合格，否则整条发布链断在这里。
-      # 放在打包之前，省得白构建十分钟再失败。
-      - name: 更新日志必须有这一版的用户向说明
-        run: node scripts/check-release-notes.mjs
-
+      # 用户向说明的校验在 preflight 已经做过（同一份脚本、同一段），这里只负责
+      # 生成：Release 正文与更新弹框共用这一份，不再从 commit 列表兜底。
       - name: 抽取用户向更新说明
         run: node scripts/release-notes.mjs
 
@@ -208,6 +250,18 @@ jobs:
 
       - name: 校验发布产物（Windows 条目）
         run: node scripts/verify-update-artifacts.mjs --require windows-x86_64
+
+      # 门禁验的是源码，这一步验的是「用户拿到的那份安装包」：能不能静默装上、
+      # 装出来的版本号对不对、程序起来后不立刻退出。WebView2 缺失、签名后二进制
+      # 损坏这类问题，只有真装一次才暴露 —— 构建成功不等于用户能打开。
+      - name: 安装版冒烟（静默安装 → 启动 → 验版本）
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $installer = Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter *.exe |
+            Where-Object { $_.Name -notlike "*.sig" } | Select-Object -First 1
+          if (-not $installer) { throw "NSIS 安装包不存在，冒烟无从做起" }
+          .github/scripts/windows-release-smoke.ps1 -Installer $installer.FullName -Version $version
 
       - name: 验证发布策略的真实签名
         env:
@@ -243,7 +297,7 @@ jobs:
   release-macos:
     name: macOS 打包（universal）
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: check
+    needs: preflight
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -284,7 +338,10 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # universal 构建的产物名与单架构不同，key 里带上目标三元组；
+          # shared-key 与 warm-macos 对齐，tag 时才读得到主分支的缓存。
           key: macos-universal
+          shared-key: timerbox-release
 
       - name: 安装 Node
         uses: actions/setup-node@v4
@@ -293,9 +350,6 @@ jobs:
           cache: npm
 
       - run: npm ci
-
-      - name: 更新日志必须有这一版的用户向说明
-        run: node scripts/check-release-notes.mjs
 
       - name: 抽取用户向更新说明
         run: node scripts/release-notes.mjs
@@ -351,17 +405,28 @@ jobs:
           path: dist/updater-darwin.json
           if-no-files-found: error
 
-  # 汇总：把两半清单合并成用户端真正读的那一份，再一次性发布。
-  # 在这里合并而不是每个平台各发一次，是为了避免后跑的 job 覆盖先跑的条目。
+  # 汇总 + 发布：两个平台产物与全部门禁都到齐后，在一个 job 里做。
+  #
+  # 为什么要等门禁 job：它们在 tag 时也触发、与构建并行，不延长关键路径，
+  # 但发布前必须全绿。mac 单跑一台机器，不能因为「本机没跑过」就被跳过。
+  #
+  # 为什么分两段公开（先 draft → 上传 → 逐个核对 name+size → 才 --draft=false）：
+  # 一次性公开时，附件少传一个也不会报错（glob 无匹配会被静默忽略），用户看到的
+  # 却是一个「已经发布、但装了会 404」的版本。核对过再公开，出错留在草稿里。
   publish:
     name: 合并清单并发布
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [release-windows, release-macos]
+    needs: [preflight, check, mac, release-windows, release-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - name: 取回 Windows 安装包
         uses: actions/download-artifact@v4
@@ -397,29 +462,184 @@ jobs:
       - name: 校验发布产物（三平台齐全）
         run: node scripts/verify-update-artifacts.mjs --require windows-x86_64,darwin-aarch64,darwin-x86_64
 
-      - name: 发布到 Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/nsis/*.exe.sig
-            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.dmg
-            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
-            src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
-            dist/updater.json
-            dist/updater-gitee.json
-            dist/update-policy.json
-            dist/update-policy.json.sig
-          draft: false
-          generate_release_notes: true
+      # Release 正文与更新弹框共用 CHANGELOG 的用户向段。以前用
+      # generate_release_notes（commit 列表），网页上看到的是一串开发者标题。
+      - name: 生成 Release 正文
+        run: node scripts/release-notes.mjs && cp dist/update-notes.txt release-notes.md
 
-      # 客户端配了 Gitee 那条清单，但过去没有任何东西产出它 —— 每次检查都白等一轮 404。
-      # 这一步补上生产者：同一批安装包、同一串签名，只把下载地址换成 Gitee。
-      # 用 continue-on-error：镜像挂了不该连累 GitHub 这条主通道的发布。
-      - name: 同步到 Gitee 镜像
-        continue-on-error: true
+      - name: 先传草稿，核对附件齐全后再公开
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+
+          # 不把 latest 从更高版本退回来：重跑一个旧 tag 时会踩到，
+          # 客户端按 latest 比较，退回去等于给所有人推「降级」。
+          latest=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [ -n "$latest" ] && [ "$latest" != "$TAG" ]; then
+            if [ "$(printf '%s\n%s\n' "${latest#v}" "${TAG#v}" | sort -V | tail -1)" = "${latest#v}" ]; then
+              echo "::error::已存在更新的版本 $latest，拒绝把 $TAG 设为 latest"
+              exit 1
+            fi
+          fi
+
+          # 只收白名单后缀：dist/ 里还有 update-notes.txt 之类的正文文件，不该当附件传。
+          files=()
+          while IFS= read -r file; do
+            case "$(basename "$file")" in
+              *.exe|*.exe.sig|*.dmg|*.app.tar.gz|*.app.tar.gz.sig) files+=("$file") ;;
+              updater.json|updater-gitee.json|update-policy.json|update-policy.json.sig) files+=("$file") ;;
+            esac
+          done < <(find \
+                        src-tauri/target/release/bundle/nsis \
+                        src-tauri/target/universal-apple-darwin/release/bundle/macos \
+                        dist -maxdepth 1 -type f | sort)
+
+          if [ "${#files[@]}" -lt 6 ]; then
+            echo "::error::待上传附件只有 ${#files[@]} 个，明显不全（两个安装包 + 两个签名 + 清单与策略）"
+            printf '  %s\n' "${files[@]}"
+            exit 1
+          fi
+          printf '待上传 %d 个附件：\n' "${#files[@]}"
+          printf '  %s\n' "${files[@]}"
+
+          state=$(gh release view "$TAG" --json isDraft,assets 2>/dev/null || true)
+          if [ -z "$state" ]; then
+            gh release create "$TAG" --verify-tag --draft --title "$TAG" \
+              --notes-file release-notes.md "${files[@]}"
+          else
+            # 重跑：草稿或已公开都补齐/覆盖附件，不做「附件缺了也不管」
+            gh release upload "$TAG" "${files[@]}" --clobber
+          fi
+
+          state=$(gh release view "$TAG" --json isDraft,assets)
+          failed=0
+          for file in "${files[@]}"; do
+            name=$(basename "$file")
+            size=$(stat -c%s "$file")
+            got=$(printf '%s' "$state" | jq -r --arg n "$name" '.assets[] | select(.name == $n) | .size')
+            if [ -z "$got" ]; then
+              echo "::error::附件缺失：$name"
+              failed=1
+            elif [ "$got" != "$size" ]; then
+              echo "::error::$name 大小不符（本地 $size / 远端 $got），上传不完整"
+              failed=1
+            fi
+          done
+          [ "$failed" = 0 ] || exit 1
+
+          if [ "$(printf '%s' "$state" | jq -r .isDraft)" = "true" ]; then
+            gh release edit "$TAG" --draft=false --latest
+            echo "✅ 附件核对通过，Release $TAG 已公开"
+          else
+            echo "✅ Release $TAG 已公开且附件齐全"
+          fi
+
+  # ── 国内加速通道（Gitee 镜像）────────────────────────────────────────
+  # 拆出 publish 的理由：Release 公开后用户已经能下载新版，后面上传附件、
+  # 写分支清单还要几分钟，不该压在关键路径上。
+  #
+  # 失败**必须红 job**：continue-on-error 会把 exit 1 记成 success。
+  # 「假绿」比红危险 —— 国内用户的第 1 更新源停在旧清单时会判「已是最新」，
+  # 不报错，也没有人会发现。
+  gitee-mirror:
+    name: 同步 Gitee 镜像
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 取回 Windows 安装包
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-bundle
+          path: src-tauri/target/release/bundle/nsis
+
+      - name: 取回 Windows 清单与策略
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-dist
+          path: dist
+
+      - name: 取回 macOS 安装包
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-bundle
+          path: src-tauri/target/universal-apple-darwin/release/bundle/macos
+
+      - name: 取回 macOS 清单
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-dist
+          path: macos-dist
+
+      - name: 合并双平台清单
+        run: node scripts/generate-updater-json.mjs --combine dist/updater.json macos-dist/updater-darwin.json --out dist/updater.json
+
+      # 镜像清单同样是「少一个平台 = 那个平台静默失去国内通道」，推之前先验。
+      - name: 生成并校验镜像清单
+        run: |
+          node scripts/publish-gitee.mjs
+          node scripts/verify-update-artifacts.mjs --require windows-x86_64,darwin-aarch64,darwin-x86_64
+
+      - name: 同步到 Gitee（未配置 token 时明确跳过）
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
-          if [ -z "$GITEE_TOKEN" ]; then echo "未配置 GITEE_TOKEN，跳过镜像"; exit 0; fi
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "::warning::未配置 GITEE_TOKEN，本次不更新国内通道；GitHub 通道已正常发布"
+            exit 0
+          fi
           node scripts/publish-gitee.mjs --push
+
+  # ── 默认分支上预热 release 缓存 ──────────────────────────────────────
+  # GitHub 的缓存作用域按 ref 隔离：tag 的构建读不到别的 tag 建过的缓存，
+  # 而 release-* 又只在 tag 时跑，于是每次发版都是冷编译。
+  #
+  # 做法：在默认分支上先用 release 形态编一遍（不带 --no-default-features，
+  # 与 tauri build 的实际 profile 一致），tag 时靠 shared-key 命中。
+  #
+  # 版本号变更不会打穿缓存：rust-cache 会把 Cargo.toml 的 package.version
+  # 归一化，发版提交只改这一行。
+  #
+  # 降级路径：读不到缓存就回到冷编译，正确性不受影响。
+  warm-windows:
+    name: 预热 release 缓存（Windows）
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: timerbox-release
+      - name: 编译 release 形态（不打包）
+        run: cargo build --release
+        working-directory: src-tauri
+
+  warm-macos:
+    name: 预热 release 缓存（macOS universal）
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: macos-universal
+          shared-key: timerbox-release
+      - name: 编译 universal release（不打包）
+        run: cargo build --release --target universal-apple-darwin
+        working-directory: src-tauri
