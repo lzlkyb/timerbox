@@ -105,6 +105,11 @@ jobs:
       - name: 品牌资源（安装器图与 logo 无回退）
         run: node scripts/check-brand.mjs
 
+      # 这个仓库踩过一次：e2e-scope 有输出、e2e 也读它，但 job 上少了 `outputs:`
+      # 三行 —— 表达式恒为空，端到端在被该跑的那次静默跳过，CI 全绿。
+      - name: 工作流接线（job 输出不断链）
+        run: node scripts/workflow-wiring.mjs
+
       - name: Rust 格式
         run: cargo fmt --check
         working-directory: src-tauri
@@ -163,6 +168,8 @@ jobs:
     name: 端到端要不要跑
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -194,6 +201,12 @@ jobs:
     # 注意：这里不能用 `if:`。`publish` 的 needs 里有 e2e，job 级 if 一旦为假，
     # 依赖它的 publish 会一起被跳过 —— 打 tag 时就发不出来了。所以「跳过」的
     # 实现方式是 job 照常跑、内部早退，用下面两步的 if 决定真正跑不跑。
+    #
+    # 条件极性刻意写成「不等于 false 就跑」而不是「等于 true 才跑」：
+    # 输出因为任何原因没传过来（少了 outputs 声明、step 没写、改名忘了同步）
+    # 时，空串会落到「跑」这一侧，而不是「跳过」。2026-12-13 真的踩过：
+    # outputs 声明漏提交，`== 'true'` 恒假，端到端在被该跑的那次静默跳过，
+    # CI 全绿。宁可白跑两分钟，也不能让门禁悄悄消失。
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -203,13 +216,13 @@ jobs:
       # 端到端不起 Tauri 应用，但 cargo test 会编整个 lib（含 tauri），
       # 所以真跑的时候 Rust 与缓存照旧要有
       - name: 安装 Rust
-        if: needs.e2e-scope.outputs.run == 'true'
+        if: needs.e2e-scope.outputs.run != 'false'
         uses: dtolnay/rust-toolchain@1.96.0
         with:
           components: rustfmt, clippy
 
       - name: 缓存 Rust 构建
-        if: needs.e2e-scope.outputs.run == 'true'
+        if: needs.e2e-scope.outputs.run != 'false'
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -217,17 +230,17 @@ jobs:
           shared-key: timerbox-ci
 
       - name: 安装 Node
-        if: needs.e2e-scope.outputs.run == 'true'
+        if: needs.e2e-scope.outputs.run != 'false'
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
       - name: 这次改动不需要跑端到端
-        if: needs.e2e-scope.outputs.run != 'true'
+        if: needs.e2e-scope.outputs.run == 'false'
         run: echo "端到端跳过：这一版改动没有碰到签到运行时（判定见 e2e-scope job）"
 
       - name: 跑浏览器端到端（含一轮重试）
-        if: needs.e2e-scope.outputs.run == 'true'
+        if: needs.e2e-scope.outputs.run != 'false'
         run: node scripts/run-e2e.mjs
 
   # mac 专属的原生窗口代码（`mac_window` / `window_guard` 的 mac 调用点）在

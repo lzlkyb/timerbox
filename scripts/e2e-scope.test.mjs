@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { isUnrelated, shouldRun, changedFiles } from "./e2e-scope.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 test("文档与设计稿不影响签到运行时", () => {
   for (const f of [
@@ -69,4 +74,28 @@ test("拿不到 base 时返回 null（调用方据此默认跑）", () => {
   assert.equal(changedFiles("", "HEAD"), null);
   // 全零 sha：新建分支的 push，没有可比较的基线
   assert.equal(changedFiles("0000000000000000000000000000000000000000", "HEAD"), null);
+});
+
+test("工作流里跳过条件必须默认跑（不等于 false），不能写成等于 true", () => {
+  // 2026-12-13 的真实事故：outputs 声明漏提交 → needs.e2e-scope.outputs.run
+  // 恒为空串 → `== 'true'` 恒假 → 端到端被静默跳过、CI 全绿。
+  // 极性反过来（`!= 'false'`）时空串落到「跑」，最坏只是白跑两分钟。
+  const workflow = readFileSync(
+    path.join(root, ".github", "workflows", "build.yml"),
+    "utf8",
+  );
+  assert.equal(
+    /needs\.e2e-scope\.outputs\.run\s*==\s*'true'/.test(workflow),
+    false,
+    "不能用 `== 'true'`：输出为空时它会静默跳过门禁",
+  );
+  assert.ok(
+    /needs\.e2e-scope\.outputs\.run\s*!=\s*'false'/.test(workflow),
+    "至少要有一处 `!= 'false'` 的默认跑条件",
+  );
+  // 跳过那一步必须显式判 false，否则「跳过提示」会跟着默认跑一起亮
+  assert.ok(
+    /needs\.e2e-scope\.outputs\.run\s*==\s*'false'/.test(workflow),
+    "跳过提示那一步应当判 `== 'false'`",
+  );
 });

@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseJobs, outputRefs, checkWiring } from "./workflow-wiring.mjs";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const realWorkflow = readFileSync(
+  path.join(root, ".github", "workflows", "build.yml"),
+  "utf8",
+);
+
+/** 拼一份最小工作流：`outputs` 传 null 表示不声明。 */
+function workflow({ outputs = true, needs = true } = {}) {
+  return [
+    "name: t",
+    "on: push",
+    "jobs:",
+    "  scope:",
+    "    runs-on: ubuntu-latest",
+    ...(outputs ? ["    outputs:", "      run: ${{ steps.scope.outputs.run }}"] : []),
+    "    steps:",
+    "      - id: scope",
+    "        run: echo hi",
+    "  use:",
+    ...(needs ? ["    needs: scope"] : []),
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - run: echo ${{ needs.scope.outputs.run }}",
+    "",
+  ].join("\n");
+}
+
+test("接线完整时没有意见", () => {
+  assert.deepEqual(checkWiring(workflow()), []);
+});
+
+test("job 少了 outputs 声明：必须报出来", () => {
+  // 这就是 2026-12-13 真实踩到的那个：run 有产出、使用方也读了，
+  // 但 job 上没有 `outputs:` —— 表达式恒为空，端到端被静默跳过。
+  const problems = checkWiring(workflow({ outputs: false }));
+  assert.equal(problems.length, 1, problems.join("\n"));
+  assert.match(problems[0], /e2e-scope|scope/);
+  assert.match(problems[0], /恒为空/);
+});
+
+test("读了别人的输出却没写 needs：必须报出来", () => {
+  const problems = checkWiring(workflow({ needs: false }));
+  assert.equal(problems.length, 1, problems.join("\n"));
+  assert.match(problems[0], /needs 里没有/);
+});
+
+test("needs 指向不存在的 job：必须报出来", () => {
+  const text = [
+    "jobs:",
+    "  a:",
+    "    needs: ghost",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - run: echo a",
+    "",
+  ].join("\n");
+  const problems = checkWiring(text);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /ghost/);
+});
+
+test("outputs 声明了但没有任何带 id 的 step：必须报出来", () => {
+  const text = [
+    "jobs:",
+    "  scope:",
+    "    runs-on: ubuntu-latest",
+    "    outputs:",
+    "      run: ${{ steps.scope.outputs.run }}",
+    "    steps:",
+    "      - run: echo hi",
+    "  use:",
+    "    needs: scope",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - run: echo ${{ needs.scope.outputs.run }}",
+    "",
+  ].join("\n");
+  const problems = checkWiring(text);
+  assert.equal(problems.length, 1, problems.join("\n"));
+  assert.match(problems[0], /没有任何带 id 的 step/);
+});
+
+test("声明 outputs 的那行表达式不算「读了别的 job」", () => {
+  // `${{ steps.scope.outputs.run }}` 读的是 step，不该触发 needs 校验
+  const jobs = parseJobs(workflow());
+  assert.deepEqual(jobs.scope.outputs, ["run"]);
+  assert.deepEqual(jobs.scope.stepIds, ["scope"]);
+  assert.deepEqual(jobs.use.needs, ["scope"]);
+  // 用 job 自身名字做前缀的输出引用不该被误判
+  assert.deepEqual(outputRefs(workflow()), [{ job: "scope", name: "run" }]);
+});
+
+test("真实工作流必须接线完整", () => {
+  // 这条是总闸：以后谁在 build.yml 里加 job 时漏了 outputs，这里先红。
+  const problems = checkWiring(realWorkflow);
+  assert.deepEqual(problems, [], problems.join("\n"));
+});
+
+test("真实工作流里 e2e 确实读了 e2e-scope 的输出", () => {
+  // 反向确认：如果哪天有人删掉这些 if，端到端就成了无条件跑，
+  // 这条会红 —— 提醒「路径过滤被摘掉了」而不是「守卫坏了」。
+  const refs = outputRefs(realWorkflow).filter((r) => r.job === "e2e-scope");
+  assert.ok(refs.length >= 1, "e2e 应该读 e2e-scope.run");
+  assert.deepEqual([...new Set(refs.map((r) => r.name))], ["run"]);
+});
+
+test("真实工作流的 publish 仍然依赖 e2e", () => {
+  // 端到端可以「跳过」，但发布链不能少它 —— job 级 if 会把 publish 一起 skip
+  const jobs = parseJobs(realWorkflow);
+  assert.ok(jobs.publish, "publish job 不见了");
+  assert.ok(jobs.publish.needs.includes("e2e"), "publish 丢了 e2e 依赖");
+  assert.ok(jobs.e2e, "e2e job 不见了");
+  assert.ok(jobs.e2e.needs.includes("e2e-scope"), "e2e 没接上 e2e-scope");
+});

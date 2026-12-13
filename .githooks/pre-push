@@ -1,6 +1,6 @@
 #!/bin/sh
 # ─────────────────────────────────────────────────────────────
-#  pre-push 门禁（十二项）
+#  pre-push 门禁（十三项）
 #
 #  安装：bash scripts/install-hooks.sh      （或手动复制到 .git/hooks/）
 #  跳过：git push --no-verify
@@ -17,7 +17,7 @@ set -e
 
 cd "$(git rev-parse --show-toplevel)"
 
-TOTAL=12
+TOTAL=13
 
 # ── 快通道：同一组提交已经在本机验过 ─────────────────────────────────
 # 发版脚本要推两个远端（origin 与 gitee），推的是同一组 refs。第一次 push 时
@@ -47,7 +47,7 @@ if [ -n "$PUSH_REFS" ] && [ "$WORKTREE_CLEAN" = 1 ]; then
   if [ -n "$REF_SIG" ] && [ -f "$VERIFIED_FILE" ] && grep -qx "$REF_SIG" "$VERIFIED_FILE" 2>/dev/null; then
     SKIP_RUST_TESTS=1
     echo ""
-    echo "  ⏭  这组提交已在本机验过（工作区干净），跳过第 11、12 项"
+    echo "  ⏭  这组提交已在本机验过（工作区干净），跳过第 12、13 项"
     echo "     约省 5~6 分钟；首个远端那次是跑的，CI 也会再用 release 形态全量跑一遍"
   fi
 elif [ -n "$PUSH_REFS" ] && [ "$WORKTREE_CLEAN" = 0 ]; then
@@ -83,84 +83,94 @@ if ! node scripts/check-brand.mjs; then
   exit 1
 fi
 
-# ── 3. 云端地址（只在设了变量时才验）──
+# ── 3. 工作流接线（纯读 build.yml，毫秒级）──
+# 这个仓库踩过一次：e2e-scope 有输出、e2e 也读它，但 job 上少了三行 `outputs:`。
+# 表达式恒为空 → 端到端在「改动确实碰了签到运行时」的那次被静默跳过，CI 全绿。
+# 假绿比红贵：它不会叫，只会让门禁悄悄消失。这条把接线断点变成 push 前的红。
+step 3 "工作流接线 ..."
+if ! node scripts/workflow-wiring.mjs; then
+  echo "  ❌ build.yml 的 job 输出接线断了。跑 'node scripts/workflow-wiring.mjs' 看逐条原因。"
+  exit 1
+fi
+
+# ── 4. 云端地址（只在设了变量时才验）──
 # 这里不强制：日常开发与自托管本地构建不需要官方服务器。CI 的 preflight 会在
 # 发版时强制校验，缺了就发不出去。这里只在「你显然打算发版」时提醒一句格式
 # 不对，免得等到 tag 之后才发现。
 if [ -n "${TIMERBOX_CLOUD_ORIGIN:-}" ]; then
-  step 3 "云端地址格式 ..."
+  step 4 "云端地址格式 ..."
   if ! node scripts/check-cloud-origin.mjs; then
     echo "  ❌ TIMERBOX_CLOUD_ORIGIN 不能用于发布。"
     exit 1
   fi
 else
-  step 3 "云端地址格式 ...  ⏭ 跳过（未设 TIMERBOX_CLOUD_ORIGIN，发版时由 CI 强制）"
+  step 4 "云端地址格式 ...  ⏭ 跳过（未设 TIMERBOX_CLOUD_ORIGIN，发版时由 CI 强制）"
 fi
 
-# ── 4. 更新日志（纯读 CHANGELOG）──
+# ── 5. 更新日志（纯读 CHANGELOG）──
 # 只校验已经写下的 Unreleased 段：发版那一刻的强校验在 CI 里，见 build.yml。
-step 4 "更新日志格式 ..."
+step 5 "更新日志格式 ..."
 if ! node scripts/check-release-notes.mjs --stage=unreleased; then
   echo "  ❌ 发布说明不合规。写法见 CHANGELOG.md 顶部注释。"
   exit 1
 fi
 
-# ── 5. 更新历史生成物（纯读两个文件）──
+# ── 6. 更新历史生成物（纯读两个文件）──
 # 生成物是提交进仓库的。CHANGELOG 改了却没重新生成，设置页的更新历史就停在上一版，
 # 而构建时又会悄悄覆盖回正确内容 —— 那种「本地对、推上去不对」最难查。
-step 5 "更新历史生成物 ..."
+step 6 "更新历史生成物 ..."
 if ! node scripts/gen-changelog.mjs --check; then
   echo "  ❌ 跑 'npm run gen:changelog' 重新生成后一起提交。"
   exit 1
 fi
 
-# ── 6. 版本号一致（纯读三个文件）──
+# ── 7. 版本号一致（纯读三个文件）──
 # 三处版本号不一致时，安装包显示的版本与关于页不同，而自动更新的判断全靠它
-step 6 "版本号一致性 ..."
+step 7 "版本号一致性 ..."
 if ! node scripts/sync-version.mjs --check; then
   exit 1
 fi
 
-# ── 7. 发布脚本回归（node:test，几百毫秒）──
+# ── 8. 发布脚本回归（node:test，几百毫秒）──
 # 发版脚本改坏了要在这里就知道，而不是等 `npm run release` 跑一半才炸。
-step 7 "发布脚本回归 ..."
+step 8 "发布脚本回归 ..."
 if ! node --test scripts/*.test.mjs >/dev/null 2>&1; then
   echo "  ❌ 脚本测试失败。运行 'npm run test:scripts' 查看详情。"
   exit 1
 fi
 echo "  ✅ 脚本测试通过"
 
-# ── 8. Rust 格式（瞬完，最常见的低级失败）──
-step 8 "cargo fmt --check ..."
+# ── 9. Rust 格式（瞬完，最常见的低级失败）──
+step 9 "cargo fmt --check ..."
 if ! (cd src-tauri && cargo fmt --check >/dev/null 2>&1); then
   echo "  ❌ 格式不合规。在 src-tauri 下跑一句 'cargo fmt' 即可修复。"
   exit 1
 fi
 echo "  ✅ 格式通过"
 
-# ── 9. TypeScript 类型 ──
-step 9 "tsc --noEmit ..."
+# ── 10. TypeScript 类型 ──
+step 10 "tsc --noEmit ..."
 if ! npx tsc --noEmit >/dev/null 2>&1; then
   echo "  ❌ 类型错误。运行 'npx tsc --noEmit' 查看详情。"
   exit 1
 fi
 echo "  ✅ 类型通过"
 
-# ── 10. 前端测试 ──
-step 10 "vitest run ..."
+# ── 11. 前端测试 ──
+step 11 "vitest run ..."
 if ! npm test --silent >/dev/null 2>&1; then
   echo "  ❌ 前端测试失败。运行 'npm test' 查看详情。"
   exit 1
 fi
 echo "  ✅ 前端测试通过"
 
-# ── 11. clippy（零警告是纪律，不是建议）──
-# ── 12. Rust 测试 ──
+# ── 12. clippy（零警告是纪律，不是建议）──
+# ── 13. Rust 测试 ──
 if [ "$SKIP_RUST_TESTS" = 1 ]; then
-  step 11 "cargo clippy -D warnings ...  ⏭ 跳过（同一组提交已验过）"
-  step 12 "cargo test ...  ⏭ 跳过（同一组提交已验过）"
+  step 12 "cargo clippy -D warnings ...  ⏭ 跳过（同一组提交已验过）"
+  step 13 "cargo test ...  ⏭ 跳过（同一组提交已验过）"
 else
-  step 11 "cargo clippy -D warnings ..."
+  step 12 "cargo clippy -D warnings ..."
   CLIPPY_OUT=$(cd src-tauri && cargo clippy --all-targets -- -D warnings 2>&1) || {
     echo "$CLIPPY_OUT" | grep -E "^(error|warning)" -A6 | head -40
     echo "  ❌ clippy 有问题（上面是摘要）。"
@@ -168,7 +178,7 @@ else
   }
   echo "  ✅ clippy 零警告"
 
-  step 12 "cargo test ..."
+  step 13 "cargo test ..."
   if ! (cd src-tauri && cargo test --quiet >/dev/null 2>&1); then
     echo "  ❌ Rust 测试失败。在 src-tauri 下跑 'cargo test' 查看详情。"
     exit 1
@@ -184,6 +194,6 @@ fi
 
 echo ""
 echo "══════════════════════════════════════════════"
-echo "  ✅ 十二项门禁全部通过，允许 push"
+echo "  ✅ 十三项门禁全部通过，允许 push"
 echo "══════════════════════════════════════════════"
 echo ""
