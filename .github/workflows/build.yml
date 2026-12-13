@@ -54,6 +54,11 @@ jobs:
       - name: 更新发布脚本回归
         run: node --test scripts/update-release.test.mjs
 
+      # 开发期只要求「已经写下的 Unreleased 段合格」；发版时另有一道强校验，
+      # 见 release job。这样版本号刚 bump、CHANGELOG 还没写的中间态不会把分支打红。
+      - name: 更新日志格式（Unreleased 段）
+        run: node scripts/check-release-notes.mjs --stage=unreleased
+
       - name: clippy（零警告）
         run: cargo clippy --all-targets -- -D warnings
         working-directory: src-tauri
@@ -129,17 +134,20 @@ jobs:
 
       - run: npm ci
 
+      # 打 tag 之后第一道闸：这一版的用户向说明必须存在且合格，否则整条发布链断在这里。
+      # 放在打包之前，省得白构建十分钟再失败。
+      - name: 更新日志必须有这一版的用户向说明
+        run: node scripts/check-release-notes.mjs
+
+      - name: 抽取用户向更新说明
+        run: node scripts/release-notes.mjs
+
       - name: 构建安装包（含更新签名）
         env:
           # 私钥与密码存 GitHub Secrets，绝不能进仓库
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx tauri build
-
-      - name: 抽取用户向更新说明
-        env:
-          UPDATER_NOTES: ${{ github.event.head_commit.message }}
-        run: node scripts/release-notes.mjs
 
       - name: 生成 updater.json
         run: node scripts/generate-updater-json.mjs

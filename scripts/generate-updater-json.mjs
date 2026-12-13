@@ -140,12 +140,14 @@ function main() {
     console.log(`\n已合并 ${mergePath} 里的 ${Object.keys(prev.platforms ?? {}).length} 个平台条目`);
   }
 
-  // 优先用 release-notes.mjs 抽好的用户向文案；没有时退回环境变量/默认值。
+  // 用户向文案只来自 release-notes.mjs 抽好的 CHANGELOG 小节。以前这里还退回
+  // 环境变量（CI 里就是 commit message），等于给开发日志留了道后门；已切断。
+  // 真缺了宁可留空（客户端显示「本次更新暂无说明」），也不拿提交标题充数。
   const notesFile = join(root, "dist", "update-notes.txt");
-  const notes =
-    (existsSync(notesFile) ? readFileSync(notesFile, "utf8").trim() : "") ||
-    process.env.UPDATER_NOTES ||
-    `TimerBox ${version} 已发布`;
+  const notes = existsSync(notesFile) ? readFileSync(notesFile, "utf8").trim() : "";
+  if (!notes) {
+    console.warn("⚠️ 没有 dist/update-notes.txt，清单里的说明会为空。先跑 release-notes.mjs。");
+  }
 
   const manifest = {
     version,
