@@ -284,12 +284,20 @@ impl BrowserProcess {
     ///
     /// 只看主进程是不够的：它退了之后 renderer / GPU 可能还在写配置目录，
     /// 于是下一次用同一目录启动会报 `RESULT_CODE_PROFILE_IN_USE`。
-    /// 作业对象能给出准确答案；没有作业对象（建不起来）时退回主进程判断。
+    /// Windows 用作业对象问准确答案；其它平台没有作业对象（mac 用进程组），
+    /// 退回主进程判断 —— `RESULT_CODE_PROFILE_IN_USE` 是 Windows 特有的问题。
     pub fn is_fully_stopped(&mut self) -> bool {
         let main_gone = self.is_exited();
-        match self._job.as_ref().and_then(ProcessJob::active_processes) {
-            Some(alive) => main_gone && alive == 0,
-            None => main_gone,
+        #[cfg(windows)]
+        {
+            match self._job.as_ref().and_then(ProcessJob::active_processes) {
+                Some(alive) => main_gone && alive == 0,
+                None => main_gone,
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            main_gone
         }
     }
 
