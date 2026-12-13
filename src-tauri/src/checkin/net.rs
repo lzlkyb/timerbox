@@ -17,6 +17,11 @@
 /// WinINET 里这个值有三种常见写法，都要认：
 /// `127.0.0.1:7897`、`http://127.0.0.1:7897`、`http=a:1;https=b:2`。
 /// 同一个代理同时代理 http 与 https 是最常见的情况，所以优先挑 `https`。
+///
+/// 只有 `system_proxy` 的 Windows 分支会调它，所以非 Windows 下也必须一起裁掉：
+/// mac 门禁是 `clippy -D warnings`，留着就是两条 dead_code 错误。测试要在所有平台
+/// 都能跑，故用 `any(windows, test)`。
+#[cfg(any(windows, test))]
 fn pick_proxy(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -39,6 +44,7 @@ fn pick_proxy(raw: &str) -> Option<String> {
     None
 }
 
+#[cfg(any(windows, test))]
 fn with_scheme(addr: &str) -> String {
     if addr.contains("://") {
         addr.to_string()

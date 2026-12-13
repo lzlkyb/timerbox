@@ -640,6 +640,11 @@ jobs:
           workspaces: src-tauri
           key: macos-universal
           shared-key: timerbox-release
-      - name: 编译 universal release（不打包）
-        run: cargo build --release --target universal-apple-darwin
+      - name: 编译 release（两个架构，不打包）
+        # 不能写 `cargo build --target universal-apple-darwin`：`universal-apple-darwin`
+        # 不是 rustc 的目标（会报 could not find specification for target），只有 tauri CLI
+        # 认得它——它自己按两个架构各编一遍再 lipo 合并。预热就照它的做法分别编两份。
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
         working-directory: src-tauri
