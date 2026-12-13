@@ -27,6 +27,7 @@ mod view;
 use payload::*;
 use view::*;
 
+mod brand;
 mod session;
 
 mod console;
@@ -36,6 +37,7 @@ mod api;
 mod pairing;
 
 use api::*;
+use brand::*;
 use console::*;
 use pairing::*;
 use session::*;
@@ -43,6 +45,7 @@ use session::*;
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/favicon.svg", get(favicon))
         .route("/login", get(login_form).post(login))
         .route("/logout", post(logout))
         .route("/join", get(join_form).post(join))

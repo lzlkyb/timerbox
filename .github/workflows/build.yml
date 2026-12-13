@@ -86,6 +86,11 @@ jobs:
       - name: Rust 工具链版本对齐
         run: node scripts/toolchain-pin.mjs
 
+      # Tauri 的 NSIS 配置「不写等于没有」：删一行构建照样成功，安装器悄悄退回
+      # NSIS 自带图标与英文向导，不报错。发出去的包靠用户发现就太晚了。
+      - name: 品牌资源（安装器图与 logo 无回退）
+        run: node scripts/check-brand.mjs
+
       - name: Rust 格式
         run: cargo fmt --check
         working-directory: src-tauri

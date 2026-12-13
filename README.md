@@ -4,8 +4,8 @@
 
 [![release](https://img.shields.io/github/v/release/lzlkyb/timerbox?style=flat-square)](https://github.com/lzlkyb/timerbox/releases)
 [![build](https://github.com/lzlkyb/timerbox/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/lzlkyb/timerbox/actions/workflows/build.yml)
-![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64%20%C2%B7%20macOS%2010.15%2B-4a6cf7?style=flat-square)
-![stack](https://img.shields.io/badge/Tauri%202-Rust%20%2B%20React%20%2B%20TS-24c8db?style=flat-square)
+![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64%20%C2%B7%20macOS%2010.15%2B-c98a2e?style=flat-square)
+![stack](https://img.shields.io/badge/Tauri%202-Rust%20%2B%20React%20%2B%20TS-6b4a24?style=flat-square)
 
 它不是云服务，没有账号体系，不联网上报任何东西。跑在你自己的机器上，数据只落在本地磁盘。
 

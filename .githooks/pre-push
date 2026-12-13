@@ -1,6 +1,6 @@
 #!/bin/sh
 # ─────────────────────────────────────────────────────────────
-#  pre-push 门禁（十项）
+#  pre-push 门禁（十一项）
 #
 #  安装：bash scripts/install-hooks.sh      （或手动复制到 .git/hooks/）
 #  跳过：git push --no-verify
@@ -17,7 +17,7 @@ set -e
 
 cd "$(git rev-parse --show-toplevel)"
 
-TOTAL=10
+TOTAL=11
 
 # ── 快通道：同一组提交已经在本机验过 ─────────────────────────────────
 # 发版脚本要推两个远端（origin 与 gitee），推的是同一组 refs。第一次 push 时
@@ -47,7 +47,7 @@ if [ -n "$PUSH_REFS" ] && [ "$WORKTREE_CLEAN" = 1 ]; then
   if [ -n "$REF_SIG" ] && [ -f "$VERIFIED_FILE" ] && grep -qx "$REF_SIG" "$VERIFIED_FILE" 2>/dev/null; then
     SKIP_RUST_TESTS=1
     echo ""
-    echo "  ⏭  这组提交已在本机验过（工作区干净），跳过第 9、10 项"
+    echo "  ⏭  这组提交已在本机验过（工作区干净），跳过第 10、11 项"
     echo "     约省 5~6 分钟；首个远端那次是跑的，CI 也会再用 release 形态全量跑一遍"
   fi
 elif [ -n "$PUSH_REFS" ] && [ "$WORKTREE_CLEAN" = 0 ]; then
@@ -74,70 +74,79 @@ if ! node scripts/toolchain-pin.mjs; then
   exit 1
 fi
 
-# ── 2. 更新日志（纯读 CHANGELOG）──
+# ── 2. 品牌资源（纯读文件，毫秒级）──
+# Tauri 的 NSIS 配置「不写就等于没有」：删掉一行，构建照样成功，只是安装器悄悄
+# 退回 NSIS 自带的蓝色卸载图标与英文向导。这种回退不会报错，只能靠这里拦。
+step 2 "品牌资源 ..."
+if ! node scripts/check-brand.mjs; then
+  echo "  ❌ 品牌资源有问题。跑 'node scripts/check-brand.mjs' 看逐条原因。"
+  exit 1
+fi
+
+# ── 3. 更新日志（纯读 CHANGELOG）──
 # 只校验已经写下的 Unreleased 段：发版那一刻的强校验在 CI 里，见 build.yml。
-step 2 "更新日志格式 ..."
+step 3 "更新日志格式 ..."
 if ! node scripts/check-release-notes.mjs --stage=unreleased; then
   echo "  ❌ 发布说明不合规。写法见 CHANGELOG.md 顶部注释。"
   exit 1
 fi
 
-# ── 3. 更新历史生成物（纯读两个文件）──
+# ── 4. 更新历史生成物（纯读两个文件）──
 # 生成物是提交进仓库的。CHANGELOG 改了却没重新生成，设置页的更新历史就停在上一版，
 # 而构建时又会悄悄覆盖回正确内容 —— 那种「本地对、推上去不对」最难查。
-step 3 "更新历史生成物 ..."
+step 4 "更新历史生成物 ..."
 if ! node scripts/gen-changelog.mjs --check; then
   echo "  ❌ 跑 'npm run gen:changelog' 重新生成后一起提交。"
   exit 1
 fi
 
-# ── 4. 版本号一致（纯读三个文件）──
+# ── 5. 版本号一致（纯读三个文件）──
 # 三处版本号不一致时，安装包显示的版本与关于页不同，而自动更新的判断全靠它
-step 4 "版本号一致性 ..."
+step 5 "版本号一致性 ..."
 if ! node scripts/sync-version.mjs --check; then
   exit 1
 fi
 
-# ── 5. 发布脚本回归（node:test，几百毫秒）──
+# ── 6. 发布脚本回归（node:test，几百毫秒）──
 # 发版脚本改坏了要在这里就知道，而不是等 `npm run release` 跑一半才炸。
-step 5 "发布脚本回归 ..."
+step 6 "发布脚本回归 ..."
 if ! node --test scripts/*.test.mjs >/dev/null 2>&1; then
   echo "  ❌ 脚本测试失败。运行 'npm run test:scripts' 查看详情。"
   exit 1
 fi
 echo "  ✅ 脚本测试通过"
 
-# ── 6. Rust 格式（瞬完，最常见的低级失败）──
-step 6 "cargo fmt --check ..."
+# ── 7. Rust 格式（瞬完，最常见的低级失败）──
+step 7 "cargo fmt --check ..."
 if ! (cd src-tauri && cargo fmt --check >/dev/null 2>&1); then
   echo "  ❌ 格式不合规。在 src-tauri 下跑一句 'cargo fmt' 即可修复。"
   exit 1
 fi
 echo "  ✅ 格式通过"
 
-# ── 7. TypeScript 类型 ──
-step 7 "tsc --noEmit ..."
+# ── 8. TypeScript 类型 ──
+step 8 "tsc --noEmit ..."
 if ! npx tsc --noEmit >/dev/null 2>&1; then
   echo "  ❌ 类型错误。运行 'npx tsc --noEmit' 查看详情。"
   exit 1
 fi
 echo "  ✅ 类型通过"
 
-# ── 8. 前端测试 ──
-step 8 "vitest run ..."
+# ── 9. 前端测试 ──
+step 9 "vitest run ..."
 if ! npm test --silent >/dev/null 2>&1; then
   echo "  ❌ 前端测试失败。运行 'npm test' 查看详情。"
   exit 1
 fi
 echo "  ✅ 前端测试通过"
 
-# ── 9. clippy（零警告是纪律，不是建议）──
-# ── 10. Rust 测试 ──
+# ── 10. clippy（零警告是纪律，不是建议）──
+# ── 11. Rust 测试 ──
 if [ "$SKIP_RUST_TESTS" = 1 ]; then
-  step 9 "cargo clippy -D warnings ...  ⏭ 跳过（同一组提交已验过）"
-  step 10 "cargo test ...  ⏭ 跳过（同一组提交已验过）"
+  step 10 "cargo clippy -D warnings ...  ⏭ 跳过（同一组提交已验过）"
+  step 11 "cargo test ...  ⏭ 跳过（同一组提交已验过）"
 else
-  step 9 "cargo clippy -D warnings ..."
+  step 10 "cargo clippy -D warnings ..."
   CLIPPY_OUT=$(cd src-tauri && cargo clippy --all-targets -- -D warnings 2>&1) || {
     echo "$CLIPPY_OUT" | grep -E "^(error|warning)" -A6 | head -40
     echo "  ❌ clippy 有问题（上面是摘要）。"
@@ -145,7 +154,7 @@ else
   }
   echo "  ✅ clippy 零警告"
 
-  step 10 "cargo test ..."
+  step 11 "cargo test ..."
   if ! (cd src-tauri && cargo test --quiet >/dev/null 2>&1); then
     echo "  ❌ Rust 测试失败。在 src-tauri 下跑 'cargo test' 查看详情。"
     exit 1
@@ -161,6 +170,6 @@ fi
 
 echo ""
 echo "══════════════════════════════════════════════"
-echo "  ✅ 十项门禁全部通过，允许 push"
+echo "  ✅ 十一项门禁全部通过，允许 push"
 echo "══════════════════════════════════════════════"
 echo ""
