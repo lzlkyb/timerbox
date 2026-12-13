@@ -124,6 +124,8 @@ export function cloudState(over: Partial<CloudState> = {}): CloudState {
     last_sync: 0,
     last_error: "",
     revoked_notice: "",
+    cred_error: "",
+    creds: [],
     ...over,
   };
 }
@@ -139,6 +141,8 @@ export interface Backend {
   cloudError?: string;
   /** 开关「由云端执行」时后端给的原因：有值就拒绝 */
   cloudToggleError?: string;
+  /** 「重新上传凭据」时后端给的原因：有值就拒绝 */
+  cloudRetryError?: string;
 }
 
 /** 假后端手里的东西。测试改它，就相当于后端那边的状态变了。 */
@@ -298,6 +302,15 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         ),
       };
       return null;
+    case "retry_cloud_credentials":
+      if (backend.cloudRetryError) throw backend.cloudRetryError;
+      // 上传成功：问题清掉，云端记的账号换成「本地当前用的那个」
+      backend.cloud = {
+        ...(backend.cloud ?? cloudState()),
+        cred_error: "",
+        creds: (backend.cloud?.creds ?? []).map((c) => ({ ...c, label: c.current })),
+      };
+      return JSON.parse(JSON.stringify(backend.cloud));
     default:
       return null;
   }

@@ -16,6 +16,11 @@ export interface CloudCtl {
   pair: () => Promise<void>;
   unpair: () => Promise<void>;
   sync: () => Promise<void>;
+  /**
+   * 重新上传「由云端执行」的凭据。上次没传上去（断网、站点会话过期、密码填错）
+   * 之后用它补救，不必把任务关掉再开一次。
+   */
+  retryCreds: () => Promise<void>;
   /** 后端状态变了（比如被吊销）：重读一遍 */
   reload: () => void;
 }
@@ -121,6 +126,22 @@ export function useCloud(): CloudCtl {
     }
   }
 
+  async function retryCreds() {
+    setBusy(true);
+    setMsg("");
+    try {
+      const s = await api.retryCloudCredentials();
+      setCloud(s);
+      setMsg("云端登录信息已更新");
+    } catch (e) {
+      // 部分成功也算失败：没传上去的那几份原因在后端的 cred_error 上，重读一遍就显示出来
+      setMsg(String(e));
+      reload();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return {
     cloud,
     origin,
@@ -135,6 +156,7 @@ export function useCloud(): CloudCtl {
     pair,
     unpair,
     sync,
+    retryCreds,
     reload,
   };
 }

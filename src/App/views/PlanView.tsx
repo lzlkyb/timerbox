@@ -3,6 +3,7 @@ import { CalendarClock, KeyRound, Play, Plus, Trash2, X } from "lucide-react";
 import {
   KIND_LABEL,
   type AppConfig,
+  type CloudCred,
   type LastRun,
   type Schedule,
   type SiteCheckinTask,
@@ -47,6 +48,10 @@ interface Props {
   onBind: (task: SiteCheckinTask, mode: "bind" | "reauth") => void;
   onUnbind: (task: SiteCheckinTask) => void;
   onSetCloud: (task: TaskConfig, enabled: boolean) => Promise<void>;
+  /** 每个「由云端执行」的任务在云端那边拿着谁的账号（见 `TaskCard` 的 `cloudCred`） */
+  cloudCreds: CloudCred[];
+  /** 重新上传凭据：上次没传上去时的补救 */
+  onRetryCloud: () => void;
   confirmRemove: string | null;
   confirmOrphan: string | null;
   onCreateTaskFor: (connection: SiteConnection) => void;
@@ -97,6 +102,8 @@ export default function PlanView({
   onBind,
   onUnbind,
   onSetCloud,
+  cloudCreds,
+  onRetryCloud,
   confirmRemove,
   confirmOrphan,
   onCreateTaskFor,
@@ -228,6 +235,8 @@ export default function PlanView({
               onBind={onBind}
               onUnbind={onUnbind}
               onSetCloud={onSetCloud}
+              cloudCred={cloudCreds.find((c) => c.task_id === task.id)}
+              onRetryCloud={onRetryCloud}
               removeArmed={confirmRemove === task.id}
               onNotify={onNotify}
             />

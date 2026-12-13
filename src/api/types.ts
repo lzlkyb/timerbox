@@ -308,6 +308,18 @@ export interface CloudMeta {
 }
 
 /**
+ * 云端手里的一份凭据是「谁」的。
+ * 只用于展示：`label` 与 `current` 都是掩码，凭据本身不在前端出现。
+ */
+export interface CloudCred {
+  task_id: string;
+  /** 云端存着的那份凭据对应的账号（已掩码）；没传过是空的 */
+  label: string;
+  /** 本地现在该用的账号；与 label 不同，说明本地换过账号而云端那份还是旧的 */
+  current: string;
+}
+
+/**
  * 桌面端的云端连接状态。
  * `origin` 为空表示用编译进二进制的默认地址（`default_origin`）。
  * 设备令牌不在这个结构里：它只存在后端的加密文件里。
@@ -324,6 +336,13 @@ export interface CloudState {
   last_error: string;
   /** 云端不再认这台电脑（设备在网页上被吊销）之后留下的说明；重新配对时清掉 */
   revoked_notice: string;
+  /**
+   * 凭据没传上去的原因。与 `last_error` 分开：一次成功的同步不会清掉它，
+   * 只有这份凭据重新上传成功才会 —— 否则「密码改了没传上去」会被顺手抹掉。
+   */
+  cred_error: string;
+  /** 「由云端执行」的任务在云端那边各自拿着谁的账号 */
+  creds: CloudCred[];
 }
 
 

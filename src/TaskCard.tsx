@@ -5,6 +5,7 @@ import ZeppFields from "./TaskCard/ZeppFields";
 import IntervalFill from "./TaskCard/IntervalFill";
 import {
   KIND_LABEL,
+  type CloudCred,
   type Schedule,
   type SiteCheckinTask,
   type SiteConnection,
@@ -48,6 +49,13 @@ interface Props {
    * 要等几秒；没成时带着后端给的原因 reject，原因留在这张卡片上。
    */
   onSetCloud?: (task: TaskConfig, enabled: boolean) => Promise<void>;
+  /**
+   * 这个任务在云端那边拿着谁的账号。开着「由云端执行」时显示给用户看，
+   * 与本地当前账号不一致就说明云端那份是旧的。
+   */
+  cloudCred?: CloudCred;
+  /** 重新上传凭据：上次没传上去时的补救，不必把开关关掉再开一次 */
+  onRetryCloud?: () => void;
   /** 删除已进入待确认态：按钮要显式变成「确认删除」，否则用户会重复误点 */
   removeArmed?: boolean;
   onNotify: (msg: string) => void;
@@ -69,6 +77,8 @@ export default function TaskCard({
   onBind,
   onUnbind,
   onSetCloud,
+  cloudCred,
+  onRetryCloud,
   removeArmed = false,
   onNotify,
 }: Props) {
@@ -324,6 +334,26 @@ export default function TaskCard({
               <p className="hint" id={`cloud-hint-${task.id}`}>
                 {CLOUD_HINT}
               </p>
+              {/* 云端手里拿的是哪个账号：本地换了账号而云端还是旧的时候，用户
+                  只会在第二天收到一条「登录失败」。这里先说出来，并给一键补救 */}
+              {cloudOn && cloudCred?.label ? (
+                <p className="hint task-cloud-cred">
+                  云端使用：{cloudCred.label}
+                  {cloudCred.current && cloudCred.current !== cloudCred.label ? (
+                    <>
+                      {" · "}本地已换成 {cloudCred.current}，
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={onRetryCloud}
+                        disabled={cloudBusy !== null}
+                      >
+                        重新上传
+                      </button>
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
               {/* 已经开着、可条件已经不满足：多半是别处的修改绕过了检查。说出来，别让它悄悄不跑 */}
               {cloudOn && cloudReason && (
                 <p className="hint task-cloud-error" role="alert">

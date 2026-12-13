@@ -5,6 +5,7 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -49,6 +50,19 @@ pub struct CloudState {
     /// 给设置页的云端面板看，重新配对时清掉。
     #[serde(default)]
     pub revoked_notice: String,
+    /// 凭据上传失败的原因，按凭据地址（`kind:subject`）记。
+    ///
+    /// 与 `last_error` 分开：快照推送成功会清 `last_error`，而「密码改了没传上去」
+    /// 不能被下一次同步顺手抹掉 —— 那正是用户回头查时最需要看到的一条。
+    /// 只在下一次**同一份**凭据上传成功时才消失。
+    #[serde(default)]
+    pub cred_issues: BTreeMap<String, String>,
+    /// 云端手里那份凭据是哪个账号（已掩码），按凭据地址记。
+    ///
+    /// 任务卡据此显示「云端使用 138****0000」；和本地当前账号不一致，就说明
+    /// 云端那份还是旧的。只存掩码，凭据本身从不落盘到这个文件。
+    #[serde(default)]
+    pub cred_labels: BTreeMap<String, String>,
 }
 
 impl CloudState {
@@ -121,6 +135,49 @@ pub fn note_error(data_dir: &Path, message: &str) {
     st.last_error = message.chars().take(300).collect();
     if let Err(e) = save(data_dir, &st) {
         log::warn!("记录云端错误状态失败: {e}");
+    }
+}
+
+/// 记一条凭据问题：同一份凭据只留最新的一条原因。
+///
+/// 写在这里而不是 `last_error`，是因为它只能由「这份凭据重新上传成功」来解除 ——
+/// 一次成功的快照推送不代表云端手里的密码是对的。
+pub fn note_cred_issue(data_dir: &Path, key: &str, message: &str) {
+    edit(data_dir, |st| {
+        let message = message.chars().take(300).collect();
+        st.cred_issues.insert(key.to_string(), message);
+    });
+}
+
+/// 这份凭据刚上传成功：它之前那条问题不再成立。
+pub fn clear_cred_issue(data_dir: &Path, key: &str) {
+    edit(data_dir, |st| {
+        st.cred_issues.remove(key);
+    });
+}
+
+/// 记住云端手里这份凭据是哪个账号（掩码）：任务卡要显示给用户看。
+pub fn remember_cred(data_dir: &Path, key: &str, label: &str) {
+    edit(data_dir, |st| {
+        st.cred_labels.insert(key.to_string(), label.to_string());
+    });
+}
+
+/// 服务器上这份凭据没了：标签与问题一起丢掉。
+pub fn forget_cred(data_dir: &Path, key: &str) {
+    edit(data_dir, |st| {
+        st.cred_labels.remove(key);
+        st.cred_issues.remove(key);
+    });
+}
+
+/// 读出来、改一处、写回去。这些字段都是「谁先写谁算」的状态记录，
+/// 丢一次最多让提示晚一条，不值得为它加锁。
+fn edit(data_dir: &Path, change: impl FnOnce(&mut CloudState)) {
+    let mut st = load(data_dir);
+    change(&mut st);
+    if let Err(e) = save(data_dir, &st) {
+        log::warn!("保存云端状态失败: {e}");
     }
 }
 
@@ -254,6 +311,12 @@ mod tests {
             email: "a@b.co".into(),
             last_error: "设备令牌无效或已吊销".into(),
             revoked_notice: "被吊销了".into(),
+            cred_issues: [("zepp-account:default".to_string(), "没传上去".to_string())].into(),
+            cred_labels: [(
+                "zepp-account:default".to_string(),
+                "138****0000".to_string(),
+            )]
+            .into(),
             ..Default::default()
         };
         let next = disconnected(&st);
@@ -261,6 +324,54 @@ mod tests {
         assert!(!next.paired());
         assert!(next.last_error.is_empty());
         assert!(next.revoked_notice.is_empty());
+        assert!(
+            next.cred_issues.is_empty(),
+            "换了服务器，旧凭据的提示一律作废"
+        );
+        assert!(next.cred_labels.is_empty());
+    }
+
+    /// 凭据问题与「云端用的是哪个账号」都要落盘，而且前者不受一次成功同步的影响：
+    /// `last_error` 清了不等于云端手里的密码是新的。
+    #[test]
+    fn credential_issues_survive_a_successful_sync() {
+        let dir = tmp();
+        let key = "zepp-account:default";
+        note_cred_issue(&dir, key, "密码没有传上去");
+        remember_cred(&dir, key, "138****0000");
+
+        // 快照推送成功做的事：只清 last_error
+        let mut st = load(&dir);
+        st.last_error.clear();
+        save(&dir, &st).unwrap();
+
+        let st = load(&dir);
+        assert_eq!(
+            st.cred_issues.get(key).map(String::as_str),
+            Some("密码没有传上去")
+        );
+        assert_eq!(
+            st.cred_labels.get(key).map(String::as_str),
+            Some("138****0000")
+        );
+
+        // 同一份凭据重新上传成功：问题解除，标签换成新的
+        clear_cred_issue(&dir, key);
+        remember_cred(&dir, key, "139****1111");
+        let st = load(&dir);
+        assert!(st.cred_issues.is_empty());
+        assert_eq!(
+            st.cred_labels.get(key).map(String::as_str),
+            Some("139****1111")
+        );
+
+        // 服务器上那份删掉了：两个都不留
+        note_cred_issue(&dir, key, "又失败了");
+        forget_cred(&dir, key);
+        let st = load(&dir);
+        assert!(st.cred_issues.is_empty() && st.cred_labels.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 吊销说明要能落盘、重启后还在；加这个字段之前的 cloud.dat 读出来是空的。

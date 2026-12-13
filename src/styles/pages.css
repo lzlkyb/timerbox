@@ -68,6 +68,9 @@
 .cloud-badge.ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
 .cloud-line { display: block; font-weight: 600; }
 .cloud-error { margin: 4px 18px 12px; color: var(--danger); font-size: var(--fs-sm); }
+/* 错误提示 + 补救按钮同一行：原因可能很长，按钮不能被挤成两行 */
+.cloud-error-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cloud-error-row > span { min-width: 0; flex: 1 1 auto; }
 .cloud-notice { margin: 4px 18px 12px; color: var(--warn); font-size: var(--fs-sm); }
 .cloud-msg { margin: 4px 18px 12px; color: var(--text-2); font-size: var(--fs-sm); }
 .cloud-note { margin: 0 18px 14px; color: var(--text-3); font-size: var(--fs-sm); }

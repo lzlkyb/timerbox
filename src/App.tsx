@@ -210,7 +210,17 @@ export default function App() {
             onRemove={(task) => void tasks.removeTask(task)}
             onBind={site.bindFromTask}
             onUnbind={(task) => void site.unbindSite(task)}
-            onSetCloud={tasks.setTaskCloud}
+            onSetCloud={async (task, enabled) => {
+              try {
+                await tasks.setTaskCloud(task, enabled);
+              } finally {
+                // 云端手里的账号、以及上次上传失败的原因都可能变了：
+                // 面板与任务卡上那两行提示要跟着变
+                cloud.reload();
+              }
+            }}
+            cloudCreds={cloud.cloud?.creds ?? []}
+            onRetryCloud={() => void cloud.retryCreds()}
             confirmRemove={tasks.confirmRemove}
             confirmOrphan={site.confirmRemoveConnection}
             onCreateTaskFor={(c) => void site.createTaskFor(c)}

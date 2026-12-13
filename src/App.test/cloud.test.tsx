@@ -185,6 +185,57 @@ describe("由云端执行", () => {
     expect(toast()).toBeNull();
   });
 
+  it("开着云端执行时，卡片上说清云端用的是哪个账号", async () => {
+    backend.config = config({ accounts: [account], tasks: [{ ...zepp, cloud: true }] });
+    backend.cloud = cloudState({
+      paired: true,
+      creds: [{ task_id: "zepp-step", label: "a***c", current: "a***c" }],
+    });
+    await mount();
+    await expandZepp();
+
+    const line = host.querySelector(".task-cloud-cred")?.textContent ?? "";
+    expect(line).toContain("云端使用：a***c");
+    expect(line).not.toContain("重新上传");
+  });
+
+  it("本地换了账号而云端还是旧的：卡片提示，并给一键重新上传", async () => {
+    backend.config = config({ accounts: [account], tasks: [{ ...zepp, cloud: true }] });
+    backend.cloud = cloudState({
+      paired: true,
+      creds: [{ task_id: "zepp-step", label: "old***0001", current: "a***c" }],
+    });
+    await mount();
+    await expandZepp();
+
+    const line = () => host.querySelector(".task-cloud-cred")?.textContent ?? "";
+    expect(line()).toContain("云端使用：old***0001");
+    expect(line()).toContain("本地已换成 a***c");
+
+    await click("重新上传");
+    expect(calls("retry_cloud_credentials").length).toBe(1);
+    expect(line()).toContain("云端使用：a***c");
+    expect(line()).not.toContain("本地已换成");
+  });
+
+  it("凭据没传上去：面板说清原因，重新上传成功后这行消失", async () => {
+    backend.config = config({ accounts: [account], tasks: [{ ...zepp, cloud: true }] });
+    backend.cloud = cloudState({
+      paired: true,
+      cred_error: "「刷步」：连不上云端",
+    });
+    await mount();
+    await click("设置");
+
+    const line = () => host.querySelector(".cloud-error-row")?.textContent ?? "";
+    expect(line()).toContain("云端登录信息没有更新：「刷步」：连不上云端");
+
+    await click("重新上传");
+    expect(calls("retry_cloud_credentials").length).toBe(1);
+    expect(host.querySelector(".cloud-error-row")).toBeNull();
+    expect(host.textContent).toContain("云端登录信息已更新");
+  });
+
   it("云端不再认这台电脑：任务改回本机、连接断开，并说一声", async () => {
     const notice =
       "云端不再认这台电脑（设备已在网页上被吊销，或云端账号被停用）。原来由云端执行的 1 个任务已改回在这台电脑上运行。";

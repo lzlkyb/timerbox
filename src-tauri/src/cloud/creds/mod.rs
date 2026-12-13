@@ -84,6 +84,14 @@ impl CredentialKey {
             .map(|t| t.id.clone())
             .collect()
     }
+
+    /// 云端状态文件里这份凭据的键：用途 + 主体。
+    ///
+    /// 用于记住「云端手里这份是谁」和「这份上次传失败了」。只由用途与授权引用拼成，
+    /// 不含任何账号或密码。
+    pub fn slug(&self) -> String {
+        format!("{}:{}", self.kind, self.subject)
+    }
 }
 
 /// 站点入口的主机名。IPv6 字面量带着方括号，去掉再比。

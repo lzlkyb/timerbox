@@ -166,6 +166,18 @@ export default function SettingsView({
         {state?.last_error ? (
           <p className="cloud-error">同步失败：{state.last_error}</p>
         ) : null}
+        {state?.cred_error ? (
+          <div className="cloud-error cloud-error-row" role="alert">
+            <span>云端登录信息没有更新：{state.cred_error}</span>
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => void cloud.retryCreds()}
+              disabled={cloud.busy}
+            >
+              重新上传
+            </button>
+          </div>
+        ) : null}
         {cloud.msg ? <p className="cloud-msg">{cloud.msg}</p> : null}
         <p className="cloud-note">
           任务卡上开启「由云端执行」后（New API 一族的签到、单个账号的刷步），电脑关机时由云端按计划代为执行，结果会回到「执行日志」。

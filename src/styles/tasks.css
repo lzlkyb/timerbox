@@ -192,3 +192,5 @@
 .toggle-row .spinner { display: inline-block; vertical-align: -2px; margin-right: 5px; }
 /* 开关「由云端执行」没成时，后端给的原因留在卡片上（toast 一闪而过，来不及读） */
 .hint.task-cloud-error { color: var(--danger); }
+/* 「云端使用 xxx」那行里嵌了个补救按钮：别贴着文字，也别把行撑高 */
+.hint.task-cloud-cred .btn { margin-left: 6px; vertical-align: middle; }

@@ -272,6 +272,7 @@ pub fn run() {
             commands::pair_device,
             commands::unpair_device,
             commands::sync_now,
+            commands::retry_cloud_credentials,
             commands::set_task_cloud,
             commands::get_autostart,
             commands::set_autostart,

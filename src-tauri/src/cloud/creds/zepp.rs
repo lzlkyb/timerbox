@@ -42,9 +42,9 @@ pub fn zepp_payload(cfg: &AppConfig, task: &TaskConfig) -> Result<Value, String>
 
 /// 刷步任务的步数区间、回读开关或账号密码在本地改了：把新的那份重新传给云端。
 ///
-/// 云端拿着的是最近一次上传的那份。放到后台线程，不占界面线程。传失败只记状态：
-/// 云端会继续用旧的那份执行；密码改了而云端不知道时，它会报「需要重新授权」，
-/// 日志里写着怎么办（重新开关一次云端执行）。
+/// 云端拿着的是最近一次上传的那份。放到后台线程，不占界面线程。传失败时记在
+/// **凭据问题**上（不是 `last_error`）：云端会继续用旧的那份执行，而这条提示
+/// 必须留到用户看到、并重新上传成功为止 —— 被下一次同步顺手清掉就等于没说。
 pub fn refresh_zepp(app: AppHandle, task_id: String) {
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
@@ -61,25 +61,20 @@ pub fn refresh_zepp(app: AppHandle, task_id: String) {
         let Some(task) = cfg.tasks.iter().find(|t| t.id == task_id && t.cloud) else {
             return;
         };
+        let key = CredentialKey::of(task);
         let failed = |what: String| {
             log::warn!("云端刷步的参数没有更新: {what}");
-            store::note_error(&data_dir, &format!("云端刷步的参数没有更新成功：{what}"));
+            store::note_cred_issue(&data_dir, &key.slug(), &what);
         };
         let payload = match zepp_payload(&cfg, task) {
             Ok(p) => p,
             Err(e) => return failed(e),
         };
         let Ok(client) = CloudClient::new(&st.server_origin(), &st.token) else {
-            return;
+            return failed("连不上云端，账号信息没有更新".into());
         };
         let label = config::mask_user(text(&payload, "username"));
-        if let Err(e) = upload(
-            &client,
-            &CredentialKey::of(task),
-            label,
-            String::new(),
-            payload,
-        ) {
+        if let Err(e) = upload(&client, &data_dir, &key, label, String::new(), payload) {
             failed(e);
         }
     });

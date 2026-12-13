@@ -71,6 +71,12 @@ export const api = {
   unpairDevice: () => invoke<CloudState>("unpair_device"),
   syncNow: () => invoke<CloudState>("sync_now"),
   /**
+   * 重新上传「由云端执行」的凭据：上次没传上去时的补救。
+   * 站点会话会重新开一次无头浏览器读，所以要点几秒；能传的都传，失败原因仍留在
+   * `cred_error` 上。
+   */
+  retryCloudCredentials: () => invoke<CloudState>("retry_cloud_credentials"),
+  /**
    * 开关某个任务的「由云端执行」。开启时后端先上传凭据（站点签到会开一次无头浏览器
    * 读登录会话，要等几秒），成功才改配置；失败时配置原样不动。
    */

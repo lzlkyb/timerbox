@@ -86,8 +86,12 @@ pub fn site_payload(data_dir: &Path, cfg: &AppConfig, task: &TaskConfig) -> Resu
 }
 
 /// 把凭据交给云端。`payload` 按值传入：发完这次请求它就离开作用域，调用方手里不再有副本。
+///
+/// 成功时顺手更新云端状态里的两件事：这份凭据现在对应哪个账号（给任务卡看），
+/// 以及「上次没传上去」那条提示可以撤了 —— 它只能由上传成功来解除。
 pub(super) fn upload(
     client: &CloudClient,
+    data_dir: &Path,
     key: &CredentialKey,
     label: String,
     origin: String,
@@ -106,8 +110,11 @@ pub(super) fn upload(
     // 其中的指纹是对**明文**算的摘要，不记日志：日志文件是明文落盘的，
     // Zepp 密码这种强度不高的秘密不该多一个可被离线比对的入口
     meta?;
+    let slug = key.slug();
+    store::clear_cred_issue(data_dir, &slug);
+    store::remember_cred(data_dir, &slug, &label);
     // 只记「哪一份」：用途与主体（授权引用或 default），不含任何凭据内容
-    log::info!("已上传云端凭据（{} {}）", key.kind, key.subject);
+    log::info!("已上传云端凭据（{slug}）");
     Ok(())
 }
 
@@ -185,7 +192,7 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
         }
         TaskSpec::SiteCheckin { .. } => export_site(&state, &cfg, task)?,
     };
-    upload(&client, &key, label, origin, payload)?;
+    upload(&client, &data_dir, &key, label, origin, payload)?;
 
     if let Err(e) = set_cloud(&state, task_id, true) {
         // 凭据传上去了，任务却没能标成云端执行（配置只读、任务刚被删掉）。
@@ -199,6 +206,8 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
             // 别在服务器上留一份没人认领的会话
             log::warn!("凭据已上传，但任务没能改成云端执行：{e}；收回刚上传的那份");
             let _ = client.delete_credential(key.kind, &key.subject);
+            // 刚记下的「云端使用 xxx」也随之作废：服务器上没有这份了
+            store::forget_cred(&data_dir, &key.slug());
         }
         return Err(e);
     }
@@ -276,5 +285,8 @@ pub(super) fn revoke(app: &AppHandle, key: &CredentialKey) -> Result<(), String>
             let failure = format!("服务器上的凭据没有删掉：{e}");
             store::note_error(&data_dir, &failure);
             failure
-        })
+        })?;
+    // 服务器上没有了：任务卡不该再说「云端使用 xxx」
+    store::forget_cred(&data_dir, &key.slug());
+    Ok(())
 }

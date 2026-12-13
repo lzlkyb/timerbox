@@ -8,6 +8,7 @@ use crate::cloud::client::{CloudClient, Meta};
 use crate::cloud::creds;
 use crate::cloud::store::{self, CloudState};
 use crate::cloud::sync;
+use crate::config::{self, Account, AppConfig, TaskSpec};
 
 #[derive(Serialize)]
 pub struct CloudView {
@@ -23,9 +24,25 @@ pub struct CloudView {
     pub last_error: String,
     /// 云端不再认这台电脑之后留下的说明；重新配对时清掉
     pub revoked_notice: String,
+    /// 凭据上传失败的原因。与 `last_error` 分开：同步成功不会清它，只有
+    /// 「这份凭据重新上传成功」或用户点「重新上传」才消失 —— 否则「密码改了
+    /// 没传上去」会被下一次快照推送顺手抹掉，那正是用户回头查时要看的一条。
+    pub cred_error: String,
+    /// 「由云端执行」的任务各自在云端那边拿着谁的账号
+    pub creds: Vec<CloudCred>,
 }
 
-fn view(st: &CloudState) -> CloudView {
+/// 云端手里一份凭据的「是谁」：任务卡据此显示「云端使用 138****0000」。
+#[derive(Serialize)]
+pub struct CloudCred {
+    pub task_id: String,
+    /// 云端存着的那份凭据对应的账号（已掩码）；没传过是空的
+    pub label: String,
+    /// 本地现在该用的账号。与 `label` 不一致，说明本地换过账号而云端那份还是旧的
+    pub current: String,
+}
+
+fn view(st: &CloudState, cfg: &AppConfig) -> CloudView {
     CloudView {
         origin: st.origin.clone(),
         default_origin: store::DEFAULT_ORIGIN.to_string(),
@@ -36,7 +53,56 @@ fn view(st: &CloudState) -> CloudView {
         last_sync: st.last_sync,
         last_error: st.last_error.clone(),
         revoked_notice: st.revoked_notice.clone(),
+        cred_error: st
+            .cred_issues
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("；"),
+        creds: creds_view(cfg, st),
     }
+}
+
+/// 读一份配置快照给面板用：只读，锁一下就走。
+fn cfg_of(state: &AppState) -> AppConfig {
+    state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// 每个「由云端执行」的任务在云端那边拿着谁的账号。
+///
+/// 两个都只是掩码，不含凭据本身。站点任务按授权找，所以同一个授权下的几个任务
+/// 显示的是同一个账号；刷步按「唯一启用的账号」算，多账号时 `current` 留空 ——
+/// 那时 `cloud_blocker` 已经在任务卡上说明为什么不能上云了。
+fn creds_view(cfg: &AppConfig, st: &CloudState) -> Vec<CloudCred> {
+    let enabled: Vec<&Account> = cfg.accounts.iter().filter(|a| a.enabled).collect();
+    cfg.tasks
+        .iter()
+        .filter(|t| t.cloud)
+        .map(|t| {
+            let key = creds::CredentialKey::of(t);
+            let current = match &t.spec {
+                TaskSpec::ZeppStep { .. } => match enabled.as_slice() {
+                    [one] => config::mask_user(&one.user),
+                    _ => String::new(),
+                },
+                TaskSpec::SiteCheckin { connection, .. } => cfg
+                    .site_connections
+                    .iter()
+                    .find(|c| c.id == *connection)
+                    .map(|c| c.account_label.clone())
+                    .unwrap_or_default(),
+            };
+            CloudCred {
+                task_id: t.id.clone(),
+                label: st.cred_labels.get(&key.slug()).cloned().unwrap_or_default(),
+                current,
+            }
+        })
+        .collect()
 }
 
 fn effective_origin(origin: &str) -> Result<String, String> {
@@ -50,7 +116,8 @@ fn effective_origin(origin: &str) -> Result<String, String> {
 
 #[tauri::command]
 pub fn get_cloud_state(state: State<AppState>) -> CloudView {
-    view(&store::load(&state.data_dir))
+    let st = store::load(&state.data_dir);
+    view(&st, &cfg_of(&state))
 }
 
 /// 保存自定义地址。空串 = 恢复默认。已连接时不允许换服务器：令牌是那台服务器的。
@@ -63,7 +130,7 @@ pub fn set_cloud_origin(state: State<AppState>, origin: String) -> Result<CloudV
     }
     st.origin = origin;
     store::save(&state.data_dir, &st).map_err(|e| format!("保存云端设置失败: {e}"))?;
-    Ok(view(&st))
+    Ok(view(&st, &cfg_of(&state)))
 }
 
 /// 只读测试：连上之后核对服务类型与接口版本，不碰账号。
@@ -134,7 +201,8 @@ pub async fn pair_device(
         if let Err(e) = sync::push(&app) {
             log::warn!("配对后首次同步失败: {e}");
         }
-        Ok(view(&store::load(&data_dir)))
+        let st = store::load(&data_dir);
+        Ok(view(&st, &cfg_of(&app.state::<AppState>())))
     })
     .await
     .map_err(|e| format!("配对失败: {e}"))?
@@ -176,11 +244,28 @@ pub async fn unpair_device(app: AppHandle) -> Result<CloudView, String> {
         log::info!("已断开云端连接");
         match leftover {
             Some(leftover) => Err(leftover),
-            None => Ok(view(&next)),
+            None => Ok(view(&next, &cfg_of(&state))),
         }
     })
     .await
     .map_err(|e| format!("断开失败: {e}"))?
+}
+
+/// 重新上传「由云端执行」的凭据：设置页与任务卡上的「重新上传」走这条路。
+///
+/// 上次上传失败（断网、站点会话过期、密码填错）之后，提示会一直留在面板上；
+/// 用户改好了就点这里，不必把每个任务关掉再开一次。站点会话要开一次无头浏览器，
+/// 所以放到阻塞线程池。能传的都会传，失败的原因留在 `cred_error` 上。
+#[tauri::command]
+pub async fn retry_cloud_credentials(app: AppHandle) -> Result<CloudView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        creds::reupload_all(&app)?;
+        let state = app.state::<AppState>();
+        let st = store::load(&state.data_dir);
+        Ok(view(&st, &cfg_of(&state)))
+    })
+    .await
+    .map_err(|e| format!("重新上传失败: {e}"))?
 }
 
 #[tauri::command]
@@ -191,8 +276,74 @@ pub async fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<Clou
             return Err("还没有连接云端".into());
         }
         sync::push(&app)?;
-        Ok(view(&store::load(&data_dir)))
+        let st = store::load(&data_dir);
+        Ok(view(&st, &cfg_of(&app.state::<AppState>())))
     })
     .await
     .map_err(|e| format!("同步失败: {e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Account;
+
+    fn zepp_config(user: &str) -> AppConfig {
+        let mut cfg = AppConfig {
+            accounts: vec![Account {
+                user: user.into(),
+                password: "pw".into(),
+                enabled: true,
+            }],
+            ..AppConfig::default()
+        };
+        cfg.tasks[0].cloud = true;
+        cfg
+    }
+
+    /// 任务卡要知道「云端手里是哪个账号」。没传过时只有本地的那个；传过一次之后
+    /// 两个可能不一致 —— 那正是「本地换了账号、云端还没更新」的样子。
+    #[test]
+    fn the_card_sees_which_account_the_cloud_holds() {
+        let cfg = zepp_config("13800138000");
+        let mut st = CloudState::default();
+
+        let creds = creds_view(&cfg, &st);
+        assert_eq!(creds.len(), 1);
+        assert_eq!(creds[0].task_id, cfg.tasks[0].id);
+        assert_eq!(creds[0].label, "", "没传过就没有云端账号");
+        assert_eq!(creds[0].current, config::mask_user("13800138000"));
+
+        let key = creds::CredentialKey::of(&cfg.tasks[0]);
+        st.cred_labels
+            .insert(key.slug(), config::mask_user("13900139000"));
+        let creds = creds_view(&cfg, &st);
+        assert_eq!(creds[0].label, "139***9000");
+        assert_ne!(
+            creds[0].label, creds[0].current,
+            "本地换了账号，卡片要看得出来"
+        );
+
+        // 关掉云端执行的任务不该出现在这行提示里
+        let mut local = zepp_config("13800138000");
+        local.tasks[0].cloud = false;
+        assert!(creds_view(&local, &st).is_empty());
+    }
+
+    /// 每份凭据的问题拼成一行给面板看；没有问题时是空串（面板据此不显示那一行）。
+    #[test]
+    fn credential_problems_are_joined_for_the_panel() {
+        let cfg = zepp_config("13800138000");
+        let mut st = CloudState::default();
+        assert_eq!(view(&st, &cfg).cred_error, "");
+
+        st.cred_issues
+            .insert("zepp-account:default".into(), "刷步账号信息没有更新".into());
+        st.cred_issues
+            .insert("newapi-token:conn-1".into(), "站点会话没有更新".into());
+        let line = view(&st, &cfg).cred_error;
+        assert!(line.contains("刷步账号信息没有更新"), "{line}");
+        assert!(line.contains("站点会话没有更新"), "{line}");
+        assert!(line.contains('；'), "多条问题合成一句，别挤在一起");
+    }
 }

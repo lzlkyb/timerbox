@@ -178,17 +178,66 @@ pub fn after_bind(app: AppHandle, connection: String, replaced: Vec<String>) {
         let uploaded = export_site(&state, &cfg, task).and_then(|(label, origin, payload)| {
             let st = store::load(&state.data_dir);
             let client = CloudClient::new(&st.server_origin(), &st.token)?;
-            upload(&client, &current, label, origin, payload)
+            upload(&client, &state.data_dir, &current, label, origin, payload)
         });
         if let Err(e) = uploaded {
-            // 云端手里还是旧的那份。只记状态：绑定本身是成功的，不该因此报错
+            // 云端手里还是旧的那份。绑定本身是成功的，不该因此报错；
+            // 但这条提示要留到重新上传成功为止 —— 记在凭据问题上，别混进同步错误
             log::warn!("绑定成功，但云端执行的登录会话没有更新: {e}");
-            store::note_error(
-                &state.data_dir,
-                &format!("云端执行的登录会话没有更新成功：{e}"),
-            );
+            store::note_cred_issue(&state.data_dir, &current.slug(), &e);
         }
     });
+}
+
+/// 重新上传「由云端执行」用到的那几份凭据：上次没传上去时用户点「重新上传」走的这条路。
+///
+/// 同一份凭据只传一次（一个授权下可以有好几个任务）；能传的都传，把失败的攒起来
+/// 一起报 —— 一个账号出错不该挡住其余的。站点会话要开一次无头浏览器，所以这是个
+/// 阻塞函数：调用方要放在阻塞线程池里。
+pub fn reupload_all(app: &AppHandle) -> Result<usize, String> {
+    let state = app.state::<AppState>();
+    let data_dir = state.data_dir.clone();
+    let st = store::load(&data_dir);
+    if !st.paired() {
+        return Err("还没有连接云端".into());
+    }
+    let client = CloudClient::new(&st.server_origin(), &st.token)?;
+    let cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let mut done = 0;
+    let mut problems: Vec<String> = Vec::new();
+    let mut seen: Vec<CredentialKey> = Vec::new();
+    for task in cfg.tasks.iter().filter(|t| t.cloud) {
+        let key = CredentialKey::of(task);
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key.clone());
+        let built = match &task.spec {
+            TaskSpec::ZeppStep { .. } => zepp_payload(&cfg, task).map(|payload| {
+                let label = config::mask_user(text(&payload, "username"));
+                (label, String::new(), payload)
+            }),
+            TaskSpec::SiteCheckin { .. } => export_site(&state, &cfg, task),
+        };
+        let sent = built.and_then(|(label, origin, payload)| {
+            upload(&client, &data_dir, &key, label, origin, payload)
+        });
+        match sent {
+            Ok(()) => done += 1,
+            Err(e) => {
+                store::note_cred_issue(&data_dir, &key.slug(), &e);
+                problems.push(format!("「{}」：{e}", task.name));
+            }
+        }
+    }
+    match problems.is_empty() {
+        true => Ok(done),
+        false => Err(problems.join("；")),
+    }
 }
 
 /// 一个由云端执行的任务被删除：服务器上那份凭据没有别的任务在用了，就删掉。
