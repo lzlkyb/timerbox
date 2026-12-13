@@ -29,6 +29,7 @@ function useMaximized(): boolean {
     if (!win) return;
 
     let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const sync = () => {
       void win
         .isMaximized()
@@ -39,12 +40,17 @@ function useMaximized(): boolean {
     };
     sync();
 
-    // 拖动边缘、双击标题栏、系统快捷键（Win+↑）都会改最大化状态，统一听 resize
-    const unlisten = win.onResized(sync);
+    // 拖动边框时 Resized 每像素触发一次，每次都查一次窗口状态会变成 IPC 洪水；
+    // 等尺寸停下来再问（与 cc-bridge 的 TitleBarControls 同一口径）。
+    const unlisten = win.onResized(() => {
+      clearTimeout(timer);
+      timer = setTimeout(sync, 120);
+    });
     void unlisten.catch(() => {});
 
     return () => {
       alive = false;
+      clearTimeout(timer);
     };
   }, []);
 
@@ -61,7 +67,7 @@ export default function WindowControls() {
   };
 
   return (
-    <div className="window-controls">
+    <div className="window-controls" data-tauri-drag-region="false">
       <button
         type="button"
         className="win-btn"
