@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  bumpVersion,
+  compareVersion,
+  insertVersionRow,
+  promoteUnreleased,
+  summaryOf,
+} from "./release.mjs";
+
+const changelog = [
+  "# 更新日志",
+  "",
+  "## [Unreleased]",
+  "",
+  "### 更新摘要",
+  "任务可以交给云端代跑，电脑关着也能按时执行。",
+  "",
+  "### 新增",
+  "",
+  "- **站点签到可以建任务了**：以前只能刷步，现在列表里能建站点签到。",
+  "",
+  "### 修复",
+  "",
+  "- **换账号后不会再用旧登录状态**：以前切了账号，云端可能还拿着上一份凭据去跑。",
+  "",
+  "## [0.2.2] - 2026-12-11",
+  "",
+  "### 更新摘要",
+  "图标换成暖棕描边。",
+  "",
+].join("\n");
+
+test("版本号按 patch / minor / major 递增", () => {
+  assert.equal(bumpVersion("0.2.2", "patch"), "0.2.3");
+  assert.equal(bumpVersion("0.2.2", "minor"), "0.3.0");
+  assert.equal(bumpVersion("0.2.2", "major"), "1.0.0");
+});
+
+test("显式指定版本时原样采用，容忍 v 前缀", () => {
+  assert.equal(bumpVersion("0.2.2", "patch", "0.5.1"), "0.5.1");
+  assert.equal(bumpVersion("0.2.2", "patch", "v0.5.1"), "0.5.1");
+});
+
+test("比较按数值而不是字符串：0.10.0 大于 0.9.0", () => {
+  assert.equal(compareVersion("0.10.0", "0.9.0"), 1);
+  assert.equal(compareVersion("0.2.2", "0.2.2"), 0);
+  assert.equal(compareVersion("0.2.1", "0.2.2"), -1);
+});
+
+test("把 [Unreleased] 抬成正式版本段：只改标题行", () => {
+  const out = promoteUnreleased(changelog, "0.3.0", "2026-12-13");
+  assert.ok(out.includes("## [0.3.0] - 2026-12-13"));
+  assert.ok(!out.includes("[Unreleased]"));
+  // 手写的条目必须原样保留：脚本重排过一次，就没人敢再手改了
+  assert.ok(out.includes("**站点签到可以建任务了**：以前只能刷步，现在列表里能建站点签到。"));
+  assert.ok(out.includes("## [0.2.2] - 2026-12-11"));
+});
+
+// Windows 上是 CRLF，而 `$` 只认字符串真正的结尾：不先归一化就会静默丢段
+test("CRLF 归一化后能认出 [Unreleased]", () => {
+  const normalized = changelog.replace(/\n/g, "\r\n").replace(/\r\n/g, "\n");
+  const out = promoteUnreleased(normalized, "0.3.0", "2026-12-13");
+  assert.ok(out.includes("## [0.3.0] - 2026-12-13"));
+});
+
+test("没有 [Unreleased] 段时返回 null，由调用方中止", () => {
+  assert.equal(promoteUnreleased("## [0.1.0] - 2026-01-01\n", "0.2.0", "2026-12-13"), null);
+});
+
+test("摘要取 Unreleased 里「更新摘要」的第一句", () => {
+  assert.equal(summaryOf(changelog), "任务可以交给云端代跑，电脑关着也能按时执行。");
+});
+
+test("没有摘要段时返回空串，不拿第一条条目顶替", () => {
+  const noSummary = "## [Unreleased]\n\n### 新增\n\n- **某条**：说明。\n";
+  assert.equal(summaryOf(noSummary), "");
+});
+
+const readme = [
+  "## 自动更新",
+  "",
+  "### 版本历史",
+  "",
+  "| 版本 | 日期 | 摘要 |",
+  "| --- | --- | --- |",
+  "| v0.2.2 | 2026-12-11 | 图标换成暖棕描边。 |",
+  "",
+  "## 从源码构建",
+  "",
+].join("\n");
+
+test("README 版本表：插在分隔行之后，最新在上", () => {
+  const out = insertVersionRow(readme, "0.3.0", "2026-12-13", "云端代跑。");
+  const rows = out.split("\n").filter((line) => line.startsWith("| v"));
+  assert.equal(rows[0], "| v0.3.0 | 2026-12-13 | 云端代跑。 |");
+  assert.ok(rows[1].includes("v0.2.2"));
+});
+
+// 摘要里出现竖线会把表格撑成多列，整张表就散了
+test("摘要里的竖线换成全角", () => {
+  const out = insertVersionRow(readme, "0.3.0", "2026-12-13", "支持 A | B");
+  assert.ok(out.includes("支持 A ｜ B"));
+});
+
+test("README 里找不到版本表时返回 null，由调用方中止", () => {
+  assert.equal(insertVersionRow("# 没有表格\n", "0.3.0", "2026-12-13", "x"), null);
+});
