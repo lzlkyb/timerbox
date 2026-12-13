@@ -69,6 +69,9 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # 与 e2e job 共用一份：两边编的是同一份 debug/test 产物，
+          # 分开存等于让 e2e 每次白编译五分钟（实测 8 分钟 → 3 分半）
+          shared-key: timerbox-ci
 
       - name: 安装 Node
         uses: actions/setup-node@v4
@@ -158,6 +161,8 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # 与 check 共用：同一份 debug/test 产物，不重复编译
+          shared-key: timerbox-ci
 
       - name: 安装 Node
         uses: actions/setup-node@v4
