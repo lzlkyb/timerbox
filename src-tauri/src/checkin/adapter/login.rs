@@ -64,7 +64,7 @@ pub(super) fn relogin(
     let point = match flow.locate(
         &main,
         &js_find_clickable(&method.button_text),
-        BUTTON_TIMEOUT,
+        input.button_timeout(),
     ) {
         Ok(Some(p)) => p,
         Ok(None) => {
@@ -93,6 +93,7 @@ pub(super) fn relogin(
             detail: format!("点击没有完整发出: {e}"),
         };
     }
+    let clicked_at = Instant::now();
 
     // 4) 等站点回执
     let grace = Duration::from_secs(Action::CONSENT_GRACE_SECS);
@@ -103,6 +104,13 @@ pub(super) fn relogin(
             || f.obs().blocked.is_some()
             || f.obs().gone
             || f.consent_age().is_some_and(|a| a >= grace)
+            // 点了之后彻底没动静：窗口没开、页面没跳。用户手势的有效期只有几秒，
+            // 过了这个点窗口不可能再打开，继续等只会让用户干等 90 秒。
+            // 只在这两件事都没发生时提前收手 —— 有一处动过就说明流程真的在走，
+            // 照旧等满 LOGIN_TIMEOUT，免得把「慢」误判成「被拦」。
+            || (clicked_at.elapsed() >= LOGIN_NO_ACTIVITY_GRACE
+                && f.popups_opened() == mark.0
+                && f.commits(&main) == mark.1)
     });
     let step = settle_after_login(&mut flow, input, method, &main, mark, obs);
     log::info!("重登流程结束: {}", flow.diagnostics());

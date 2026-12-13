@@ -203,6 +203,7 @@ fn execute(
                 conn,
                 profile_dir: browser::profile_dir(data_dir, &conn.id),
                 headless: !browser::headed_override(),
+                button_timeout: adapter::e2e_button_timeout(),
             };
             let (outcome, submitted) = submit(
                 &input,

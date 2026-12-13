@@ -63,6 +63,9 @@ pub struct MockState {
     pub slow_state: bool,
     /// 退出站点时顺带让提供方的会话过期
     pub expire_provider_on_logout: bool,
+    /// 已经用过的 state。浏览器会重试「连接被重置、没收到任何字节」的 GET，
+    /// 靠它把重试认出来，给同样的结果而不是「state 无效」。
+    consumed_states: Vec<String>,
     /// 下一次命中的接口按这个模式处理
     pub fail: FailMode,
 
@@ -77,6 +80,11 @@ pub struct MockState {
     pub requests: Vec<String>,
 
     issued_states: Vec<String>,
+    /// 签发过的 state 总数。**不能用 `issued_states.len()` 代替**：用过的 state
+    /// 会被从列表里移除，长度会回到 0，下一次签发的又变成 `st1`，与同一站点上
+    /// 前一次登录撞号 —— 表现是「先绑定、第二天重登」的用例稳定报
+    /// `state is invalid`。
+    states_issued: u32,
     /// 有效的站点会话。测试可以直接清空它来模拟站点让会话失效。
     pub sessions: HashSet<String>,
     checked_day: Option<u32>,
@@ -147,6 +155,15 @@ pub fn start() -> MockSite {
                 }
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        // **必须显式设回阻塞**：listener 是 `set_nonblocking(true)` 的，
+                        // 而 Windows 上 accept 出来的 socket 会继承这个状态。
+                        // 不设的话 `serve` 里第一次 `read` 立刻返回 `WouldBlock`，
+                        // 被当成「对端没有发请求」，连接当场被 drop ——
+                        // 浏览器看到的就是 `ERR_CONNECTION_RESET` / `ERR_SOCKET_NOT_CONNECTED`。
+                        // 表现为随机某个用例失败、单独重跑又好了，且随机器负载变多。
+                        if stream.set_nonblocking(false).is_err() {
+                            return;
+                        }
                         // 每个连接一个线程：浏览器会同时开好几条 keep-alive 连接
                         let state = Arc::clone(&state);
                         std::thread::spawn(move || serve(stream, state));

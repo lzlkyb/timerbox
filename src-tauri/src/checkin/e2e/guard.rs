@@ -157,5 +157,5 @@ pub(super) fn real_site_login_entry_is_reachable() {
     );
     drop(flow);
     browser.close();
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = browser::remove_tree_with_retry(&dir);
 }

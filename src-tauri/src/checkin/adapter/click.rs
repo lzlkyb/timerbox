@@ -61,7 +61,11 @@ pub(super) fn click_checkin(
         });
     }
     // 3) 等按钮 → 登记 → 点
-    let point = match flow.locate(&main, &js_find_clickable(button_text), BUTTON_TIMEOUT) {
+    let point = match flow.locate(
+        &main,
+        &js_find_clickable(button_text),
+        input.button_timeout(),
+    ) {
         Ok(Some(p)) => p,
         Ok(None) => {
             return RunStep::Done(CheckinOutcome::SiteRejected {

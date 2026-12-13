@@ -9,32 +9,11 @@ impl FlowState<'_> {
         kind: TargetKind,
         resume: bool,
     ) {
-        cdp.send(Some(session), "Page.enable", json!({}));
-        cdp.send(Some(session), "Runtime.enable", json!({}));
-        cdp.send(
-            Some(session),
-            "Network.enable",
-            json!({
-                "maxTotalBufferSize": 20_000_000,
-                "maxResourceBufferSize": 5_000_000,
-            }),
-        );
-        if let Some((ua, meta)) = &self.ua {
-            let mut params = json!({ "userAgent": ua });
-            if let Some(m) = meta {
-                params["userAgentMetadata"] = m.clone();
-            }
-            cdp.send(Some(session), "Emulation.setUserAgentOverride", params);
-        }
-        // 只拦文档请求。拦全部请求会让「在页面里发请求并等待结果」的脚本
-        // 自己等自己：那个请求被暂停，而放行它的代码正排在脚本后面。
-        cdp.send(
-            Some(session),
-            "Fetch.enable",
-            json!({
-                "patterns": [{ "urlPattern": "*", "resourceType": "Document", "requestStage": "Request" }]
-            }),
-        );
+        // **先把 session 记进来，再发 enable 命令。**
+        // 等待命令响应期间会处理途中到达的事件（`Page.frameNavigated` 就在其中），
+        // 那时 session 还不存在，事件会被静默丢掉 —— url 于是永远是空串，
+        // `wait_ready` 只能一路等到超时。表现为随机失败：机器慢、前一个用例
+        // 留下了负载，事件就更容易抢在 insert 之前到达。
         let first = self.sessions.is_empty();
         self.sessions.insert(
             session.to_string(),
@@ -56,6 +35,49 @@ impl FlowState<'_> {
                 consent_since: None,
             },
         );
+
+        // **这些 enable 必须等响应，不能只 `send`。**
+        // CDP 的命令是有序的，但「订阅生效」与「命令发出」不是一回事：只 send 的话
+        // `Page.navigate` 可能抢在 `Page.enable` 生效之前到达，浏览器就不推
+        // `Page.frameNavigated`，导航状态永远是空的。等响应能把这条边界钉死。
+        // 失败只记日志：个别命令不被支持（旧版浏览器）不该让整次签到失败。
+        for (method, params) in [
+            ("Page.enable", json!({})),
+            ("Runtime.enable", json!({})),
+            (
+                "Network.enable",
+                json!({
+                    "maxTotalBufferSize": 20_000_000,
+                    "maxResourceBufferSize": 5_000_000,
+                }),
+            ),
+            (
+                "Fetch.enable",
+                // 只拦文档请求。拦全部请求会让「在页面里发请求并等待结果」的脚本
+                // 自己等自己：那个请求被暂停，而放行它的代码正排在脚本后面。
+                json!({
+                    "patterns": [{ "urlPattern": "*", "resourceType": "Document", "requestStage": "Request" }]
+                }),
+            ),
+        ] {
+            if let Err(error) = cdp.call(Some(session), method, params, Duration::from_secs(5)) {
+                log::warn!("{method} 未成功（{error}），{session} 的部分事件可能收不到");
+            }
+        }
+        if let Some((ua, meta)) = &self.ua {
+            let mut params = json!({ "userAgent": ua });
+            if let Some(m) = meta {
+                params["userAgentMetadata"] = m.clone();
+            }
+            if let Err(error) = cdp.call(
+                Some(session),
+                "Emulation.setUserAgentOverride",
+                params,
+                Duration::from_secs(5),
+            ) {
+                log::warn!("设置浏览器标识失败（不影响签到主体流程）: {error}");
+            }
+        }
         if resume {
             cdp.send(Some(session), "Runtime.runIfWaitingForDebugger", json!({}));
         }

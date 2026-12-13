@@ -59,6 +59,7 @@ pub(super) fn verify_unresolved(
         conn,
         profile_dir: browser::profile_dir(data_dir, &conn.id),
         headless: !browser::headed_override(),
+        button_timeout: super::super::adapter::e2e_button_timeout(),
     };
     let Ok(mut browser) = Browser::open(&adapter::launch_options(&input)) else {
         return UnresolvedVerdict::Settled(CheckinOutcome::NeedsVerification {

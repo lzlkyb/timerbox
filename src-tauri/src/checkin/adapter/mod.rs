@@ -32,11 +32,26 @@ const NAV_TIMEOUT: Duration = Duration::from_secs(30);
 /// 页面内单次请求的时限
 const API_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// 等操作按钮出现
+/// 等操作按钮出现。
+///
+/// 生产保持宽裕：登录页常见是 SPA，`wait_ready` 只保证 `readyState` 到
+/// interactive，登录按钮往往还要等一轮接口回来才渲染。给 20 秒是为了不把
+/// 「慢」误判成「站点改版」—— 后者会让用户去手工重连一个其实没坏的站点。
+///
+/// 端到端不走这个值：模拟站点的页面是静态的，按钮第一帧就在，
+/// 走满 20 秒纯粹是白等（见 [`RunInput::button_timeout`]）。
 const BUTTON_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// 点下登录之后等回执。要经过授权来源的一跳，给足余量。
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// 点下登录之后「彻底没动静」多久就判定窗口被浏览器拦了。
+///
+/// 浏览器只对「用户手势」有效期内的 `window.open` 放行（Chromium 约 5 秒）。
+/// 过了这个时刻窗口不可能再打开，再等满 [`LOGIN_TIMEOUT`] 不会改变结论 ——
+/// 只会让用户对着一个没反应的按钮干等一分半。留 3 秒余量覆盖慢网络下
+/// 「点下去了，请求还在路上」的情形。
+const LOGIN_NO_ACTIVITY_GRACE: Duration = Duration::from_secs(8);
 
 /// 点下签到按钮之后等回执
 const ACTION_TIMEOUT: Duration = Duration::from_secs(45);
@@ -62,6 +77,17 @@ pub struct RunInput<'a> {
     pub conn: &'a SiteConnection,
     pub profile_dir: PathBuf,
     pub headless: bool,
+    /// 等操作按钮出现的时限。`None` 用生产值 [`BUTTON_TIMEOUT`]。
+    ///
+    /// 只有端到端测试会传短值：模拟站点的按钮是静态 HTML，第一帧就在，
+    /// 「按钮不存在」这种断言等满 20 秒没有任何额外信息。
+    pub button_timeout: Option<Duration>,
+}
+
+impl RunInput<'_> {
+    fn button_timeout(&self) -> Duration {
+        self.button_timeout.unwrap_or(BUTTON_TIMEOUT)
+    }
 }
 
 /// 适配器交回的结果。
@@ -88,6 +114,15 @@ pub enum StatusVerdict {
 /// 自动执行时沿用的浏览器标识（与首次绑定时一致）。
 pub fn ua_of(conn: &SiteConnection) -> Option<(String, Option<Value>)> {
     (!conn.user_agent.is_empty()).then(|| (conn.user_agent.clone(), conn.ua_ch.clone()))
+}
+
+/// 按钮查找超时：端到端测试下收紧，生产返回 `None` 用 [`BUTTON_TIMEOUT`]。
+///
+/// 判定依据与 `no_proxy` 一致 —— 端到端有一条独立开关，生产永远走宽裕的那个值。
+/// 收紧它的原因很直接：模拟站点的页面是静态 HTML，按钮第一帧就在，
+/// 「按钮不存在」这条断言等满 20 秒拿不到任何额外信息，只是让门禁变慢。
+pub(crate) fn e2e_button_timeout() -> Option<Duration> {
+    crate::checkin::browser::browser_tests_enabled().then_some(Duration::from_secs(3))
 }
 
 pub(crate) fn launch_options<'a>(input: &'a RunInput<'a>) -> LaunchOptions<'a> {

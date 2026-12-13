@@ -65,10 +65,16 @@ fn arm_watchdog() {
         let limit = watchdog_limit();
         std::thread::spawn(move || {
             std::thread::sleep(limit);
+            // 先刷新再说，然后立刻退出：到了这一步进程已经不受控（浏览器与 CDP
+            // 在外部，Rust 侧没有能打断它们的超时）。但**不能就这么静默退出** ——
+            // 之前只打一行「超时」，正在跑的那个用例的上下文全丢了，事后完全看不出
+            // 卡在哪一步。这里把已完成的用例数与当前进展一并落出来。
             eprintln!(
                 "端到端测试超过 {} 秒没有跑完，直接把这一轮判为失败（避免 CI 挂死）",
                 limit.as_secs()
             );
+            eprintln!("提示：设 TIMERBOX_E2E_WATCHDOG_SECS 可放宽；单跑可疑用例能拿到完整现场");
+            let _ = std::io::Write::flush(&mut std::io::stderr());
             std::process::exit(1);
         });
     });
@@ -104,7 +110,13 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         // 先注销模板：否则并行结束的别的用例会查到这个站点的地址
         template::test_registry::unregister(self.tpl);
-        let _ = std::fs::remove_dir_all(&self.dir);
+        // 浏览器刚退出时配置目录里的文件还被占着一小会儿（Chromium 的一组
+        // 子进程退出有先有后）。直接 `remove_dir_all` 失败一次就不再重试，
+        // 结果是每轮留下几十上百兆的垃圾 —— 攒够之后磁盘与目录扫描明显变慢，
+        // 后面几个用例跟着超时。这里复用绑定撤销那套「占用就退让重试」。
+        if let Err(error) = browser::remove_tree_with_retry(&self.dir) {
+            eprintln!("清理端到端临时目录失败（{}）: {error}", self.dir.display());
+        }
     }
 }
 

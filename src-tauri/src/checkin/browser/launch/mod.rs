@@ -94,6 +94,34 @@ impl ProcessJob {
             Some(Self(job))
         }
     }
+
+    /// 作业里还有几个活着的进程（含主进程）。
+    ///
+    /// 主进程退出不代表整棵树停了：Chromium 的 renderer / GPU / utility 子进程
+    /// 退出有先有后，它们还在写配置目录时，下一次用同一个目录打开浏览器会立刻
+    /// 失败（`RESULT_CODE_PROFILE_IN_USE`，退出码 21）。关闭之后要能问出
+    /// 「真的都停了没有」，这是唯一可靠的判据 —— 主进程的 `try_wait` 看不出子进程。
+    ///
+    /// 查不到时返回 `None`（作业对象没建成、或系统调用失败），调用方据此保守处理。
+    fn active_processes(&self) -> Option<u32> {
+        use windows_sys::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation,
+            QueryInformationJobObject,
+        };
+        // SAFETY: 只读查询，句柄由 Self 持有且调用期间有效；输出缓冲区按类型给足大小。
+        unsafe {
+            let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = std::mem::zeroed();
+            let sized = std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32;
+            let ok = QueryInformationJobObject(
+                self.0,
+                JobObjectBasicAccountingInformation,
+                &mut info as *mut _ as *mut _,
+                sized,
+                std::ptr::null_mut(),
+            );
+            (ok != 0).then_some(info.ActiveProcesses)
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -250,6 +278,33 @@ impl BrowserProcess {
 
     pub fn kill_tree(&mut self) -> bool {
         kill_tree(&mut self.child)
+    }
+
+    /// 整棵进程树是否已经停干净（主进程 + 全部子进程）。
+    ///
+    /// 只看主进程是不够的：它退了之后 renderer / GPU 可能还在写配置目录，
+    /// 于是下一次用同一目录启动会报 `RESULT_CODE_PROFILE_IN_USE`。
+    /// 作业对象能给出准确答案；没有作业对象（建不起来）时退回主进程判断。
+    pub fn is_fully_stopped(&mut self) -> bool {
+        let main_gone = self.is_exited();
+        match self._job.as_ref().and_then(ProcessJob::active_processes) {
+            Some(alive) => main_gone && alive == 0,
+            None => main_gone,
+        }
+    }
+
+    /// 等到整棵进程树停干净。超时返回 false。
+    pub fn wait_fully_stopped(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.is_fully_stopped() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 

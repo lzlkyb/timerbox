@@ -55,6 +55,8 @@ pub fn site_payload(data_dir: &Path, cfg: &AppConfig, task: &TaskConfig) -> Resu
         conn,
         profile_dir: browser::profile_dir(data_dir, &conn.id),
         headless: true,
+        // 凭据导出读会话，不点按钮：这里无需短超时
+        button_timeout: None,
     };
     // 会话是按域名存的：用绑定时选定的那个入口，云端也只访问它
     let entry = tpl.origin_for(&conn.origin).to_string();

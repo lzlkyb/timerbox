@@ -16,7 +16,10 @@ pub(super) fn handle(state: &Arc<Mutex<MockState>>, req: &Request) -> Option<Res
             if s.slow_state {
                 std::thread::sleep(Duration::from_secs(8));
             }
-            let issued = format!("st{}", s.issued_states.len() + 1);
+            // 用单调递增的计数，不用列表长度：用过的 state 会被移除，
+            // 长度会回到 0，下一次签发的又撞上旧编号。
+            s.states_issued += 1;
+            let issued = format!("st{}", s.states_issued);
             s.issued_states.push(issued.clone());
             json(
                 200,
@@ -120,9 +123,14 @@ pub(super) fn newapi_checkin(
     if grant {
         s.mark_checked_today();
     }
-    match s.take_fail() {
+    // `DropAfterApi` 必须**对每一次尝试都断开**，不能被一次消费掉：
+    // Chromium 对被 RST 的请求会重试（实测 POST 也会），若只丢一次，
+    // 第二次就拿到正常回执，「回执丢失」这个场景根本没发生 —— 用例会以
+    // 「接口返回成功」收尾，与它要验证的分支完全无关。
+    match s.fail {
         FailMode::DropAfterApi => return None,
         FailMode::Api500 => {
+            s.take_fail();
             return json(
                 500,
                 r#"{"success":false,"message":"internal error"}"#,
@@ -152,23 +160,36 @@ pub(super) fn oauth_callback(
     s: &mut MockState,
     query: &HashMap<String, String>,
 ) -> Option<Response> {
-    let issued = query
-        .get("state")
-        .is_some_and(|st| s.issued_states.iter().any(|x| x == st));
+    let state = query.get("state").cloned().unwrap_or_default();
+    let issued = s.issued_states.contains(&state);
+
+    // 已经用过的 state 再来一次：浏览器自己重试了这次 GET（Chrome 对
+    // 「连接被重置且没收到任何响应字节」的幂等 GET 会静默重试）。`DropAfterApi`
+    // 正是这个场景。state 是一次性的，第二次本来会判 `state is invalid`，
+    // 于是「回执丢失」被伪装成「站点拒绝登录」。这个用例要验证的是
+    // 「站点处理完了、本机没拿到回执」，重试必须拿到同样的断开。
     if !issued {
+        if s.consumed_states.contains(&state) && s.fail == FailMode::DropAfterApi {
+            return None;
+        }
         return json(
             200,
             r#"{"success":false,"message":"state is invalid"}"#,
             Vec::new(),
         );
     }
-    let state = query.get("state").cloned().unwrap_or_default();
     s.issued_states.retain(|x| *x != state);
+    s.consumed_states.push(state);
 
     let (grant, sid) = s.login();
-    match s.take_fail() {
+    // `DropAfterApi` 必须**对每一次尝试都断开**，不能被一次消费掉：
+    // Chromium 对被 RST 的请求会重试（实测 POST 也会），若只丢一次，
+    // 第二次就拿到正常回执，「回执丢失」这个场景根本没发生 —— 用例会以
+    // 「接口返回成功」收尾，与它要验证的分支完全无关。
+    match s.fail {
         FailMode::DropAfterApi => return None,
         FailMode::Api500 => {
+            s.take_fail();
             return json(
                 500,
                 r#"{"success":false,"message":"internal error"}"#,
@@ -227,9 +248,14 @@ pub(super) fn checkin(s: &mut MockState, cookies: &HashMap<String, String>) -> O
     if grant {
         s.mark_checked_today();
     }
-    match s.take_fail() {
+    // `DropAfterApi` 必须**对每一次尝试都断开**，不能被一次消费掉：
+    // Chromium 对被 RST 的请求会重试（实测 POST 也会），若只丢一次，
+    // 第二次就拿到正常回执，「回执丢失」这个场景根本没发生 —— 用例会以
+    // 「接口返回成功」收尾，与它要验证的分支完全无关。
+    match s.fail {
         FailMode::DropAfterApi => return None,
         FailMode::Api500 => {
+            s.take_fail();
             return json(
                 500,
                 r#"{"success":false,"message":"internal error"}"#,

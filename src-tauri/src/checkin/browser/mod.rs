@@ -40,6 +40,13 @@ pub(crate) fn browser_tests_enabled() -> bool {
     std::env::var("TIMERBOX_BROWSER_TESTS").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
+/// 主进程正常退出之后，再等子进程收尾的上限。
+///
+/// Chromium 的 renderer / GPU / utility 子进程退出有先有后。它们还在写配置目录时
+/// 用同一个目录再开一次浏览器会直接失败（`RESULT_CODE_PROFILE_IN_USE`，退出码 21）。
+/// 给 3 秒：正常机器上远用不到，卡住的进程也不值得再等。
+const SETTLE_AFTER_EXIT: Duration = Duration::from_secs(3);
+
 /// 站点授权对应的隔离配置目录。连接 id 只允许字母、数字和连字符，
 /// 不可能拼出 `..` 或路径分隔符。
 pub fn profile_dir(data_dir: &std::path::Path, conn_id: &str) -> std::path::PathBuf {
@@ -65,6 +72,16 @@ pub fn remove_profile(data_dir: &std::path::Path, conn_id: &str) -> std::io::Res
         10,
         Duration::from_millis(200),
     )
+}
+
+/// 删掉一整棵目录，遇到「还被占用」就退让重试。
+///
+/// 端到端的沙箱目录（数据目录 + 隔离的浏览器配置）也走这里：浏览器刚退出时
+/// 目录里的文件还被占着一小会儿，`remove_dir_all` 一次性调用会失败，而失败若被
+/// 忽略，每轮就留下几十兆垃圾 —— 攒够之后磁盘与目录扫描明显变慢，后面的用例
+/// 跟着超时。撤销授权同样是这个道理（见 [`remove_profile`]）。
+pub fn remove_tree_with_retry(dir: &std::path::Path) -> std::io::Result<()> {
+    remove_profile_with(dir, 10, Duration::from_millis(200))
 }
 
 fn remove_profile_with(
@@ -129,11 +146,24 @@ impl Browser {
         main_page(&mut self.cdp)
     }
     /// 关闭浏览器。先让它自己退出（把 Cookie 写回配置目录），超时再结束进程树。
+    ///
+    /// 主进程退出**不等于**整棵进程树都停了：Chromium 的 renderer / GPU /
+    /// utility 子进程退出有先有后，它们还在写配置目录时，下一次用同一个目录
+    /// 打开浏览器会立刻失败（Chromium 的 `RESULT_CODE_PROFILE_IN_USE`，退出码 21）。
+    /// 端到端里同一个用例会连续开关浏览器，正好踩中这个窗口。
+    /// 所以在主进程退出之后**再给一小段静默期**，仍然活着才动手清掉。
     pub fn close(mut self) {
         self.cdp.send(None, "Browser.close", json!({}));
         // Browser.close 之后浏览器不会再回响应，以进程退出为准
         if !self.proc.wait_exit(Duration::from_secs(8)) {
             log::warn!("浏览器未在 8 秒内自行退出，结束进程树");
+            self.proc.kill_tree();
+            return;
+        }
+        // 主进程已正常退出（Cookie 已写完）。子进程退出有先有后，等它们真的停干净；
+        // 还活着的才是卡住了，那时才动手清 —— 早了会打断落盘。
+        if !self.proc.wait_fully_stopped(SETTLE_AFTER_EXIT) {
+            log::warn!("浏览器子进程在主进程退出后仍未结束，清掉进程树");
             self.proc.kill_tree();
         }
     }
