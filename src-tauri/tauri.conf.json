@@ -33,6 +33,9 @@
     "category": "Productivity",
     "shortDescription": "本地定时任务与站点签到",
     "longDescription": "TimerBox 在本机按时间表执行定时任务：站点签到、云端代跑与执行记录都在本地可见。",
+    "publisher": "TimerBox",
+    "copyright": "© 2026 TimerBox",
+    "homepage": "https://github.com/lzlkyb/timerbox",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -61,7 +64,13 @@
     },
     "windows": {
       "nsis": {
-        "installerIcon": "icons/icon.ico"
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "icons/nsis-header.bmp",
+        "uninstallerHeaderImage": "icons/nsis-header.bmp",
+        "sidebarImage": "icons/nsis-sidebar.bmp",
+        "languages": ["SimpChinese", "English"],
+        "installerHooks": "./installer-hooks.nsh"
       }
     }
   },
