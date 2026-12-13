@@ -30,6 +30,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findBundleFile } from "./release-paths.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const conf = JSON.parse(readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8"));
@@ -105,40 +106,48 @@ function main() {
   if (gh.version !== version) {
     die(`清单版本 ${gh.version} 与 tauri.conf.json 的 ${version} 不一致`);
   }
-  const entry = gh.platforms?.["windows-x86_64"];
-  if (!entry) die("清单里没有 windows-x86_64 条目");
 
-  const fileName = decodeURIComponent(basename(entry.url));
-  const installer = join(root, "src-tauri", "target", "release", "bundle", "nsis", fileName);
-  if (!existsSync(installer)) die(`找不到安装包 ${installer}`);
+  // 主清单里有几个平台，镜像就同步几个。只搬 Windows 会让 mac 用户在国内
+  // 只能走 GitHub —— 那正是这条镜像存在的原因。
+  const platforms = {};
+  const uploads = [];
+  for (const [platform, entry] of Object.entries(gh.platforms || {})) {
+    if (!entry?.signature) die(`${platform} 条目缺签名`);
+    const fileName = decodeURIComponent(basename(entry.url));
+    const installer = findBundleFile(root, platform, fileName);
+    if (!installer) die(`找不到 ${platform} 的安装包 ${fileName}（先构建该平台）`);
+    const sig = `${installer}.sig`;
+    if (!existsSync(sig)) die(`找不到签名文件 ${sig}`);
+    platforms[platform] = {
+      // 同一个文件、同一串签名 —— 见文件头「签名必须对应同一份字节」
+      signature: entry.signature,
+      url: `${downloadBase}/${tag}/${encodeURIComponent(fileName)}`,
+    };
+    uploads.push(installer, sig);
+    console.log(`  ${platform}: ${fileName}`);
+  }
+  if (!uploads.length) die("主清单里没有任何平台条目");
 
   const giteeManifest = {
     version: gh.version,
     notes: gh.notes || `TimerBox ${gh.version}`,
     pub_date: gh.pub_date || new Date().toISOString(),
-    platforms: {
-      "windows-x86_64": {
-        // 同一个文件、同一串签名 —— 见文件头「签名必须对应同一份字节」
-        signature: entry.signature,
-        url: `${downloadBase}/${tag}/${encodeURIComponent(fileName)}`,
-      },
-    },
+    platforms,
   };
 
   const out = join(root, "dist", "updater-gitee.json");
   writeFileSync(out, `${JSON.stringify(giteeManifest, null, 2)}\n`, "utf8");
-  console.log(`✅ 已生成 ${out}`);
-  console.log(`   url: ${giteeManifest.platforms["windows-x86_64"].url}`);
+  console.log(`✅ 已生成 ${out}（${Object.keys(platforms).length} 个平台）`);
 
   if (!push) {
     console.log("\n（未加 --push，仅生成文件）");
     return;
   }
   if (!token) die("--push 需要 GITEE_TOKEN 环境变量");
-  return pushAll({ installer, fileName, manifestPath: out, policy });
+  return pushAll({ files: uploads, manifestPath: out, policy });
 }
 
-async function pushAll({ installer, fileName, manifestPath, policy }) {
+async function pushAll({ files, manifestPath, policy }) {
   // 1. release 是否已存在
   const releases = await api("/releases", { method: "GET" });
   let release = (releases || []).find((r) => r.tag_name === tag);
@@ -160,8 +169,8 @@ async function pushAll({ installer, fileName, manifestPath, policy }) {
 
   // 2. 上传安装包（已存在同名附件就跳过，脚本可重复跑）
   const assets = await api(`/releases/${release.id}/attach_files`, { method: "GET" });
-  // 附件分别判断：只上传了 exe 或 sig 时重跑必须补齐另一份。
-  for (const file of [installer, `${installer}.sig`]) {
+  // 附件分别判断：只上传了包或 sig 时重跑必须补齐另一份。
+  for (const file of files) {
       if ((assets || []).some((asset) => asset.name === basename(file))) continue;
       if (!existsSync(file)) die(`找不到附件 ${file}`);
       const form = new FormData();

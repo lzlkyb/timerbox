@@ -30,6 +30,9 @@
     "active": true,
     "targets": ["nsis"],
     "createUpdaterArtifacts": true,
+    "category": "Productivity",
+    "shortDescription": "本地定时任务与站点签到",
+    "longDescription": "TimerBox 在本机按时间表执行定时任务：站点签到、云端代跑与执行记录都在本地可见。",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,6 +40,25 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "macOS": {
+      "minimumSystemVersion": "10.15",
+      "hardenedRuntime": true,
+      "entitlements": "entitlements.plist",
+      "dmg": {
+        "windowSize": {
+          "width": 660,
+          "height": 420
+        },
+        "appPosition": {
+          "x": 170,
+          "y": 190
+        },
+        "applicationFolderPosition": {
+          "x": 490,
+          "y": 190
+        }
+      }
+    },
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico"

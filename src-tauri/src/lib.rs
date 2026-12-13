@@ -179,9 +179,23 @@ pub fn run() {
             let quit = MenuItem::with_id(app, "quit", "退出 TimerBox", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &run, &sep, &quit])?;
 
-            let icon = app.default_window_icon().expect("缺少默认窗口图标").clone();
+            // mac 菜单栏图标必须是单色 template：彩色图标在菜单栏里是一块糊状色块，
+            // 深色外观下尤其看不清。template 只用 alpha 通道，系统按菜单栏深浅自动反色。
+            // `icon_templated` 在 Windows 上等同 `icon`，所以不需要分平台调用。
+            // 注意别用已废弃的 `icon_as_template`：mac CI 的 clippy 是 -D warnings。
+            let icon = {
+                #[cfg(target_os = "macos")]
+                {
+                    tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))
+                        .expect("托盘模板图标损坏")
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    app.default_window_icon().expect("缺少默认窗口图标").clone()
+                }
+            };
             let _tray = TrayIconBuilder::with_id("main-tray")
-                .icon(icon)
+                .icon_templated(icon)
                 .menu(&menu)
                 .title(APP_NAME)
                 .tooltip("TimerBox · 本地定时任务")

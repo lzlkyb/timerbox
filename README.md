@@ -1,10 +1,10 @@
 # TimerBox
 
-Windows 本地定时任务工具。目前只做一件事：**按你设定的时间点，把当日步数写进 Zepp Life。**
+桌面端本地定时任务工具（Windows / macOS）。目前只做一件事：**按你设定的时间点，把当日步数写进 Zepp Life。**
 
 [![release](https://img.shields.io/github/v/release/lzlkyb/timerbox?style=flat-square)](https://github.com/lzlkyb/timerbox/releases)
 [![build](https://github.com/lzlkyb/timerbox/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/lzlkyb/timerbox/actions/workflows/build.yml)
-![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-4a6cf7?style=flat-square)
+![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64%20%C2%B7%20macOS%2010.15%2B-4a6cf7?style=flat-square)
 ![stack](https://img.shields.io/badge/Tauri%202-Rust%20%2B%20React%20%2B%20TS-24c8db?style=flat-square)
 
 它不是云服务，没有账号体系，不联网上报任何东西。跑在你自己的机器上，数据只落在本地磁盘。
@@ -39,11 +39,18 @@ Windows 本地定时任务工具。目前只做一件事：**按你设定的时�
 
 ## 下载安装
 
-从 [Releases](https://github.com/lzlkyb/timerbox/releases/latest) 下载 `TimerBox_<版本>_x64-setup.exe`。
+从 [Releases](https://github.com/lzlkyb/timerbox/releases/latest) 下载对应平台的安装包。
 
+**Windows**：`TimerBox_<版本>_x64-setup.exe`
 - Windows 10 / 11 x64。Windows 11 自带 WebView2；Windows 10 若提示缺失，装一次 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 即可
 - 安装包未做代码签名，首次运行会被 SmartScreen 拦一次：点「更多信息」→「仍要运行」
-- 国内网络可从 [Gitee 镜像](https://gitee.com/lzul/timerbox/releases) 下载，同一份安装包
+
+**macOS**：`TimerBox_<版本>_universal.dmg`（Apple Silicon 与 Intel 同一份）
+- macOS 10.15 及以上。拖进「应用程序」即可
+- 已签名并公证，首次打开是正常的「从互联网下载」确认，不是「已损坏」
+- 发布细节与凭据配置见 [docs/mac-release.md](docs/mac-release.md)
+
+国内网络可从 [Gitee 镜像](https://gitee.com/lzul/timerbox/releases) 下载，更新包同一份；DMG 只在 GitHub 提供。
 
 ## 上手三步
 
@@ -104,13 +111,22 @@ Windows 本地定时任务工具。目前只做一件事：**按你设定的时�
 
 ## 从源码构建
 
-前置：Node.js 22+、Rust stable（MSVC 工具链）、WebView2 Runtime。
+前置：Node.js 22+、Rust stable；Windows 需要 MSVC 工具链与 WebView2 Runtime。
 
 ```bash
 npm install
 npm run tauri dev      # 开发模式，热更新前端
 npm run tauri build    # 出 NSIS 安装包（需签名私钥才能产出 .sig）
 ```
+
+macOS 打 universal 包（Apple Silicon + Intel 合一）：
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+npx tauri build --target universal-apple-darwin --bundles app,dmg
+```
+
+mac 的产物必须签名并公证才能给别人用，配置见 [docs/mac-release.md](docs/mac-release.md)。
 
 `npm run build` 会先跑 `scripts/sync-version.mjs`，把 `package.json`、`Cargo.toml`、`tauri.conf.json` 三处版本号对齐 —— 版本号只有一个真源。
 
@@ -160,15 +176,17 @@ src-tauri/src/              Rust 后端
 ├─ run_log.rs               执行记录
 ├─ notify.rs                失败通知
 ├─ window.rs                窗口生命周期与几何记忆
+├─ window_guard/            mac 窗口几何自愈（Resize / Focus 分流，纯函数可单测）
+├─ mac_window.rs            mac 全屏状态机（异步 Space 切换、延迟 hide、看门狗）
 └─ update/                  检查 / 竞速下载 / 续传缓存 / 验签 / 强制更新策略
 ```
 
 ## 已知限制
 
-- **只在 Windows 上验证过**，CI 也只跑 `windows-latest`。代码里没有强依赖 Windows 的部分，但没测过别的平台
+- **Windows 已跑通全链路真机验证**。macOS 的窗口层、签名与公证已经进 CI（`macos-latest` 门禁 + universal 构建），但真机安装、拖拽手感与自动更新还差一次人工验收
 - 任务类型有「刷步」和「站点签到」。签到目前只接了 AgentRouter（登录即签到），**还没有用真实账号完成验收**：跨日续登、站点日切、GitHub / Linux DO 是否会要求人工确认都待实测；站点改版后需要更新模板并升版本号
 - 依赖 Zepp 的非公开接口，官方改动可能导致某天突然失效。失效时日志里会有明确的 HTTP 状态与返回体
-- 安装包没有代码签名证书，每次新版本首次运行都会被 SmartScreen 提示
+- Windows 安装包没有代码签名证书，每次新版本首次运行都会被 SmartScreen 提示；macOS 的包已签名并公证，不受此影响
 
 ## 免责声明
 

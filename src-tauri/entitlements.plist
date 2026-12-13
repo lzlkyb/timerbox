@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS 公证（notarization）要求 hardened runtime，而 hardened runtime 默认禁止
+  JIT 与可写可执行内存。WKWebView 的 JavaScriptCore 两样都要，缺了的表现是
+  界面能出来但脚本不执行、或直接崩在 WebContent 进程里 —— 且不报给我们。
+
+  只开这两项，不开 App Sandbox：TimerBox 要读写用户选的任意目录、下载更新包、
+  在本地回环上跑签到浏览器，沙箱会把这些全部挡掉，而沙箱并非公证的前提。
+
+  不要顺手加 `com.apple.security.cs.disable-library-validation`：那会允许加载任何
+  签名的 dylib，等于放弃 hardened runtime 最值钱的一条保护。我们没有第三方插件。
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+</dict>
+</plist>

@@ -52,7 +52,11 @@ test("完整产物放行；空签名、签名错配、缺少镜像或安装包�
     assert.ok(validateArtifacts(f.root).some((p) => p.includes("非空安装包")));
     f.write("src-tauri/target/release/bundle/nsis/TimerBox.exe", "installer");
     f.write("dist/updater-gitee.json", {});
-    assert.ok(validateArtifacts(f.root).some((p) => p.includes("缺少 windows-x86_64")));
+    assert.ok(
+      validateArtifacts(f.root, { require: ["windows-x86_64"] }).some((p) =>
+        p.includes("缺少 windows-x86_64"),
+      ),
+    );
     f.manifest.platforms["windows-x86_64"].url = "not-url";
     f.write("dist/updater.json", f.manifest);
     assert.ok(validateArtifacts(f.root).some((p) => p.includes("URL 非法")));
