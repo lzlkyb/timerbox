@@ -36,7 +36,8 @@ svg { vertical-align: middle; }
 .workspace { padding-block: 27px 30px; }
 
 .topbar, .app-footer { background: var(--chrome); }
-.topbar { border-bottom: 1px solid var(--border); }
+/* 顶栏就是标题栏：拖动区不能选中文字，否则拖一下会留下半截蓝色选区 */
+.topbar { border-bottom: 1px solid var(--border); user-select: none; }
 .topbar-inner {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
@@ -62,8 +63,17 @@ svg { vertical-align: middle; }
 .workspace-nav button { padding: 0 11px; min-height: 35px; font-size: var(--fs-sm); font-weight: 550; }
 .workspace-nav button:hover, .theme-switch button:hover { color: var(--text); background: var(--surface-3); }
 .workspace-nav button[aria-current="page"] { color: var(--accent-ink); background: var(--accent-soft); }
-.theme-switch {
+/* 右侧一组：主题切换 + 窗口按钮。窗口按钮贴着顶栏右缘，视觉上接住系统标题栏的位置 */
+.topbar-right {
   justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* 不能被 grid 压窄：主题切换和窗口按钮挤到一起时，文字会叠到导航上。
+   * 空间不够时由下面的窄窗口断点缩密度，而不是让这一组变形。 */
+  min-width: max-content;
+}
+.theme-switch {
   display: flex;
   gap: 2px;
   padding: 2px;
@@ -73,6 +83,26 @@ svg { vertical-align: middle; }
 }
 .theme-switch button { padding: 5px 7px; min-height: 30px; font-size: var(--fs-xs); }
 .theme-switch button[aria-pressed="true"] { color: var(--text); background: var(--surface-3); font-weight: 650; }
+
+/* 窗口按钮：无边框窗口自己画最小化 / 最大化 / 关闭。
+ * 30×30 比系统标题栏的 46×32 小一点，因为它落在应用顶栏里，不是系统标题栏。 */
+.window-controls { display: flex; align-items: center; gap: 2px; }
+.window-controls .win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-3);
+  transition: background var(--t-fast), color var(--t-fast);
+}
+.window-controls .win-btn:hover { background: var(--surface-3); color: var(--text); }
+/* 关闭是全窗口唯一带破坏性的按钮，hover 用系统级红 */
+.window-controls .win-close:hover { background: var(--close-hover); color: #fff; }
 
 .app-footer { border-top: 1px solid var(--border); }
 .footer-inner, .footer-status, .footer-actions, .footer-button, .update-badge {
@@ -169,3 +199,15 @@ svg { vertical-align: middle; }
 .hint { margin: 7px 0 0; font-size: var(--fs-xs); }
 .ok { color: var(--ok); }
 .warn { color: var(--warn); }
+
+/* 720（窗口最小宽度）那一档要同时容下：品牌 + 4 个导航 + 3 个主题按钮 + 3 个窗口按钮。
+ * 两步：先把主题切换压成纯图标，再收紧留白。实测 720 下不收紧会挤到「设置」上。 */
+@media (max-width: 880px) {
+  .theme-switch button span { display: none; }
+  .theme-switch button { padding: 5px 9px; }
+}
+@media (max-width: 800px) {
+  :root { --gutter: 16px; }
+  .topbar-inner { gap: 10px; }
+  .workspace-nav button { padding: 0 8px; gap: 5px; }
+}

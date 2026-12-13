@@ -11,7 +11,9 @@ import { useCloud } from "./App/useCloud";
 import { useEvents } from "./App/useEvents";
 import { useSiteActions } from "./App/useSiteActions";
 import { useTaskActions } from "./App/useTaskActions";
+import { useTitlebarDrag } from "./App/useTitlebarDrag";
 import { useToast } from "./App/useToast";
+import WindowControls from "./App/WindowControls";
 import AccountsView from "./App/views/AccountsView";
 import LogsView from "./App/views/LogsView";
 import PlanView from "./App/views/PlanView";
@@ -66,6 +68,8 @@ export default function App() {
   const update = useUpdate(notify);
   // 界面主题：自动 / 浅色 / 深色，选择存 localStorage，首帧由 theme-boot.js 应用
   const { mode, setMode } = useTheme();
+  // 无边框窗口的顶栏自己接管拖拽（内置 drag region 会在激活那一下就把窗口拖走）
+  const onTitlebarDrag = useTitlebarDrag();
 
   function navigate(next: View) {
     if (view === next) return;
@@ -95,7 +99,13 @@ export default function App() {
 
   return (
     <div className="app">
-      <header className="topbar">
+      {/* 无边框窗口：这一行同时是标题栏。data-tauri-drag-region="false" 关掉
+          内置脚本，拖拽与双击最大化由 useTitlebarDrag 接管。 */}
+      <header
+        className="topbar"
+        data-tauri-drag-region="false"
+        onMouseDown={onTitlebarDrag}
+      >
         <div className="topbar-inner shell-width">
           <div className="brand">
             <img className="brand-mark" src={`${import.meta.env.BASE_URL}timerbox.svg`} alt="" />
@@ -115,22 +125,25 @@ export default function App() {
               </button>
             ))}
           </nav>
-          <div className="theme-switch" role="group" aria-label="界面主题">
-            {THEME_MODES.map((m) => {
-              const Icon = THEME_ICONS[m];
-              return (
-                <button
-                  key={m}
-                  type="button"
-                  aria-pressed={mode === m}
-                  title={MODE_HINT[m]}
-                  onClick={() => setMode(m)}
-                >
-                  <Icon size={14} aria-hidden="true" />
-                  <span>{MODE_LABEL[m]}</span>
-                </button>
-              );
-            })}
+          <div className="topbar-right">
+            <div className="theme-switch" role="group" aria-label="界面主题">
+              {THEME_MODES.map((m) => {
+                const Icon = THEME_ICONS[m];
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    aria-pressed={mode === m}
+                    title={MODE_HINT[m]}
+                    onClick={() => setMode(m)}
+                  >
+                    <Icon size={14} aria-hidden="true" />
+                    <span>{MODE_LABEL[m]}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <WindowControls />
           </div>
         </div>
       </header>

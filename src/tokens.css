@@ -51,6 +51,8 @@
   --danger: #a43630;
   --danger-soft: #f8e8e4;
   --danger-line: #dcb0aa;
+  /* 自绘窗口的关闭按钮 hover：取 Windows 原生标题栏那个红，不跟主题变 */
+  --close-hover: #c42b1c;
   --overlay: rgba(30, 25, 20, 0.47);
   --overlay-hard: rgba(25, 21, 17, 0.86);
   --shadow-float: 0 12px 36px rgba(37, 28, 17, 0.13);
@@ -103,6 +105,7 @@
   --danger: #ffb3a8;
   --danger-soft: #482c28;
   --danger-line: #805248;
+  --close-hover: #c42b1c;
   --overlay: rgba(7, 6, 5, 0.65);
   --overlay-hard: rgba(7, 6, 5, 0.9);
   --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.36);

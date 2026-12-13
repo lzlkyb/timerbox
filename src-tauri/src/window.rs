@@ -65,14 +65,43 @@ fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .inner_size(DEFAULT_W as f64, DEFAULT_H as f64)
         .min_inner_size(MIN_WIN_W as f64, MIN_WIN_H as f64)
         .resizable(true)
+        // 与 `tauri.conf.json` 保持一致：无边框是「壳体」的一部分，这里漏了，
+        // 销毁后重建出来的窗口就会带着系统标题栏，界面上多出一条我们没画的灰条。
+        .decorations(false)
         .visible(false)
         .build()?;
 
     apply_geometry(&window, &prefs, app);
     apply_round_corners(&window);
-    let _ = window.show();
+    reveal(&window);
     Ok(window)
 }
+
+/// 首次显示窗口：先把底色刷成当前主题，再 `show()`。
+///
+/// 无边框之后，WebView 首帧到达之前露出来的就是窗口背景色。留着系统默认白底，
+/// 深色主题用户每次启动都会先白一下（以前有系统标题栏挡着，不明显）。
+///
+/// `theme()` 读的是**系统**主题；用户在界面里手动选的「深色」存在 WebView 的
+/// localStorage 里，这一层读不到。选了「深色」而系统是浅色的用户，启动时仍会
+/// 浅闪一下。要彻底对齐得让前端在首帧后回报主题，属于另一件事，先不做。
+/// **conf 里 `visible` 是 false（防启动白闪），首次启动也走这里 show。**
+/// 漏了这一步就是「启动后桌面上什么都没有」，而且不报错。
+pub fn reveal(window: &WebviewWindow) {
+    apply_background(window);
+    let _ = window.show();
+}
+
+#[cfg(windows)]
+fn apply_background(window: &WebviewWindow) {
+    let dark = matches!(window.theme(), Ok(tauri::Theme::Dark));
+    // 与 src/tokens.css 的 --bg 保持一致：浅色 #f4f1eb / 深色 #191817
+    let (r, g, b) = if dark { (25, 24, 23) } else { (244, 241, 235) };
+    let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
+}
+
+#[cfg(not(windows))]
+fn apply_background(_window: &WebviewWindow) {}
 
 /// 启动时把记忆的几何应用到 `tauri.conf.json` 已经建好的主窗口上。
 ///

@@ -203,6 +203,8 @@ pub fn run() {
             // 放在 setup 里而不是等前端，是为了避免「先按默认尺寸画一帧再跳」。
             if let Some(w) = app.get_webview_window(window::MAIN) {
                 window::apply_saved_geometry(&w, &window_prefs);
+                // conf 里 visible=false（防启动白闪），首次启动必须在这里显式显示
+                window::reveal(&w);
             }
 
             // 签到登记的整理必须在调度线程之前：上一次运行若在提交前退出，
