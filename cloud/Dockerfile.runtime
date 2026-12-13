@@ -1,0 +1,21 @@
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl sqlite3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 10001 app \
+    && useradd -u 10001 -g app -M -s /usr/sbin/nologin app
+
+COPY timerbox-cloud /usr/local/bin/timerbox-cloud
+
+USER 10001:10001
+EXPOSE 3000
+ENV TIMERBOX_BIND=0.0.0.0:3000 \
+    TIMERBOX_DB=/data/timerbox.db \
+    TIMERBOX_MASTER_KEY=/run/secrets/master_key \
+    TZ=Asia/Shanghai
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+    CMD curl -fsS http://127.0.0.1:3000/healthz || exit 1
+
+CMD ["timerbox-cloud"]

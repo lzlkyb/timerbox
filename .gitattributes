@@ -5,6 +5,10 @@
 .gitattributes text eol=lf
 src/changelog.generated.ts text eol=lf
 
+# cloud/ 下的文件直接落到 Linux 服务器：shell 脚本带 CRLF 会报
+# `bad interpreter: /bin/bash^M`，compose/Caddyfile 也会因 \r 解析失败。
+cloud/** text eol=lf
+
 *.png binary
 *.ico binary
 *.icns binary

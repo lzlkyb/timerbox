@@ -28,7 +28,7 @@ USER 10001:10001
 EXPOSE 3000
 ENV TIMERBOX_BIND=0.0.0.0:3000 \
     TIMERBOX_DB=/data/timerbox.db \
-    TIMERBOX_MASTER_KEY=/run/secrets/master.key \
+    TIMERBOX_MASTER_KEY=/run/secrets/master_key \
     TZ=Asia/Shanghai
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \

@@ -206,13 +206,44 @@ fn edit(data_dir: &Path, change: impl FnOnce(&mut CloudState)) {
     }
 }
 
+/// 解析后的地址：[`origin`](Self::origin) 是规范形式，
+/// [`insecure`](Self::insecure) 表示它在明文 http 上、且不是回环地址。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedOrigin {
+    pub origin: String,
+    /// 明文且非回环。凭据会在网络上裸传，只该用于自建内测。
+    pub insecure: bool,
+}
+
 /// 把用户填的地址规范成 origin。空串合法（表示用默认）。
 ///
 /// 只认 https；http 只放行回环地址（本地调试）。不带路径、查询串、用户信息。
+///
+/// 这是**默认**口径。放行明文 https 以外的地址是 [`normalize_origin_loose`]，
+/// 那条路会返回 `insecure` 标记，由调用方决定是否提示。
 pub fn normalize_origin(raw: &str) -> Result<String, String> {
+    let parsed = parse_origin(raw)?;
+    if parsed.insecure {
+        return Err("云端地址必须用 https".into());
+    }
+    Ok(parsed.origin)
+}
+
+/// 同 [`normalize_origin`]，但**允许**明文 http 的非回环地址。
+///
+/// 用途只有一个：内网 / 自建服务器早期联调，还没有证书的时候。
+/// 调用方拿到 `insecure: true` 应当明确告知用户「令牌会明文传输」。
+pub fn normalize_origin_loose(raw: &str) -> Result<ParsedOrigin, String> {
+    parse_origin(raw)
+}
+
+fn parse_origin(raw: &str) -> Result<ParsedOrigin, String> {
     let raw = raw.trim();
     if raw.is_empty() {
-        return Ok(String::new());
+        return Ok(ParsedOrigin {
+            origin: String::new(),
+            insecure: false,
+        });
     }
     let with_scheme = if raw.contains("://") {
         raw.to_string()
@@ -223,15 +254,19 @@ pub fn normalize_origin(raw: &str) -> Result<String, String> {
     if !url.username().is_empty() || url.password().is_some() {
         return Err("云端地址不能带用户名或密码".into());
     }
+    let scheme = url.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err("云端地址只能用 http 或 https".into());
+    }
     let host = url.host_str().unwrap_or_default();
     let loopback = matches!(host, "127.0.0.1" | "localhost" | "::1");
-    if url.scheme() != "https" && !(url.scheme() == "http" && loopback) {
-        return Err("云端地址必须用 https".into());
-    }
     if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
         return Err("只填站点地址，不要带路径或参数".into());
     }
-    Ok(url.origin().ascii_serialization())
+    Ok(ParsedOrigin {
+        origin: url.origin().ascii_serialization(),
+        insecure: scheme == "http" && !loopback,
+    })
 }
 
 /// 配对码：去掉空白与横线，统一大写。
@@ -264,6 +299,28 @@ mod tests {
         assert!(normalize_origin("http://127.0.0.1:8080").is_ok());
         assert!(normalize_origin("https://timerbox.example.com/api").is_err());
         assert!(normalize_origin("https://u:p@timerbox.example.com").is_err());
+    }
+
+    /// 宽松口径放行明文公网地址，但必须**标记**出来，不能悄悄放过。
+    #[test]
+    fn loose_origin_allows_plain_http_but_marks_it() {
+        let p = normalize_origin_loose("http://43.143.88.91:8080").unwrap();
+        assert_eq!(p.origin, "http://43.143.88.91:8080");
+        assert!(p.insecure, "明文公网地址必须被标记为 insecure");
+
+        let p = normalize_origin_loose("https://timerbox.example.com").unwrap();
+        assert_eq!(p.origin, "https://timerbox.example.com");
+        assert!(!p.insecure, "https 不是 insecure");
+
+        let p = normalize_origin_loose("http://127.0.0.1:8080").unwrap();
+        assert!(!p.insecure, "回环地址豁免");
+
+        assert_eq!(normalize_origin_loose("").unwrap().origin, "");
+
+        // 其余校验不因为宽松而失效
+        assert!(normalize_origin_loose("http://h/api").is_err());
+        assert!(normalize_origin_loose("http://u:p@h").is_err());
+        assert!(normalize_origin_loose("ftp://h").is_err());
     }
 
     /// 令牌不能以明文躺在 cloud.dat 里。

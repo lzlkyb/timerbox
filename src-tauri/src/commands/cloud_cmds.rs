@@ -112,11 +112,11 @@ fn creds_view(cfg: &AppConfig, st: &CloudState) -> Vec<CloudCred> {
 }
 
 fn effective_origin(origin: &str) -> Result<String, String> {
-    let normalized = store::normalize_origin(origin)?;
-    Ok(if normalized.is_empty() {
+    let parsed = store::normalize_origin_loose(origin)?;
+    Ok(if parsed.origin.is_empty() {
         store::DEFAULT_ORIGIN.to_string()
     } else {
-        normalized
+        parsed.origin
     })
 }
 
@@ -127,9 +127,20 @@ pub fn get_cloud_state(state: State<AppState>) -> CloudView {
 }
 
 /// 保存自定义地址。空串 = 恢复默认。已连接时不允许换服务器：令牌是那台服务器的。
+///
+/// 明文 http 的非回环地址也接受（自建服务器早期联调），但会在控制台留一条警告。
+/// 桌面端用 Bearer 令牌而不是 Cookie，所以这不会让浏览器丢 Cookie，
+/// 代价只是令牌在链路上明文可见。
 #[tauri::command]
 pub fn set_cloud_origin(state: State<AppState>, origin: String) -> Result<CloudView, String> {
-    let origin = store::normalize_origin(&origin)?;
+    let parsed = store::normalize_origin_loose(&origin)?;
+    if parsed.insecure {
+        log::warn!(
+            "云端地址是明文 http（{}）：令牌会在网络上裸传，仅用于内测",
+            parsed.origin
+        );
+    }
+    let origin = parsed.origin;
     let mut st = store::load(&state.data_dir);
     if st.paired() && effective_origin(&origin)? != st.server_origin() {
         return Err("已连接时不能换服务器，请先断开".into());
@@ -172,7 +183,7 @@ pub async fn pair_device(
     let data_dir = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let base = effective_origin(&origin)?;
-        let origin = store::normalize_origin(&origin)?;
+        let origin = store::normalize_origin_loose(&origin)?.origin;
         let mut st = store::load(&data_dir);
         if st.paired() {
             return Err("已经连接过了，先断开再换设备".into());

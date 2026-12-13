@@ -1,4 +1,25 @@
-{$TIMERBOX_DOMAIN} {
+# TimerBox 云端 —— 多服务 Caddyfile
+#
+# 部署位置：宿主机 /etc/caddy/Caddyfile（不是容器内）
+# 生效：sudo systemctl reload caddy
+#
+# 分流模型：每个子域名 → 一个本机端口
+#   timerbox.ccbridges.xyz  → 127.0.0.1:3000
+#   blog.ccbridges.xyz      → 127.0.0.1:3001
+#   api.ccbridges.xyz       → 127.0.0.1:3002
+#
+# DNS 已配 *.ccbridges.xyz 泛解析，加新服务只改这个文件，不用再动 DNS。
+# 证书由 Caddy 自动申请续期，每个子域名一张普通证书（不是通配符，不需要 DNS-01）。
+{
+	# Let's Encrypt 通知邮箱
+	email admin@ccbridges.xyz
+
+	# 注意：绝不要开 on_demand_tls。泛解析 + on_demand 会让任何人
+	# 用乱写的子域名消耗你的证书配额（每周 50 个）。
+}
+
+# ── TimerBox 云端 ──────────────────────────────────────────────
+timerbox.ccbridges.xyz {
 	encode zstd gzip
 
 	header {
@@ -9,6 +30,29 @@
 		-Server
 	}
 
-	# 只经由反代访问应用；应用端口不对外暴露
-	reverse_proxy app:3000
+	# 应用跑在容器里，端口映射到宿主机回环
+	reverse_proxy 127.0.0.1:3000
 }
+
+# ── 服务 B（示例，不用就保持注释）──────────────────────────────
+# blog.ccbridges.xyz {
+# 	encode zstd gzip
+# 	reverse_proxy 127.0.0.1:3001
+# }
+
+# ── 服务 C（示例）─────────────────────────────────────────────
+# api.ccbridges.xyz {
+# 	encode zstd gzip
+# 	reverse_proxy 127.0.0.1:3002
+# }
+
+# ── 同一域名下按路径分流（不想用子域名时用这个）────────────────
+# timerbox.ccbridges.xyz {
+# 	handle /blog/* {
+# 		uri strip_prefix /blog
+# 		reverse_proxy 127.0.0.1:3001
+# 	}
+# 	handle {
+# 		reverse_proxy 127.0.0.1:3000
+# 	}
+# }

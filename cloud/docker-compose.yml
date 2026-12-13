@@ -1,5 +1,10 @@
-# TimerBox 云端控制面：Caddy 自动 HTTPS + 应用 + SQLite 数据卷。
-# 对外只开 80/443；应用只在容器内网监听 3000。
+# TimerBox 云端控制面：应用容器 + SQLite 数据卷。
+#
+# Caddy 不在这个文件里 —— 它装在宿主机上（apt + systemd），
+# 统一给所有后端服务做 TLS 和分流。这样加新服务只改 /etc/caddy/Caddyfile，
+# 不用动这个 compose，也不会因为某个业务容器挂掉而影响入口。
+#
+# 应用端口只绑 127.0.0.1:3000，公网访问不到，必须经 Caddy。
 #
 # 第一次部署：
 #   cp .env.example .env && $EDITOR .env
@@ -7,16 +12,43 @@
 #   openssl rand -out secrets/master.key 32 && chmod 400 secrets/master.key
 #   sudo chown -R 10001:10001 data
 #   docker compose up -d --build
+#
+# ⚠️ build.context 指向 /home/ubuntu/tb-build：这是服务器上的**源码+编译产物**目录。
+#    之所以不在 cloud/ 里直接 build，是因为这台 1.9G 内存的机器跑不动
+#    Dockerfile 的两段构建（要连编两遍全部依赖）。流程是：
+#      1. 把 cloud/ 源码传到 ~/tb-build
+#      2. 用 rust:1.96.0-bookworm 容器 cargo build --release（产物落在 ~/tb-build/target）
+#      3. 这里用 Dockerfile.runtime 只打包二进制
+#    在有 CI 产镜像的环境里，把 build 段删掉、image 换成 ghcr.io/lzlkyb/timerbox-cloud:latest 即可。
 
 services:
   app:
-    build: .
+    build:
+      # 用预编译产物的 Dockerfile：宿主机已编好二进制并复制到 tb-runtime/，
+      # 这里只做打包，不重编依赖（1.9G 内存的机器省一轮）。
+      # 能不能用 cloud/ 当上下文取决于 .dockerignore —— 它排除了 target/，
+      # 所以必须用一个只放二进制的独立目录。
+      context: /home/ubuntu/tb-runtime
+      dockerfile: Dockerfile
+    image: timerbox-cloud:local
     restart: unless-stopped
+    ports:
+      # 🔴 必须绑 127.0.0.1。写成 "3000:3000" 会经 iptables 直接暴露到公网，
+      #    绕过 ufw 和 Caddy。
+      - "127.0.0.1:3000:3000"
+    mem_limit: 256m
+    memswap_limit: 512m
+    cpus: 1.0
     environment:
       TIMERBOX_DB: /data/timerbox.db
-      TIMERBOX_MASTER_KEY: /run/secrets/master.key
-      TIMERBOX_PUBLIC_URL: https://${TIMERBOX_DOMAIN}
-      TIMERBOX_SECURE_COOKIES: "1"
+      # 与下面 secrets.master_key 的挂载名保持一致：compose 会把 secret
+      # 挂成 /run/secrets/<secrets 段的键名>，也就是 master_key（下划线）。
+      # 写成 master.key 会找不到文件，容器启动即退出。
+      TIMERBOX_MASTER_KEY: /run/secrets/master_key
+      TIMERBOX_PUBLIC_URL: ${TIMERBOX_PUBLIC_URL:-https://${TIMERBOX_DOMAIN}}
+      # 明文 http 下必须为 0：浏览器不会把 Secure Cookie 回传给 http 站点，
+      # 网页登录会「提交成功但仍未登录」。上线到 https 后改回 1。
+      TIMERBOX_SECURE_COOKIES: ${TIMERBOX_SECURE_COOKIES:-1}
       # 首次启动创建管理员；租户已存在时不会改密码
       TIMERBOX_ADMIN_EMAIL: ${TIMERBOX_ADMIN_EMAIL}
       TIMERBOX_ADMIN_PASSWORD: ${TIMERBOX_ADMIN_PASSWORD}
@@ -41,33 +73,8 @@ services:
       driver: json-file
       options:
         max-size: "10m"
-        max-file: "5"
-
-  caddy:
-    image: caddy:2
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    environment:
-      TIMERBOX_DOMAIN: ${TIMERBOX_DOMAIN}
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      app:
-        condition: service_healthy
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "5"
+        max-file: "2"
 
 secrets:
   master_key:
     file: ./secrets/master.key
-
-volumes:
-  caddy_data:
-  caddy_config:
