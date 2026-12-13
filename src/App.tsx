@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { CircleAlert, Clock3, FileText } from "lucide-react";
 import { api } from "./api";
 import UpdatePanel from "./UpdatePanel";
+import { markSeen, unreadCount } from "./changelog";
 import { MODE_HINT, MODE_LABEL, THEME_MODES, useTheme } from "./theme";
 import { useUpdate } from "./useUpdate";
 import { THEME_ICONS, VIEWS, type NewCheckin, type View } from "./App/meta";
@@ -28,6 +29,10 @@ export default function App() {
   useEvents(notify, data, cloud.reload);
 
   const [view, setView] = useState<View>("plan");
+  // 有没看过的更新说明时，在「设置」上挂一个点；点进去即标记已读
+  const [unread, setUnread] = useState(() => unreadCount());
+  // 递增一次 = 请设置页展开并滚到更新历史（独立信号，不复用已读状态）
+  const [aboutFocus, setAboutFocus] = useState(0);
   const [showAddTask, setShowAddTask] = useState(false);
   const [newCheckin, setNewCheckin] = useState<NewCheckin | null>(null);
   const main = useRef<HTMLElement>(null);
@@ -75,6 +80,12 @@ export default function App() {
     if (view === next) return;
     if (main.current) main.current.scrollTop = 0;
     setView(next);
+    // 有没看过的说明时直接把它摆到眼前，比弹一个会被忽略的 toast 有用
+    if (next === "settings" && unread > 0) {
+      setAboutFocus((value) => value + 1);
+      markSeen();
+      setUnread(0);
+    }
   }
 
   async function doClearLogs() {
@@ -122,6 +133,13 @@ export default function App() {
               >
                 <Icon size={16} aria-hidden="true" />
                 {label}
+                {id === "settings" && unread > 0 ? (
+                  <span
+                    className="nav-dot"
+                    title={`${unread} 项更新说明`}
+                    aria-label={`${unread} 项更新说明`}
+                  />
+                ) : null}
               </button>
             ))}
           </nav>
@@ -267,6 +285,7 @@ export default function App() {
             onGapChange={tasks.changeGap}
             onGapBlur={tasks.commitCfg}
             cloud={cloud}
+            aboutFocus={aboutFocus}
           />
         </div>
       </main>

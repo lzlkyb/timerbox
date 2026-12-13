@@ -243,6 +243,65 @@
   .log-msg { grid-column: 2 / 4; grid-row: 2; }
 }
 
+/* ── 更新历史（设置页「关于」与更新弹框共用一套渲染） ── */
+
+/* 有没看过的更新说明时，导航项后缀一个小点。跟着文字走而不是绝对定位：
+   顶栏窄窗口会换行、按钮宽度也会变，角标贴边很容易被挤到字上 */
+.nav-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--danger);
+}
+
+.changelog { display: flex; flex-direction: column; gap: 10px; }
+.cl-entry {
+  padding: 11px 13px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+  line-height: 1.62;
+}
+.cl-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.cl-version {
+  padding: 1px 7px;
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+}
+.cl-date { color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.cl-latest {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+.cl-summary { margin: 0 0 8px; color: var(--text-2); }
+.cl-group + .cl-group { margin-top: 8px; }
+.cl-group-title { margin: 0; color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 650; }
+.cl-group ul { margin: 3px 0 0; padding-inline-start: 18px; }
+.cl-group li + li { margin-top: 3px; }
+.cl-more { align-self: flex-start; }
+.cl-empty { margin: 0; font-size: var(--fs-sm); }
+/* 设置页展开后自己滚，别把整页撑成一条长历史 */
+.cl-wrap { max-height: 340px; overflow: auto; padding: 0 18px 14px; }
+
+.about-toggle { display: inline-flex; align-items: center; gap: 5px; }
+.about-chevron { transition: transform var(--t-fast); }
+.about-chevron.is-open { transform: rotate(180deg); }
+
+/* 更新弹框里：跨版本时，被跳过的那几个版本接在本次说明下面 */
+.release-notes { margin-bottom: 12px; }
+.release-notes-more { margin: 12px 0 6px; color: var(--text-3); font-size: var(--fs-xs); }
+
 @media (prefers-reduced-motion: reduce) {
   .spinner, .update-bar.indeterminate { animation: none; }
   .update-bar.indeterminate { width: 65%; opacity: .65; }

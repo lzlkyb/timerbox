@@ -2,7 +2,7 @@ import { useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowUpCircle, X } from "lucide-react";
 import { busyWarning, progressPercent, updateErrorHint } from "./api";
-import UpdateNotes from "./UpdateNotes";
+import ReleaseNotes from "./ReleaseNotes";
 import type { UpdateController } from "./useUpdate";
 
 const RELEASES_URL = "https://github.com/lzlkyb/timerbox/releases/latest";
@@ -211,7 +211,7 @@ export default function UpdatePanel({ update }: Props) {
               </p>
             )}
 
-            {state.info?.body && state.phase !== "error" && <UpdateNotes body={state.info.body} />}
+            {state.info && state.phase !== "error" && <ReleaseNotes info={state.info} />}
 
             {state.phase === "downloading" && (
               <>

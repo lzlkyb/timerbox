@@ -1,6 +1,6 @@
 #!/bin/sh
 # ─────────────────────────────────────────────────────────────
-#  pre-push 门禁（七项）
+#  pre-push 门禁（八项）
 #
 #  安装：bash scripts/install-hooks.sh      （或手动复制到 .git/hooks/）
 #  跳过：git push --no-verify
@@ -19,12 +19,12 @@ cd "$(git rev-parse --show-toplevel)"
 
 echo ""
 echo "══════════════════════════════════════════════"
-echo "  Pre-push: 运行门禁（7 项）"
+echo "  Pre-push: 运行门禁（8 项）"
 echo "══════════════════════════════════════════════"
 
 step() {
   echo ""
-  echo "[$1/7] $2"
+  echo "[$1/8] $2"
 }
 
 # ── 1. 更新日志（纯读 CHANGELOG，最快）──
@@ -35,39 +35,48 @@ if ! node scripts/check-release-notes.mjs --stage=unreleased; then
   exit 1
 fi
 
-# ── 2. 版本号一致（纯读三个文件）──
+# ── 2. 更新历史生成物（纯读两个文件）──
+# 生成物是提交进仓库的。CHANGELOG 改了却没重新生成，设置页的更新历史就停在上一版，
+# 而构建时又会悄悄覆盖回正确内容 —— 那种「本地对、推上去不对」最难查。
+step 2 "更新历史生成物 ..."
+if ! node scripts/gen-changelog.mjs --check; then
+  echo "  ❌ 跑 'npm run gen:changelog' 重新生成后一起提交。"
+  exit 1
+fi
+
+# ── 3. 版本号一致（纯读三个文件）──
 # 三处版本号不一致时，安装包显示的版本与关于页不同，而自动更新的判断全靠它
-step 2 "版本号一致性 ..."
+step 3 "版本号一致性 ..."
 if ! node scripts/sync-version.mjs --check; then
   exit 1
 fi
 
-# ── 3. Rust 格式（瞬完，最常见的低级失败）──
-step 3 "cargo fmt --check ..."
+# ── 4. Rust 格式（瞬完，最常见的低级失败）──
+step 4 "cargo fmt --check ..."
 if ! (cd src-tauri && cargo fmt --check >/dev/null 2>&1); then
   echo "  ❌ 格式不合规。在 src-tauri 下跑一句 'cargo fmt' 即可修复。"
   exit 1
 fi
 echo "  ✅ 格式通过"
 
-# ── 4. TypeScript 类型 ──
-step 4 "tsc --noEmit ..."
+# ── 5. TypeScript 类型 ──
+step 5 "tsc --noEmit ..."
 if ! npx tsc --noEmit >/dev/null 2>&1; then
   echo "  ❌ 类型错误。运行 'npx tsc --noEmit' 查看详情。"
   exit 1
 fi
 echo "  ✅ 类型通过"
 
-# ── 5. 前端测试 ──
-step 5 "vitest run ..."
+# ── 6. 前端测试 ──
+step 6 "vitest run ..."
 if ! npm test --silent >/dev/null 2>&1; then
   echo "  ❌ 前端测试失败。运行 'npm test' 查看详情。"
   exit 1
 fi
 echo "  ✅ 前端测试通过"
 
-# ── 6. clippy（零警告是纪律，不是建议）──
-step 6 "cargo clippy -D warnings ..."
+# ── 7. clippy（零警告是纪律，不是建议）──
+step 7 "cargo clippy -D warnings ..."
 CLIPPY_OUT=$(cd src-tauri && cargo clippy --all-targets -- -D warnings 2>&1) || {
   echo "$CLIPPY_OUT" | grep -E "^(error|warning)" -A6 | head -40
   echo "  ❌ clippy 有问题（上面是摘要）。"
@@ -75,8 +84,8 @@ CLIPPY_OUT=$(cd src-tauri && cargo clippy --all-targets -- -D warnings 2>&1) || 
 }
 echo "  ✅ clippy 零警告"
 
-# ── 7. Rust 测试 ──
-step 7 "cargo test ..."
+# ── 8. Rust 测试 ──
+step 8 "cargo test ..."
 if ! (cd src-tauri && cargo test --quiet >/dev/null 2>&1); then
   echo "  ❌ Rust 测试失败。在 src-tauri 下跑 'cargo test' 查看详情。"
   exit 1
@@ -85,6 +94,6 @@ echo "  ✅ Rust 测试通过"
 
 echo ""
 echo "══════════════════════════════════════════════"
-echo "  ✅ 七项门禁全部通过，允许 push"
+echo "  ✅ 八项门禁全部通过，允许 push"
 echo "══════════════════════════════════════════════"
 echo ""

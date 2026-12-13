@@ -5,7 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "predev": "node scripts/gen-changelog.mjs",
     "build": "node scripts/sync-version.mjs && tsc && vite build",
+    "prebuild": "node scripts/gen-changelog.mjs",
+    "gen:changelog": "node scripts/gen-changelog.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",

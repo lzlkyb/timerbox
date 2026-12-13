@@ -1,5 +1,6 @@
 import { GAP_LIMIT } from "../../normalize";
 import type { CloudCtl } from "../useCloud";
+import SettingsAbout from "./SettingsAbout";
 
 interface Props {
   active: boolean;
@@ -9,9 +10,11 @@ interface Props {
   onGapChange: (raw: string) => void;
   onGapBlur: () => void;
   cloud: CloudCtl;
+  /** 导航上点了「有更新」的红点：展开并滚到更新历史 */
+  aboutFocus: number;
 }
 
-/** 设置：开机自启、任务内账号间隔，以及云端控制面 */
+/** 设置：开机自启、任务内账号间隔、云端控制面，以及关于与更新历史 */
 export default function SettingsView({
   active,
   autostart,
@@ -20,6 +23,7 @@ export default function SettingsView({
   onGapChange,
   onGapBlur,
   cloud,
+  aboutFocus,
 }: Props) {
   const state = cloud.cloud;
   return (
@@ -183,6 +187,8 @@ export default function SettingsView({
           任务卡上开启「由云端执行」后（New API 一族的签到、单个账号的刷步），电脑关机时由云端按计划代为执行，结果会回到「执行日志」。
         </p>
       </div>
+
+      <SettingsAbout focusSignal={aboutFocus} />
     </section>
   );
 }

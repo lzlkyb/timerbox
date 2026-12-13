@@ -51,13 +51,19 @@ jobs:
       - name: 前端测试
         run: npm test
 
+      # 通配符而不是逐个文件：新增一个发布脚本测试时不用再回来改 CI
       - name: 更新发布脚本回归
-        run: node --test scripts/update-release.test.mjs
+        run: node --test scripts/*.test.mjs
 
       # 开发期只要求「已经写下的 Unreleased 段合格」；发版时另有一道强校验，
       # 见 release job。这样版本号刚 bump、CHANGELOG 还没写的中间态不会把分支打红。
       - name: 更新日志格式（Unreleased 段）
         run: node scripts/check-release-notes.mjs --stage=unreleased
+
+      # 生成物是提交进仓库的（设置页的更新历史读它）。这里只比对不生成：
+      # 有人改了 CHANGELOG 却忘记跑 gen:changelog，本地看着对，推上去构建时又被覆盖。
+      - name: 更新历史生成物最新
+        run: node scripts/gen-changelog.mjs --check
 
       - name: clippy（零警告）
         run: cargo clippy --all-targets -- -D warnings
