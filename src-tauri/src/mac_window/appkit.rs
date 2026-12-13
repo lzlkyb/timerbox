@@ -30,7 +30,7 @@ use std::{
     sync::atomic::{AtomicU8, AtomicU64, Ordering},
     time::Duration,
 };
-use tauri::{Emitter, EventTarget, Manager, WebviewWindow, Wry};
+use tauri::{Emitter, EventTarget, WebviewWindow, Wry};
 
 const MODE_EVENT: &str = "app:mac-window-mode";
 type Observer = Retained<ProtocolObject<dyn NSObjectProtocol>>;
@@ -179,7 +179,10 @@ fn install(window: &WebviewWindow, native: &Retained<NSWindow>) {
 pub fn show(window: &WebviewWindow) {
     let window = window.clone();
     DispatchQueue::main().exec_async(move || {
-        let main = MainThreadMarker::new().expect("main dispatch queue");
+        // 拿不到 marker 说明这个回调没跑在主线程上，此时碰 AppKit 是未定义行为。
+        // 绑定到 `_main` 而不是丢掉返回值：`MainThreadMarker` 本身没有 must_use，
+        // 写成裸语句时 clippy 看不见这个断言。
+        let _main = MainThreadMarker::new().expect("show() 必须在主线程执行");
         if let Some(native) = native_window(&window) {
             install(&window, &native);
             hide_system_buttons(&native);
@@ -248,7 +251,7 @@ fn execute(id: u64, window: &WebviewWindow, effect: Effect) {
         }),
     };
     if let Err(error) = result {
-        log::warn!("macOS 主窗口 {effect:?} 执行失败: {error}");
+        log::warn!("macOS 主窗口 #{id} {effect:?} 执行失败: {error}");
     }
 }
 

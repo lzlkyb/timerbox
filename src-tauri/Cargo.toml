@@ -73,6 +73,10 @@ percent-encoding = "2"
 # 交通灯。版本全部沿用 tauri 依赖树里已锁定的那一份（objc2 0.6 / app-kit 0.3 /
 # foundation 0.3），不引入第二套 objc2 类型。
 [target.'cfg(target_os = "macos")'.dependencies]
+# 托盘用单色 template 图标（菜单栏里彩色图标会糊成一团），只能从 PNG 字节解码成
+# `Image` —— `Image::from_bytes` 由 image-png 门控，默认不带。这里只为 mac 打开，
+# 免得 Windows 侧白编译 image / moxcms / pxfm 那几个 crate。
+tauri = { version = "2", features = ["image-png"] }
 block2 = "0.6"
 dispatch2 = "0.3"
 objc2 = "0.6"
