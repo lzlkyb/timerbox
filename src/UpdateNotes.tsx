@@ -1,8 +1,31 @@
-import type { ReactNode } from "react";
+import type { ComponentType, ReactNode } from "react";
+import { Bug, PlusCircle, RefreshCw, ShieldCheck, Tag, TrendingUp, Zap } from "lucide-react";
 
 type NoteBlock =
   | { type: "summary"; text: string }
   | { type: "cat"; label: string; items: string[] };
+
+/**
+ * 分类的视觉元数据。
+ *
+ * 只分几档色调，不给每个分类各配一种高饱和色：这套界面只有一个琥珀 accent，
+ * 六种颜色并排放会把暖米色体系冲掉，而分类的辨识度靠图标和标题已经够了。
+ * 安全单独用危险色，是因为它确实该让人多看一眼。
+ */
+const CATEGORY_META: Record<string, { icon: ComponentType<{ size?: number }>; tone: string }> = {
+  新增: { icon: PlusCircle, tone: "add" },
+  修复: { icon: Bug, tone: "fix" },
+  变更: { icon: RefreshCw, tone: "change" },
+  优化: { icon: Zap, tone: "tune" },
+  改进: { icon: TrendingUp, tone: "tune" },
+  安全: { icon: ShieldCheck, tone: "safe" },
+};
+
+const FALLBACK_META = { icon: Tag, tone: "other" };
+
+function metaOf(category: string) {
+  return CATEGORY_META[category] ?? FALLBACK_META;
+}
 
 /** `**粗体**` → strong；其余保持纯文本。 */
 function renderBold(text: string): ReactNode {
@@ -76,23 +99,32 @@ export default function UpdateNotes({ body }: { body: string | null | undefined 
   }
   return (
     <div className="update-notes-view">
-      {blocks.map((block, i) =>
-        block.type === "summary" ? (
-          <div className="notes-summary" key={`s-${i}`}>
-            <span className="notes-summary-label">本次更新</span>
-            <p>{renderBold(block.text)}</p>
-          </div>
-        ) : (
-          <div className="notes-cat" key={`c-${i}`}>
-            <div className="notes-cat-title">{block.label}</div>
+      {blocks.map((block, i) => {
+        if (block.type === "summary") {
+          return (
+            <div className="notes-summary" key={`s-${i}`}>
+              <span className="notes-summary-label">本次更新</span>
+              <p>{renderBold(block.text)}</p>
+            </div>
+          );
+        }
+        const meta = metaOf(block.label);
+        const Icon = meta.icon;
+        return (
+          <section className={`notes-cat tone-${meta.tone}`} key={`c-${i}`}>
+            <div className="notes-cat-head">
+              <Icon size={14} />
+              <span className="notes-cat-title">{block.label}</span>
+              <span className="notes-cat-count">{block.items.length}</span>
+            </div>
             <ul>
               {block.items.map((item, j) => (
                 <li key={j}>{renderBold(item)}</li>
               ))}
             </ul>
-          </div>
-        )
-      )}
+          </section>
+        );
+      })}
     </div>
   );
 }

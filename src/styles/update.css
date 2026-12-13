@@ -1,0 +1,167 @@
+/* update.css：更新弹框、发布说明与「升级亮点」。
+   从 pages.css 拆出来时超过 400 行红线，内容本身和设置页无关，单独成文件。
+   import 顺序在 pages.css 之后：这里没有与 pages 重叠的选择器，顺序不影响结果。 */
+
+.update-overlay, .update-gate {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 22px;
+}
+.update-overlay { z-index: 900; background: var(--overlay); }
+.update-gate { z-index: 1000; background: var(--overlay-hard); }
+.update-card, .update-gate-card {
+  width: min(520px, 100%);
+  max-height: calc(100vh - 44px);
+  overflow: auto;
+  padding: 22px;
+  color: var(--text);
+  background: var(--surface-elevated);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-float);
+}
+.update-gate-card { width: min(460px, 100%); }
+/* 说明区可能很长（跨好几个版本），按钮要留在底部：中间那段自己滚，
+   否则用户得先滚到最下面才点得到「下载更新」。 */
+.update-card { display: flex; flex-direction: column; overflow: hidden; }
+.update-card > * { flex: none; }
+.update-card > .update-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* 有没有滚动条都留出同宽的空位，展开历史时正文不会左右跳一下 */
+  scrollbar-gutter: stable;
+}
+.update-head { display: flex; align-items: center; gap: 8px; }
+.update-head h3, .update-gate-card h2 { flex: 1; margin: 0; font-size: var(--fs-lg); }
+.update-gate-card p { line-height: 1.6; }
+.update-gate-card code { padding: 2px 5px; background: var(--surface-3); border-radius: var(--r-sm); }
+.update-versions, .update-cached { margin: 8px 0 12px; font-size: var(--fs-sm); }
+/* 说明区不再单独限高：里面有统计、亮点、正文和折叠的历史，再切一刀会把
+   条目截在半个上。长度由「历史默认收起」控制，整卡一起滚。 */
+.update-notes-view { margin-bottom: 12px; }
+.update-notes-empty { margin: 0 0 12px; font-size: var(--fs-sm); }
+.notes-summary, .notes-cat {
+  padding: 9px 11px;
+  border-radius: var(--r-md);
+  margin-bottom: 7px;
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+/* 摘要和分类卡同构（浅底 + 左色条）：整块说明里只让「升级亮点」是暖色块，
+   否则两个 accent-soft 挨在一起，看起来像同一块被切开。 */
+.notes-summary {
+  padding-left: 13px;
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+}
+.notes-summary-label { display: block; color: var(--accent-ink); font-weight: 650; font-size: var(--fs-xs); }
+.notes-summary p { margin: 4px 0 0; }
+/* 分类卡片左侧一条色条：分类靠图标和这条线区分，不给每类各配一种颜色。
+   深色下 surface-2 与弹框底色几乎同值，得靠一道细边框把卡片显出来。 */
+.notes-cat {
+  padding-left: 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--accent-line);
+}
+.notes-cat.tone-safe {
+  background: var(--danger-soft);
+  border-color: var(--danger-line);
+}
+.notes-cat-head { display: flex; align-items: center; gap: 6px; color: var(--accent-ink); }
+.notes-cat-head svg { flex: none; }
+.notes-cat.tone-safe .notes-cat-head { color: var(--danger); }
+.notes-cat-title { font-weight: 650; color: var(--text); }
+.notes-cat-count {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.notes-cat ul { padding-inline-start: 19px; margin: 4px 0 0; }
+
+/* ---- 更新弹框顶部的统计徽章 ---- */
+.rn-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
+.rn-stats-total { margin-right: 2px; color: var(--text-3); font-size: var(--fs-xs); }
+.rn-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.rn-chip b { color: var(--text); font-variant-numeric: tabular-nums; }
+.rn-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+/* 分类色只从现有 token 派生，暗色主题自动跟着变 */
+.rn-dot.tone-add, .rn-dot.tone-change { background: var(--accent); }
+.rn-dot.tone-fix { background: var(--accent-line); }
+.rn-dot.tone-tune { background: var(--text-3); opacity: .55; }
+.rn-dot.tone-safe { background: var(--danger); }
+.rn-dot.tone-other { background: var(--text-3); opacity: .4; }
+
+/* ---- 跨版本时的「值得期待的变化」 ---- */
+.rn-highlights {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  background: var(--accent-soft);
+  border-radius: var(--r-md);
+}
+.rn-hl-head { display: flex; align-items: center; gap: 6px; color: var(--accent-ink); }
+.rn-hl-head h4 { margin: 0; font-size: var(--fs-sm); }
+.rn-hl-count { margin-left: auto; font-size: var(--fs-xs); opacity: .75; }
+.rn-highlights ul { margin: 5px 0 0; padding: 0; list-style: none; }
+.rn-highlights li { padding: 6px 0; font-size: var(--fs-sm); line-height: 1.55; }
+.rn-highlights li + li { border-top: 1px solid var(--accent-line); }
+.rn-highlights li p { margin: 2px 0 0; color: var(--text-3); }
+.rn-hl-from { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--fs-xs); }
+
+/* ---- 被跨过的旧版本：默认收起，点开才挂载 ---- */
+.rn-fold { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--surface-3); }
+.rn-fold-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 2px;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.rn-fold-toggle:hover { color: var(--text); }
+.rn-fold-action { display: inline-flex; align-items: center; gap: 3px; font-size: var(--fs-xs); }
+.rn-fold-action svg { transition: transform .15s ease; }
+.rn-fold-action svg.flip { transform: rotate(180deg); }
+.rn-fold-body[hidden] { display: none; }
+.rn-fold-body { padding-top: 6px; }
+.update-checked { margin: 12px 0 0; font-size: var(--fs-xs); }
+.update-progress {
+  margin: 12px 0 6px;
+  overflow: hidden;
+  background: var(--surface-3);
+  border-radius: var(--r-sm);
+}
+.update-bar { height: 8px; background: var(--accent); border-radius: var(--r-pill); transition: width .2s ease; }
+.update-bar.indeterminate { width: 40%; animation: update-slide 1.2s ease-in-out infinite; }
+@keyframes update-slide { from { margin-left: -40%; } to { margin-left: 100%; } }
+.update-size { display: block; padding-top: 6px; background: var(--surface-elevated); color: var(--text-3); font-size: var(--fs-xs); }
+.update-error, .update-warn {
+  padding: 9px 11px;
+  margin: 9px 0;
+  border: 1px solid var(--danger-line);
+  border-radius: var(--r-md);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: var(--fs-sm);
+}
+.update-warn { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn); }
+.update-warn p { margin: 4px 0 0; }
+.update-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

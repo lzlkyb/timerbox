@@ -12,7 +12,10 @@ vi.mock("./changelog.generated", () => ({
       version: "0.4.0",
       date: "2026-12-20",
       summary: "四",
-      items: [{ category: "新增", title: "四号功能", text: "这是第四版。" }],
+      items: [
+        { category: "修复", title: "四号修复", text: "顺手修的。" },
+        { category: "新增", title: "四号功能", text: "这是第四版。" },
+      ],
     },
     {
       version: "0.3.0",
@@ -53,30 +56,60 @@ const info = (over: Partial<UpdateInfo> = {}): UpdateInfo => ({
 });
 
 describe("更新弹框里的说明", () => {
-  it("只升一个版本：正文用清单里的，不去动历史", () => {
+  it("只升一个版本：正文用清单里的，不单开亮点、也没有折叠", () => {
     act(() => root.render(<ReleaseNotes info={info()} />));
 
     expect(host.querySelector(".update-notes-view")?.textContent).toContain("修好了下载失败");
-    expect(host.querySelector(".release-notes-more")).toBeNull();
-    expect(host.querySelector(".cl-entry")).toBeNull();
+    expect(host.querySelector(".rn-fold")).toBeNull();
+    // 一版的条目就在正文里，再「精选」一遍是噪音；总数也不必说
+    expect(host.querySelector(".rn-highlights")).toBeNull();
+    expect(host.querySelector(".rn-stats")).toBeNull();
   });
 
-  it("跨了好几个版本：把被跳过的版本一并列出", () => {
+  it("跨了好几个版本：统计说清总量，旧版本默认收起、点开才挂出来", () => {
     act(() => root.render(<ReleaseNotes info={info({ currentVersion: "0.2.2" })} />));
 
-    expect(host.querySelector(".release-notes-more")?.textContent).toContain("跳过了 1 个版本");
-    expect(host.querySelectorAll(".cl-entry").length).toBe(1);
-    expect(host.textContent).toContain("三号修复");
+    // 0.4.0 两条 + 0.3.0 一条
+    expect(host.textContent).toContain("2 个版本共 3 条更新");
+    expect(host.querySelector(".rn-fold-toggle")?.textContent).toContain("跨过了 1 个版本");
+
+    // 收起时不挂载：一次跨十个版本不该先把十个版本的 DOM 都建一遍
+    const body = host.querySelector(".rn-fold-body") as HTMLElement;
+    expect(body.hidden).toBe(true);
+    expect(body.innerHTML).toBe("");
+
+    act(() => (host.querySelector(".rn-fold-toggle") as HTMLButtonElement).click());
+    expect(body.hidden).toBe(false);
+    expect(body.textContent).toContain("三号修复");
   });
 
-  it("清单没带正文时，用包内历史兜底，而不是显示空白", () => {
+  it("分类计数按出现顺序来，和下面条目的顺序对得上", () => {
+    act(() => root.render(<ReleaseNotes info={info({ currentVersion: "0.2.2" })} />));
+
+    const chips = [...host.querySelectorAll(".rn-chip")].map((el) => el.textContent);
+    // 0.4.0 里「修复」写在前面，所以徽章先出修复；两版各有一条修复
+    expect(chips).toEqual(["修复2", "新增1"]);
+  });
+
+  it("亮点每个版本最多取一条，不会三条全来自最新那版", () => {
+    act(() => root.render(<ReleaseNotes info={info({ currentVersion: "0.2.2" })} />));
+
+    const picks = [...host.querySelectorAll(".rn-highlights li")];
+    expect(picks.length).toBe(2);
+    expect(picks[0].textContent).toContain("来自 v0.4.0");
+    expect(picks[1].textContent).toContain("来自 v0.3.0");
+    // 0.4.0 里有「修复」和「新增」，按重要度该选新增
+    expect(picks[0].textContent).toContain("四号功能");
+  });
+
+  it("清单没带正文时，用包内历史兜底目标版，而不是显示空白", () => {
     act(() => root.render(<ReleaseNotes info={info({ currentVersion: "0.2.2", body: null })} />));
 
     expect(host.querySelector(".update-notes-view")).toBeNull();
-    // 0.4.0 与 0.3.0 两版
-    expect(host.querySelectorAll(".cl-entry").length).toBe(2);
+    // 目标版 0.4.0 直接渲染；0.3.0 在折叠里，收起时不算在内
+    expect(host.querySelectorAll(".cl-entry").length).toBe(1);
     expect(host.textContent).toContain("四号功能");
-    expect(host.textContent).toContain("三号修复");
+    expect(host.textContent).toContain("来自 v0.4.0");
   });
 
   it("没有正文、也没跨版本：什么都不渲染，不留一个空框", () => {

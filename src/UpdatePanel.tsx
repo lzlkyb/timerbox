@@ -211,61 +211,63 @@ export default function UpdatePanel({ update }: Props) {
               </p>
             )}
 
-            {state.info && state.phase !== "error" && <ReleaseNotes info={state.info} />}
+            <div className="update-body" tabIndex={0} role="region" aria-label="更新内容">
+              {state.info && state.phase !== "error" && <ReleaseNotes info={state.info} />}
 
-            {state.phase === "downloading" && (
-              <>
-                <div className="update-progress">
-                  <div
-                    className={`update-bar ${percent === null ? "indeterminate" : ""}`}
-                    style={percent === null ? undefined : { width: `${percent}%` }}
-                  />
-                  <span className="update-size">
-                    {percent === null
-                      ? humanSize(state.downloaded)
-                      : `${percent}% · ${humanSize(state.downloaded)}`}
-                    {speedLabel && ` · ${speedLabel}`}
-                    {sourceIndex > 1 && ` · 已切换到第 ${sourceIndex} 个源`}
-                  </span>
+              {state.phase === "downloading" && (
+                <>
+                  <div className="update-progress">
+                    <div
+                      className={`update-bar ${percent === null ? "indeterminate" : ""}`}
+                      style={percent === null ? undefined : { width: `${percent}%` }}
+                    />
+                    <span className="update-size">
+                      {percent === null
+                        ? humanSize(state.downloaded)
+                        : `${percent}% · ${humanSize(state.downloaded)}`}
+                      {speedLabel && ` · ${speedLabel}`}
+                      {sourceIndex > 1 && ` · 已切换到第 ${sourceIndex} 个源`}
+                    </span>
+                  </div>
+                  <div className="update-actions">
+                    <button className="btn btn-ghost" onClick={cancel}>
+                      取消下载
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {/* 重启后从磁盘恢复「已下载」，用户会疑惑「我什么时候下的」——说明白 */}
+              {state.phase === "staged" && state.cached && (
+                <p className="muted update-cached">
+                  安装包已在本地（{humanSize(state.total)}），无需重新下载。
+                </p>
+              )}
+
+              {state.phase === "error" && !upToDate && (
+                <p className="update-error">
+                  {state.error ?? "未知错误"}
+                  <br />
+                  <span className="muted">{updateErrorHint(state.errorKind)}</span>
+                </p>
+              )}
+              {upToDate && <p className="muted">{updateErrorHint(state.errorKind)}</p>}
+
+              {warn && (
+                <div className="update-warn">
+                  <strong>{warn.title}</strong>
+                  <p>{warn.consequence}</p>
+                  <div className="update-actions">
+                    <button className="btn btn-ghost" onClick={() => install(false)}>
+                      等它跑完
+                    </button>
+                    <button className="btn btn-danger" onClick={() => install(true)}>
+                      仍要更新
+                    </button>
+                  </div>
                 </div>
-                <div className="update-actions">
-                  <button className="btn btn-ghost" onClick={cancel}>
-                    取消下载
-                  </button>
-                </div>
-              </>
-            )}
-
-            {/* 重启后从磁盘恢复「已下载」，用户会疑惑「我什么时候下的」——说明白 */}
-            {state.phase === "staged" && state.cached && (
-              <p className="muted update-cached">
-                安装包已在本地（{humanSize(state.total)}），无需重新下载。
-              </p>
-            )}
-
-            {state.phase === "error" && !upToDate && (
-              <p className="update-error">
-                {state.error ?? "未知错误"}
-                <br />
-                <span className="muted">{updateErrorHint(state.errorKind)}</span>
-              </p>
-            )}
-            {upToDate && <p className="muted">{updateErrorHint(state.errorKind)}</p>}
-
-            {warn && (
-              <div className="update-warn">
-                <strong>{warn.title}</strong>
-                <p>{warn.consequence}</p>
-                <div className="update-actions">
-                  <button className="btn btn-ghost" onClick={() => install(false)}>
-                    等它跑完
-                  </button>
-                  <button className="btn btn-danger" onClick={() => install(true)}>
-                    仍要更新
-                  </button>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
 
             {!busyTask && state.phase !== "downloading" && (
               <div className="update-actions">

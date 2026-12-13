@@ -3,3 +3,5 @@
 @import "./styles/tasks.css";
 @import "./styles/checkin.css";
 @import "./styles/pages.css";
+/* 更新弹框那段的类名和 pages.css 不重叠，排在后面只是为了让 pages 先落地 */
+@import "./styles/update.css";

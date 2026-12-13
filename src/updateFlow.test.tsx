@@ -86,6 +86,23 @@ describe("真实更新状态与按钮链", () => {
     expect(host.querySelector(".update-overlay")).not.toBeNull();
   });
 
+  it("说明区是独立滚动块，长内容不会把按钮挤到屏幕外", async () => {
+    await mount();
+    await emit(available);
+    await click("有新版本 0.3.0");
+
+    const body = host.querySelector(".update-body");
+    expect(body, "说明区没有独立滚动容器，跨版本时按钮会被推到看不见的地方").not.toBeNull();
+    // 键盘也要能滚：容器本身可聚焦，否则只能用鼠标
+    expect(body!.getAttribute("tabindex")).toBe("0");
+    expect(body!.getAttribute("role")).toBe("region");
+
+    // 按钮与说明区平级，不随说明区一起滚
+    const actions = host.querySelector(".update-card > .update-actions");
+    expect(actions).not.toBeNull();
+    expect(body!.contains(actions)).toBe(false);
+  });
+
   it("已下载后点稍后，同版本重新广播仍不弹窗", async () => {
     await mount();
     await emit({ ...available, phase: "staged", total: 1024 });
