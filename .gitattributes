@@ -1,0 +1,10 @@
+# 生成物与源文件一律按 LF 存盘。
+# 仓库原先只靠 core.autocrlf=true 在检出时换行，导致 scripts/gen-changelog.mjs
+# 的逐字节比对在 Windows 上误判（生成器写 LF、检出成 CRLF）。
+# 这里只钉住需要逐字节比对的生成物，不动全仓换行策略。
+.gitattributes text eol=lf
+src/changelog.generated.ts text eol=lf
+
+*.png binary
+*.ico binary
+*.icns binary

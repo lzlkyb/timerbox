@@ -157,6 +157,19 @@ ${body}
 `;
 }
 
+/**
+ * 生成物是否已经是最新的。
+ *
+ * 逐字节比对在 Windows 上会误判：仓库没设 .gitattributes，`core.autocrlf=true` 会把检出
+ * 出来的文件换成 CRLF，而生成器永远写 LF。同事那边 git status 干净、内容一致，门禁却红，
+ * 于是只能靠「本地重跑一次生成」绕过——正是「本地对、推上去不对」的反面版本。
+ * 所以比对前把换行统一成 LF，其余任何差异仍然算不一致。
+ */
+export function isUpToDate(current, output) {
+  const lf = (text) => text.replace(/\r\n/g, "\n");
+  return lf(current) === lf(output);
+}
+
 function main(argv) {
   if (!fs.existsSync(SOURCE)) {
     console.error(`❌ 找不到 ${path.relative(root, SOURCE)}`);
@@ -174,7 +187,7 @@ function main(argv) {
   const current = fs.existsSync(TARGET) ? fs.readFileSync(TARGET, "utf8") : "";
 
   if (check) {
-    if (current !== output) {
+    if (!isUpToDate(current, output)) {
       console.error(
         `❌ ${path.relative(root, TARGET)} 与 CHANGELOG.md 不一致。\n` +
           "   跑 `npm run gen:changelog` 重新生成并提交——手改生成物下次构建就会被覆盖。",
@@ -184,7 +197,7 @@ function main(argv) {
     console.log(`✅ 更新历史生成物最新：${entries.length} 个版本（最新 ${entries[0].version}）`);
     return;
   }
-  if (current !== output) {
+  if (!isUpToDate(current, output)) {
     fs.writeFileSync(TARGET, output, "utf8");
     console.log(`✅ 已生成 ${path.relative(root, TARGET)}：${entries.length} 个版本`);
   } else {

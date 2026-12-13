@@ -1,6 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseChangelog, render } from "./gen-changelog.mjs";
+import { isUpToDate, parseChangelog, render } from "./gen-changelog.mjs";
+
+test("生成物只差换行符时算最新：Windows 检出成 CRLF 不该误报", () => {
+  const output = render([
+    { version: "0.3.0", date: "2026-12-20", summary: "摘要", items: [] },
+  ]);
+
+  assert.equal(isUpToDate(output, output), true, "原样应通过");
+  assert.equal(
+    isUpToDate(output.replace(/\n/g, "\r\n"), output),
+    true,
+    "CRLF 检出应通过",
+  );
+  assert.equal(isUpToDate("", output), false, "空文件是不一致");
+  assert.equal(isUpToDate(`${output}\n`, output), false, "多一个空行是不一致");
+  assert.equal(
+    isUpToDate(output.replace("0.3.0", "0.3.1"), output),
+    false,
+    "内容变了必须算不一致",
+  );
+});
 
 const md = (...lines) => lines.join("\n");
 
