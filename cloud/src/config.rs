@@ -24,6 +24,8 @@ pub struct Config {
     pub allow_private_sites: bool,
     /// Zepp 接口地址。生产用默认常量；测试指向 mock。
     pub zepp: ZeppEndpoints,
+    #[cfg(test)]
+    pub daily_mock: Option<String>,
     /// 系统发信邮箱：开放注册的验证码从这里发。没配就不能开开放注册。
     pub smtp: Option<SmtpSettings>,
     /// 库里没设过注册方式时的默认值：invite | open | closed
@@ -86,6 +88,8 @@ impl Config {
             allow_private_sites: std::env::var("TIMERBOX_ALLOW_PRIVATE_SITES")
                 .is_ok_and(|v| parse_bool(&v).unwrap_or(false)),
             zepp: ZeppEndpoints::default(),
+            #[cfg(test)]
+            daily_mock: None,
             smtp: parse_smtp_env()?,
             registration_default: {
                 let v = env_or("TIMERBOX_REGISTRATION", "invite");
@@ -196,6 +200,8 @@ pub fn for_tests(db: PathBuf, master_key: PathBuf) -> Config {
         ephemeral_key: true,
         allow_private_sites: true,
         zepp: ZeppEndpoints::default(),
+        #[cfg(test)]
+        daily_mock: None,
         smtp: None,
         registration_default: "invite".into(),
         metrics_token: None,

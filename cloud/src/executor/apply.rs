@@ -132,6 +132,18 @@ pub(super) async fn write_run(
     elapsed_ms: i64,
 ) -> Result<()> {
     let (site, account) = match job.kind.as_str() {
+        kind if crate::daily::Site::from_kind(kind).is_some() => (
+            crate::daily::Site::from_kind(kind)
+                .map(|s| s.origin().trim_start_matches("https://").to_string()),
+            sqlx::query_scalar(
+                "SELECT name FROM tasks WHERE tenant_id=? AND device_id=? AND local_id=?",
+            )
+            .bind(job.tenant_id)
+            .bind(job.device_id)
+            .bind(&job.task_local_id)
+            .fetch_optional(pool)
+            .await?,
+        ),
         "site-checkin" => {
             // 上一条同一条任务的记录：按设备取，别把另一台电脑的站点/账号继承过来
             let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(

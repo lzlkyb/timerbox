@@ -101,8 +101,8 @@ pub(super) async fn run_task(
             detail: "这个作业没有设备归属（迁移前的旧数据），请让桌面端重新推一次快照".into(),
         });
     };
-    let task: Option<(String, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT kind, schedule_json, connection_local_id, timezone FROM tasks \
+    let task: Option<(String, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT kind, schedule_json, connection_local_id, enabled FROM tasks \
          WHERE tenant_id = ? AND device_id = ? AND local_id = ? AND executor = 'cloud'",
     )
     .bind(job.tenant_id)
@@ -110,12 +110,17 @@ pub(super) async fn run_task(
     .bind(&job.task_local_id)
     .fetch_optional(pool)
     .await?;
-    let Some((kind, _schedule, connection, _timezone)) = task else {
+    let Some((kind, _schedule, connection, enabled)) = task else {
         return Ok(Verdict::Failed {
             detail: "任务已不在云端执行列表里".into(),
         });
     };
 
+    if !enabled && crate::daily::Site::from_kind(&kind).is_some() {
+        return Ok(Verdict::Failed {
+            detail: "账号任务已暂停，未提交".into(),
+        });
+    }
     let tenant = TenantId(job.tenant_id);
     let (cred_kind, subject) =
         credentials::key_for(&kind, connection.as_deref(), &job.task_local_id);
@@ -126,6 +131,37 @@ pub(super) async fn run_task(
         });
     };
 
+    if let Some(site) = crate::daily::Site::from_kind(&kind) {
+        if job.kind != kind || opened.origin != site.origin() {
+            return Ok(Verdict::Failed {
+                detail: "签到站点与任务不匹配".into(),
+            });
+        }
+        if let Some(verdict) = site_guard(pool, site.origin()).await? {
+            return Ok(verdict);
+        }
+        let token = opened.payload["token"].as_str().unwrap_or_default();
+        #[cfg(test)]
+        if let Some(origin) = &cfg.daily_mock {
+            return run_daily(
+                pool,
+                tenant,
+                &crate::daily::Api::mock(site, token, origin),
+                &format!("{device_id}:{subject}"),
+                &job.business_day,
+            )
+            .await;
+        }
+        let (client, _) = http::client_for(site.origin(), false).await?;
+        return run_daily(
+            pool,
+            tenant,
+            &crate::daily::Api::new(site, client, token),
+            &format!("{device_id}:{subject}"),
+            &job.business_day,
+        )
+        .await;
+    }
     if kind == "site-checkin" {
         if let Some(verdict) = site_guard(pool, &opened.origin).await? {
             return Ok(verdict);
@@ -142,4 +178,56 @@ pub(super) async fn run_task(
     }
 
     zepp::run(pool, cfg, tenant, &opened.payload, &job.business_day).await
+}
+
+async fn run_daily(
+    pool: &SqlitePool,
+    tenant: TenantId,
+    api: &crate::daily::Api<'_>,
+    account: &str,
+    day: &str,
+) -> Result<Verdict> {
+    use crate::{
+        daily::{self, State},
+        ledger::{self, ClaimKey, Slot},
+    };
+    if day != daily::today() {
+        return Ok(Verdict::Failed {
+            detail: "签到日已过，跳过旧作业".into(),
+        });
+    }
+    let status = api.status().await;
+    let detail = status.detail().into();
+    // 授权按设备与任务隔离。令牌更新不能绕过同一任务的当日登记。
+    let key = ClaimKey {
+        site: api.site.origin(),
+        account,
+        item: "daily",
+        day,
+    };
+    match status {
+        State::Auth => return Ok(Verdict::NeedsAuth { detail }),
+        State::Retry => return Ok(Verdict::Retry { after: 600, detail }),
+        State::Unknown | State::Inactive => return Ok(Verdict::Failed { detail }),
+        State::Signed => {
+            ledger::begin(pool, tenant, &key).await?;
+            ledger::settle(pool, tenant, &key).await?;
+            return Ok(Verdict::Already { detail });
+        }
+        State::Ready => {}
+    }
+    let slot = ledger::begin(pool, tenant, &key).await?;
+    if slot == Slot::Fresh {
+        if api.submit_once(day).await {
+            ledger::settle(pool, tenant, &key).await?;
+            return Ok(Verdict::Done {
+                detail: State::Signed.detail().into(),
+                balance: None,
+            });
+        }
+        ledger::mark_uncertain(pool, tenant, &key).await?;
+    }
+    Ok(Verdict::Uncertain {
+        detail: "领取结果待核实，今天不重复提交".into(),
+    })
 }

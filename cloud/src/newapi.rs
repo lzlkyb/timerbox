@@ -30,6 +30,7 @@ pub struct Cred {
     pub done_field: String,
     pub receipt_field: String,
     pub checkin_path: String,
+    pub status_path: String,
     pub self_path: String,
 }
 
@@ -64,6 +65,11 @@ impl Cred {
             done_field: path_or(payload, "done_field", DEFAULT_DONE),
             receipt_field: path_or(payload, "receipt_field", DEFAULT_RECEIPT),
             checkin_path: path_or(payload, "checkin_path", DEFAULT_CHECKIN_PATH),
+            status_path: if payload.get("status_path").is_some() {
+                path_or(payload, "status_path", DEFAULT_CHECKIN_PATH)
+            } else {
+                path_or(payload, "checkin_path", DEFAULT_CHECKIN_PATH)
+            },
             self_path: path_or(payload, "self_path", DEFAULT_SELF_PATH),
         })
     }
@@ -121,12 +127,11 @@ fn site_of(origin: &str) -> String {
         .unwrap_or_else(|| origin.chars().take(60).collect())
 }
 
-fn dig_bool(v: &Value, path: &str) -> Option<bool> {
-    match dig(v, path) {
-        Value::Bool(b) => Some(*b),
-        Value::Number(n) => Some(n.as_i64().unwrap_or(0) != 0),
-        _ => None,
+fn today_state(body: &Value, field: &str) -> Option<bool> {
+    if body["success"] != true || body["data"].get("enabled").is_some_and(|v| v != true) {
+        return None;
     }
+    dig(&body["data"], field).as_bool()
 }
 
 fn is_unauthenticated(body: &Value) -> bool {
@@ -150,9 +155,9 @@ async fn read_status(
     base: &url::Url,
     cred: &Cred,
 ) -> Result<Option<bool>, AuthOrTransient> {
-    let url = match base.join(&cred.checkin_path) {
-        Ok(u) => u,
-        Err(_) => return Err(AuthOrTransient::Transient("签到接口地址不合法".into())),
+    let url = match base.join(&cred.status_path) {
+        Ok(u) if u.origin() == base.origin() => u,
+        _ => return Err(AuthOrTransient::Transient("签到接口地址不合法".into())),
     };
     let res = client
         .get(url)
@@ -164,7 +169,10 @@ async fn read_status(
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
             return Err(AuthOrTransient::Auth("站点登录已失效".into()));
         }
-        s if !s.is_success() => {
+        StatusCode::TOO_MANY_REQUESTS => {
+            return Err(AuthOrTransient::RateLimited(retry_after_secs(&res)));
+        }
+        s if s != StatusCode::OK => {
             return Err(AuthOrTransient::Transient(format!("状态查询返回 {s}")));
         }
         _ => {}
@@ -176,10 +184,11 @@ async fn read_status(
         }
         return Ok(None);
     }
-    Ok(dig_bool(&body["data"], &cred.done_field))
+    Ok(today_state(&body, &cred.done_field))
 }
 
 enum AuthOrTransient {
+    RateLimited(i64),
     Auth(String),
     Transient(String),
 }
@@ -224,6 +233,9 @@ async fn submit(client: &reqwest::Client, base: &url::Url, cred: &Cred) -> Submi
             None => "签到成功".to_string(),
         };
         return Submitted::Done(detail);
+    }
+    if body["success"] != false {
+        return Submitted::Unknown;
     }
     let msg = body["message"]
         .as_str()
@@ -288,7 +300,20 @@ pub async fn checkin(
                 detail: "今天已经签过".into(),
             });
         }
-        Ok(Some(false) | None) => {}
+        Ok(Some(false)) => {}
+        Ok(None) => {
+            ledger::abort(pool, tenant, &key).await?;
+            return Ok(Verdict::Failed {
+                detail: "无法确认今日状态或活动未开放，未提交".into(),
+            });
+        }
+        Err(AuthOrTransient::RateLimited(after)) => {
+            ledger::abort(pool, tenant, &key).await?;
+            return Ok(Verdict::Retry {
+                after,
+                detail: "状态查询限流，未提交".into(),
+            });
+        }
         Err(AuthOrTransient::Auth(msg)) => {
             ledger::abort(pool, tenant, &key).await?;
             return Ok(Verdict::NeedsAuth { detail: msg });
@@ -304,6 +329,13 @@ pub async fn checkin(
 
     match submit(&client, &base, cred).await {
         Submitted::Done(detail) => {
+            // 上游返回成功后可能仍在处理，确认到账前只允许只读复核。
+            if !matches!(read_status(&client, &base, cred).await, Ok(Some(true))) {
+                ledger::mark_uncertain(pool, tenant, &key).await?;
+                return Ok(Verdict::Uncertain {
+                    detail: "收到签到回执，今日状态仍未确认，请到站点核对".into(),
+                });
+            }
             ledger::settle(pool, tenant, &key).await?;
             let balance = read_balance(&client, &base, cred).await;
             Ok(Verdict::Done { detail, balance })
@@ -343,14 +375,17 @@ async fn recheck(
         Ok(Some(true)) => {
             ledger::settle(pool, tenant, key).await?;
             Ok(Verdict::Already {
-                detail: "回执曾丢失，回查确认今天已签到".into(),
+                detail: "回查确认今天已签到".into(),
             })
         }
         Ok(Some(false)) => Ok(Verdict::Uncertain {
-            detail: "提交后回执丢失，回查显示今天未签到；为避免重复提交已停止，请手动核实".into(),
+            detail: "回查暂未显示今天已签到，已停止提交，请手动核实".into(),
         }),
         Ok(None) => Ok(Verdict::Uncertain {
-            detail: "提交后回执丢失，且站点不支持状态回查，请手动核实".into(),
+            detail: "提交后无法确认状态，请手动核实".into(),
+        }),
+        Err(AuthOrTransient::RateLimited(_)) => Ok(Verdict::Uncertain {
+            detail: "回查限流，已停止提交，请手动核实".into(),
         }),
         Err(AuthOrTransient::Auth(msg)) => Ok(Verdict::NeedsAuth { detail: msg }),
         Err(AuthOrTransient::Transient(msg)) => Ok(Verdict::Uncertain {

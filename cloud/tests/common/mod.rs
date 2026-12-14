@@ -56,6 +56,9 @@ pub fn upstream(shared: Shared) -> Router {
 pub async fn na_status(State(m): State<Shared>) -> axum::response::Response {
     let mut g = m.lock().unwrap();
     g.gets += 1;
+    if g.post_mode == "missing_status" {
+        return Json(json!({"success": true, "data": {"quota": 42}})).into_response();
+    }
     if g.status_code == 401 {
         return (
             StatusCode::UNAUTHORIZED,
@@ -81,7 +84,7 @@ pub async fn na_submit(State(m): State<Shared>) -> axum::response::Response {
         "reject" => Json(json!({"success": false, "message": "签到已关闭"})).into_response(),
         "already" => Json(json!({"success": false, "message": "今日已签到"})).into_response(),
         _ => {
-            g.checked_in = true;
+            g.checked_in = g.post_mode != "delayed";
             Json(json!({
                 "success": true,
                 "data": {"quota_awarded": 42, "stats": {"checked_in_today": true}}

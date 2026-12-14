@@ -12,6 +12,8 @@ pub mod auth;
 pub mod config;
 pub mod credentials;
 pub mod crypto;
+#[path = "后台签到.rs"]
+pub mod daily;
 pub mod db;
 pub mod device;
 pub mod events;
@@ -32,4 +34,16 @@ pub mod web_admin;
 pub mod web_exec;
 pub mod web_notify;
 pub mod web_register;
+impl daily::Site {
+    pub fn from_kind(kind: &str) -> Option<Self> {
+        [Self::Workbuddy, Self::Xingchi]
+            .into_iter()
+            .find(|s| s.kind() == kind)
+    }
+    pub fn from_credential(kind: &str) -> Option<Self> {
+        [Self::Workbuddy, Self::Xingchi]
+            .into_iter()
+            .find(|s| s.credential() == kind)
+    }
+}
 pub mod zepp;

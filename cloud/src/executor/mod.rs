@@ -25,6 +25,9 @@ use std::time::{Duration, Instant};
 mod api;
 mod apply;
 mod job;
+#[cfg(test)]
+#[path = "多账号签到测试.rs"]
+mod daily_tests;
 
 pub use api::*;
 use apply::*;

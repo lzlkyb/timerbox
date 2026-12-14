@@ -30,6 +30,22 @@ async fn newapi_checks_in_once_and_never_resubmits() {
 }
 
 #[tokio::test]
+async fn unknown_status_blocks_submit_and_delayed_status_does_not_resubmit() {
+    let (t, shared) = newapi_ready().await;
+    shared.lock().unwrap().post_mode = "missing_status".into();
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(shared.lock().unwrap().posts, 0);
+    assert_eq!(claim_state(&t).await, None);
+    shared.lock().unwrap().post_mode = "delayed".into();
+    for _ in 0..2 {
+        drop_job(&t, "site-checkin-1").await;
+        executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+        assert_eq!(job(&t, "site-checkin-1").await.0, "uncertain");
+        assert_eq!(shared.lock().unwrap().posts, 1);
+    }
+}
+
+#[tokio::test]
 async fn already_checked_in_skips_the_submit() {
     let (t, shared) = newapi_ready().await;
     shared.lock().unwrap().checked_in = true;

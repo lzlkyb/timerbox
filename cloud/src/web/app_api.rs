@@ -1,0 +1,331 @@
+//! 桌面 App 使用的 JSON API。个人会话负责用户操作，设备令牌仍只负责后台同步。
+
+use super::*;
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::{StatusCode, header, request::Parts};
+use axum::routing::{delete, get, post};
+use chrono::Utc;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub(super) fn routes() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route("/api/app/login", post(login))
+        .route("/api/app/logout", post(logout))
+        .route("/api/app/me", get(me))
+        .route("/api/app/dashboard", get(dashboard))
+        .route("/api/app/devices", get(devices).post(register_device))
+        .route("/api/app/devices/{id}", delete(revoke_device))
+        .route("/api/app/tasks", get(tasks))
+        .route("/api/app/runs", get(runs))
+        .route("/api/app/jobs", get(jobs))
+        .route(
+            "/api/app/devices/{device}/tasks/{task}/trigger",
+            post(trigger),
+        )
+}
+
+fn json_error(status: StatusCode, message: &str) -> Response {
+    (status, axum::Json(json!({"error": message}))).into_response()
+}
+
+/// Native App 会话只用于用户交互；后台心跳继续使用独立设备令牌。
+pub(super) struct AppAuth(pub(super) Auth);
+
+impl FromRequestParts<AppState> for AppAuth {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let Some(token) = token else {
+            return Err(json_error(StatusCode::UNAUTHORIZED, "请先登录云端账号"));
+        };
+        let row = auth::session(&state.pool, token)
+            .await
+            .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取云端会话失败"))?;
+        let Some(session) = row else {
+            return Err(json_error(
+                StatusCode::UNAUTHORIZED,
+                "云端登录已过期，请重新登录",
+            ));
+        };
+        Ok(Self(Auth {
+            tenant: TenantId(session.tenant_id),
+            email: session.email,
+            is_admin: session.is_admin,
+        }))
+    }
+}
+
+#[derive(Deserialize)]
+struct LoginRequest {
+    email: String,
+    password: String,
+}
+
+async fn login(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    axum::Json(req): axum::Json<LoginRequest>,
+) -> Response {
+    let email = auth::normalize_email(&req.email);
+    let ip_key = ip.map(|ip| format!("ip:{ip}"));
+    let over_email = !state.login_failures.allowed(&email);
+    let over_ip = ip_key
+        .as_deref()
+        .is_some_and(|key| !state.login_failures.allowed_with(key, auth::IP_FAIL_LIMIT));
+    if over_email || over_ip {
+        return json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "尝试次数过多，请 15 分钟后再试",
+        );
+    }
+
+    match auth::login_tenant(&state.pool, &email, &req.password).await {
+        Ok(Some(tenant)) => {
+            state.login_failures.clear(&email);
+            if let Some(key) = ip_key.as_deref() {
+                state.login_failures.clear(key);
+            }
+            let token = match auth::create_session(&state.pool, tenant, &auth::random_token(16))
+                .await
+            {
+                Ok(token) => token,
+                Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "创建登录会话失败"),
+            };
+            let row = match auth::session(&state.pool, &token).await {
+                Ok(Some(row)) => row,
+                _ => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取登录会话失败"),
+            };
+            axum::Json(json!({
+                "token": token,
+                "email": row.email,
+                "is_admin": row.is_admin,
+                "expires_at": Utc::now().timestamp() + auth::SESSION_SECS,
+            }))
+            .into_response()
+        }
+        Ok(None) => {
+            state.login_failures.note_failure(&email);
+            if let Some(key) = ip_key.as_deref() {
+                state.login_failures.note_failure(key);
+            }
+            json_error(StatusCode::UNAUTHORIZED, "邮箱或密码不对")
+        }
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "登录服务暂不可用"),
+    }
+}
+
+async fn logout(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    headers: HeaderMap,
+) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return json_error(StatusCode::UNAUTHORIZED, "请先登录云端账号");
+    };
+    match crate::auth::delete_session(&state.pool, token).await {
+        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Err(_) => {
+            let _ = auth;
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "退出登录失败")
+        }
+    }
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+        .map(str::trim)
+}
+
+async fn me(AppAuth(auth): AppAuth) -> Response {
+    axum::Json(json!({
+        "email": auth.email,
+        "is_admin": auth.is_admin,
+        "tenant_id": auth.tenant.0,
+    }))
+    .into_response()
+}
+
+async fn dashboard(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+    let repo = TenantRepo::new(&state.pool, auth.tenant);
+    let tasks = match repo.tasks().await {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|task| json!({
+                "local_id": task.local_id,
+                "kind": task.kind,
+                "name": task.name,
+                "executor": task.executor,
+                "enabled": task.enabled,
+                "schedule": serde_json::from_str::<Value>(&task.schedule_json).unwrap_or(Value::Null),
+                "device_id": task.device_id,
+                "device_name": task.device_name,
+                "cloud_capable": task.cloud_capable,
+                "updated_at": task.updated_at,
+            }))
+            .collect::<Vec<_>>(),
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取任务失败"),
+    };
+    let devices = match device::list_devices(&state.pool, auth.tenant).await {
+        Ok(rows) => rows,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取设备失败"),
+    };
+    let runs = match repo.runs(100).await {
+        Ok(rows) => rows,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取执行记录失败"),
+    };
+    let jobs = match crate::executor::recent_jobs(&state.pool, auth.tenant, 100).await {
+        Ok(rows) => rows,
+        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取云端作业失败"),
+    };
+    axum::Json(json!({
+        "email": auth.email,
+        "is_admin": auth.is_admin,
+        "tasks": tasks,
+        "devices": devices,
+        "runs": runs,
+        "jobs": jobs,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct DeviceRequest {
+    #[serde(default)]
+    name: String,
+}
+
+async fn register_device(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<DeviceRequest>,
+) -> Response {
+    match device::register(&state.pool, auth.tenant, &req.name).await {
+        Ok(device) => axum::Json(json!({
+            "token": device.token,
+            "device_id": device.auth.device_id,
+            "email": auth.email,
+            "name": device.auth.name,
+        }))
+        .into_response(),
+        Err(_) => json_error(StatusCode::BAD_REQUEST, "创建设备连接失败"),
+    }
+}
+
+async fn devices(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+    match device::list_devices(&state.pool, auth.tenant).await {
+        Ok(rows) => axum::Json(json!(rows)).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取设备失败"),
+    }
+}
+
+async fn revoke_device(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(id): Path<i64>,
+) -> Response {
+    match device::revoke(&state.pool, auth.tenant, id, &auth.email).await {
+        Ok(true) => axum::Json(json!({"ok": true})).into_response(),
+        Ok(false) => json_error(StatusCode::NOT_FOUND, "没有这台设备"),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "解除设备连接失败"),
+    }
+}
+
+async fn tasks(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+    let repo = TenantRepo::new(&state.pool, auth.tenant);
+    match repo.tasks().await {
+        Ok(rows) => {
+            let result: Vec<Value> = rows
+                .into_iter()
+                .map(|task| json!({
+                    "local_id": task.local_id,
+                    "kind": task.kind,
+                    "name": task.name,
+                    "executor": task.executor,
+                    "enabled": task.enabled,
+                    "schedule": serde_json::from_str::<Value>(&task.schedule_json).unwrap_or(Value::Null),
+                    "device_id": task.device_id,
+                    "device_name": task.device_name,
+                    "cloud_capable": task.cloud_capable,
+                    "updated_at": task.updated_at,
+                }))
+                .collect();
+            axum::Json(result).into_response()
+        }
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取任务失败"),
+    }
+}
+
+async fn runs(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Query(q): Query<LimitQuery>,
+) -> Response {
+    let repo = TenantRepo::new(&state.pool, auth.tenant);
+    match repo.runs(q.limit.unwrap_or(50)).await {
+        Ok(rows) => axum::Json(rows).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取执行记录失败"),
+    }
+}
+
+async fn jobs(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+    match crate::executor::recent_jobs(&state.pool, auth.tenant, 100).await {
+        Ok(rows) => axum::Json(rows).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取云端作业失败"),
+    }
+}
+
+async fn trigger(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path((device_id, task_id)): Path<(i64, String)>,
+) -> Response {
+    let Some((executor, _)) =
+        (match device::task_device(&state.pool, auth.tenant, device_id, &task_id).await {
+            Ok(row) => row,
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取任务失败"),
+        })
+    else {
+        return json_error(StatusCode::NOT_FOUND, "没有这项任务");
+    };
+    if executor == "cloud" {
+        match crate::executor::trigger(&state.pool, auth.tenant, device_id, &task_id).await {
+            Ok(status) => axum::Json(json!({"kind": "cloud", "status": trigger_status(status)}))
+                .into_response(),
+            Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "提交云端作业失败"),
+        }
+    } else {
+        match device::enqueue(&state.pool, auth.tenant, device_id, &task_id).await {
+            Ok(queued) => axum::Json(json!({
+                "kind": "device",
+                "status": if queued { "queued" } else { "already_queued" },
+            }))
+            .into_response(),
+            Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "向设备发送任务失败"),
+        }
+    }
+}
+
+fn trigger_status(status: crate::executor::Trigger) -> &'static str {
+    match status {
+        crate::executor::Trigger::Queued => "queued",
+        crate::executor::Trigger::AlreadyQueued => "already_queued",
+        crate::executor::Trigger::AlreadyDone => "already_done",
+        crate::executor::Trigger::QuotaFull => "quota_full",
+        crate::executor::Trigger::NotCloud => "not_cloud",
+    }
+}

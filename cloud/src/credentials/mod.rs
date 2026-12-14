@@ -10,6 +10,7 @@ use sqlx::SqlitePool;
 
 use crate::audit;
 use crate::crypto::Keyring;
+use crate::daily;
 use crate::models::TenantId;
 
 pub const KIND_NEWAPI: &str = "newapi-token";
@@ -23,7 +24,9 @@ const MAX_PAYLOAD: usize = 8 * 1024;
 /// 站点签到按授权引用找，快照里没带授权引用的退回任务标识；刷步用租户下唯一的那份账号。
 /// 执行器按它取凭据，吊销设备时也按它判断一份凭据还有没有人在用。
 pub fn key_for(kind: &str, connection: Option<&str>, task_local_id: &str) -> (String, String) {
-    if kind == "site-checkin" {
+    if let Some(site) = daily::Site::from_kind(kind) {
+        (site.credential().into(), task_local_id.into())
+    } else if kind == "site-checkin" {
         (
             KIND_NEWAPI.to_string(),
             connection.unwrap_or(task_local_id).to_string(),
@@ -73,7 +76,9 @@ fn aad(kind: &str, subject: &str) -> Vec<u8> {
 
 /// 校验并规范化：返回 (规范化 origin, 序列化后的 payload)。
 pub fn validate(input: &CredentialInput) -> Result<(String, String)> {
-    if !matches!(input.kind.as_str(), KIND_NEWAPI | KIND_ZEPP) {
+    if !matches!(input.kind.as_str(), KIND_NEWAPI | KIND_ZEPP)
+        && daily::Site::from_credential(&input.kind).is_none()
+    {
         bail!("不支持的凭据类型");
     }
     let subject = input.subject.trim();
@@ -89,6 +94,17 @@ pub fn validate(input: &CredentialInput) -> Result<(String, String)> {
     }
     let obj = input.payload.as_object().context("凭据内容必须是对象")?;
     match input.kind.as_str() {
+        kind if daily::Site::from_credential(kind).is_some() => {
+            if input.origin != daily::Site::from_credential(&input.kind).unwrap().origin()
+                || obj.len() != 1
+                || !obj
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .is_some_and(daily::valid)
+            {
+                bail!("后台签到授权格式或服务地址无效");
+            }
+        }
         KIND_NEWAPI => {
             let token = obj
                 .get("token")

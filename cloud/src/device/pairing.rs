@@ -7,6 +7,36 @@ pub struct Paired {
     pub email: String,
 }
 
+/// 用 App 的有效个人会话直接登记当前设备，省去网页生成一次性配对码的来回切换。
+pub async fn register(pool: &SqlitePool, tenant: TenantId, device_name: &str) -> Result<Paired> {
+    let name = clean_device_name(device_name)?;
+    let now = Utc::now().timestamp();
+    let token = random_token(32);
+    let inserted = sqlx::query(
+        "INSERT INTO devices (tenant_id, name, token_hash, created_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(tenant.0)
+    .bind(&name)
+    .bind(token_hash(&token))
+    .bind(now)
+    .execute(pool)
+    .await?;
+    let email: (String,) =
+        sqlx::query_as("SELECT email FROM tenants WHERE id = ? AND status = 'active'")
+            .bind(tenant.0)
+            .fetch_one(pool)
+            .await?;
+    Ok(Paired {
+        auth: DeviceAuth {
+            tenant,
+            device_id: inserted.last_insert_rowid(),
+            name,
+        },
+        token,
+        email: email.0,
+    })
+}
+
 /// 网页生成配对码：10 分钟、一次性。
 pub async fn new_pairing_code(pool: &SqlitePool, tenant: TenantId) -> Result<String> {
     let code = random_token(4).to_uppercase();

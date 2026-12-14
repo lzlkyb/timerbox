@@ -212,6 +212,48 @@ pub(super) async fn api_heartbeat(
     }
 }
 
+/// 桌面端的云端任务「立即执行」。设备令牌只能触发自己名下的云端任务。
+pub(super) async fn api_device_trigger(
+    State(state): State<AppState>,
+    DeviceAuth(dev): DeviceAuth,
+    Path(task_id): Path<String>,
+) -> Response {
+    let Some((executor, _)) =
+        (match device::task_device(&state.pool, dev.tenant, dev.device_id, &task_id).await {
+            Ok(row) => row,
+            Err(_) => return device_unauthorized("读取任务失败"),
+        })
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"error": "没有这项任务"})),
+        )
+            .into_response();
+    };
+    if executor != "cloud" {
+        return (
+            StatusCode::CONFLICT,
+            axum::Json(json!({"error": "这项任务当前不由云端执行"})),
+        )
+            .into_response();
+    }
+    match crate::executor::trigger(&state.pool, dev.tenant, dev.device_id, &task_id).await {
+        Ok(status) => axum::Json(json!({"status": match status {
+            crate::executor::Trigger::Queued => "queued",
+            crate::executor::Trigger::AlreadyQueued => "already_queued",
+            crate::executor::Trigger::AlreadyDone => "already_done",
+            crate::executor::Trigger::QuotaFull => "quota_full",
+            crate::executor::Trigger::NotCloud => "not_cloud",
+        }}))
+        .into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(json!({"error": "提交云端作业失败"})),
+        )
+            .into_response(),
+    }
+}
+
 pub(super) async fn api_ack(
     State(state): State<AppState>,
     DeviceAuth(dev): DeviceAuth,

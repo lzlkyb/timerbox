@@ -122,7 +122,9 @@ pub(super) fn validate_task(t: &SnapshotTask) -> Result<()> {
     if t.local_id.is_empty() || t.local_id.len() > 120 {
         bail!("任务标识不合法");
     }
-    if !matches!(t.kind.as_str(), "zepp-step" | "site-checkin") {
+    if !matches!(t.kind.as_str(), "zepp-step" | "site-checkin")
+        && crate::daily::Site::from_kind(&t.kind).is_none()
+    {
         bail!("不支持的任务类型: {}", t.kind);
     }
     if t.name.trim().is_empty() || t.name.chars().count() > 80 {
