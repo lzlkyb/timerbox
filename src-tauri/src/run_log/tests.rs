@@ -144,6 +144,7 @@ fn cloud_cfg() -> AppConfig {
             ua_ch: None,
             bound_at: 0,
             paused_tasks: Vec::new(),
+            verification: Default::default(),
         }],
         tasks: vec![
             TaskConfig {

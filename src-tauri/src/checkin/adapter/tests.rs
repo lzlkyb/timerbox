@@ -135,3 +135,51 @@ fn site_message_is_bounded() {
         MAX_SITE_MESSAGE
     );
 }
+
+#[test]
+fn only_explicit_today_state_allows_a_decision() {
+    let invalid = Ok(serde_json::json!({"status":500,"body":{"success":true,"data":{"id":42}}}));
+    assert!(judge_self(&invalid).is_err());
+    use serde_json::json;
+    let status = StatusQuery {
+        api: "/api/user/checkin".into(),
+        done_field: "stats.checked_in_today".into(),
+    };
+    for flag in [true, false] {
+        let response = json!({"status":200,"body":{"success":true,"data":{"enabled":true,"stats":{"checked_in_today":flag}}}});
+        assert_eq!(today_state(&status, &response), Some(flag));
+        for code in [401, 403, 429, 500] {
+            let mut v = response.clone();
+            v["status"] = json!(code);
+            assert_eq!(today_state(&status, &v), None);
+        }
+    }
+    for data in [
+        json!({}),
+        json!({"quota":42}),
+        json!({"stats":{"checked_in_today":"false"}}),
+        json!({"enabled":false,"stats":{"checked_in_today":false}}),
+    ] {
+        assert_eq!(
+            today_state(
+                &status,
+                &json!({"status":200,"body":{"success":true,"data":data}})
+            ),
+            None
+        );
+    }
+}
+
+#[test]
+fn relogin_requires_identity_and_an_explicit_flag() {
+    for data in [
+        serde_json::json!({"id":42,"checked_in":0}),
+        serde_json::json!({"checked_in":true}),
+    ] {
+        let response = serde_json::json!({"success":true,"data":data});
+        assert!(matches!(
+            classify_login_receipt(tpl(), &response, Some("42")),
+            Receipt::Unconfirmed { .. }
+        ));
+    }
+}

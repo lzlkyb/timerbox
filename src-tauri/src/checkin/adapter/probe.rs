@@ -18,10 +18,6 @@ pub(super) fn probe_self(flow: &mut Flow, session: &str, input: &RunInput) -> Se
     }
 }
 
-pub(super) fn probe_logged_in(flow: &mut Flow, session: &str, input: &RunInput) -> bool {
-    matches!(probe_self(flow, session, input), SelfProbe::LoggedIn(_))
-}
-
 /// 登录态接口的一次应答说明了什么。
 ///
 /// 返回 `Ok(Some(用户对象))`：已登录；`Ok(None)`：站点明确说了没登录
@@ -32,7 +28,7 @@ pub(super) fn judge_self(read: &Result<Value>) -> Result<Option<&Value>, String>
         Err(e) => return Err(e.to_string()),
     };
     let status = v["status"].as_i64().unwrap_or(0);
-    if v["body"]["success"] == true {
+    if status == 200 && v["body"]["success"] == true {
         return Ok(Some(&v["body"]["data"]));
     }
     if status == 200 || status == 401 || status == 403 {
@@ -64,8 +60,17 @@ pub(super) fn read_balance(flow: &mut Flow, session: &str, input: &RunInput) -> 
     }
 }
 
-pub(super) fn is_done(status: &StatusQuery, body: &Value) -> bool {
-    body["success"] == true && dig(&body["data"], &status.done_field) == true
+/// 缺字段、活动关闭或 HTML 挑战页都不能作为「可以提交」的证据。
+pub(crate) fn today_state(status: &StatusQuery, response: &Value) -> Option<bool> {
+    let body = &response["body"];
+    if response["status"] != 200 || body["success"] != true {
+        return None;
+    }
+    let data = &body["data"];
+    if data.get("enabled").is_some_and(|v| v != true) {
+        return None;
+    }
+    dig(data, &status.done_field).as_bool()
 }
 
 /// 按 `a.b.c` 取嵌套字段；缺任何一段都得到 `Null`。
@@ -139,7 +144,12 @@ pub fn classify_login_receipt(
             expected: expected.to_string(),
         };
     }
-    if receipt_ok(&body["data"], receipt_field) {
+    if expected_account.is_some() && got.is_empty() {
+        return Receipt::Unconfirmed {
+            detail: "登录回执缺少账号标识，无法核对签到账号".into(),
+        };
+    }
+    if dig(&body["data"], receipt_field) == true {
         return Receipt::CheckedIn {
             receipt: format!("回执字段 {receipt_field} 已返回（官网提示：{receipt_text}）"),
         };
@@ -163,8 +173,8 @@ pub fn receipt_to_outcome(receipt: Receipt) -> CheckinOutcome {
         Receipt::CheckedIn { receipt } => CheckinOutcome::CheckedIn { receipt },
         Receipt::AlreadyCheckedIn { evidence } => CheckinOutcome::AlreadyCheckedIn { evidence },
         Receipt::Unconfirmed { detail } => CheckinOutcome::Unconfirmed { detail },
-        Receipt::AccountMismatch { got, expected } => CheckinOutcome::NeedsAuth {
-            reason: format!("登录得到的账号（id {got}）与绑定账号（id {expected}）不一致"),
+        Receipt::AccountMismatch { .. } => CheckinOutcome::NeedsAuth {
+            reason: "登录得到的账号与绑定账号不一致".into(),
         },
         // 登录已经发出去了，站点给的是否定的回答：落定这一天，不再重复登录
         Receipt::Rejected { detail } => CheckinOutcome::Refused { detail },

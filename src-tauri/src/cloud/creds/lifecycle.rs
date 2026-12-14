@@ -222,6 +222,10 @@ pub fn reupload_all(app: &AppHandle) -> Result<usize, String> {
                 (label, String::new(), payload)
             }),
             TaskSpec::SiteCheckin { .. } => export_site(&state, &cfg, task),
+            TaskSpec::DailyCheckin { site } => {
+                crate::commands::daily_payload(*site, task, &st.server_origin())
+            }
+            TaskSpec::ManualCheckin { .. } => continue,
         };
         let sent = built.and_then(|(label, origin, payload)| {
             upload(&client, &data_dir, &key, label, origin, payload)

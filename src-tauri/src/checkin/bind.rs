@@ -108,7 +108,12 @@ fn drive(
 ) -> Result<BindSuccess, String> {
     let tpl = opts.tpl;
     let entry = tpl.origin_for(&opts.origin).to_string();
-    let mut interest: Vec<String> = tpl.methods.iter().map(|m| m.callback_api.clone()).collect();
+    let mut interest: Vec<String> = tpl
+        .methods
+        .iter()
+        .filter(|m| !m.callback_api.is_empty())
+        .map(|m| m.callback_api.clone())
+        .collect();
     interest.push(tpl.self_api.clone());
     let mut flow = Flow::new(&mut browser.cdp, tpl, interest, None);
     let (session, target) = main_page(flow.cdp).map_err(|e| e.to_string())?;
@@ -158,13 +163,17 @@ fn drive(
         while handled < flow.obs().hits.len() {
             let hit = flow.obs().hits[handled].clone();
             handled += 1;
+            // 试用站点等浏览器回到站内，再同时确认账号和签到状态。仅有登录回调不足以开通。
+            if tpl.local_trial() {
+                continue;
+            }
             let Some(method) = tpl.methods.iter().find(|m| m.callback_api == hit.api) else {
                 continue;
             };
             let Ok(body) = flow.read_body(&hit) else {
                 continue;
             };
-            if body["success"] != true || body["message"] == "bind" {
+            if hit.status != 200 || body["success"] != true || body["message"] == "bind" {
                 continue;
             }
             let Some((account_id, account_label)) = identity_of(tpl, &body["data"]) else {
@@ -173,7 +182,13 @@ fn drive(
             check_same_account(opts, &account_id)?;
             let (user_agent, ua_ch) = read_user_agent(&mut flow, &session);
             // 回执先算出来：account_id 马上要被移进 BindSuccess
-            let receipt = receipt_to_outcome(classify_login_receipt(tpl, &body, Some(&account_id)));
+            let receipt = if tpl.action.status_query().is_some() {
+                CheckinOutcome::Unconfirmed {
+                    detail: "已绑定账号，尚未执行独立签到".into(),
+                }
+            } else {
+                receipt_to_outcome(classify_login_receipt(tpl, &body, Some(&account_id)))
+            };
             flow.close_popups();
             return Ok(BindSuccess {
                 login_method: method.id.clone(),
@@ -199,7 +214,7 @@ fn drive(
                     &js_fetch("GET", &tpl.self_api),
                     Duration::from_secs(20),
                 )
-                .is_ok_and(|v| v["body"]["success"] == true);
+                .is_ok_and(|v| v["status"] == 200 && v["body"]["success"] == true);
             logged_streak = if logged { logged_streak + 1 } else { 0 };
             // 还没登录：拉长间隔，别在用户填验证码的时候一直打扰站点。
             // 一探测到登录态就改回密集探测 —— 「连续三次」的确认不该让人多等。
@@ -216,10 +231,25 @@ fn drive(
                         Duration::from_secs(20),
                     )
                     .map_err(|e| format!("读取站点账号失败: {e}"))?;
+                if v["status"] != 200 || v["body"]["success"] != true {
+                    return Err("无法确认当前站点登录状态".into());
+                }
                 let Some((account_id, account_label)) = identity_of(tpl, &v["body"]["data"]) else {
                     return Err("站点没有返回可识别的账号".into());
                 };
                 check_same_account(opts, &account_id)?;
+                if tpl.local_trial() {
+                    let status = tpl.action.status_query().ok_or("该站点缺少状态查询")?;
+                    let response = flow
+                        .eval(
+                            &session,
+                            &js_fetch("GET", &status.api),
+                            Duration::from_secs(20),
+                        )
+                        .map_err(|_| "无法查询今日签到状态，未绑定")?;
+                    crate::checkin::adapter::today_state(status, &response)
+                        .ok_or("未取得有效的今日签到状态，暂时无法绑定。可继续使用本机提醒。")?;
+                }
                 let (user_agent, ua_ch) = read_user_agent(&mut flow, &session);
                 return Ok(BindSuccess {
                     login_method: selected.id.clone(),

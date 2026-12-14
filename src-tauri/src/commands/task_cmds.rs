@@ -143,10 +143,18 @@ pub fn remove_task(app: AppHandle, state: State<AppState>, task_id: String) -> R
 /// `remove_task` 的内核，理由同上。
 pub fn remove_task_core(state: &AppState, task_id: &str) -> Result<(), String> {
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let daily = cfg
+        .tasks
+        .iter()
+        .any(|t| t.id == task_id && matches!(t.spec, TaskSpec::DailyCheckin { .. }));
     cfg.tasks.retain(|t| t.id != task_id);
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
     state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+    if daily && let Err(error) = super::forget_daily(task_id) {
+        // 本机凭据清理失败也要继续撤销远端任务。
+        log::warn!("{error}");
+    }
     Ok(())
 }
 

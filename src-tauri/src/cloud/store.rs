@@ -47,10 +47,20 @@ pub struct CloudState {
     pub origin: String,
     #[serde(default)]
     pub device_id: i64,
+    /// 旧设备按原范围推送，避免整份替换时删掉网页上的镜像。
+    #[serde(default)]
+    pub cloud_tasks_only: bool,
     #[serde(default)]
     pub token: String,
     #[serde(default)]
     pub email: String,
+    /// App 内按需登录的用户会话，与后台运行所用的设备令牌分开保存。
+    #[serde(default)]
+    pub account_token: String,
+    #[serde(default)]
+    pub account_email: String,
+    #[serde(default)]
+    pub account_is_admin: bool,
     #[serde(default)]
     pub device_name: String,
     #[serde(default)]
@@ -120,6 +130,9 @@ pub fn file(data_dir: &Path) -> PathBuf {
 pub fn disconnected(st: &CloudState) -> CloudState {
     CloudState {
         origin: st.origin.clone(),
+        account_token: st.account_token.clone(),
+        account_email: st.account_email.clone(),
+        account_is_admin: st.account_is_admin,
         ..Default::default()
     }
 }

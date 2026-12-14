@@ -25,6 +25,10 @@ pub fn record_binding(
     receipt: &CheckinOutcome,
     now: DateTime<Local>,
 ) {
+    // 独立动作的登录只建立授权，签到前还需要单独查询今日状态。
+    if tpl.action.status_query().is_some() {
+        return;
+    }
     let now_ts = now.timestamp();
     let day = now.format("%Y-%m-%d").to_string();
     let mut l = ledger::load(data_dir);
@@ -87,7 +91,7 @@ pub fn resolve_recovery(
         updated_at: rec.updated_at,
         acknowledged: false,
     };
-    let verdict = verify_unresolved(
+    let outcome = verify_unresolved(
         &tpl,
         conn,
         &biz,
@@ -96,7 +100,7 @@ pub fn resolve_recovery(
         data_dir,
     );
     let mut l = ledger::load(data_dir);
-    let outcome = conclude_recovery(&mut l, &biz, verdict, &rec.trigger, now_ts);
+    ledger::resolve(&mut l, &biz, &outcome, now_ts);
     persist(data_dir, &l);
     Some(RecoveryResult {
         task_id,
@@ -114,34 +118,6 @@ pub fn resolve_recovery(
             retry_after: None,
         },
     })
-}
-
-/// 启动核实得出结论之后怎么落登记，并返回要写进运行记录与通知的结论。
-///
-/// 「回查说没签成」时**重新打开这一天**，而不是落定成「待确认」：落定之后，
-/// 手动执行会被去重跳过，「可手动执行一次」就是一句空话；执行路径上同样的回查
-/// 结论本来就会重开（见 [`execute`]）。重开是安全的 —— 前提是回查过站点状态。
-pub(super) fn conclude_recovery(
-    l: &mut ledger::Ledger,
-    biz: &BizKey,
-    verdict: UnresolvedVerdict,
-    trigger: &str,
-    now_ts: i64,
-) -> CheckinOutcome {
-    match verdict {
-        UnresolvedVerdict::Settled(outcome) => {
-            ledger::resolve(l, biz, &outcome, now_ts);
-            outcome
-        }
-        UnresolvedVerdict::NotCheckedIn => {
-            ledger::reopen(l, biz);
-            CheckinOutcome::Unconfirmed {
-                detail: format!(
-                    "{trigger}的登录未生效（回查显示当天未签到），可以手动执行，或等下一个时间点自动签到"
-                ),
-            }
-        }
-    }
 }
 
 pub(super) fn persist(data_dir: &Path, ledger: &ledger::Ledger) {

@@ -19,6 +19,7 @@ pub(super) fn site_checkin_and_zepp_tasks_roundtrip_together() {
         ua_ch: None,
         bound_at: 1,
         paused_tasks: Vec::new(),
+        verification: Default::default(),
     }];
     let json = serde_json::to_string(&c).unwrap();
     assert!(json.contains("\"kind\":\"zepp-step\""));

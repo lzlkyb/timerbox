@@ -113,6 +113,21 @@ impl SiteTemplate {
         }
         for entry in self.origins() {
             let url = Url::parse(entry).map_err(|_| format!("站点入口不是合法地址: {entry}"))?;
+            if crate::checkin::registry::candidates().iter().any(|s| {
+                url.host_str().is_some_and(|host| {
+                    let domain = s
+                        .origin
+                        .trim_start_matches("https://")
+                        .trim_start_matches("www.");
+                    let host = host.trim_end_matches('.');
+                    host == domain
+                        || host
+                            .strip_suffix(domain)
+                            .is_some_and(|prefix| prefix.ends_with('.'))
+                })
+            }) {
+                return Err("该站点尚未验收，请使用本机签到提醒".into());
+            }
             if !strict {
                 continue;
             }

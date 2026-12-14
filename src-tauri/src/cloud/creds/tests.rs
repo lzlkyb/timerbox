@@ -47,6 +47,7 @@ fn conn(id: &str, account_id: &str) -> SiteConnection {
         ua_ch: None,
         bound_at: 0,
         paused_tasks: Vec::new(),
+        verification: Default::default(),
     }
 }
 

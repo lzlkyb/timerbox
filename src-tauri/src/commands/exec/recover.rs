@@ -14,8 +14,8 @@ pub fn busy_result(cfg: &AppConfig, connection: &str) -> CheckinResult {
         login_method: conn.map(|c| c.login_method.clone()).unwrap_or_default(),
         account: conn.map(|c| c.account_label.clone()).unwrap_or_default(),
         business_day: chrono::Local::now().format("%Y-%m-%d").to_string(),
-        outcome: CheckinOutcome::Retryable {
-            detail: "站点会话正被占用（可能正在绑定账号），稍后重试".into(),
+        outcome: CheckinOutcome::Deferred {
+            detail: "站点会话正被占用（可能正在绑定账号），本次未提交".into(),
         },
         elapsed_ms: 0,
         balance: checkin::result::BalanceReading::default(),

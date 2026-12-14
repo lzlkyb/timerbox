@@ -20,6 +20,15 @@ pub fn get_config(state: State<AppState>) -> Result<AppConfig, String> {
     for a in &mut cfg.accounts {
         a.password.clear();
     }
+    let mut connections = std::mem::take(&mut cfg.site_connections);
+    for conn in &mut connections {
+        let Some(tpl) = crate::checkin::template::resolve(&cfg, &conn.template) else {
+            conn.verification = Default::default();
+            continue;
+        };
+        crate::checkin::acceptance::invalidate_if_changed(conn, &tpl);
+    }
+    cfg.site_connections = connections;
     Ok(cfg)
 }
 
@@ -66,15 +75,23 @@ fn save_config_core(state: &AppState, mut cfg: AppConfig) -> Result<AppConfig, S
     for task in &mut cfg.tasks {
         task.cloud = old.tasks.iter().any(|t| t.id == task.id && t.cloud);
     }
+    // 站点、授权和人工确认由专用命令维护。防止旧窗口覆盖当日确认或替换任务目标。
+    cfg.site_templates = old.site_templates.clone();
+    cfg.site_connections = old.site_connections.clone();
+    for task in &mut cfg.tasks {
+        let saved = old.tasks.iter().find(|t| t.id == task.id);
+        match (saved.map(|t| &t.spec), &task.spec) {
+            (Some(config::TaskSpec::ZeppStep { .. }) | None, config::TaskSpec::ZeppStep { .. }) => {
+            }
+            (Some(spec), _) if spec.kind_id() == task.spec.kind_id() => task.spec = spec.clone(),
+            _ => return Err("任务类型或授权已变更，请刷新后重试".into()),
+        }
+    }
     // 必须在补回之后才校验：查的是真正要落盘的那一份（比如账号变了、已上云的任务不再满足条件）
     config::sanitize(&mut cfg)?;
     // 前端拿不到密码（get_config 已清空），回传空串表示「不修改」。
     // 不补回旧值的话，任何一次保存（改步数、改时间）都会把密码抹成空。
     config::merge_missing_passwords(&mut cfg, &old);
-    // 站点授权只经专用命令（绑定/解绑）增删。前端回传的是它手上的整份配置，
-    // 可能已经落后于后端：照单全收会把刚绑好的授权、或刚被标记的「需重新授权」
-    // 用旧快照盖掉。
-    cfg.site_connections = old.site_connections.clone();
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
     *old = cfg.clone();
     drop(old);

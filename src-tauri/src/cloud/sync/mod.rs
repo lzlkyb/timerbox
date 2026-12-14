@@ -54,14 +54,19 @@ fn local_timezone() -> String {
 /// 真出现这种配置（模板换了、账号变了）时宁可让云端先不管它，也不能让一条坏数据
 /// 把整份快照连同其它任务一起拖垮。站点能不能上云只认
 /// [`config::template_cloud_capable`]，与开启云端执行时的检查是同一条判断。
-pub fn snapshot_json(cfg: &AppConfig) -> Value {
+fn snapshot_json(cfg: &AppConfig, cloud_tasks_only: bool) -> Value {
     let now = chrono::Utc::now().timestamp();
     let timezone = local_timezone();
     let tasks: Vec<Value> = cfg
         .tasks
         .iter()
-        .map(|t| {
+        .filter(|t| !cloud_tasks_only || t.cloud)
+        .filter_map(|t| {
             let (kind, template_id, connection_local_id, cloud_capable) = match &t.spec {
+                // 人工提醒只在本机运行。云端不接受此类型，混入会导致整份快照被拒收。
+                TaskSpec::DailyCheckin{..} if !t.cloud => return None,
+                TaskSpec::DailyCheckin{site} => (site.kind(), Value::Null, Value::Null, true),
+                TaskSpec::ManualCheckin { .. } => return None,
                 TaskSpec::ZeppStep { .. } => ("zepp-step", Value::Null, Value::Null, true),
                 TaskSpec::SiteCheckin {
                     template,
@@ -71,11 +76,12 @@ pub fn snapshot_json(cfg: &AppConfig) -> Value {
                     json!(template),
                     json!(connection),
                     // 站点签到要浏览器登录；只有靠接口就能签、能回查的站点云端才做得了
-                    crate::checkin::template::resolve(cfg, template)
-                        .is_some_and(|tpl| config::template_cloud_capable(&tpl)),
+                    (t.cloud || crate::checkin::acceptance::eligible(cfg, t, false))
+                        && crate::checkin::template::resolve(cfg, template)
+                            .is_some_and(|tpl| config::template_cloud_capable(&tpl)),
                 ),
             };
-            json!({
+            Some(json!({
                 "local_id": t.id,
                 "kind": kind,
                 "name": t.name,
@@ -85,9 +91,9 @@ pub fn snapshot_json(cfg: &AppConfig) -> Value {
                 "template_id": template_id,
                 "connection_local_id": connection_local_id,
                 "cloud_capable": cloud_capable,
-                "timezone": timezone,
+                "timezone": if matches!(t.spec,TaskSpec::DailyCheckin{..}) { FALLBACK_TIMEZONE } else { &timezone },
                 "updated_at": now,
-            })
+            }))
         })
         .collect();
     json!({ "schema": 1, "tasks": tasks })
@@ -107,7 +113,7 @@ pub fn push(app: &AppHandle) -> Result<usize, String> {
         .lock()
         .map(|c| c.clone())
         .unwrap_or_else(|e| e.into_inner().clone());
-    let tasks = snapshot_json(&cfg)["tasks"].clone();
+    let tasks = snapshot_json(&cfg, st.cloud_tasks_only)["tasks"].clone();
     let client = CloudClient::new(&st.server_origin(), &st.token)?;
     let n = match client.snapshot(&tasks) {
         Ok(n) => n,
@@ -166,6 +172,8 @@ pub fn start(app: AppHandle) {
                 continue;
             }
 
+            // 整份替换会删除缺失的任务，后台旧快照不能越过用户刚完成的切换。
+            let push_guard = PUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let tasks = {
                 let state = app.state::<AppState>();
                 let cfg = state
@@ -173,7 +181,7 @@ pub fn start(app: AppHandle) {
                     .lock()
                     .map(|c| c.clone())
                     .unwrap_or_else(|e| e.into_inner().clone());
-                snapshot_json(&cfg)["tasks"].clone()
+                snapshot_json(&cfg, st.cloud_tasks_only)["tasks"].clone()
             };
             let hash = hash_json(&tasks);
             let now = chrono::Utc::now().timestamp();
@@ -190,6 +198,7 @@ pub fn start(app: AppHandle) {
                     Err(e) => store::note_error(&data_dir, &e),
                 }
             }
+            drop(push_guard);
             if client.revoked() {
                 on_revoked(&app, &st.token);
                 continue;

@@ -57,6 +57,7 @@ function conn(over: Partial<SiteConnection> = {}): SiteConnection {
     login_method: "github",
     account_label: "ab***wxyz",
     auth_state: "ok",
+    verification: { first_day: "2026-12-12", verified_day: "2026-12-13" },
     paused_tasks: [],
     ...over,
   };
@@ -126,6 +127,8 @@ function tags(): (string | undefined)[] {
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+  HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
   onBind.mockReset();
   onUnbind.mockReset();
   onNotify.mockReset();
@@ -143,7 +146,7 @@ afterEach(async () => {
 describe("签到任务卡的授权状态", () => {
   it("授权可用：显示站点与脱敏账号，可以执行", async () => {
     await mount(checkinTask(), [conn()]);
-    expect(tags()).toEqual(["签到", "AgentRouter · ab***wxyz"]);
+    expect(tags()).toEqual(["站点签到", "本机已验证", "AgentRouter · ab***wxyz"]);
     expect(button("执行")).toBeDefined();
     expect(button("执行")?.disabled).toBe(false);
     expect(button("绑定账号")).toBeUndefined();
@@ -152,7 +155,7 @@ describe("签到任务卡的授权状态", () => {
 
   it("没有授权记录：标「待授权」，执行的位置换成绑定账号", async () => {
     await mount(checkinTask(), []);
-    expect(tags()).toEqual(["签到", "待授权"]);
+    expect(tags()).toEqual(["站点签到", "待授权"]);
     expect(button("执行")).toBeUndefined();
     await click("绑定账号");
     expect(onBind).toHaveBeenCalledWith(checkinTask(), "bind");
@@ -160,7 +163,7 @@ describe("签到任务卡的授权状态", () => {
 
   it("授权失效：标「需重新授权」，引导去重新登录而不是执行", async () => {
     await mount(checkinTask(), [conn({ auth_state: "needs-auth" })]);
-    expect(tags()).toEqual(["签到", "需重新授权"]);
+    expect(tags()).toEqual(["站点签到", "需重新授权"]);
     expect(button("执行")).toBeUndefined();
     await click("重新授权");
     expect(onBind).toHaveBeenCalledWith(checkinTask(), "reauth");
@@ -324,7 +327,7 @@ describe("由云端执行", () => {
   it("站点签到的等待说明是「读取登录会话」：这一步要开一次浏览器", async () => {
     let finish!: () => void;
     onSetCloud.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
-    await mount(checkinTask({ template: relay.id }), [], false, {
+    await mount(checkinTask({ template: relay.id }), [conn({ template: relay.id })], false, {
       templates: [relay],
       onSetCloud,
     });
@@ -348,17 +351,19 @@ describe("由云端执行", () => {
     expect(cloudSwitch()?.disabled).toBe(false);
   });
 
-  it("已经由云端执行：标出来，「执行」停用并说明原因，开关留着好关", async () => {
+  it("已经由云端执行：标出来，并允许从任务卡直接触发", async () => {
     const task: TaskConfig = { ...zeppTask, cloud: true };
     await mount(task, [], false, { onSetCloud });
-    expect(tags()).toEqual(["刷步", "云端执行"]);
-    expect(button("执行")?.disabled).toBe(true);
-    expect(button("执行")?.title).toBe("这个任务由云端执行，不会在这台电脑上运行");
+    expect(host.querySelector('.task-location [aria-pressed="true"]')?.textContent).toBe("云端");
+    expect(button("执行")?.disabled).toBe(false);
+    expect(button("执行")?.title).toBe("立即执行这个任务");
 
     await expand();
     expect(cloudSwitch()?.checked).toBe(true);
     expect(host.textContent).toContain("云端执行");
     await flip();
+    expect(onSetCloud).not.toHaveBeenCalled();
+    await click("确认切回本地");
     expect(onSetCloud).toHaveBeenCalledWith(task, false);
   });
 
@@ -368,5 +373,27 @@ describe("由云端执行", () => {
     expect(alerts()).toEqual([
       "云端执行的条件已不满足：云端刷步目前只支持单个启用的账号（当前启用了 2 个）",
     ]);
+  });
+});
+
+describe("本机试用的站点签到", () => {
+  it("简直了在授权后直接定时核对，保留人工签到入口", async () => {
+    const template = "jianzhile.assisted";
+    await mount(checkinTask({ template }), [conn({ template, verification: undefined })], false,
+      { templates: [{ ...relay, id: template, label: "简直了" }], onSetCloud });
+    expect(button("去签到并核对")).toBeDefined();
+    expect(host.textContent).not.toContain("跨日并重启");
+    await expand();
+    expect(host.textContent).toContain("仅支持本机试用");
+    expect(button("只查今日状态")).toBeDefined();
+  });
+  it("SeekAI 即使已验证也不开放云端", async () => {
+    const template = "seekai.daily-checkin";
+    await mount(checkinTask({ template }), [conn({ template })], false,
+      { templates: [{ ...relay, id: template, label: "SeekAI" }], onSetCloud });
+    expect(button("执行")).toBeDefined();
+    await expand();
+    expect(host.textContent).toContain("仅支持本机试用");
+    expect(host.querySelector('[aria-label="由云端执行"]')).toBeNull();
   });
 });

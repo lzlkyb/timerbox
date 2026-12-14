@@ -12,28 +12,57 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "code", rename_all = "kebab-case")]
 pub enum CheckinOutcome {
     /// 本次拿到了站点的签到回执。
-    CheckedIn { receipt: String },
+    CheckedIn {
+        receipt: String,
+    },
+    /// 用户确认已手动完成。该结论是自我报告，不是站点回执。
+    UserConfirmed {
+        detail: String,
+    },
+    /// 到点后提醒用户手动签到。
+    UserActionRequired {
+        detail: String,
+    },
+    Deferred {
+        detail: String,
+    },
     /// 站点明确表示当天已签到。
-    AlreadyCheckedIn { evidence: String },
+    AlreadyCheckedIn {
+        evidence: String,
+    },
     /// 登录或动作完成了，但站点没有给出签到证据。
-    Unconfirmed { detail: String },
+    Unconfirmed {
+        detail: String,
+    },
     /// 去重后没有提交（同一计划实例或同一业务日已处理过）。
-    Skipped { reason: String },
+    Skipped {
+        reason: String,
+    },
     /// 提交之后没有拿到回执，也无法回查。不重复提交，留给人工核对。
-    NeedsVerification { detail: String },
+    NeedsVerification {
+        detail: String,
+    },
     /// 授权失效、需要验证码或 MFA、登录账号与绑定不一致。
-    NeedsAuth { reason: String },
+    NeedsAuth {
+        reason: String,
+    },
     /// 站点拒绝、模板失效、导航越界、执行器不可用。终止本次运行。
     /// 只用于**提交之前**的确定性失败：站点那边什么都没收到。
-    SiteRejected { detail: String },
+    SiteRejected {
+        detail: String,
+    },
     /// 动作已经发出，站点明确拒绝了（签到接口返回失败、登录回调报错）。
     ///
     /// 与 [`Self::SiteRejected`] 的区别在**时机**：那是提交之前的失败，这里是站点
     /// 收到了、给了否定的回答。再提交一次只会得到同样的拒绝，还多一次可疑的
     /// 自动化操作 —— 所以落定业务日，只通知人。
-    Refused { detail: String },
+    Refused {
+        detail: String,
+    },
     /// 提交之前的临时故障，可以安全重做。
-    Retryable { detail: String },
+    Retryable {
+        detail: String,
+    },
 }
 
 impl CheckinOutcome {
@@ -41,6 +70,9 @@ impl CheckinOutcome {
     pub fn label(&self) -> &'static str {
         match self {
             Self::CheckedIn { .. } => "签到成功",
+            Self::UserConfirmed { .. } => "用户确认完成",
+            Self::UserActionRequired { .. } => "待手动签到",
+            Self::Deferred { .. } => "已延后",
             Self::AlreadyCheckedIn { .. } => "已签到",
             Self::Unconfirmed { .. } => "签到待确认",
             Self::Skipped { .. } => "已跳过",
@@ -56,6 +88,9 @@ impl CheckinOutcome {
     pub fn detail(&self) -> &str {
         match self {
             Self::CheckedIn { receipt }
+            | Self::Deferred { detail: receipt }
+            | Self::UserConfirmed { detail: receipt }
+            | Self::UserActionRequired { detail: receipt }
             | Self::AlreadyCheckedIn { evidence: receipt }
             | Self::Unconfirmed { detail: receipt }
             | Self::Skipped { reason: receipt }
@@ -112,7 +147,13 @@ impl CheckinOutcome {
     /// 「站点拒绝」同样落定：动作已经发出去了，站点给的是否定的回答。
     /// 只有「站点异常」和「可重试」发生在提交**之前**，站点那边什么都没做，不落定。
     pub fn settles_day(&self) -> bool {
-        !matches!(self, Self::SiteRejected { .. } | Self::Retryable { .. })
+        !matches!(
+            self,
+            Self::SiteRejected { .. }
+                | Self::Retryable { .. }
+                | Self::Deferred { .. }
+                | Self::UserActionRequired { .. }
+        )
     }
 }
 
@@ -183,6 +224,9 @@ mod tests {
             CheckinOutcome::CheckedIn {
                 receipt: "r".into(),
             },
+            CheckinOutcome::Deferred { detail: "d".into() },
+            CheckinOutcome::UserConfirmed { detail: "d".into() },
+            CheckinOutcome::UserActionRequired { detail: "d".into() },
             CheckinOutcome::AlreadyCheckedIn {
                 evidence: "e".into(),
             },
@@ -259,7 +303,7 @@ mod tests {
             .filter(|o| !o.settles_day())
             .map(|o| o.label())
             .collect();
-        assert_eq!(open, ["站点异常", "失败，稍后重试"]);
+        assert_eq!(open, ["已延后", "待手动签到", "站点异常", "失败，稍后重试"]);
     }
 
     /// 「站点拒绝」是提交之后才发生的：站点已经给过否定的回答，这一天不能再提交，

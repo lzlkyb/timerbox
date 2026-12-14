@@ -98,6 +98,22 @@ export function useTaskActions({
 
   async function runTask(t: TaskConfig) {
     if (running) return;
+    if (t.cloud) {
+      try {
+        const { status } = await api.triggerCloudTask(t.id);
+        const messages: Record<string, string> = {
+          queued: "「" + t.name + "」已排进云端队列",
+          already_queued: "「" + t.name + "」今天已经在队列中",
+          already_done: "「" + t.name + "」今天已经执行过",
+          quota_full: "今天的云端执行次数已用完",
+          not_cloud: "这项任务当前不由云端执行",
+        };
+        notify(messages[status] ?? "云端返回未知状态：" + status);
+      } catch (e) {
+        notify("云端触发失败: " + e);
+      }
+      return;
+    }
     holdRunning();
     try {
       await api.runTask(t.id);

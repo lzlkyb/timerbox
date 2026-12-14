@@ -35,30 +35,60 @@ pub(super) fn click_checkin(
 
     // 1) 会话必须还有效
     match probe_self(&mut flow, &main, input) {
-        SelfProbe::LoggedIn(data) => obs.balance.before = balance_of(input.tpl, &data),
-        SelfProbe::LoggedOut => {
+        SelfProbe::LoggedIn(data)
+            if !input.conn.account_id.is_empty()
+                && account_id_of(&data, &input.tpl.identity_id) == input.conn.account_id =>
+        {
+            obs.balance.before = balance_of(input.tpl, &data)
+        }
+        SelfProbe::LoggedOut | SelfProbe::LoggedIn(_) => {
             return RunStep::Done(CheckinOutcome::NeedsAuth {
-                reason: "站点登录已失效".into(),
+                reason: "站点登录已失效或与绑定账号不一致".into(),
             });
         }
         SelfProbe::Unsure(why) => return read_failed(why),
     }
     // 2) 已经签过就不再点。有回查能力的站点，「今天已签」是可以确定知道的。
     let current = flow.eval(&main, &js_fetch("GET", &status.api), API_TIMEOUT);
-    // 状态读不回来（限流、站点出错）就先别点：点下去多半也是同一个回答，
-    // 还平白多一次可疑的自动化操作。
-    if let Ok(v) = &current
-        && let Some(code) = v["status"].as_i64()
-        && (code == RATE_LIMITED || code >= 500 || code == 0)
-    {
+    let Ok(v) = current else {
         return RunStep::Done(CheckinOutcome::Retryable {
-            detail: format!("读取签到状态失败（HTTP {code}），稍后重试"),
+            detail: "无法查询今日状态，未提交".into(),
         });
+    };
+    match v["status"].as_i64().unwrap_or(0) {
+        401 | 403 => {
+            return RunStep::Done(CheckinOutcome::NeedsAuth {
+                reason: "查询签到状态需重新授权".into(),
+            });
+        }
+        code @ (RATE_LIMITED | 0 | 500..) => {
+            obs.retry_after = flow.hit(&status.api).and_then(|hit| hit.retry_after);
+            return RunStep::Done(CheckinOutcome::Retryable {
+                detail: format!("读取签到状态失败（HTTP {code}），未提交"),
+            });
+        }
+        _ => {}
     }
-    if current.as_ref().is_ok_and(|v| is_done(status, &v["body"])) {
-        return RunStep::Done(CheckinOutcome::AlreadyCheckedIn {
-            evidence: format!("状态回查：{}=true", status.done_field),
-        });
+    match today_state(status, &v) {
+        Some(true) => {
+            return RunStep::Done(CheckinOutcome::AlreadyCheckedIn {
+                evidence: format!("状态回查：{}=true", status.done_field),
+            });
+        }
+        Some(false) => {}
+        None if v["status"] == 200
+            && v["body"]["success"] == true
+            && v["body"]["data"]["enabled"] == false =>
+        {
+            return RunStep::Done(CheckinOutcome::Skipped {
+                reason: "站点未开放签到".into(),
+            });
+        }
+        None => {
+            return RunStep::Done(CheckinOutcome::SiteRejected {
+                detail: "无法确认今日状态，未提交，请核对站点签到规则".into(),
+            });
+        }
     }
     // 3) 等按钮 → 登记 → 点
     let point = match flow.locate(
@@ -93,6 +123,13 @@ pub(super) fn click_checkin(
             || f.obs().gone
     });
     if let Some(hit) = flow.hit_post(action_api).cloned() {
+        if hit.status == RATE_LIMITED {
+            // 签到请求被站点限流：站点没有处理它，等一会儿再来，不落定这一天
+            obs.retry_after = hit.retry_after;
+            return RunStep::Done(CheckinOutcome::Retryable {
+                detail: "站点限流了签到请求（HTTP 429），稍后重试".into(),
+            });
+        }
         let body = match flow.read_body(&hit) {
             Ok(b) => b,
             Err(e) => {
@@ -101,18 +138,19 @@ pub(super) fn click_checkin(
                 };
             }
         };
-        if hit.status == RATE_LIMITED {
-            // 签到请求被站点限流：站点没有处理它，等一会儿再来，不落定这一天
-            obs.retry_after = hit.retry_after;
-            return RunStep::Done(CheckinOutcome::Retryable {
-                detail: "站点限流了签到请求（HTTP 429），稍后重试".into(),
-            });
+        if !(200..300).contains(&hit.status) || !body["success"].is_boolean() {
+            return RunStep::Unknown {
+                detail: "签到响应异常".into(),
+            };
         }
         if body["success"] != true {
             // 站点先一步记了今天（点击前刚被别的会话签掉、或状态读取的窗口里跨了日切）：
             // 再回查一次状态，签过了就按「今天已签」收尾，不报成失败。
             let now = flow.eval(&main, &js_fetch("GET", &status.api), API_TIMEOUT);
-            if now.as_ref().is_ok_and(|v| is_done(status, &v["body"])) {
+            if now
+                .as_ref()
+                .is_ok_and(|v| today_state(status, v) == Some(true))
+            {
                 return RunStep::Done(CheckinOutcome::AlreadyCheckedIn {
                     evidence: format!(
                         "接口拒绝（{}），状态回查：{}=true",
@@ -132,7 +170,10 @@ pub(super) fn click_checkin(
         let claimed = receipt_ok(&body["data"], receipt_field);
         // 接口返回成功不等于额度到账：再回查一次，以状态为准。
         let after = flow.eval(&main, &js_fetch("GET", &status.api), API_TIMEOUT);
-        if after.as_ref().is_ok_and(|v| is_done(status, &v["body"])) {
+        if after
+            .as_ref()
+            .is_ok_and(|v| today_state(status, v) == Some(true))
+        {
             return RunStep::Done(CheckinOutcome::CheckedIn {
                 receipt: if claimed {
                     format!("接口回执 {receipt_field} 已返回，状态回查一致")
@@ -141,20 +182,15 @@ pub(super) fn click_checkin(
                 },
             });
         }
-        if claimed {
-            return RunStep::Done(CheckinOutcome::CheckedIn {
-                receipt: format!("接口回执 {receipt_field} 已返回（状态回查未确认）"),
-            });
-        }
-        return RunStep::Done(CheckinOutcome::Unconfirmed {
-            detail: "签到接口返回成功，但没有签到回执，状态回查也未确认".into(),
+        return RunStep::Done(CheckinOutcome::NeedsVerification {
+            detail: "签到接口返回成功，今日状态仍未确认，请到站点核对".into(),
         });
     }
-    // 同上：回调接口没被调用过，站点没有收到签到请求，这是确定性的站点异常。
+    // 已经尝试点击，越界拦截并不能证明站点未处理提交。
     if let Some(b) = flow.obs().blocked.clone() {
-        return RunStep::Done(CheckinOutcome::SiteRejected {
+        return RunStep::Unknown {
             detail: format!("签到过程中出现越界导航，已拦截: {b}"),
-        });
+        };
     }
     if flow.hit_failed_post(action_api) {
         return RunStep::Unknown {

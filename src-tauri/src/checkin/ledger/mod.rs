@@ -274,10 +274,8 @@ pub fn resolve(l: &mut Ledger, key: &BizKey, outcome: &CheckinOutcome, now: i64)
     }
 }
 
-/// 回查确认「上次并没有签成」之后，重新打开这一天，让后续触发可以再次提交。
-///
-/// 与 [`release`] 的区别：它作用在一条已经 `Submitted` 的登记上。能调用它的
-/// 前提是**回查过站点状态**，而不是猜测。
+/// 仅供测试模拟跨日，生产环境不因一次阴性回读重开当天。
+#[cfg(test)]
 pub fn reopen(l: &mut Ledger, key: &BizKey) {
     l.days.remove(&key.key());
 }

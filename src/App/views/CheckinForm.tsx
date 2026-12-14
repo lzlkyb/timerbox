@@ -45,6 +45,8 @@ export default function CheckinForm({
 
   const tpl = templates.find((t) => t.id === value.template);
   if (!tpl) return null;
+  const assisted = tpl.id === "jianzhile.assisted";
+  const seekai = tpl.id === "seekai.daily-checkin";
 
   async function probeSite() {
     const url = siteUrl.trim();
@@ -128,6 +130,7 @@ export default function CheckinForm({
             {templates.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.label}
+                {t.id === "jianzhile.assisted" ? "（人工签到 · 自动核对）" : t.id === "seekai.daily-checkin" ? "（本机试用）" : ""}
                 {t.id.startsWith("custom:") ? "（自行添加）" : ""}
               </option>
             ))}
@@ -136,7 +139,11 @@ export default function CheckinForm({
           <span className="checkin-value">{tpl.label}</span>
         )}
       </label>
-      {hint(tpl) && <p className="hint">{hint(tpl)}</p>}
+      {assisted ? (
+        <p className="hint">仅在本机定时查状态。未签到时会提醒你在站内完成验证，随后自动核对。需站点支持状态查询。</p>
+      ) : seekai ? (
+        <p className="hint">本机试用，官网连通性和接口尚未实测。请先确认 seekai.cc 仍为官方入口，且允许自动签到。登录后会先核对账号和今日状态。</p>
+      ) : hint(tpl) && <p className="hint">{hint(tpl)}</p>}
       {!value.task && (
         <div className="site-add">
           <button
@@ -258,8 +265,9 @@ export default function CheckinForm({
         {value.task
           ? `将打开一个浏览器窗口，请在其中完成 ${tpl.label} 登录，登录成哪个账号，这个任务就用哪个账号。`
           : `将打开一个浏览器窗口，请在其中完成 ${tpl.label} 登录，任务在绑定成功后创建。`}
-        {tpl.methods.every((m) => !m.verified) &&
-          "这些登录方式还没有在真实账号上完成实测，首次执行请留意日志。"}
+        {seekai && "请在两个不同日期分别点「执行」并取得签到成功回执，期间重启 TimerBox。已签到不计入验证。"}
+        {!assisted && !seekai && tpl.methods.every((m) => !m.verified) &&
+          "这些登录方式待实测。当前账号需在两个不同日期取得签到证据，期间重启 TimerBox，之后才按计划执行。"}
         {tpl.alt_origins?.length
           ? "原域名打不开时，可以在「站点入口」里换用站点公布的备用域名；备用域名下的登录还没有实测过。"
           : ""}

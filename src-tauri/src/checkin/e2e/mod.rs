@@ -224,6 +224,7 @@ fn fresh_conn(id: &str, tpl: &SiteTemplate) -> SiteConnection {
         ua_ch: None,
         bound_at: 0,
         paused_tasks: Vec::new(),
+        verification: Default::default(),
     }
 }
 

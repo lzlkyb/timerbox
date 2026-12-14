@@ -19,13 +19,12 @@ interface Props {
   busy: "on" | "off" | null;
   /** 条件不满足的原因（`cloudBlockReason`） */
   reason: string | null;
-  /** 上一次开关没成时后端给的原因：留在卡片上，不像 toast 那样一闪而过 */
-  error: string | null;
   /** 云端手里拿着谁的账号 */
   cred?: CloudCred;
   onToggle: (enabled: boolean) => void;
   /** 重新上传凭据：上次没传上去时的补救 */
   onRetry?: () => void;
+  disabled?: boolean;
 }
 
 /** 任务卡上的「执行位置」：开关、上传进度、云端用的是哪个账号、以及各类原因。 */
@@ -36,10 +35,10 @@ export default function CloudField({
   on,
   busy,
   reason,
-  error,
   cred,
   onToggle,
   onRetry,
+  disabled = false,
 }: Props) {
   if (!offered) {
     return <p className="hint">{reason}</p>;
@@ -55,7 +54,7 @@ export default function CloudField({
             aria-label="由云端执行"
             aria-describedby={`cloud-hint-${taskId}`}
             checked={on}
-            disabled={busy !== null}
+            disabled={disabled || busy !== null}
             onChange={(e) => onToggle(e.target.checked)}
           />
           <span className="track" />
@@ -102,11 +101,6 @@ export default function CloudField({
       {on && reason && (
         <p className="hint task-cloud-error" role="alert">
           云端执行的条件已不满足：{reason}
-        </p>
-      )}
-      {error && (
-        <p className="hint task-cloud-error" role="alert">
-          {error}
         </p>
       )}
     </div>

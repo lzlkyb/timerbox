@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppConfig, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState } from "./types";
+import type { AppCloudDashboard, AppConfig, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState } from "./types";
 
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
@@ -20,6 +20,13 @@ export const api = {
   setAccountEnabled: (user: string, enabled: boolean) =>
     invoke<void>("set_account_enabled", { user, enabled }),
   addTask: (name: string, kind: TaskKind) => invoke<string>("add_task", { name, kind }),
+  assistCheckin: (taskId: string) => invoke<string>("preview_checkin", { taskId, assist: true }),
+  previewCheckin: (taskId: string) => invoke<string>("preview_checkin", { taskId }),
+  bindDaily: (binding: import("./types").DailyBinding) => invoke<string>("bind_daily", { ...binding }),
+  addManualCheckin: (site: string) => invoke<string>("add_manual_checkin", { site }),
+  openWorkbuddy: () => invoke<void>("open_workbuddy"),
+  confirmManualCheckin: (taskId: string, day: string) =>
+    invoke<void>("confirm_manual_checkin", { taskId, day }),
   removeTask: (taskId: string) => invoke<void>("remove_task", { taskId }),
   // ---------- 站点签到 ----------
   listCheckinTemplates: () => invoke<SiteTemplate[]>("list_checkin_templates"),
@@ -62,6 +69,14 @@ export const api = {
   acknowledgeCheckin: (key: string) => invoke<boolean>("acknowledge_checkin", { key }),
   // ---------- 云端控制面 ----------
   getCloudState: () => invoke<CloudState>("get_cloud_state"),
+  cloudLogin: (email: string, password: string) =>
+    invoke<CloudState>("cloud_login", { email, password }),
+  cloudConnectDevice: () => invoke<CloudState>("cloud_connect_device"),
+  cloudLogout: () => invoke<CloudState>("cloud_logout"),
+  getAppCloudDashboard: () => invoke<AppCloudDashboard>("get_app_cloud_dashboard"),
+  triggerCloudTask: (id: string) => invoke<{ status: string }>("trigger_cloud_task", { id }),
+  triggerRemoteCloudTask: (deviceId: number, id: string) =>
+    invoke<{ status: string }>("trigger_remote_cloud_task", { deviceId, id }),
   /** 保存自定义地址；空串恢复默认。已连接时后端会拒绝换服务器 */
   setCloudOrigin: (origin: string) => invoke<CloudState>("set_cloud_origin", { origin }),
   /** 只读测试：确认地址是 TimerBox 云端且接口版本兼容 */

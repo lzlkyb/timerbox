@@ -19,6 +19,9 @@ export const CHECKIN_KIND_LABEL: Record<CheckinKind, string> = {
 };
 
 const LABEL: Record<CheckinOutcome["code"], string> = {
+  "user-action-required": "待手动签到",
+  "user-confirmed": "用户确认完成",
+  deferred: "已延后",
   "checked-in": "签到成功",
   "already-checked-in": "已签到",
   unconfirmed: "签到待确认",
@@ -86,6 +89,7 @@ export function retryText(r: CheckinResult): string | null {
  *  待确认与已跳过既不算成功也不算失败，不打扰用户。 */
 export function checkinTone(o: CheckinOutcome): CheckinTone {
   if (o.code === "checked-in" || o.code === "already-checked-in") return "ok";
+  if (o.code === "deferred" || o.code === "user-confirmed" || o.code === "user-action-required") return "muted";
   if (o.code === "unconfirmed" || o.code === "skipped") return "muted";
   return "warn";
 }
@@ -125,6 +129,7 @@ export function taskCanRun(
   if (!task.enabled) return false;
   if (task.cloud) return false;
   if (task.kind === "site-checkin") return checkinAuth(task, connections).state === "bound";
+  if (task.kind === "manual-checkin" || task.kind === "daily-checkin") return true;
   return enabledAccounts > 0;
 }
 
@@ -142,6 +147,7 @@ export function runBlockReason(
     if (auth.state === "reauth") return "重新授权后才能执行";
     return null;
   }
+  if (task.kind === "manual-checkin" || task.kind === "daily-checkin") return null;
   return enabledAccounts === 0 ? "先添加并启用账号" : null;
 }
 
@@ -158,6 +164,10 @@ export function cloudBlockReason(
   enabledAccounts: number,
   templates: SiteTemplate[],
 ): string | null {
+  if (task.kind === "manual-checkin") {
+    return "签到提醒仅在本机执行，需要你手动完成签到";
+  }
+  if (task.kind === "daily-checkin") return null;
   if (task.kind !== "site-checkin") {
     return enabledAccounts === 1
       ? null
@@ -166,6 +176,9 @@ export function cloudBlockReason(
   // 自行添加的站点模板存在配置里，所以只认后端给的模板列表
   const tpl = templates.find((t) => t.id === task.template);
   if (!tpl) return `找不到「${task.name}」的签到模板，无法由云端执行`;
+  if (tpl.id === "jianzhile.assisted" || tpl.id === "seekai.daily-checkin") {
+    return tpl.label + " 当前仅支持本机试用";
+  }
   if (!("Click" in tpl.action)) {
     return `「${tpl.label}」靠「退出后重新登录」签到，必须在浏览器里完成，暂不支持由云端执行`;
   }

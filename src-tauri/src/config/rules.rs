@@ -89,6 +89,22 @@ pub(super) fn sanitize_task(t: &mut TaskConfig) -> Result<(), String> {
                 return Err(format!("「{}」缺少签到模板或站点授权", t.name));
             }
         }
+        TaskSpec::DailyCheckin { .. } => {}
+        TaskSpec::ManualCheckin {
+            site,
+            confirmed_day,
+        } => {
+            *site = site.trim().to_ascii_lowercase();
+            if crate::checkin::registry::candidate(site).is_none() {
+                return Err(format!("「{}」的签到目标不在内置候选列表中", t.name));
+            }
+            if confirmed_day
+                .as_deref()
+                .is_some_and(|day| chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err())
+            {
+                *confirmed_day = None;
+            }
+        }
     }
     Ok(())
 }

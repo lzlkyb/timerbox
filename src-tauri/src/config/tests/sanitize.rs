@@ -196,6 +196,7 @@ pub(super) fn sanitize_dedups_connections_by_id() {
         ua_ch: None,
         bound_at: 0,
         paused_tasks: Vec::new(),
+        verification: Default::default(),
     };
     c.site_connections = vec![
         conn.clone(),

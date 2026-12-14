@@ -15,6 +15,12 @@ use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
+#[path = "签到提醒.rs"]
+mod manual;
+pub use manual::*;
+#[path = "自动签到.rs"]
+mod automatic;
+pub use automatic::*;
 mod summary;
 
 pub use summary::*;
@@ -102,8 +108,13 @@ pub fn trigger_task_with(
     }
     // 签到任务的授权已经不在了（解绑过）：它跑不了，也不该因为「到点白跑一趟」
     // 被停掉。调度轨道里本来没有它，这里兜住手动与托盘的触发。
-    if !crate::app_state::is_schedulable(&cfg, &task) {
-        skip(app, &task.id, trigger, "站点授权已解除，绑定账号后才会执行");
+    if !checkin::acceptance::eligible(&cfg, &task, plan.is_none() && trigger == "手动") {
+        skip(
+            app,
+            &task.id,
+            trigger,
+            "站点授权或验收未完成，请在任务卡单独验证",
+        );
         return RunSummary::empty();
     }
     let _running = mark_running(&state, &task.id, &task.name, task.spec.kind_id());
@@ -125,6 +136,20 @@ pub fn trigger_task_with(
         }
         TaskSpec::SiteCheckin { connection, .. } => {
             run_checkin(&state, &cfg, &task, connection, trigger, plan)
+        }
+        TaskSpec::DailyCheckin { site } => automatic::run(*site, &state, &task, trigger),
+        TaskSpec::ManualCheckin {
+            site,
+            confirmed_day,
+        } => {
+            let Some(target) = checkin::registry::candidate(site).filter(|_| trigger != "云端触发")
+            else {
+                skip(app, &task.id, trigger, "仅支持本机预置提醒");
+                return RunSummary::empty();
+            };
+            let day = chrono::Local::now().date_naive().to_string();
+            let outcome = reminder(target, confirmed_day.as_deref(), &day);
+            manual_result(&task, trigger, target, day, outcome)
         }
     };
     finish(app, &state, &task, trigger, outcome)
@@ -220,7 +245,46 @@ fn run_checkin(
         ),
         None => busy_result(cfg, connection),
     };
+    if result.outcome.is_success()
+        && plan.is_none()
+        && trigger == "手动"
+        && result.template_id != "jianzhile.assisted"
+        && (result.template_id != "seekai.daily-checkin"
+            || matches!(result.outcome, CheckinOutcome::CheckedIn { .. }))
+    {
+        record_verification(state, cfg, connection, &result);
+    }
     to_outcome(task, trigger, result, Some(connection))
+}
+
+fn record_verification(state: &AppState, started: &AppConfig, id: &str, result: &CheckinResult) {
+    let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(tpl) = checkin::template::resolve(started, &result.template_id) else {
+        return;
+    };
+    let mut cfg = current.clone();
+    let Some(conn) = cfg.site_connections.iter_mut().find(|c| c.id == id) else {
+        return;
+    };
+    // 运行中换绑的账号不能继承原账号的回执。
+    if !started.site_connections.contains(conn)
+        || checkin::template::resolve(&current, &result.template_id).as_ref() != Some(&tpl)
+    {
+        return;
+    }
+    let prev = conn.verification.clone();
+    checkin::acceptance::record(conn, &tpl, &result.business_day);
+    if conn.verification == prev {
+        return;
+    }
+    if let Err(e) = config::save(&state.data_dir, &cfg) {
+        log::warn!("签到验收进度保存失败: {e}");
+        return;
+    }
+    *current = cfg;
+    state
+        .sched
+        .update_tracks(crate::app_state::tracks_of(&current));
 }
 
 /// 取一把执行互斥锁（站点会话 / 执行锁），最多等 `wait`。等不到返回 None。
@@ -276,7 +340,9 @@ fn finish(
     if let Some(result) = &run.last.checkin {
         // 成功、已签到、待确认、已跳过默认静默；
         // 待核实、需要重新授权、站点异常需要用户知道
-        if result.failed() > 0 {
+        if result.failed() > 0
+            || matches!(result.outcome, CheckinOutcome::UserActionRequired { .. })
+        {
             crate::notify::checkin(app, result, trigger);
         }
     } else if run.last.failed > 0 {
@@ -336,7 +402,7 @@ pub async fn acknowledge_checkin(app: AppHandle, key: String) -> Result<bool, St
 ///
 /// - 后台线程刚跑完一个任务，手握执行锁走进来要写托盘 → 卡在 `rx.recv()`；
 /// - 主线程正在跑同步命令 `get_status`（每 30 秒一次，前端收到 `run-complete`
-///   也会立刻刷一次）→ 它要读 `last` / `config` / `sched` / `running`；
+///   也会立刻刷一次）→ 它要读 `last` / `config` / `sched` / `running` / `run_lock`；
 /// - 两边的锁一旦有一把重叠，就谁都不动。窗口标题栏变「未响应」。
 ///
 /// Windows 上不显现，是因为那边的托盘写入不需要回主线程。所以症状只在 mac 复现，
@@ -344,7 +410,7 @@ pub async fn acknowledge_checkin(app: AppHandle, key: String) -> Result<bool, St
 /// 撞上那 30 秒一次的轮询只是时间问题。
 ///
 /// 两道保险，缺一不可：
-/// 1. 锁只包住「读一份快照」，算字符串与写托盘都在锁外；
+/// 1. 锁只包住「读一份快照」，算字符串与写托盘都在锁外（见下）；
 /// 2. 写托盘再挪到独立线程 —— 调用方可能正握着执行锁或配置锁，它们在别的路径上
 ///    也是主线程要的。放到独立线程后，最坏只是那个线程多等一会儿，谁都不会被拖住。
 pub fn refresh_tray_title(app: &AppHandle) {

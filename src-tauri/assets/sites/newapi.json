@@ -41,6 +41,47 @@
       "status": "pending",
       "verified_at": null,
       "//": "2026-12-12 实测（经本机系统代理）：域名存活，但 /api/status 返回的是 JS 反爬挑战页（Content-Type: text/html，混淆脚本），不是 JSON。结论有两条：① 靠「粘地址自动识别」进不来，会报「认不出是什么站点」，这类站点只能从内置列表里直接选；② 签到执行走内嵌浏览器，能跑 JS 过挑战，所以条目本身仍然可用。协议细节与签到方式仍未验证，状态保持 pending。"
+    },
+    {
+      "id": "seekai.daily-checkin",
+      "label": "SeekAI",
+      "origin": "https://seekai.cc",
+      "methods": [
+        "site"
+      ],
+      "action": {
+        "click": {
+          "page": "/console/personal",
+          "button_text": "Check in now",
+          "action_api": "/api/user/checkin",
+          "receipt_field": "quota_awarded",
+          "status_api": "/api/user/checkin",
+          "status_field": "stats.checked_in_today"
+        }
+      },
+      "version": 1,
+      "status": "pending"
+    },
+    {
+      "id": "jianzhile.assisted",
+      "label": "简直了",
+      "origin": "https://jianzhile.vip",
+      "methods": [
+        "github",
+        "linuxdo"
+      ],
+      "action": {
+        "click": {
+          "page": "/console/personal",
+          "button_text": "Check in now",
+          "action_api": "/api/user/checkin",
+          "receipt_field": "quota_awarded",
+          "status_api": "/api/user/checkin",
+          "status_field": "stats.checked_in_today"
+        }
+      },
+      "version": 1,
+      "status": "pending"
     }
   ]
 }

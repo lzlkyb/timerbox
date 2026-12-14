@@ -32,6 +32,26 @@ pub struct Paired {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct AppSession {
+    pub token: String,
+    pub email: String,
+    pub is_admin: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AppDevice {
+    pub token: String,
+    pub device_id: i64,
+    pub email: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CloudTrigger {
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct Command {
     pub id: String,
     pub task: String,
@@ -83,6 +103,47 @@ impl CloudClient {
     pub fn pair(&self, code: &str, name: &str) -> Result<Paired, String> {
         let v = self.post("/api/device/pair", &json!({"code": code, "name": name}))?;
         serde_json::from_value(v).map_err(|e| format!("配对响应不对: {e}"))
+    }
+
+    pub fn app_login(&self, email: &str, password: &str) -> Result<AppSession, String> {
+        let v = self.post(
+            "/api/app/login",
+            &json!({"email": email, "password": password}),
+        )?;
+        serde_json::from_value(v).map_err(|e| format!("登录响应不正确: {e}"))
+    }
+
+    pub fn app_register_device(&self, name: &str) -> Result<AppDevice, String> {
+        let v = self.post("/api/app/devices", &json!({"name": name}))?;
+        serde_json::from_value(v).map_err(|e| format!("设备连接响应不正确: {e}"))
+    }
+
+    pub fn app_logout(&self) -> Result<(), String> {
+        self.post("/api/app/logout", &json!({}))?;
+        Ok(())
+    }
+
+    pub fn app_dashboard(&self) -> Result<Value, String> {
+        self.get("/api/app/dashboard")
+    }
+
+    pub fn app_trigger_task(&self, device_id: i64, task_id: &str) -> Result<Value, String> {
+        self.post(
+            &format!(
+                "/api/app/devices/{}/tasks/{}/trigger",
+                device_id,
+                path_segment(task_id)
+            ),
+            &json!({}),
+        )
+    }
+
+    pub fn trigger_cloud_task(&self, task_id: &str) -> Result<CloudTrigger, String> {
+        let v = self.post(
+            &format!("/api/device/tasks/{}/trigger", path_segment(task_id)),
+            &json!({}),
+        )?;
+        serde_json::from_value(v).map_err(|e| format!("云端执行响应不正确: {e}"))
     }
 
     pub fn snapshot(&self, tasks: &Value) -> Result<usize, String> {

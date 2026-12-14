@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { CircleAlert, Clock3, FileText } from "lucide-react";
+import { CircleAlert, Clock3, FileText, Cloud } from "lucide-react";
 import { api } from "./api";
 import UpdatePanel from "./UpdatePanel";
 import UpgradeWelcomeBar from "./update/UpgradeWelcomeBar";
@@ -21,6 +21,7 @@ import AccountsView from "./App/views/AccountsView";
 import LogsView from "./App/views/LogsView";
 import PlanView from "./App/views/PlanView";
 import SettingsView from "./App/views/SettingsView";
+import CloudCenterView from "./App/views/CloudCenterView";
 import "./App.css";
 
 export default function App() {
@@ -30,7 +31,7 @@ export default function App() {
   const cloud = useCloud();
   useEvents(notify, data, cloud.reload);
 
-  const [view, setView] = useState<View>("plan");
+  const [view, setView] = useState<View | "cloud">("plan");
   // 有没看过的更新说明时，在「设置」上挂一个点；点进去即标记已读
   const [unread, setUnread] = useState(() => unreadCount());
   // 递增一次 = 请设置页展开并滚到更新历史（独立信号，不复用已读状态）
@@ -78,7 +79,7 @@ export default function App() {
   // 无边框窗口的顶栏自己接管拖拽（内置 drag region 会在激活那一下就把窗口拖走）
   const onTitlebarDrag = useTitlebarDrag();
 
-  function navigate(next: View) {
+  function navigate(next: View | "cloud") {
     if (view === next) return;
     if (main.current) main.current.scrollTop = 0;
     setView(next);
@@ -161,6 +162,15 @@ export default function App() {
             ))}
           </nav>
           <div className="topbar-right">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm cloud-entry"
+              aria-current={view === "cloud" ? "page" : undefined}
+              aria-controls="view-cloud"
+              onClick={() => navigate("cloud")}
+            >
+              <Cloud size={15} aria-hidden="true" />云端
+            </button>
             <div className="theme-switch" role="group" aria-label="界面主题">
               {THEME_MODES.map((m) => {
                 const Icon = THEME_ICONS[m];
@@ -246,7 +256,11 @@ export default function App() {
             }}
             newCheckin={newCheckin}
             onNewCheckin={setNewCheckin}
-            onAddTask={(kind) => void site.addTask(kind)}
+            onAddTask={site.addTask}
+            onConfirmManual={async (id, day) => {
+              await api.confirmManualCheckin(id, day);
+              await data.refreshConfig();
+            }}
             onCreateCheckin={() => void site.createCheckin()}
             checkinForm={checkinForm}
             onRunAll={() => void tasks.doRunAll()}
@@ -267,13 +281,20 @@ export default function App() {
                 cloud.reload();
               }
             }}
-            cloudCreds={cloud.cloud?.creds ?? []}
-            onRetryCloud={() => void cloud.retryCreds()}
+            cloud={cloud}
             confirmRemove={tasks.confirmRemove}
             confirmOrphan={site.confirmRemoveConnection}
             onCreateTaskFor={(c) => void site.createTaskFor(c)}
             onRemoveConnection={(c) => void site.removeConnection(c)}
             onNotify={notify}
+            onRunRemote={(deviceId, id) => {
+              void api.triggerRemoteCloudTask(deviceId, id)
+                .then((result) => {
+                  notify(result.status === "already_queued" ? "任务已经在队列中" : "云端任务已提交");
+                  void cloud.refreshDashboard().catch(() => {});
+                })
+                .catch((e) => notify("云端任务执行失败: " + e));
+            }}
           />
 
           <AccountsView
@@ -304,6 +325,11 @@ export default function App() {
             cloud={cloud}
             aboutFocus={aboutFocus}
             update={update}
+          />
+
+          <CloudCenterView
+            active={view === "cloud"}
+            cloud={cloud}
           />
         </div>
       </main>

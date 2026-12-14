@@ -91,6 +91,7 @@ pub(super) fn config_misjudged_by_an_older_version_is_reclaimed() {
             ua_ch: None,
             bound_at: 1,
             paused_tasks: Vec::new(),
+            verification: Default::default(),
         }],
         tasks: vec![TaskConfig {
             id: "site-checkin".into(),

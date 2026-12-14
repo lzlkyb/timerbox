@@ -73,8 +73,61 @@ fn task_of<'a>(snap: &'a Value, id: &str) -> &'a Value {
 }
 
 #[test]
+fn app_pairing_syncs_only_selected_tasks_even_when_paused() {
+    let mut c = cfg();
+    assert_eq!(snapshot_json(&c, true)["tasks"], json!([]));
+    c.tasks[0].cloud = true;
+    c.tasks[0].enabled = false;
+    let snap = snapshot_json(&c, true);
+    assert_eq!(snap["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(task_of(&snap, "zepp-step")["enabled"], false);
+    assert_eq!(
+        snapshot_json(&c, false)["tasks"].as_array().unwrap().len(),
+        2
+    );
+    c.tasks[0].cloud = false;
+    assert_eq!(snapshot_json(&c, true)["tasks"], json!([]));
+}
+
+#[test]
+fn local_reminders_do_not_block_legacy_device_snapshots() {
+    let mut c = cfg();
+    c.tasks[1].spec = TaskSpec::ManualCheckin {
+        site: "workbuddy".into(),
+        confirmed_day: None,
+    };
+    let snap = snapshot_json(&c, false);
+    assert_eq!(snap["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(snap["tasks"][0]["local_id"], "zepp-step");
+}
+
+#[test]
+fn daily_tasks_sync_only_delegated_accounts() {
+    let mut c = cfg();
+    for (i, site) in [crate::daily::Site::Workbuddy, crate::daily::Site::Xingchi]
+        .into_iter()
+        .enumerate()
+    {
+        c.tasks[i].spec = TaskSpec::DailyCheckin { site };
+        c.tasks[i].cloud = true;
+        assert!(!crate::app_state::is_schedulable(&c, &c.tasks[i]));
+        let snap = snapshot_json(&c, true);
+        let t = task_of(&snap, &c.tasks[i].id);
+        assert_eq!(t["kind"], site.kind());
+        assert_eq!(t["timezone"], "Asia/Shanghai");
+        assert_eq!(t["executor"], "cloud");
+        assert!(!snap.to_string().contains("token"));
+    }
+    c.tasks[0].cloud = false;
+    assert_eq!(
+        snapshot_json(&c, false)["tasks"].as_array().unwrap().len(),
+        1
+    );
+}
+
+#[test]
 fn snapshot_has_no_secrets_and_marks_cloud_capability() {
-    let snap = snapshot_json(&cfg());
+    let snap = snapshot_json(&cfg(), false);
     let tasks = snap["tasks"].as_array().unwrap();
     assert_eq!(tasks.len(), 2);
     let zepp = &tasks[0];
@@ -97,17 +150,21 @@ fn snapshot_has_no_secrets_and_marks_cloud_capability() {
 fn executor_follows_the_cloud_flag_and_the_sites_capability() {
     let mut c = cfg_with_api_site(cfg());
     // 都没开：一律本地
-    let snap = snapshot_json(&c);
+    let snap = snapshot_json(&c, false);
     for id in ["zepp-step", "site-checkin", "relay-checkin"] {
         assert_eq!(task_of(&snap, id)["executor"], "local", "{id}");
     }
-    assert_eq!(task_of(&snap, "relay-checkin")["cloud_capable"], true);
+    assert_eq!(
+        task_of(&snap, "relay-checkin")["cloud_capable"],
+        false,
+        "未验收的站点不能新开云端"
+    );
 
     // 全都打开
     for t in &mut c.tasks {
         t.cloud = true;
     }
-    let snap = snapshot_json(&c);
+    let snap = snapshot_json(&c, false);
     assert_eq!(task_of(&snap, "zepp-step")["executor"], "cloud");
     assert_eq!(task_of(&snap, "relay-checkin")["executor"], "cloud");
     // AgentRouter 靠重新登录签到，云端做不了。哪怕这一位被别的途径置上，也按本地上报：
@@ -127,7 +184,7 @@ fn every_task_carries_the_local_timezone() {
     };
     assert!(!expected.is_empty());
     assert_eq!(local_timezone(), expected);
-    let snap = snapshot_json(&cfg());
+    let snap = snapshot_json(&cfg(), false);
     for task in snap["tasks"].as_array().unwrap() {
         assert_eq!(task["timezone"], expected);
     }
@@ -135,10 +192,10 @@ fn every_task_carries_the_local_timezone() {
 
 #[test]
 fn hash_changes_when_a_schedule_changes() {
-    let a = snapshot_json(&cfg())["tasks"].clone();
+    let a = snapshot_json(&cfg(), false)["tasks"].clone();
     let mut c = cfg();
     c.tasks[0].schedule.times = vec!["07:00".into()];
-    let b = snapshot_json(&c)["tasks"].clone();
+    let b = snapshot_json(&c, false)["tasks"].clone();
     assert_ne!(hash_json(&a), hash_json(&b));
 }
 

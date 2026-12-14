@@ -20,6 +20,7 @@ fn bound(id: &str, account: &str, paused: Vec<String>) -> crate::config::SiteCon
         ua_ch: None,
         bound_at: 1,
         paused_tasks: paused,
+        verification: Default::default(),
     }
 }
 
@@ -162,6 +163,28 @@ fn a_binding_can_land_its_new_task_in_the_same_save() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn different_accounts_on_one_site_keep_independent_tasks() {
+    let dir = tmp();
+    let state = AppState::new(dir.clone(), config::AppConfig::default());
+    let tpl = template::find("agentrouter.daily-login").unwrap();
+    for (account, id) in [("7", "first"), ("8", "second")] {
+        save_connection(&state, &job(tpl, None, None, true), &success(account), id).unwrap();
+    }
+    let cfg = config::load(&dir);
+    assert_eq!(cfg.site_connections.len(), 2);
+    for id in ["first", "second"] {
+        assert_eq!(
+            cfg.tasks
+                .iter()
+                .filter(|t| t.spec.checkin_ref() == Some((tpl.id.as_str(), id)))
+                .count(),
+            1
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// 首次绑定到同一个站点账号：旧连接让位，引用它的任务改指向新连接。
 #[test]
 fn rebinding_the_same_account_repoints_its_tasks() {
@@ -282,10 +305,15 @@ fn reauth_started_from_a_paused_task_reenables_it() {
 #[test]
 fn unbinding_keeps_the_task_switch_but_drops_it_from_the_schedule() {
     let dir = tmp();
+    let tpl = template::find("agentrouter.daily-login").unwrap();
+    let mut conn = bound("c1", "42", Vec::new());
+    conn.auth_state = AUTH_OK.into();
+    crate::checkin::acceptance::record_session(&mut conn, tpl, "2026-12-13", "session1");
+    crate::checkin::acceptance::record_session(&mut conn, tpl, "2026-12-14", "session2");
     let state = AppState::new(
         dir.clone(),
         config::AppConfig {
-            site_connections: vec![bound("c1", "42", Vec::new())],
+            site_connections: vec![conn],
             tasks: vec![checkin_task("t1", "c1", true)],
             ..Default::default()
         },
@@ -298,7 +326,6 @@ fn unbinding_keeps_the_task_switch_but_drops_it_from_the_schedule() {
             "有授权时任务在调度里"
         );
     }
-    let tpl = template::find("agentrouter.daily-login").unwrap();
 
     detach_connection(&state, "c1").unwrap();
 
@@ -314,7 +341,7 @@ fn unbinding_keeps_the_task_switch_but_drops_it_from_the_schedule() {
         "落盘的配置里开关也没动"
     );
 
-    // 重新绑定后不用再去动开关，任务自己回到调度里
+    // 解绑后新连接没有旧连接的验收记录
     save_connection(
         &state,
         &job(tpl, None, Some("t1"), false),
@@ -325,8 +352,114 @@ fn unbinding_keeps_the_task_switch_but_drops_it_from_the_schedule() {
     let cfg = state.config.lock().unwrap().clone();
     assert_eq!(
         crate::app_state::tracks_of(&cfg).len(),
-        1,
-        "绑定后任务回到调度"
+        0,
+        "新连接要重新验收"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn verification_requires_distinct_days_and_restart_for_this_login() {
+    use crate::checkin::acceptance::{eligible, record_session};
+    let tpl = template::find("agentrouter.daily-login").unwrap();
+    let mut c = bound("c1", "42", Vec::new());
+    c.auth_state = AUTH_OK.into();
+    let task = checkin_task("t1", "c1", true);
+    let cfg = |conn| config::AppConfig {
+        site_connections: vec![conn],
+        ..Default::default()
+    };
+    assert!(eligible(&cfg(c.clone()), &task, true));
+    assert!(!eligible(&cfg(c.clone()), &task, false));
+    record_session(&mut c, tpl, "2026-12-13", "a");
+    record_session(&mut c, tpl, "2026-12-13", "b");
+    record_session(&mut c, tpl, "2026-12-14", "a");
+    assert!(!eligible(&cfg(c.clone()), &task, false));
+    record_session(&mut c, tpl, "2026-12-14", "b");
+    assert!(eligible(&cfg(c.clone()), &task, false));
+    c.login_method = "linuxdo".into();
+    assert!(!eligible(&cfg(c.clone()), &task, false));
+    c.login_method = "github".into();
+    c.account_id = "43".into();
+    assert!(!eligible(&cfg(c.clone()), &task, false));
+    c.auth_state = crate::config::AUTH_NEEDS_REAUTH.into();
+    assert!(!eligible(&cfg(c), &task, true));
+}
+
+#[test]
+fn local_trials_isolate_accounts_and_never_enable_cloud() {
+    for (id, method) in [
+        ("jianzhile.assisted", "github"),
+        ("seekai.daily-checkin", "site"),
+    ] {
+        let tpl = template::find(id).unwrap();
+        let dir = tmp();
+        let state = AppState::new(dir.clone(), config::AppConfig::default());
+        for account in ["41", "42"] {
+            let mut ok = success(account);
+            ok.login_method = method.into();
+            let mut request = job(tpl, None, None, true);
+            request.method = method.into();
+            save_connection(&state, &request, &ok, account).unwrap();
+        }
+        let mut cfg = state.config.lock().unwrap().clone();
+        let mut tasks = cfg.tasks.iter().filter(|t| t.spec.checkin_ref().is_some());
+        let a = tasks.next().unwrap().clone();
+        let b = tasks.next().unwrap().clone();
+        assert_ne!(a.id, b.id);
+        assert_ne!(a.spec, b.spec);
+        assert!(cfg.cloud_blocker(&a).is_some());
+        assert_eq!(crate::app_state::is_schedulable(&cfg, &a), tpl.assisted());
+        let conn = cfg
+            .site_connections
+            .iter_mut()
+            .find(|c| c.id == "41")
+            .unwrap();
+        crate::checkin::acceptance::record_session(conn, tpl, "2026-12-13", "a");
+        crate::checkin::acceptance::record_session(conn, tpl, "2026-12-14", "b");
+        assert!(crate::app_state::is_schedulable(&cfg, &a));
+        assert!(cfg.cloud_blocker(&a).is_some());
+        assert_eq!(crate::app_state::is_schedulable(&cfg, &b), tpl.assisted());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn local_trial_upgrades_only_selected_reminder_without_changing_schedule() {
+    let dir = tmp();
+    let mut original = checkin_task("reminder", "", false);
+    original.spec = TaskSpec::ManualCheckin {
+        site: "jianzhile".into(),
+        confirmed_day: None,
+    };
+    original.schedule.times = vec!["18:33".into()];
+    let state = AppState::new(
+        dir.clone(),
+        config::AppConfig {
+            tasks: vec![original],
+            ..Default::default()
+        },
+    );
+    let request = |id| job(template::find(id).unwrap(), None, Some("reminder"), false);
+    assert!(
+        save_connection(
+            &state,
+            &request("seekai.daily-checkin"),
+            &success("42"),
+            "c1"
+        )
+        .is_err()
+    );
+    let tpl = template::find("jianzhile.assisted").unwrap();
+    save_connection(&state, &request(&tpl.id), &success("42"), "c1").unwrap();
+    assert!(save_connection(&state, &job(tpl, None, None, true), &success("42"), "c2").is_err());
+    let cfg = config::load(&dir);
+    assert_eq!(cfg.tasks.len(), 1);
+    assert_eq!(cfg.tasks[0].schedule.times, ["18:33"]);
+    assert!(!cfg.tasks[0].enabled);
+    assert_eq!(
+        cfg.tasks[0].spec.checkin_ref(),
+        Some((tpl.id.as_str(), "c1"))
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }

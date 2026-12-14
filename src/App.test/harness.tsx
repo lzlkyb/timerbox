@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
   AppConfig,
+  AppCloudDashboard,
   CheckinResult,
   CloudState,
   ProbeReport,
@@ -72,6 +73,7 @@ export const connection: SiteConnection = {
   login_method: "github",
   account_label: "ab***wxyz",
   auth_state: "ok",
+  verification: { first_day: "2026-12-12", verified_day: "2026-12-13" },
   paused_tasks: [],
 };
 
@@ -120,6 +122,9 @@ export function cloudState(over: Partial<CloudState> = {}): CloudState {
     // 开发/测试环境没有官方服务器：默认按占位处理，与真实编译出的开发包一致
     default_is_placeholder: true,
     paired: false,
+    logged_in: false,
+    account_email: "",
+    account_is_admin: false,
     email: "",
     device_name: "",
     device_id: 0,
@@ -145,6 +150,7 @@ export interface Backend {
   cloudToggleError?: string;
   /** 「重新上传凭据」时后端给的原因：有值就拒绝 */
   cloudRetryError?: string;
+  cloudDashboard?: AppCloudDashboard;
 }
 
 /** 假后端手里的东西。测试改它，就相当于后端那边的状态变了。 */
@@ -254,10 +260,64 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
     case "acknowledge_checkin":
       backend.status = { ...backend.status, unverified: [] };
       return true;
+    case "preview_checkin":
+      return "今日尚未签到，未提交";
+    case "bind_daily": {
+      const id = "daily-" + backend.config.tasks.length;
+      backend.config.tasks.push({ id, kind: "daily-checkin", site: args.site === "xingchi" ? "xingchi" : "workbuddy", name: String(args.alias), enabled: true, cloud: false, schedule: checkin.schedule });
+      return id;
+    }
+    case "open_workbuddy":
+      return null;
+    case "add_manual_checkin":
+      backend.config.tasks.push({
+        id: "manual-1", kind: "manual-checkin", name: "签到提醒", site: String(args.site),
+        enabled: true, cloud: false, schedule: checkin.schedule,
+      });
+      return "manual-1";
+    case "confirm_manual_checkin": {
+      const task = backend.config.tasks.find((t) => t.id === args.taskId);
+      if (task?.kind === "manual-checkin") task.confirmed_day = String(args.day);
+      return null;
+    }
     case "add_checkin_task":
       return "site-checkin";
     case "get_cloud_state":
       return JSON.parse(JSON.stringify(backend.cloud ?? cloudState()));
+    case "cloud_login":
+      backend.cloud = cloudState({
+        logged_in: true,
+        account_email: String(args.email),
+        paired: true,
+        email: String(args.email),
+        device_name: "测试机",
+        device_id: 1,
+      });
+      return JSON.parse(JSON.stringify(backend.cloud));
+    case "cloud_connect_device":
+      backend.cloud = {
+        ...(backend.cloud ?? cloudState()),
+        paired: true,
+        device_name: "测试机",
+        device_id: 1,
+      };
+      return JSON.parse(JSON.stringify(backend.cloud));
+    case "cloud_logout":
+      backend.cloud = { ...(backend.cloud ?? cloudState()), logged_in: false };
+      return JSON.parse(JSON.stringify(backend.cloud));
+    case "get_app_cloud_dashboard":
+      return backend.cloudDashboard ?? {
+        email: backend.cloud?.account_email ?? "a@example.com",
+        is_admin: backend.cloud?.account_is_admin ?? false,
+        tasks: [],
+        devices: [],
+        runs: [],
+        jobs: [],
+      };
+    case "trigger_cloud_task":
+      return { status: "queued" };
+    case "trigger_remote_cloud_task":
+      return { status: "queued" };
     case "set_cloud_origin":
       backend.cloud = { ...(backend.cloud ?? cloudState()), origin: String(args.origin) };
       return JSON.parse(JSON.stringify(backend.cloud));
@@ -322,6 +382,8 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
 export function setupAppTest() {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+    HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
     localStorage.clear();
     resetBackend({
       config: config(),

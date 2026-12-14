@@ -221,6 +221,23 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
         checkin: None,
     };
     match &task.spec {
+        TaskSpec::DailyCheckin { site } => {
+            let result = crate::commands::daily_result(
+                *site,
+                &task.name,
+                when.with_timezone(&chrono::Utc)
+                    .checked_add_signed(chrono::Duration::hours(8))?
+                    .date_naive()
+                    .to_string(),
+                cloud_checkin_outcome(outcome),
+                0,
+                "cloud",
+            );
+            record.success = result.success();
+            record.failed = result.failed();
+            record.checkin = Some(result);
+        }
+        TaskSpec::ManualCheckin { .. } => return None,
         TaskSpec::ZeppStep { .. } => {
             let (success, message) = match cloud_verdict(outcome) {
                 CloudVerdict::CheckedIn => (true, "云端执行成功".to_string()),

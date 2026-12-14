@@ -35,7 +35,7 @@ export function normalizeConfig(input: AppConfig): AppConfig {
       weekdays: days.length > 0 ? days : ALL_WEEKDAYS,
     };
     // 签到任务没有步数字段，只规范时间表
-    if (t.kind === "site-checkin") return { ...t, schedule };
+    if (t.kind !== "zepp-step") return { ...t, schedule };
     const a = clamp(t.min_step, 0, STEP_LIMIT, 18000);
     const b = clamp(t.max_step, 0, STEP_LIMIT, 25000);
     return {

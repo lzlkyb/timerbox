@@ -26,6 +26,26 @@ use std::sync::OnceLock;
 /// 随应用内嵌的站点清单。新增一份协议就加一行。
 const BUILTIN_SOURCES: &[&str] = &[include_str!("../../assets/sites/newapi.json")];
 
+/// 仅可人工处理的条目不能被自定义模板或备用入口提升为自动执行。
+#[derive(Deserialize)]
+pub struct Candidate {
+    pub id: String,
+    pub label: String,
+    pub origin: String,
+}
+
+pub fn candidates() -> &'static [Candidate] {
+    static SITES: OnceLock<Vec<Candidate>> = OnceLock::new();
+    SITES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../assets/sites/签到候选.json"))
+            .expect("内置签到候选清单格式错误")
+    })
+}
+
+pub fn candidate(id: &str) -> Option<&'static Candidate> {
+    candidates().iter().find(|s| s.id == id)
+}
+
 /// 一个内置站点的模板与它的健康度。
 struct BuiltinSite {
     tpl: SiteTemplate,
@@ -207,7 +227,21 @@ fn expand(entry: &SiteEntry, file_protocol: &str) -> Result<BuiltinSite, String>
     let methods: Vec<_> = entry
         .methods
         .iter()
-        .map(|id| template::provider(id).ok_or_else(|| format!("登录提供方目录里没有 {id}")))
+        .map(|id| {
+            // 站内登录由用户在站点完成，只通过连续读取账号状态确认，不增加第三方跳转。
+            if id == "site" && entry.id == "seekai.daily-checkin" {
+                return Ok(template::LoginMethod {
+                    id: id.clone(),
+                    label: "站内登录".into(),
+                    button_text: String::new(),
+                    callback_api: String::new(),
+                    interactive: vec![],
+                    consent: None,
+                    verified: false,
+                });
+            }
+            template::provider(id).ok_or_else(|| format!("登录提供方目录里没有 {id}"))
+        })
         .collect::<Result<_, _>>()?;
     if methods.is_empty() {
         return Err("站点至少要声明一种登录方式".into());

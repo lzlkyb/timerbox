@@ -1,12 +1,16 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
+import candidates from "../src-tauri/assets/sites/签到候选.json";
 import { useState } from "react";
-import { ChevronDown, KeyRound, Play, Trash2 } from "lucide-react";
+import { ChevronDown, Cloud, KeyRound, Monitor, Play, Trash2 } from "lucide-react";
 import TimePicker from "./TimePicker";
 import CloudField from "./TaskCard/CloudField";
 import ZeppFields from "./TaskCard/ZeppFields";
 import IntervalFill from "./TaskCard/IntervalFill";
+import LocationDialog, { type LocationAction } from "./TaskCard/LocationDialog";
+import type { CloudCtl } from "./App/useCloud";
 import {
+  api,
   KIND_LABEL,
-  type CloudCred,
   type Schedule,
   type SiteCheckinTask,
   type SiteConnection,
@@ -37,6 +41,8 @@ interface Props {
   onCommit: () => void;
   onChangeSchedule: (patch: Partial<Schedule>) => void;
   onRun: () => void;
+  now?: Date;
+  onConfirmManual?: (id: string, day: string) => Promise<void>;
   onRemove: () => void;
   /** 签到任务：绑定账号，或给已有授权重新登录 */
   onBind?: (task: SiteCheckinTask, mode: "bind" | "reauth") => void;
@@ -46,13 +52,7 @@ interface Props {
    * 要等几秒；没成时带着后端给的原因 reject，原因留在这张卡片上。
    */
   onSetCloud?: (task: TaskConfig, enabled: boolean) => Promise<void>;
-  /**
-   * 这个任务在云端那边拿着谁的账号。开着「由云端执行」时显示给用户看，
-   * 与本地当前账号不一致就说明云端那份是旧的。
-   */
-  cloudCred?: CloudCred;
-  /** 重新上传凭据：上次没传上去时的补救，不必把开关关掉再开一次 */
-  onRetryCloud?: () => void;
+  cloud?: CloudCtl;
   /** 删除已进入待确认态：按钮要显式变成「确认删除」，否则用户会重复误点 */
   removeArmed?: boolean;
   onNotify: (msg: string) => void;
@@ -70,12 +70,13 @@ export default function TaskCard({
   onCommit,
   onChangeSchedule,
   onRun,
+  now = new Date(),
+  onConfirmManual,
   onRemove,
   onBind,
   onUnbind,
   onSetCloud,
-  cloudCred,
-  onRetryCloud,
+  cloud,
   removeArmed = false,
   onNotify,
 }: Props) {
@@ -87,7 +88,50 @@ export default function TaskCard({
   const [cloudBusy, setCloudBusy] = useState<"on" | "off" | null>(null);
   /** 上一次开关没成时后端给的原因。留在卡片上，不像 toast 那样一闪而过 */
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [locationAction, setLocationAction] = useState<LocationAction | null>(null);
   const spec = specOf(task);
+  const manual = task.kind === "manual-checkin" ? task : null;
+  const target = manual && candidates.find((s) => s.id === manual.site);
+  const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+  const confirmed = manual?.confirmed_day === day;
+  const [confirming, setConfirming] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+
+  async function preview() {
+    setPreviewing(true);
+    try {
+      onNotify(await api.previewCheckin(task.id));
+    } catch (e) {
+      onNotify("只读查询失败，未提交签到。" + String(e));
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  async function assistCheckin() {
+    setPreviewing(true);
+    try {
+      onNotify(await api.assistCheckin(task.id));
+      // 重新走只读执行流程，把站点确认结果写进本账号的运行记录。
+      onRun();
+    } catch (e) {
+      onNotify("签到待核实。" + String(e));
+    } finally {
+      setPreviewing(false);
+    }
+  }
+
+  async function confirmToday() {
+    if (!onConfirmManual || confirming || confirmed) return;
+    setConfirming(true);
+    try {
+      await onConfirmManual(task.id, day);
+    } catch (e) {
+      onNotify("确认失败，请刷新任务后核对。" + String(e));
+    } finally {
+      setConfirming(false);
+    }
+  }
 
   const checkin = task.kind === "site-checkin" ? task : null;
   const auth = checkin ? checkinAuth(checkin, connections) : null;
@@ -98,14 +142,27 @@ export default function TaskCard({
     ? (site?.methods.find((m) => m.id === bound.login_method)?.label ?? bound.login_method)
     : "";
   // 刷步看有没有启用的 Zepp 账号，签到看站点授权是否可用
-  const canRun = taskCanRun(task, accountCount, connections);
-  const blockReason = runBlockReason(task, accountCount, connections);
+  const canRun = task.cloud ? task.enabled : taskCanRun(task, accountCount, connections);
+  const blockReason = task.cloud
+    ? task.enabled ? null : "任务已暂停"
+    : runBlockReason(task, accountCount, connections);
   const needsAuth = auth !== null && auth.state !== "bound";
   const cloudOn = task.cloud;
-  const cloudReason = cloudBlockReason(task, accountCount, templates);
+  const assisted = checkin?.template === "jianzhile.assisted";
+  const pending = !assisted && !cloudOn && auth?.state === "bound" && !bound?.verification?.verified_day;
+  const progress = bound?.verification?.first_day
+    ? "已验证 1 天 · 重启 TimerBox 后请在另一天再执行一次"
+    : "待验证 · 请先单独执行，跨日并重启验证后开始定时";
+  const cloudReason = cloudBlockReason(task, accountCount, templates) ??
+    (!cloudOn && needsAuth ? "请先绑定有效的站点账号，再切换到云端" : pending ? "请先在本机完成两个签到日和重启验证" : null);
   // 不满足条件的任务不提供开关，只把原因淡淡地写在那里；
   // 已经开着的一律留开关 —— 总得关得掉
   const cloudOffered = cloudOn || cloudReason === null;
+
+  const waiting = Boolean(cloud && !cloud.cloud);
+  const switching = cloudBusy !== null;
+  const locked = switching || waiting || cloud?.busy || !onSetCloud;
+  const uploadHint = task.kind === "daily-checkin" ? "加密上传该账号的访问令牌" : checkin ? "加密上传站点登录会话" : "加密上传 Zepp 账号和密码";
 
   /** 开关「由云端执行」。后端给的原因原样留在卡片上：toast 一闪而过，来不及读 */
   async function setCloud(enabled: boolean) {
@@ -119,6 +176,18 @@ export default function TaskCard({
     } finally {
       setCloudBusy(null);
     }
+  }
+
+  function requestLocation(enabled: boolean) {
+    if (locked || enabled === cloudOn || !cloudOffered) return;
+    if (!enabled) setLocationAction("local");
+    else if (cloud && !cloud.cloud?.paired) setLocationAction("enable");
+    else void setCloud(true);
+  }
+
+  function run() {
+    if (task.cloud && cloud && !cloud.cloud?.paired) setLocationAction("run");
+    else onRun();
   }
 
   /** 时间点由 TimePicker 直接给出合法值，这里只负责落库，不再做字符串解析 */
@@ -170,6 +239,7 @@ export default function TaskCard({
               role="switch"
               aria-label={`启用任务 ${task.name}`}
               checked={task.enabled}
+              disabled={switching}
               onChange={(e) => {
                 onChange({ enabled: e.target.checked });
                 onCommit();
@@ -181,6 +251,7 @@ export default function TaskCard({
             <input
               className="task-name"
               value={task.name}
+              readOnly={switching}
               onChange={(e) => onChange({ name: e.target.value })}
               onBlur={onCommit}
               aria-label="任务名称"
@@ -188,6 +259,10 @@ export default function TaskCard({
             />
             <div className="task-tags">
               <span className="tag">{KIND_LABEL[task.kind]}</span>
+              {target && <span className="tag">{target.label} · {confirmed ? "今日已手动确认" : "待手动签到"}</span>}
+              {bound?.verification?.verified_day && !needsAuth && (
+                <span className="tag" title={"验证日期 " + bound.verification.first_day + "、" + bound.verification.verified_day}>本机已验证</span>
+              )}
               {auth &&
                 (auth.state === "bound" ? (
                   <span className="tag">{siteLabel} · {auth.connection.account_label}</span>
@@ -196,7 +271,17 @@ export default function TaskCard({
                     {auth.state === "reauth" ? "需重新授权" : "待授权"}
                   </span>
                 ))}
-              {cloudOn && <span className="tag">云端执行</span>}
+              <div className="task-location" role="group" aria-label={task.name + "的执行位置"}>
+                <button type="button" aria-pressed={!cloudOn} disabled={locked || !cloudOn}
+                  title={cloudOn ? "切回本地执行" : "由这台电脑执行"} onClick={() => requestLocation(false)}>
+                  <Monitor size={12} aria-hidden="true" />本地
+                </button>
+                <button type="button" aria-pressed={cloudOn} disabled={locked || cloudOn || !cloudOffered}
+                  title={cloudOn ? "由云端执行" : cloudReason ?? "切换到云端，将" + uploadHint}
+                  onClick={() => requestLocation(true)}>
+                  <Cloud size={12} aria-hidden="true" />云端
+                </button>
+              </div>
               {task.enabled ? (
                 status?.has_retry && <span className="tag tag-warn">待重试</span>
               ) : (
@@ -210,14 +295,25 @@ export default function TaskCard({
             {timeText || "未设置执行时间"}
           </span>
           {timeText && <span className="muted">{weekdayText} · {jitterText}</span>}
-          {task.enabled && timeText && status && (
+          {assisted && <span className="task-next">本机定时核对 · 需本人签到</span>}
+          {pending && <span className="task-next">{progress}</span>}
+          {!pending && task.enabled && timeText && status && (
             <span className="task-next">下次 {status.next_run}</span>
           )}
         </div>
         <div className="task-actions">
           {/* 授权不可用时，「执行」的位置换成绑定/重新授权：这是这张卡片
               此刻唯一有意义的动作，点执行只会再撞一次登录页 */}
-          {checkin && needsAuth ? (
+          {manual ? (
+            <button type="button" className="btn btn-ghost btn-sm" disabled={!target || !task.enabled || task.cloud}
+              onClick={() => {
+                if (!target) return;
+                setOpen(true);
+                const opening = target.id === "workbuddy" ? api.openWorkbuddy() : openUrl(target.origin);
+                void opening.catch((e) => onNotify("打开失败，请手动进入。" + String(e)));
+              }}
+              title={target?.note}>去签到</button>
+          ) : checkin && needsAuth ? (
             <button
               className="btn btn-ghost btn-sm"
               onClick={() => onBind?.(checkin, auth.state === "reauth" ? "reauth" : "bind")}
@@ -238,11 +334,11 @@ export default function TaskCard({
           ) : (
             <button
               className="btn btn-ghost btn-sm"
-              onClick={onRun}
-              disabled={running || !canRun}
-              title={blockReason ?? "立即执行这个任务"}
+              onClick={assisted ? assistCheckin : run}
+              disabled={running || previewing || !canRun || switching || (task.cloud && waiting)}
+              title={blockReason ?? (assisted ? "在浏览器里完成签到，最多等待 3 分钟" : "立即执行这个任务")}
             >
-              <Play size={14} aria-hidden="true" />执行
+              <Play size={14} aria-hidden="true" />{assisted ? (previewing ? "正在核对…" : "去签到并核对") : "执行"}
             </button>
           )}
           <button
@@ -257,18 +353,24 @@ export default function TaskCard({
             <button
               className="btn btn-danger btn-sm"
               title="确认删除任务"
-              onClick={onRemove}
+              disabled={switching} onClick={onRemove}
             >
               确认删除
             </button>
           ) : (
-            <button className="icon-btn icon-danger" title="删除任务" onClick={onRemove}>
+            <button className="icon-btn icon-danger" title="删除任务" disabled={switching} onClick={onRemove}>
               <Trash2 size={16} aria-hidden="true" />
             </button>
           )}
         </div>
       </div>
 
+      {!open && switching && (
+        <p className="hint location-feedback" role="status"><span className="spinner" aria-hidden="true" />
+          {cloudBusy === "on" ? "正在" + uploadHint + "…" : "正在切回本地…"}
+        </p>
+      )}
+      {cloudError && <p className="hint location-feedback task-cloud-error" role="alert">{cloudError}</p>}
       {open && (
         <div className="task-body">
           <div className="field">
@@ -297,6 +399,22 @@ export default function TaskCard({
             </div>
           </div>
 
+          {task.kind === "daily-checkin" && (
+            <p className="hint">后台查询今日状态，未签才领取。云端按北京时间执行。授权过期时，先切回本机，再从新建任务更新该账号的授权。</p>
+          )}
+          {manual && (
+            <div className="field">
+              <span>人工确认</span>
+              <div className="field-row">
+                <button type="button" className="btn btn-ghost btn-sm" onClick={onRun} disabled={!canRun || running || confirmed}>测试提醒</button>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => void confirmToday()}
+                  disabled={!canRun || !target || confirming || confirmed || !onConfirmManual}>
+                  {confirmed ? "今日已手动确认" : "我已完成今日签到"}
+                </button>
+              </div>
+              <p className="hint">{target?.note} 确认只记录本机日期，不核验到账。{manual.confirmed_day && " 上次确认 " + manual.confirmed_day}</p>
+            </div>
+          )}
           <CloudField
             taskId={task.id}
             checkin={checkin !== null}
@@ -304,10 +422,10 @@ export default function TaskCard({
             on={cloudOn}
             busy={cloudBusy}
             reason={cloudReason}
-            error={cloudError}
-            cred={cloudCred}
-            onToggle={(enabled) => void setCloud(enabled)}
-            onRetry={onRetryCloud}
+            cred={cloud?.cloud?.creds.find((cred) => cred.task_id === task.id)}
+            onToggle={requestLocation}
+            disabled={locked}
+            onRetry={cloud?.retryCreds}
           />
 
           {checkin && (
@@ -319,6 +437,12 @@ export default function TaskCard({
                     {siteLabel} · {auth.connection.account_label}
                   </span>
                   <span className="muted">通过 {methodLabel} 登录</span>
+                  {!task.cloud && site && "Click" in site.action && (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => void preview()}
+                      disabled={running || binding || previewing} title="仅查询当前账号，不提交签到，不计入验收">
+                      {previewing ? "正在查询…" : "只查今日状态"}
+                    </button>
+                  )}
                   <button
                     className={unbindArmed ? "btn btn-danger btn-sm" : "btn btn-ghost btn-sm"}
                     aria-pressed={unbindArmed !== null}
@@ -362,6 +486,20 @@ export default function TaskCard({
             </p>
           )}
         </div>
+      )}
+
+      {locationAction && (
+        <LocationDialog
+          action={locationAction}
+          task={task}
+          cloud={cloud}
+          onCancel={() => setLocationAction(null)}
+          onContinue={() => {
+            setLocationAction(null);
+            if (locationAction === "run") onRun();
+            else void setCloud(locationAction === "enable");
+          }}
+        />
       )}
     </div>
   );

@@ -28,7 +28,7 @@ pub fn trigger_all(app: &AppHandle, trigger: &str) -> RunSummary {
             // 没有授权的签到任务不跑；刷步任务要有启用的账号
             .filter(|t| {
                 crate::app_state::is_schedulable(&cfg, t)
-                    && (t.spec.checkin_ref().is_some() || has_zepp)
+                    && (!t.spec.needs_zepp_account() || has_zepp)
             })
             .map(|t| t.id.clone())
             .collect()

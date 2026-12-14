@@ -21,9 +21,9 @@ pub(super) fn resolve_unknown(input: &RunInput, detail: String) -> CheckinOutcom
 pub(super) fn unknown_after_status(detail: String, verdict: StatusVerdict) -> CheckinOutcome {
     match verdict {
         StatusVerdict::CheckedIn { evidence } => CheckinOutcome::CheckedIn { receipt: evidence },
-        // 回查说没签成，说明那次提交没有生效：可以安全重做
-        StatusVerdict::NotCheckedIn => CheckinOutcome::Retryable {
-            detail: format!("{detail}；状态回查显示尚未签到，稍后重试"),
+        // 写入与查询可能有延迟，不能凭一次阴性回读再次提交。
+        StatusVerdict::NotCheckedIn => CheckinOutcome::NeedsVerification {
+            detail: format!("{detail}；尚未查到今日签到，请到站点核对"),
         },
         StatusVerdict::Unavailable {
             detail: d,
@@ -46,13 +46,13 @@ pub(super) fn verify_unresolved(
     entry: &DayEntry,
     today: &str,
     data_dir: &Path,
-) -> UnresolvedVerdict {
+) -> CheckinOutcome {
     let pending = format!(
-        "{}的登录已提交但没有拿到回执，未重复提交，请到站点核对",
+        "{}的签到动作已提交但没有拿到回执，未重复提交，请到站点核对",
         entry.trigger
     );
     if tpl.action.status_query().is_none() || biz.day != today {
-        return UnresolvedVerdict::Settled(CheckinOutcome::NeedsVerification { detail: pending });
+        return CheckinOutcome::NeedsVerification { detail: pending };
     }
     let input = RunInput {
         tpl,
@@ -62,16 +62,13 @@ pub(super) fn verify_unresolved(
         button_timeout: super::super::adapter::e2e_button_timeout(),
     };
     let Ok(mut browser) = Browser::open(&adapter::launch_options(&input)) else {
-        return UnresolvedVerdict::Settled(CheckinOutcome::NeedsVerification {
+        return CheckinOutcome::NeedsVerification {
             detail: format!("{pending}；无法启动浏览器回查"),
-        });
+        };
     };
     let verdict = adapter::verify_status(&mut browser, &input);
     browser.close();
-    match verdict {
-        StatusVerdict::NotCheckedIn => UnresolvedVerdict::NotCheckedIn,
-        other => UnresolvedVerdict::Settled(unknown_after_status(pending, other)),
-    }
+    unknown_after_status(pending, verdict)
 }
 
 /// 登记里「同一个计划实例」这一标记的文字。与 [`ledger::claim`] 保持一致。

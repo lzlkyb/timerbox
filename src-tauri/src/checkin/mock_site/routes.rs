@@ -33,6 +33,9 @@ pub(super) fn handle(state: &Arc<Mutex<MockState>>, req: &Request) -> Option<Res
         // 探测与「独立签到」用例都按这几条走。
         ("GET", "/api/status") => json(200, status_json(), Vec::new()),
         ("GET", "/console") => html(newapi_console_page()),
+        ("GET", "/console/personal") => {
+            html(newapi_console_page().replace("立即签到", "Check in now"))
+        }
         ("GET", "/api/user/checkin") => checkin_status(&mut s, &req.cookies),
         ("POST", "/api/user/checkin") => newapi_checkin(&mut s, &req.cookies),
         ("GET", "/api/user/self") => {
@@ -47,11 +50,14 @@ pub(super) fn handle(state: &Arc<Mutex<MockState>>, req: &Request) -> Option<Res
             if !s.logged_in(&req.cookies) {
                 return json(401, r#"{"message":"未登录","success":false}"#, Vec::new());
             }
+            if s.missing_status {
+                return json(200, r#"{"success":true,"data":{}}"#, Vec::new());
+            }
             json(
                 200,
                 format!(
                     r#"{{"success":true,"data":{{"checked_in":{},"day":{}}}}}"#,
-                    s.checked_in_today(),
+                    s.checked_in_today() && !(s.stale_after_submit && s.checkin_calls > 0),
                     s.day
                 ),
                 Vec::new(),

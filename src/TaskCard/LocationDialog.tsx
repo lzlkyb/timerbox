@@ -1,0 +1,63 @@
+import { useLayoutEffect, useRef } from "react";
+import { Monitor } from "lucide-react";
+import type { TaskConfig } from "../api";
+import type { CloudCtl } from "../App/useCloud";
+import CloudAccess from "../App/views/CloudAccess";
+
+export type LocationAction = "enable" | "local" | "run";
+
+interface Props {
+  action: LocationAction;
+  task: TaskConfig;
+  cloud?: CloudCtl;
+  onCancel: () => void;
+  onContinue: () => void;
+}
+
+export default function LocationDialog({ action, task, cloud, onCancel, onContinue }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+
+  const local = action === "local";
+  const loginInfo = task.kind === "daily-checkin" ? "该账号的签到访问令牌" : task.kind === "site-checkin" ? "站点登录会话" : "Zepp 账号和密码";
+  return (
+    <dialog
+      ref={dialog}
+      className="location-dialog"
+      aria-label={local ? "切回本地执行" : "连接云端"}
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!cloud?.busy) onCancel();
+      }}
+    >
+      {local ? (
+        <div className="panel cloud-login-card">
+          <div className="cloud-login-mark"><Monitor size={21} aria-hidden="true" /></div>
+          <h2>切回本地执行？</h2>
+          <p>「{task.name}」将由这台电脑按原计划执行，关机时无法运行。
+            {cloud?.cloud?.paired === false
+              ? "设备已断开，请在云端核对任务是否停止并清理登录信息。"
+              : "如果没有其他任务共用，云端保存的登录信息将被删除。"}
+          </p>
+          <div className="cloud-access-actions">
+            <button className="btn btn-ghost" type="button" onClick={onCancel}>取消</button>
+            <button className="btn btn-primary" type="button" onClick={onContinue}>确认切回本地</button>
+          </div>
+        </div>
+      ) : cloud && (
+        <CloudAccess
+          cloud={cloud}
+          purpose={action === "run"
+            ? `连接成功后，立即在云端执行「${task.name}」。`
+            : `连接成功后，将加密上传${loginInfo}，由云端按原计划执行「${task.name}」。`}
+          onConnected={onContinue}
+          onCancel={onCancel}
+        />
+      )}
+    </dialog>
+  );
+}

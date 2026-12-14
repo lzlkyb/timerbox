@@ -141,10 +141,8 @@ pub(super) fn business_day_follows_the_planned_slot_not_the_firing_time() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 启动核实里「回查说没签成」要重新打开这一天。曾经是落定成「待确认」：
-/// 落定之后手动执行会被去重跳过，提示里的「可手动执行一次」就是一句空话。
 #[test]
-pub(super) fn recovery_that_finds_no_checkin_reopens_the_day() {
+fn negative_read_after_interruption_does_not_reopen_the_day() {
     let now = at("2026-12-12 09:00:00").timestamp();
     let tpl = agentrouter();
     let c = conn("c1", "42");
@@ -158,34 +156,9 @@ pub(super) fn recovery_that_finds_no_checkin_reopens_the_day() {
     );
     assert!(ledger::mark_submitted(&mut l, &biz, crashed, now));
 
-    let outcome = conclude_recovery(&mut l, &biz, UnresolvedVerdict::NotCheckedIn, "定时", now);
-    assert!(
-        matches!(outcome, CheckinOutcome::Unconfirmed { ref detail } if detail.contains("可以手动执行"))
-    );
-    assert_eq!(
-        ledger::claim(&mut l, &biz, "site-checkin|manual-2", "手动", now),
-        Permit::Fresh,
-        "回查显示未签到时，这一天必须能再次提交"
-    );
-
-    // 回查有结论（已签到 / 查不了）则照常落定：之后的触发跳过
-    let pending = CheckinOutcome::NeedsVerification {
-        detail: "请到站点核对".into(),
-    };
-    let again = "site-checkin|slot-3";
-    assert_eq!(
-        ledger::claim(&mut l, &biz, again, "定时", now),
-        Permit::Fresh
-    );
-    assert!(ledger::mark_submitted(&mut l, &biz, again, now));
-    let outcome = conclude_recovery(
-        &mut l,
-        &biz,
-        UnresolvedVerdict::Settled(pending.clone()),
-        "定时",
-        now,
-    );
-    assert_eq!(outcome, pending);
+    let outcome = unknown_after_status("回执丢失".into(), StatusVerdict::NotCheckedIn);
+    assert!(matches!(outcome, CheckinOutcome::NeedsVerification { .. }));
+    ledger::resolve(&mut l, &biz, &outcome, now);
     assert!(matches!(
         ledger::claim(&mut l, &biz, "site-checkin|manual-4", "手动", now),
         Permit::DoneAlready { .. }

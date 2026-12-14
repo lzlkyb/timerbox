@@ -35,7 +35,7 @@ pub(crate) use crate::checkin::test_registry;
 
 /// 适配器协议版本。与模板版本分开记：模板改字段不必动适配器，
 /// 适配器改流程也不必动每个模板。
-pub const ADAPTER_VERSION: &str = "browser-v1";
+pub const ADAPTER_VERSION: &str = "browser-v2";
 
 /// 用户添加的站点模板的 id 前缀。带前缀是为了不可能与内置模板重名。
 pub const CUSTOM_PREFIX: &str = "custom:";
@@ -234,6 +234,22 @@ pub fn path_matches(path: &str, pattern: &str) -> bool {
 }
 
 impl SiteTemplate {
+    pub fn assisted(&self) -> bool {
+        self.id == "jianzhile.assisted"
+    }
+
+    pub fn local_trial(&self) -> bool {
+        self.reminder_id().is_some()
+    }
+
+    pub fn reminder_id(&self) -> Option<&'static str> {
+        match self.id.as_str() {
+            "seekai.daily-checkin" => Some("seekai"),
+            "jianzhile.assisted" => Some("jianzhile"),
+            _ => None,
+        }
+    }
+
     pub fn method(&self, id: &str) -> Option<&LoginMethod> {
         self.methods.iter().find(|m| m.id == id)
     }

@@ -121,12 +121,7 @@ pub fn tracks_of(cfg: &AppConfig) -> Vec<TrackSeed> {
 /// 解绑之后任务还留着（开关是用户的意图，不替他做主），但它跑不了 ——
 /// 排在时间表上只会在到点时白跑一趟。
 pub fn is_schedulable(cfg: &AppConfig, task: &crate::config::TaskConfig) -> bool {
-    !task.cloud
-        && task.enabled
-        && task
-            .spec
-            .checkin_ref()
-            .is_none_or(|(_, connection)| cfg.site_connections.iter().any(|c| c.id == connection))
+    !task.cloud && task.enabled && crate::checkin::acceptance::eligible(cfg, task, false)
 }
 
 /// 这台电脑的时间表上一个任务都没有时，「下次执行」那一栏怎么说。
@@ -140,6 +135,14 @@ pub fn idle_label(cfg: &AppConfig) -> &'static str {
         .any(|t| t.cloud && t.enabled && !t.schedule.times.is_empty())
     {
         "由云端按计划执行"
+    } else if cfg.tasks.iter().any(|t| {
+        t.enabled
+            && !t.cloud
+            && !t.schedule.times.is_empty()
+            && t.spec.checkin_ref().is_some()
+            && !is_schedulable(cfg, t)
+    }) {
+        "等待站点授权或跨日验证"
     } else {
         "未设置执行时间"
     }

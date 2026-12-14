@@ -70,6 +70,15 @@ impl CredentialKey {
                 kind: KIND_SITE,
                 subject: connection.clone(),
             },
+            TaskSpec::DailyCheckin { site } => Self {
+                kind: site.credential(),
+                subject: task.id.clone(),
+            },
+            // 本地提醒没有授权，不能与站点或 Zepp 的凭据共用键。
+            TaskSpec::ManualCheckin { .. } => Self {
+                kind: config::MANUAL_CHECKIN_ID,
+                subject: task.id.clone(),
+            },
         }
     }
 

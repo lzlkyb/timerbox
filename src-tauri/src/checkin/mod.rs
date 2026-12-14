@@ -13,6 +13,8 @@
 //! | [`Action::Relogin`] | 退出站点会话后重新登录（登录即签到） | 登录回调接口的响应 |
 //! | [`Action::Click`] | 独立的签到按钮 | 按钮对应接口的响应 + 状态回查 |
 
+#[path = "签到验收.rs"]
+pub mod acceptance;
 pub mod adapter;
 pub mod bind;
 pub mod browser;

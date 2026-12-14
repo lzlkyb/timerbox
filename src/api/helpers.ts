@@ -9,7 +9,9 @@ export function maskUser(user: string): string {
 /** 任务类型 -> 展示名 */
 export const KIND_LABEL: Record<TaskKind, string> = {
   "zepp-step": "刷步",
-  "site-checkin": "签到",
+  "site-checkin": "站点签到",
+  "daily-checkin": "后台自动签到",
+  "manual-checkin": "人工签到提醒",
 };
 // ---------- 更新 ----------
 

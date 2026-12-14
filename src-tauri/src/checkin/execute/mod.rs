@@ -9,7 +9,7 @@
 //!   这里把登记推进到 `Submitted` 并落盘。动作发出之后的一切不明都记「待核实」，
 //!   不重复提交。
 //! - **提交之前失败可以重来，之后不行。** 重试只清掉自己的 `Prepared` 登记；
-//!   `Submitted` 的登记只有回查过站点状态之后才会被重新打开。
+//!   `Submitted` 的登记即使暂未回读到签到，也不自动重开。
 
 use crate::checkin::adapter::{self, RunInput, RunObs, RunStep, StatusVerdict};
 use crate::checkin::browser::{self, Browser};
@@ -172,21 +172,14 @@ fn execute(
     ledger::prune(&mut ledger, now_ts);
     let today = day_of(now_ts);
 
-    let mut permit = ledger::claim(&mut ledger, biz, instance, trigger, now_ts);
+    let permit = ledger::claim(&mut ledger, biz, instance, trigger, now_ts);
     if let Permit::Unresolved { .. } = permit
         && let Some(entry) = ledger.days.get(&biz.key()).cloned()
     {
-        match verify_unresolved(tpl, conn, biz, &entry, &today, data_dir) {
-            UnresolvedVerdict::Settled(outcome) => {
-                ledger::resolve(&mut ledger, biz, &outcome, now_ts);
-                persist(data_dir, &ledger);
-                return Executed::bare(outcome);
-            }
-            UnresolvedVerdict::NotCheckedIn => {
-                ledger::reopen(&mut ledger, biz);
-                permit = ledger::claim(&mut ledger, biz, instance, trigger, now_ts);
-            }
-        }
+        let outcome = verify_unresolved(tpl, conn, biz, &entry, &today, data_dir);
+        ledger::resolve(&mut ledger, biz, &outcome, now_ts);
+        persist(data_dir, &ledger);
+        return Executed::bare(outcome);
     }
 
     let mut obs = RunObs::default();
@@ -260,11 +253,6 @@ fn submit(
         }
     };
     (outcome, submitted)
-}
-
-enum UnresolvedVerdict {
-    Settled(CheckinOutcome),
-    NotCheckedIn,
 }
 
 #[cfg(test)]

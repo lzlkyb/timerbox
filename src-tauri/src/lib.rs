@@ -9,6 +9,8 @@ pub mod checkin;
 pub mod cloud;
 pub mod commands;
 pub mod config;
+#[path = "../../cloud/src/后台签到.rs"]
+mod daily;
 pub mod diag;
 pub mod logger;
 pub mod mac_window;
@@ -337,6 +339,11 @@ pub fn run() {
             commands::set_password,
             commands::set_account_enabled,
             commands::add_task,
+            commands::preview_checkin,
+            commands::add_manual_checkin,
+            commands::confirm_manual_checkin,
+            commands::open_workbuddy,
+            commands::bind_daily,
             commands::remove_task,
             commands::list_checkin_templates,
             commands::probe_site,
@@ -348,6 +355,12 @@ pub fn run() {
             commands::unbind_site_account,
             commands::acknowledge_checkin,
             commands::get_cloud_state,
+            commands::cloud_login,
+            commands::cloud_connect_device,
+            commands::cloud_logout,
+            commands::get_app_cloud_dashboard,
+            commands::trigger_cloud_task,
+            commands::trigger_remote_cloud_task,
             commands::set_cloud_origin,
             commands::test_cloud,
             commands::pair_device,

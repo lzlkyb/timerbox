@@ -208,3 +208,95 @@ pub(super) fn independent_checkin_needs_reauth_when_site_session_expires() {
     assert!(r.outcome.pauses_task(), "得到 {}", r.outcome.message());
     assert_eq!(st(&sb.site).checkin_calls, 0, "没登录就不能点签到");
 }
+
+#[test]
+fn independent_missing_or_delayed_status_never_causes_extra_submission() {
+    if !guard() {
+        return;
+    }
+    let sb = sandbox(Kind::Independent, Vec::new());
+    let conn = bound(&sb, "github");
+    st(&sb.site).missing_status = true;
+    assert!(matches!(
+        run(&sb, &conn, "手动").outcome,
+        CheckinOutcome::SiteRejected { .. }
+    ));
+    assert_eq!(st(&sb.site).checkin_calls, 0);
+    next_day(&sb, &conn);
+    st(&sb.site).missing_status = false;
+    let input = crate::checkin::adapter::RunInput {
+        tpl: sb.tpl,
+        conn: &conn,
+        profile_dir: browser::profile_dir(&sb.dir, &conn.id),
+        headless: true,
+        button_timeout: None,
+    };
+    assert_eq!(
+        crate::checkin::adapter::preview(&input).unwrap(),
+        "今日尚未签到，未提交"
+    );
+    assert_eq!(st(&sb.site).checkin_calls, 0);
+    st(&sb.site).stale_after_submit = true;
+    assert!(matches!(
+        run(&sb, &conn, "定时").outcome,
+        CheckinOutcome::NeedsVerification { .. }
+    ));
+    assert!(matches!(
+        run(&sb, &conn, "手动").outcome,
+        CheckinOutcome::Skipped { .. }
+    ));
+    assert_eq!(st(&sb.site).checkin_calls, 1);
+}
+
+#[test]
+fn local_trial_checks_manual_site_without_clicking_and_verifies_seekai() {
+    if !guard() {
+        return;
+    }
+    let sb = sandbox(Kind::Independent, vec![]);
+    let conn = bound(&sb, "github");
+    next_day(&sb, &conn);
+    for (id, count) in [("jianzhile.assisted", 0), ("seekai.daily-checkin", 1)] {
+        let mut tpl = template::find(id).unwrap().clone();
+        tpl.origin = sb.site.origin.clone();
+        tpl.hosts = sb.tpl.hosts.clone();
+        let input = crate::checkin::adapter::RunInput {
+            tpl: &tpl,
+            conn: &conn,
+            profile_dir: browser::profile_dir(&sb.dir, &conn.id),
+            headless: true,
+            button_timeout: Some(std::time::Duration::from_secs(3)),
+        };
+        use crate::checkin::adapter::{RunObs, RunStep, run};
+        let mut submitted = 0;
+        let mut check = || {
+            run(
+                &input,
+                &mut || {
+                    submitted += 1;
+                    Ok(())
+                },
+                &mut RunObs::default(),
+            )
+        };
+        if tpl.assisted() {
+            assert!(matches!(
+                check(),
+                RunStep::Done(CheckinOutcome::UserActionRequired { .. })
+            ));
+            st(&sb.site).mark_checked_today();
+        } else {
+            assert!(matches!(
+                check(),
+                RunStep::Done(CheckinOutcome::CheckedIn { .. })
+            ));
+        }
+        assert!(matches!(
+            check(),
+            RunStep::Done(CheckinOutcome::AlreadyCheckedIn { .. })
+        ));
+        assert_eq!(submitted, count);
+        assert_eq!(st(&sb.site).checkin_calls, count);
+        next_day(&sb, &conn);
+    }
+}

@@ -72,6 +72,8 @@ pub struct MockState {
     pub logins: u32,
     pub logouts: u32,
     pub checkin_calls: u32,
+    pub missing_status: bool,
+    pub stale_after_submit: bool,
     /// 最近一次请求的 User-Agent
     pub last_ua: String,
     /// 最近一次签发的站点会话 id（明文）。用来验证它没有以明文落盘。

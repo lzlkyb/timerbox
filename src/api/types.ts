@@ -17,9 +17,13 @@ export interface Schedule {
  * 任务类型的参数。`kind` 是判别字段（后端 `#[serde(tag = "kind")]`）。
  * 加新任务类型时在这里加一个成员，并在 TaskCard 里加一个参数编辑区。
  */
+export type DailySite = "workbuddy" | "xingchi";
+export interface DailyBinding { site: DailySite; target?: string; alias: string; token: string }
 export type TaskSpec =
   | { kind: "zepp-step"; min_step: number; max_step: number; verify: boolean }
-  | { kind: "site-checkin"; template: string; connection: string };
+  | { kind: "site-checkin"; template: string; connection: string }
+  | { kind: "daily-checkin"; site: DailySite }
+  | { kind: "manual-checkin"; site: string; confirmed_day?: string | null };
 
 export type TaskKind = TaskSpec["kind"];
 
@@ -39,8 +43,10 @@ interface TaskBase {
 export type ZeppStepTask = TaskBase & Extract<TaskSpec, { kind: "zepp-step" }>;
 /** 站点签到任务：引用一个站点模板与一条站点授权 */
 export type SiteCheckinTask = TaskBase & Extract<TaskSpec, { kind: "site-checkin" }>;
+/** 人工提醒签到。confirmed_day 是用户自我确认日期，不是站点回执。 */
+export type ManualCheckinTask = TaskBase & Extract<TaskSpec, { kind: "manual-checkin" }>;
 
-export type TaskConfig = ZeppStepTask | SiteCheckinTask;
+export type TaskConfig = ZeppStepTask | SiteCheckinTask | ManualCheckinTask | (TaskBase & { kind: "daily-checkin"; site: DailySite });
 
 /**
  * 任务上可以直接改的字段。
@@ -53,6 +59,10 @@ export type TaskPatch = Partial<Pick<TaskBase, "name" | "enabled">> &
 export function specOf(t: TaskConfig): TaskSpec {
   if (t.kind === "site-checkin") {
     return { kind: t.kind, template: t.template, connection: t.connection };
+  }
+  if (t.kind === "daily-checkin") return { kind: t.kind, site: t.site };
+  if (t.kind === "manual-checkin") {
+    return { kind: t.kind, site: t.site, confirmed_day: t.confirmed_day };
   }
   return { kind: t.kind, min_step: t.min_step, max_step: t.max_step, verify: t.verify };
 }
@@ -152,6 +162,7 @@ export interface Status {
 
 /** 核验结论。`code` 是判别字段（后端 `CheckinOutcome`），kebab-case。 */
 export type CheckinOutcome =
+  | { code: "user-action-required" | "user-confirmed" | "deferred"; detail: string }
   | { code: "checked-in"; receipt: string }
   | { code: "already-checked-in"; evidence: string }
   | { code: "unconfirmed"; detail: string }
@@ -235,6 +246,7 @@ export interface SiteConnection {
   auth_state: string;
   /** 因为这个授权被系统暂停的任务 */
   paused_tasks: string[];
+  verification?: { first_day: string; verified_day: string | null };
 }
 
 export interface BindProgress {
@@ -335,6 +347,9 @@ export interface CloudState {
    */
   default_is_placeholder: boolean;
   paired: boolean;
+  logged_in: boolean;
+  account_email: string;
+  account_is_admin: boolean;
   email: string;
   device_name: string;
   device_id: number;
@@ -350,6 +365,46 @@ export interface CloudState {
   cred_error: string;
   /** 「由云端执行」的任务在云端那边各自拿着谁的账号 */
   creds: CloudCred[];
+}
+
+export interface AppCloudDashboard {
+  email: string;
+  is_admin: boolean;
+  tasks: {
+    local_id: string;
+    kind: string;
+    name: string;
+    executor: "local" | "cloud";
+    enabled: boolean;
+    schedule: { times?: string[] } | null;
+    device_id: number | null;
+    device_name: string | null;
+    updated_at: number;
+  }[];
+  devices: {
+    id: number;
+    name: string;
+    last_seen_at: number | null;
+    created_at: number;
+  }[];
+  runs: {
+    id: string;
+    task_local_id: string;
+    outcome: string;
+    detail: string;
+    trigger: string;
+    created_at: number;
+  }[];
+  jobs: {
+    id: string;
+    task_local_id: string;
+    kind: string;
+    business_day: string;
+    status: string;
+    trigger: string;
+    detail: string;
+    updated_at: number;
+  }[];
 }
 
 

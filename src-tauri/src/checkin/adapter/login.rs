@@ -126,6 +126,18 @@ pub(super) fn settle_after_login(
     obs: &mut RunObs,
 ) -> RunStep {
     if let Some(hit) = flow.hit(&method.callback_api).cloned() {
+        if hit.status == RATE_LIMITED {
+            // 登录请求被站点限流：那边什么都没做，等一会儿再来，不落定这一天
+            obs.retry_after = hit.retry_after;
+            return RunStep::Done(CheckinOutcome::Retryable {
+                detail: "站点限流了登录请求（HTTP 429），稍后重试".into(),
+            });
+        }
+        if hit.status != 200 {
+            return RunStep::Unknown {
+                detail: format!("登录回执异常（HTTP {}）", hit.status),
+            };
+        }
         let body = match flow.read_body(&hit) {
             Ok(b) => b,
             Err(e) => {
@@ -135,13 +147,6 @@ pub(super) fn settle_after_login(
             }
         };
         flow.close_popups();
-        if hit.status == RATE_LIMITED {
-            // 登录请求被站点限流：那边什么都没做，等一会儿再来，不落定这一天
-            obs.retry_after = hit.retry_after;
-            return RunStep::Done(CheckinOutcome::Retryable {
-                detail: "站点限流了登录请求（HTTP 429），稍后重试".into(),
-            });
-        }
         // 回执里带着用户对象就有余额；没有的话再读一次登录态接口
         obs.balance.after =
             balance_of(input.tpl, &body["data"]).or_else(|| read_balance(&mut *flow, main, input));

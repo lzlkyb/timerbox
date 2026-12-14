@@ -4,7 +4,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::app_state::AppState;
-use crate::cloud::client::{CloudClient, Meta};
+use crate::cloud::client::{CloudClient, CloudTrigger, Meta};
 use crate::cloud::creds;
 use crate::cloud::store::{self, CloudState};
 use crate::cloud::sync;
@@ -22,6 +22,9 @@ pub struct CloudView {
     /// 「测试连接」然后收到 DNS 报错 —— 那种错误看起来像产品坏了。
     pub default_is_placeholder: bool,
     pub paired: bool,
+    pub logged_in: bool,
+    pub account_email: String,
+    pub account_is_admin: bool,
     pub email: String,
     pub device_name: String,
     pub device_id: i64,
@@ -53,6 +56,9 @@ fn view(st: &CloudState, cfg: &AppConfig) -> CloudView {
         default_origin: store::DEFAULT_ORIGIN.to_string(),
         default_is_placeholder: store::is_placeholder(store::DEFAULT_ORIGIN),
         paired: st.paired(),
+        logged_in: !st.account_token.is_empty(),
+        account_email: st.account_email.clone(),
+        account_is_admin: st.account_is_admin,
         email: st.email.clone(),
         device_name: st.device_name.clone(),
         device_id: st.device_id,
@@ -88,9 +94,11 @@ fn creds_view(cfg: &AppConfig, st: &CloudState) -> Vec<CloudCred> {
     cfg.tasks
         .iter()
         .filter(|t| t.cloud)
-        .map(|t| {
+        .filter_map(|t| {
             let key = creds::CredentialKey::of(t);
             let current = match &t.spec {
+                TaskSpec::DailyCheckin { .. } => t.name.clone(),
+                TaskSpec::ManualCheckin { .. } => return None,
                 TaskSpec::ZeppStep { .. } => match enabled.as_slice() {
                     [one] => config::mask_user(&one.user),
                     _ => String::new(),
@@ -102,11 +110,11 @@ fn creds_view(cfg: &AppConfig, st: &CloudState) -> Vec<CloudCred> {
                     .map(|c| c.account_label.clone())
                     .unwrap_or_default(),
             };
-            CloudCred {
+            Some(CloudCred {
                 task_id: t.id.clone(),
                 label: st.cred_labels.get(&key.slug()).cloned().unwrap_or_default(),
                 current,
-            }
+            })
         })
         .collect()
 }
@@ -124,6 +132,165 @@ fn effective_origin(origin: &str) -> Result<String, String> {
 pub fn get_cloud_state(state: State<AppState>) -> CloudView {
     let st = store::load(&state.data_dir);
     view(&st, &cfg_of(&state))
+}
+
+/// 用户主动选择云端功能后才登录，并在同一步完成当前设备登记。
+#[tauri::command]
+pub async fn cloud_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    email: String,
+    password: String,
+) -> Result<CloudView, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut st = store::load(&data_dir);
+        let origin = st.server_origin();
+        let base = effective_origin(&origin)?;
+        let session = CloudClient::new(&base, "")?.app_login(&email, &password)?;
+        if st.paired() && !st.email.eq_ignore_ascii_case(&session.email) {
+            return Err("这台设备已连接另一个云端账号，请先解除设备连接".into());
+        }
+        st.account_token = session.token;
+        st.account_email = session.email.clone();
+        st.account_is_admin = session.is_admin;
+        st.last_error.clear();
+        store::save(&data_dir, &st).map_err(|e| format!("保存云端登录状态失败: {e}"))?;
+        connect_device_if_needed(&app, &data_dir)?;
+        let state = app.state::<AppState>();
+        let st = store::load(&data_dir);
+        Ok(view(&st, &cfg_of(&state)))
+    })
+    .await
+    .map_err(|e| format!("云端登录失败: {e}"))?
+}
+
+/// 登录成功后补做设备登记；登录凭据与后台设备令牌彼此独立。
+#[tauri::command]
+pub async fn cloud_connect_device(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CloudView, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        connect_device_if_needed(&app, &data_dir)?;
+        let state = app.state::<AppState>();
+        let st = store::load(&data_dir);
+        Ok(view(&st, &cfg_of(&state)))
+    })
+    .await
+    .map_err(|e| format!("连接设备失败: {e}"))?
+}
+
+fn connect_device_if_needed(app: &AppHandle, data_dir: &std::path::Path) -> Result<(), String> {
+    let mut st = store::load(data_dir);
+    if st.paired() {
+        return Ok(());
+    }
+    if st.account_token.is_empty() {
+        return Err("请先登录云端账号".into());
+    }
+    let origin = st.server_origin();
+    let base = effective_origin(&origin)?;
+    let name = sync::default_device_name();
+    let client = CloudClient::new(&base, &st.account_token)?;
+    let device = client.app_register_device(&name)?;
+    st.token = device.token;
+    st.device_id = device.device_id;
+    st.cloud_tasks_only = true;
+    st.email = device.email;
+    st.device_name = device.name;
+    st.paired_at = chrono::Utc::now().timestamp();
+    st.last_error.clear();
+    st.revoked_notice.clear();
+    st.start_cloud_runs_at(st.paired_at);
+    store::save(data_dir, &st).map_err(|e| format!("保存设备连接失败: {e}"))?;
+    if let Err(error) = sync::push(app) {
+        log::warn!("设备连接成功，但首次任务同步失败: {error}");
+    }
+    Ok(())
+}
+
+/// 退出云端账号只撤销个人会话；已授权的设备任务继续按云端计划运行。
+#[tauri::command]
+pub async fn cloud_logout(app: AppHandle, state: State<'_, AppState>) -> Result<CloudView, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut st = store::load(&data_dir);
+        if !st.account_token.is_empty() {
+            CloudClient::new(&st.server_origin(), &st.account_token)?.app_logout()?;
+        }
+        st.account_token.clear();
+        st.account_email.clear();
+        st.account_is_admin = false;
+        store::save(&data_dir, &st).map_err(|e| format!("保存退出状态失败: {e}"))?;
+        let state = app.state::<AppState>();
+        Ok(view(&st, &cfg_of(&state)))
+    })
+    .await
+    .map_err(|e| format!("退出云端账号失败: {e}"))?
+}
+
+/// 读取云端中心数据；没有登录时不发网络请求。
+#[tauri::command]
+pub async fn get_app_cloud_dashboard(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let st = store::load(&state.data_dir);
+    if st.account_token.is_empty() {
+        return Err("请先登录云端账号".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        CloudClient::new(&st.server_origin(), &st.account_token)?.app_dashboard()
+    })
+    .await
+    .map_err(|e| format!("读取云端中心失败: {e}"))?
+}
+
+/// 通过个人会话触发账号下其他设备的任务。
+#[tauri::command]
+pub async fn trigger_remote_cloud_task(
+    state: State<'_, AppState>,
+    device_id: i64,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    let st = store::load(&state.data_dir);
+    if st.account_token.is_empty() {
+        return Err("请先登录云端账号".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        CloudClient::new(&st.server_origin(), &st.account_token)?.app_trigger_task(device_id, &id)
+    })
+    .await
+    .map_err(|e| format!("触发远程任务失败: {e}"))?
+}
+
+/// 直接提交当前云端任务到云端队列；任务范围会由设备令牌再次校验。
+#[tauri::command]
+pub async fn trigger_cloud_task(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<CloudTrigger, String> {
+    let data_dir = state.data_dir.clone();
+    let is_cloud = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .tasks
+        .iter()
+        .any(|task| task.id == id && task.cloud);
+    if !is_cloud {
+        return Err("这项任务当前不由云端执行".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = store::load(&data_dir);
+        if !st.paired() {
+            return Err("请先登录并连接云端".into());
+        }
+        CloudClient::new(&st.server_origin(), &st.token)?.trigger_cloud_task(&id)
+    })
+    .await
+    .map_err(|e| format!("触发云端任务失败: {e}"))?
 }
 
 /// 保存自定义地址。空串 = 恢复默认。已连接时不允许换服务器：令牌是那台服务器的。
@@ -203,6 +370,7 @@ pub async fn pair_device(
         st.origin = origin;
         st.token = paired.token;
         st.device_id = paired.device_id;
+        st.cloud_tasks_only = false;
         st.email = paired.email;
         st.device_name = name;
         st.paired_at = chrono::Utc::now().timestamp();

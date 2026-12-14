@@ -42,6 +42,8 @@ pub const ZEPP_STEP_ID: &str = "zepp-step";
 /// 站点签到任务的类型 id。任务 id 默认从它派生（`site-checkin`、`site-checkin-2`…）。
 pub const SITE_CHECKIN_ID: &str = "site-checkin";
 
+pub const MANUAL_CHECKIN_ID: &str = "manual-checkin";
+
 /// 站点授权的引用记录。**不含任何凭据**：续登用的会话在隔离的浏览器配置目录里
 /// （见 `checkin::browser`），这里只记「哪个模板、哪个账号、哪种登录方式」。
 /// 任务、日志、登记都只引用 `id`。
@@ -75,6 +77,8 @@ pub struct SiteConnection {
     /// 模板约定的是「授权后继续定时执行」，而不是让用户挨个手动打开。
     #[serde(default)]
     pub paused_tasks: Vec<String>,
+    #[serde(default)]
+    pub verification: crate::checkin::acceptance::Verification,
 }
 
 pub const AUTH_OK: &str = "ok";
@@ -166,6 +170,15 @@ pub enum TaskSpec {
         #[serde(default)]
         connection: String,
     },
+    DailyCheckin {
+        site: crate::daily::Site,
+    },
+    /// 社区站点手动签到提醒。只存预置站点 id 和用户自行确认日期。
+    ManualCheckin {
+        site: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_day: Option<String>,
+    },
 }
 
 /// 刷步任务的步数区间与回读开关：`(最小, 最大, 是否回读)`。
@@ -181,6 +194,8 @@ impl TaskSpec {
         match self {
             Self::ZeppStep { .. } => "刷步",
             Self::SiteCheckin { .. } => "签到",
+            Self::DailyCheckin { site } => site.label(),
+            Self::ManualCheckin { .. } => "签到提醒",
         }
     }
 
@@ -188,6 +203,8 @@ impl TaskSpec {
         match self {
             Self::ZeppStep { .. } => ZEPP_STEP_ID,
             Self::SiteCheckin { .. } => SITE_CHECKIN_ID,
+            Self::DailyCheckin { .. } => "daily-checkin",
+            Self::ManualCheckin { .. } => MANUAL_CHECKIN_ID,
         }
     }
 
@@ -199,7 +216,9 @@ impl TaskSpec {
                 max_step,
                 verify,
             } => Some((*min_step, *max_step, *verify)),
-            Self::SiteCheckin { .. } => None,
+            Self::SiteCheckin { .. } | Self::DailyCheckin { .. } | Self::ManualCheckin { .. } => {
+                None
+            }
         }
     }
 
@@ -210,7 +229,7 @@ impl TaskSpec {
                 template,
                 connection,
             } => Some((template, connection)),
-            Self::ZeppStep { .. } => None,
+            Self::ZeppStep { .. } | Self::DailyCheckin { .. } | Self::ManualCheckin { .. } => None,
         }
     }
 
@@ -267,7 +286,8 @@ impl TaskConfig {
 /// 授权流程，云端做不了。状态接口为空时同样不行 —— 云端无从确认这一天的结果。
 pub fn template_cloud_capable(tpl: &crate::checkin::template::SiteTemplate) -> bool {
     use crate::checkin::template::Action;
-    matches!(&tpl.action, Action::Click { status, .. } if !status.api.trim().is_empty())
+    !tpl.local_trial()
+        && matches!(&tpl.action, Action::Click { status, .. } if !status.api.trim().is_empty())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -346,6 +366,9 @@ impl AppConfig {
                 let Some(tpl) = crate::checkin::template::resolve(self, template) else {
                     return Some(format!("找不到「{}」的签到模板，无法由云端执行", task.name));
                 };
+                if tpl.local_trial() {
+                    return Some(format!("{} 当前仅支持本机试用", tpl.label));
+                }
                 if template_cloud_capable(&tpl) {
                     return None;
                 }
@@ -355,6 +378,10 @@ impl AppConfig {
                     Action::Relogin { .. } => "靠「退出后重新登录」签到，必须在浏览器里完成",
                 };
                 Some(format!("「{}」{why}，暂不支持由云端执行", tpl.label))
+            }
+            TaskSpec::DailyCheckin { .. } => None,
+            TaskSpec::ManualCheckin { .. } => {
+                Some("签到提醒仅在本机执行，需要你手动完成签到".into())
             }
         }
     }

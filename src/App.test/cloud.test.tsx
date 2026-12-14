@@ -26,6 +26,161 @@ import {
 setupAppTest();
 
 describe("云端控制面", () => {
+  it("读取连接期间本地可执行，状态明确后点云端只提交一次", async () => {
+    backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
+    let ready!: (state: CloudState) => void;
+    let finish!: () => void;
+    const state = new Promise<CloudState>((resolve) => { ready = resolve; });
+    const saving = new Promise<void>((resolve) => { finish = resolve; });
+    mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === "get_cloud_state") return state;
+      if (name === "set_task_cloud") await saving;
+      return answer(name, args);
+    });
+    await mount();
+    const target = host.querySelector<HTMLButtonElement>(".task-location button:last-child")!;
+    expect(button("执行")?.disabled).toBe(false);
+    expect(target.disabled).toBe(true);
+    await act(async () => { ready(cloudState({ logged_in: true, paired: true })); });
+    await click("本地");
+    await press(target, "切换到云端");
+    expect(target.disabled).toBe(true);
+    expect(button("执行")?.disabled).toBe(true);
+    await press(target, "重复点击");
+    expect(calls("set_task_cloud")).toHaveLength(1);
+    expect(calls("cloud_login")).toHaveLength(0);
+    await act(async () => { finish(); });
+    await settle();
+    expect(target.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('.task-filter [aria-pressed="true"]')?.textContent).toBe("全部");
+  });
+
+  it("登录失败保留原任务和邮箱，清空密码，取消后不执行切换", async () => {
+    backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
+    mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === "cloud_login") throw "密码不正确";
+      return answer(name, args);
+    });
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>(".task-location button:last-child"), "切换到云端");
+    await type(input('dialog input[type="email"]'), "a@example.com");
+    await type(input('dialog input[type="password"]'), "bad-password");
+    await click("登录并继续");
+    expect(host.querySelector('dialog [role="alert"]')?.textContent).toBe("密码不正确");
+    expect(input('dialog input[type="email"]').value).toBe("a@example.com");
+    expect(input('dialog input[type="password"]').value).toBe("");
+    await click("取消");
+    expect(calls("set_task_cloud")).toHaveLength(0);
+    expect(backend.config.tasks[0].cloud).toBe(false);
+  });
+
+  it("切回本地后清理云端失败，在收起的卡片上保留后端说明", async () => {
+    backend.config = config({ tasks: [{ ...zepp, cloud: true }] });
+    backend.cloud = cloudState({ paired: true });
+    mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      const result = await answer(name, args);
+      if (name === "set_task_cloud") throw "服务器上的凭据没有删掉，已改为在这台电脑上执行";
+      return result;
+    });
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>(".task-location button:first-child"), "切回本地");
+    await click("确认切回本地");
+    expect(host.querySelector("dialog")).toBeNull();
+    expect(host.querySelector('.task-location [aria-pressed="true"]')?.textContent).toBe("本地");
+    expect(host.querySelector('.task [role="alert"]')?.textContent).toContain("凭据没有删掉");
+  });
+
+  it("任务卡原地打开首次连接面板，取消后不切换也不离开计划页", async () => {
+    backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
+    await mount();
+    const location = host.querySelector<HTMLButtonElement>('.task-location [aria-pressed="false"]');
+    await press(location, "任务执行位置");
+
+    expect(host.querySelector(".location-dialog[open]")).not.toBeNull();
+    expect(host.querySelector<HTMLElement>("#view-plan")?.hidden).toBe(false);
+    expect(calls("set_task_cloud")).toHaveLength(0);
+    await click("取消");
+    expect(host.querySelector(".location-dialog")).toBeNull();
+    expect(host.querySelector('.task-location [aria-pressed="true"]')?.textContent).toContain("本地");
+  });
+
+  it("切回本地前说明影响；取消不变，更改后仅提交一次", async () => {
+    backend.config = config({ tasks: [{ ...zepp, cloud: true }] });
+    backend.cloud = cloudState({ paired: true, logged_in: true, device_id: 1 });
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>('.task-location [aria-pressed="false"]'), "云端位置");
+    expect(host.textContent).toContain("将由这台电脑按原计划执行");
+    expect(calls("set_task_cloud")).toHaveLength(0);
+    await click("取消");
+    expect(host.querySelector('.task-location [aria-pressed="true"]')?.textContent).toContain("云端");
+
+    await press(host.querySelector<HTMLButtonElement>('.task-location [aria-pressed="false"]'), "云端位置");
+    await click("确认切回本地");
+    expect(argsOf("set_task_cloud")).toEqual({ id: "zepp-step", enabled: false });
+    expect(host.querySelector('.task-location [aria-pressed="true"]')?.textContent).toContain("本地");
+  });
+
+  it("云端账号下其他设备的任务并入主列表，当前设备镜像不重复显示", async () => {
+    backend.cloud = cloudState({ logged_in: true, paired: true, device_id: 1, account_email: "a@example.com" });
+    backend.cloudDashboard = {
+      email: "a@example.com",
+      is_admin: false,
+      tasks: [
+        { local_id: "zepp-step", kind: "zepp-step", name: "当前设备镜像", executor: "cloud", enabled: true, schedule: { times: ["08:30"] }, device_id: 1, device_name: "测试机", updated_at: 1 },
+        { local_id: "remote-step", kind: "zepp-step", name: "另一台电脑的刷步", executor: "cloud", enabled: true, schedule: { times: ["09:00"] }, device_id: 2, device_name: "办公室电脑", updated_at: 1 },
+      ],
+      devices: [],
+      runs: [],
+      jobs: [],
+    };
+    await mount();
+    expect(host.textContent).toContain("另一台电脑的刷步");
+    expect(host.textContent).not.toContain("当前设备镜像");
+    expect(host.textContent).toContain("办公室电脑");
+
+    await click("计划");
+    const cloudFilter = [...host.querySelectorAll<HTMLButtonElement>(".task-filter button")].find((button) => button.textContent === "云端");
+    await press(cloudFilter, "云端筛选");
+    expect(host.textContent).toContain("另一台电脑的刷步");
+    expect(calls("trigger_remote_cloud_task")).toHaveLength(0);
+    const remoteRun = host.querySelector<HTMLButtonElement>(".remote-task .task-actions button");
+    await press(remoteRun, "远程任务执行");
+    expect(argsOf("trigger_remote_cloud_task")).toEqual({ deviceId: 2, id: "remote-step" });
+  });
+
+  it("本地启动不要求云端登录；切换云端任务时才打开登录面板", async () => {
+    backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
+    await mount();
+    expect(calls("cloud_login")).toHaveLength(0);
+    expect(calls("get_app_cloud_dashboard")).toHaveLength(0);
+
+    await press(host.querySelector<HTMLButtonElement>(".expand-task"), "展开设置");
+    await act(async () => { input('input[aria-label="由云端执行"]').click(); });
+    await settle();
+
+    expect(calls("cloud_login")).toHaveLength(0);
+    expect(host.textContent).toContain("登录 TimerBox 云端");
+  });
+
+  it("登录后回到原任务并完成云端切换", async () => {
+    backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>(".expand-task"), "展开设置");
+    await act(async () => { input('input[aria-label="由云端执行"]').click(); });
+    await settle();
+
+    await type(host.querySelector<HTMLInputElement>('.cloud-login-card input[type="email"]')!, "a@example.com");
+    await type(host.querySelector<HTMLInputElement>('.cloud-login-card input[type="password"]')!, "password-123");
+    expect(host.querySelector<HTMLInputElement>('.cloud-login-card input[type="email"]')!.value).toBe("a@example.com");
+    expect(host.querySelector<HTMLInputElement>('.cloud-login-card input[type="password"]')!.value).toBe("password-123");
+    expect(button("登录并继续")?.disabled).toBe(false);
+    await click("登录并继续");
+
+    expect(argsOf("cloud_login")).toMatchObject({ email: "a@example.com", password: "password-123" });
+    expect(argsOf("set_task_cloud")).toEqual({ id: "zepp-step", enabled: true });
+    expect(host.textContent).toContain("改由云端执行");
+  });
+
   it("默认展示官方地址；测试连接把当前输入交给后端", async () => {
     // 官方服务器已配好（发布包就是这样）：显示地址占位符，并给「恢复默认」
     backend.cloud = cloudState({ default_is_placeholder: false });
@@ -171,6 +326,7 @@ describe("由云端执行", () => {
 
   it("打开开关：后端收到这个任务的 id，任务标成云端执行，这台电脑上不再运行它", async () => {
     backend.config = config({ accounts: [account] });
+    backend.cloud = cloudState({ paired: true, logged_in: true });
     await mount();
     await expandZepp();
     expect(cloudSwitch().checked).toBe(false);
@@ -179,14 +335,17 @@ describe("由云端执行", () => {
 
     expect(argsOf("set_task_cloud")).toEqual({ id: "zepp-step", enabled: true });
     expect(cloudSwitch().checked).toBe(true);
-    expect(host.querySelector(".task-tags")?.textContent).toContain("云端执行");
-    expect(button("执行")?.disabled).toBe(true);
-    expect(button("执行")?.title).toBe("这个任务由云端执行，不会在这台电脑上运行");
+    expect(host.querySelector('.task-location [aria-pressed="true"]')?.textContent).toBe("云端");
+    expect(button("执行")?.disabled).toBe(false);
+    expect(button("执行")?.title).toBe("立即执行这个任务");
     expect(toast()).toContain("改由云端执行");
     expect(alerts()).toEqual([]);
 
     // 关掉：同一个命令，enabled 为 false
     await flip();
+    expect(calls("set_task_cloud")).toHaveLength(1);
+    expect(host.querySelector(".location-dialog[open]")).not.toBeNull();
+    await click("确认切回本地");
     expect(argsOf("set_task_cloud", 1)).toEqual({ id: "zepp-step", enabled: false });
     expect(cloudSwitch().checked).toBe(false);
     expect(button("执行")?.disabled).toBe(false);
@@ -194,6 +353,7 @@ describe("由云端执行", () => {
 
   it("后端拒绝时，原因留在任务卡上，开关不动", async () => {
     backend.config = config({ accounts: [account] });
+    backend.cloud = cloudState({ paired: true, logged_in: true });
     backend.cloudToggleError = "开启云端执行失败：还没有连接云端";
     await mount();
     await expandZepp();
@@ -304,7 +464,7 @@ describe("由云端执行", () => {
     await mount();
     await expandZepp();
     expect(cloudSwitch().checked).toBe(true);
-    expect(button("执行")?.disabled).toBe(true);
+    expect(button("执行")?.disabled).toBe(false);
 
     // 后台的同步线程撞上 401：后端已经把任务改回本地、清掉配对，然后通知界面。
     // 这不是用户在界面上做的操作，不提示的话任务就无声无息地换了地方跑。

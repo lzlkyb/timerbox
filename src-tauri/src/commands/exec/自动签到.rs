@@ -1,0 +1,421 @@
+use super::*;
+use crate::daily::{self, Api, Site, State};
+use serde_json::{Value, json};
+
+fn entry(id: &str) -> Result<keyring::Entry, String> {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return Err("当前平台缺少系统凭据存储".into());
+    }
+    keyring::Entry::new("TimerBox.Daily", id).map_err(|_| "无法打开系统凭据存储".into())
+}
+fn load_token(id: &str) -> Result<String, String> {
+    entry(id)?
+        .get_password()
+        .map_err(|_| State::Auth.detail().into())
+}
+pub(crate) fn forget_daily(id: &str) -> Result<(), String> {
+    match entry(id)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        _ => Err("系统凭据删除失败，请在系统凭据管理器中移除 TimerBox.Daily".into()),
+    }
+}
+pub(crate) fn daily_payload(
+    site: Site,
+    task: &TaskConfig,
+    server: &str,
+) -> Result<(String, String, Value), String> {
+    if !server.starts_with("https://") {
+        return Err("授权仅可上传到 HTTPS 云端".into());
+    }
+    let token = load_token(&task.id)?;
+    Ok((
+        task.name.clone(),
+        site.origin().into(),
+        json!({"token":token}),
+    ))
+}
+fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| "网络初始化失败".into())
+}
+
+// 保留旧提醒的计划和暂停状态。只有用户主动绑定后才升级。
+//
+// `new_id` 由调用方预先生成：绑定要分「锁内校验 → 锁外写凭据 → 锁内提交」三段，
+// 提交时会再跑一遍本函数，两次必须落在同一个 id 上，否则凭据会挂在新建任务之外的 id 上。
+fn prepare(
+    site: Site,
+    cfg: &mut AppConfig,
+    alias: &str,
+    target: Option<&str>,
+    new_id: &str,
+) -> Result<String, String> {
+    let spec = TaskSpec::DailyCheckin { site };
+    if let Some(id) = target {
+        let task = cfg
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == id)
+            .ok_or("找不到原任务")?;
+        if task.cloud {
+            return Err("请先切回本机更新授权，再切回云端".into());
+        }
+        if task.spec == spec {
+            return Ok(task.id.clone());
+        }
+        if !matches!(&task.spec,TaskSpec::ManualCheckin{site:old,..} if old==site.id()) {
+            return Err("任务与站点不匹配".into());
+        }
+    }
+    let alias = alias.trim();
+    if alias.is_empty() || alias.chars().count() > 24 || alias.chars().any(char::is_control) {
+        return Err("请填写 1 至 24 字的账号昵称".into());
+    }
+    let name = format!("{} · {}", site.label(), alias);
+    if cfg.tasks.iter().any(|t| t.spec == spec && t.name == name) {
+        return Err("该昵称已有任务，请换个昵称或选择更新授权".into());
+    }
+    if let Some(task) = cfg.tasks.iter_mut().find(|t| Some(t.id.as_str()) == target) {
+        task.name = name;
+        task.spec = spec;
+        return Ok(task.id.clone());
+    }
+    let id = new_id.to_string();
+    cfg.tasks.push(TaskConfig {
+        id: id.clone(),
+        name,
+        enabled: true,
+        cloud: false,
+        schedule: config::Schedule {
+            jitter_mins: 0,
+            ..config::Schedule::default_checkin()
+        },
+        spec,
+    });
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn bind_daily(
+    app: AppHandle,
+    site: Site,
+    alias: String,
+    target: Option<String>,
+    token: String,
+) -> Result<String, String> {
+    let token = token.trim();
+    let status = Api::new(site, client()?, token).status().await;
+    if !matches!(status, State::Ready | State::Signed) {
+        return Err(status.detail().into());
+    }
+    let token = token.to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        bind_daily_core(&app, site, &alias, target.as_deref(), &token)
+    })
+    .await
+    .map_err(|_| "绑定失败")?
+}
+
+/// 凭据已写、配置没提交成功时把凭据退回去：新建任务就把这条删掉，更新授权就写回原来那份。
+fn restore_token(id: &str, previous: Option<&str>) {
+    match previous {
+        Some(old) => {
+            if let Ok(e) = entry(id) {
+                let _ = e.set_password(old);
+            }
+        }
+        None => {
+            let _ = forget_daily(id);
+        }
+    }
+}
+
+/// 绑定授权主体。
+///
+/// **系统凭据的读写不能占着配置锁。** macOS 上钥匙串一旦弹授权框（换了签名、钥匙串
+/// 处于锁定状态），`set_password` / `get_password` 会一直等用户点按；而配置锁正被
+/// 这里占着时，`get_status` 会排在同一把锁上 —— 30 秒一次的轮询和 `run-complete`
+/// 后的立即刷新都进不去，界面就成了「点什么都点不动」。所以分三段：
+///
+/// 1. 锁内只做内存校验，拿到任务 id 和同站点其余任务的 id；
+/// 2. 锁外读写凭据（可能弹窗、可能阻塞，但不持锁）；
+/// 3. 回到锁内重新校验一遍再提交。
+///
+/// 三段之间只隔着一次 keyring 调用，`run_lock` 全程持有，别的绑定进不来；配置若
+/// 被其他命令改过，第 3 段的 `prepare` / `sanitize` 会给出与第 1 段不同的结果，
+/// 这时回滚凭据并报错，而不是把旧快照盖回去。
+fn bind_daily_core(
+    app: &AppHandle,
+    site: Site,
+    alias: &str,
+    target: Option<&str>,
+    token: &str,
+) -> Result<String, String> {
+    let state = app.state::<AppState>();
+    let _guard = state.run_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let new_id = format!("{}-{}", site.id(), uuid::Uuid::new_v4());
+
+    // 第一段：锁内校验，只取后面要用的 id
+    let (id, others) = {
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        let mut probe = cfg.clone();
+        let id = prepare(site, &mut probe, alias, target, &new_id)?;
+        let others: Vec<String> = cfg
+            .tasks
+            .iter()
+            .filter(|t| t.id != id && t.spec == (TaskSpec::DailyCheckin { site }))
+            .map(|t| t.id.clone())
+            .collect();
+        (id, others)
+    };
+
+    // 第二段：锁外读写凭据
+    // 防止误把同一份授权分配给两个定时任务。
+    for other in &others {
+        if load_token(other).is_ok_and(|saved| saved == token) {
+            return Err("这个账号的授权已绑定，请选择对应任务更新".into());
+        }
+    }
+    let previous = load_token(&id).ok();
+    if entry(&id)?.set_password(token).is_err() {
+        return Err("无法保存到系统凭据管理器".into());
+    }
+
+    // 第三段：锁内重新校验并提交
+    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let existing = cfg
+        .tasks
+        .iter()
+        .any(|t| t.id == id && t.spec == (TaskSpec::DailyCheckin { site }));
+    let mut next = cfg.clone();
+    let committed = match prepare(site, &mut next, alias, target, &new_id) {
+        Ok(v) => v,
+        Err(e) => {
+            drop(cfg);
+            restore_token(&id, previous.as_deref());
+            return Err(e);
+        }
+    };
+    if committed != id {
+        drop(cfg);
+        restore_token(&id, previous.as_deref());
+        return Err("配置刚刚被修改，请重试".into());
+    }
+    if let Err(e) = config::sanitize(&mut next) {
+        drop(cfg);
+        restore_token(&id, previous.as_deref());
+        return Err(e.to_string());
+    }
+    if !existing && let Err(e) = config::save(&state.data_dir, &next) {
+        drop(cfg);
+        restore_token(&id, previous.as_deref());
+        return Err(e.to_string());
+    }
+    *cfg = next;
+    state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+    drop(cfg);
+    refresh_tray_title(app);
+    Ok(id)
+}
+
+pub(crate) fn daily_result(
+    site: Site,
+    account: &str,
+    day: String,
+    outcome: CheckinOutcome,
+    elapsed_ms: u64,
+    adapter: &str,
+) -> CheckinResult {
+    CheckinResult {
+        site: site.label().into(),
+        template_id: site.kind().into(),
+        template_version: 1,
+        adapter_version: adapter.into(),
+        login_method: "访问令牌".into(),
+        account: account.into(),
+        business_day: day,
+        outcome,
+        elapsed_ms,
+        balance: Default::default(),
+        retry_after: None,
+    }
+}
+
+pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str) -> RunOutcome {
+    let start = Instant::now();
+    let day = daily::today();
+    let outcome = match (load_token(&task.id), client()) {
+        (Ok(token), Ok(client)) => tauri::async_runtime::block_on(execute_daily(
+            &Api::new(site, client, &token),
+            &state.data_dir,
+            &task.id,
+            &day,
+        )),
+        (Err(reason), _) => CheckinOutcome::NeedsAuth { reason },
+        (_, Err(detail)) => CheckinOutcome::Retryable { detail },
+    };
+    to_outcome(
+        task,
+        trigger,
+        daily_result(
+            site,
+            &task.name,
+            day,
+            outcome,
+            start.elapsed().as_millis() as u64,
+            "daily-v1",
+        ),
+        None,
+    )
+}
+
+async fn execute_daily(
+    api: &Api<'_>,
+    dir: &std::path::Path,
+    id: &str,
+    day: &str,
+) -> CheckinOutcome {
+    let status = api.status().await;
+    let detail = status.detail().into();
+    match status {
+        State::Auth => return CheckinOutcome::NeedsAuth { reason: detail },
+        State::Signed => return CheckinOutcome::AlreadyCheckedIn { evidence: detail },
+        State::Retry => return CheckinOutcome::Retryable { detail },
+        State::Inactive => return CheckinOutcome::Skipped { reason: detail },
+        State::Unknown => return CheckinOutcome::SiteRejected { detail },
+        State::Ready => {}
+    }
+    // 执行锁串行化，先持久化日期，进程在提交后退出也只能回查。
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(id.as_bytes());
+    let marker = dir.join(format!(
+        "签到记录-{}.txt",
+        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, digest)
+    ));
+    match std::fs::read_to_string(&marker) {
+        Ok(last) if last.as_str() >= day => return uncertain(),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return uncertain(),
+        _ => {}
+    }
+    if crate::atomic::write(&marker, day.as_bytes()).is_err() {
+        return CheckinOutcome::SiteRejected {
+            detail: "无法写入签到登记，未提交".into(),
+        };
+    }
+    if api.submit_once(day).await {
+        CheckinOutcome::CheckedIn {
+            receipt: State::Signed.detail().into(),
+        }
+    } else {
+        uncertain()
+    }
+}
+fn uncertain() -> CheckinOutcome {
+    CheckinOutcome::NeedsVerification {
+        detail: "领取结果待核实，今天不重复提交".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn prepare_t(
+        site: Site,
+        cfg: &mut AppConfig,
+        alias: &str,
+        target: Option<&str>,
+    ) -> Result<String, String> {
+        let new_id = format!("{}-{}", site.id(), uuid::Uuid::new_v4());
+        prepare(site, cfg, alias, target, &new_id)
+    }
+
+    #[test]
+    fn schedule_and_upgrade() {
+        let mut cfg = AppConfig::default();
+        for site in [Site::Workbuddy, Site::Xingchi] {
+            let id = prepare_t(site, &mut cfg, "主号", None).unwrap();
+            assert!(prepare_t(site, &mut cfg, "主号", None).is_err());
+            let second = prepare_t(site, &mut cfg, "备用", None).unwrap();
+            assert_ne!(id, second);
+            let t = cfg.tasks.iter().find(|t| t.id == id).unwrap();
+            assert_eq!(t.schedule.times, ["09:00"]);
+            assert!(crate::app_state::is_schedulable(&cfg, t));
+            assert!(cfg.cloud_blocker(t).is_none());
+            let t = cfg.tasks.iter_mut().find(|t| t.id == id).unwrap();
+            t.spec = TaskSpec::ManualCheckin {
+                site: site.id().into(),
+                confirmed_day: None,
+            };
+            t.enabled = false;
+            assert_eq!(prepare_t(site, &mut cfg, "主号", Some(&id)).unwrap(), id);
+            let t = cfg.tasks.iter_mut().find(|t| t.id == id).unwrap();
+            assert!(!t.enabled);
+            assert_eq!(t.spec, TaskSpec::DailyCheckin { site });
+            t.cloud = true;
+            assert!(prepare_t(site, &mut cfg, "", Some(&id)).is_err());
+            assert_eq!(
+                prepare_t(site, &mut cfg, "", Some(&second)).unwrap(),
+                second
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn local_accounts_recheck_after_restart() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        for site in [Site::Workbuddy, Site::Xingchi] {
+            let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+            let origin = format!("http://{}", socket.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let mut writes = Vec::new();
+                for _ in 0..8 {
+                    let (mut stream, _) = socket.accept().unwrap();
+                    let mut buf = [0; 4096];
+                    let size = stream.read(&mut buf).unwrap();
+                    let req = String::from_utf8_lossy(&buf[..size]);
+                    let claim = req.starts_with("POST /api/v1/user/checkin ")
+                        || req.starts_with("POST /v2/billing/meter/daily-checkin ");
+                    let first = req.contains("Bearer first");
+                    if claim {
+                        writes.push(first);
+                    }
+                    let signed = first && writes.contains(&true);
+                    let data = match site {
+                        Site::Workbuddy => json!({"active":true,"today_checked_in":signed}),
+                        Site::Xingchi => json!({"enabled":true,"claimed_today":signed}),
+                    };
+                    let body = json!({"code":0,"data":data}).to_string();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                    .unwrap();
+                }
+                writes
+            });
+            for (token, expected) in [
+                ("first", "签到成功"),
+                ("second", "结果待核实"),
+                ("first", "已签到"),
+                ("second", "结果待核实"),
+            ] {
+                let api = Api::mock(site, token, &origin);
+                let id = format!("{}-{token}", site.id());
+                let outcome = execute_daily(&api, &dir, &id, &daily::today()).await;
+                assert_eq!(outcome.label(), expected);
+            }
+            assert_eq!(server.join().unwrap(), [true, false]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

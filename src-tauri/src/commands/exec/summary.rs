@@ -56,14 +56,12 @@ pub(super) fn to_outcome(
         checkin: Some(result.clone()),
     };
     let record = run_log::make_checkin_record(&task.id, &task.name, trigger, &result);
-    let pause_for = result.outcome.pauses_task().then(|| {
-        (
-            connection.unwrap_or_default().to_string(),
-            result.outcome.message(),
-        )
-    });
+    let pause_for = connection
+        .filter(|_| result.outcome.pauses_task())
+        .map(|id| (id.to_string(), result.outcome.message()));
     RunOutcome {
-        retryable: result.outcome.is_retryable(),
+        retryable: result.outcome.is_retryable()
+            || matches!(result.outcome, CheckinOutcome::Deferred { .. }),
         retry_after: result.retry_after,
         record,
         last,

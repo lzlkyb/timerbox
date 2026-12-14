@@ -2,6 +2,7 @@ import {
   KIND_LABEL,
   api,
   type AppConfig,
+  type DailyBinding,
   type SiteCheckinTask,
   type SiteConnection,
   type SiteTemplate,
@@ -40,7 +41,7 @@ export function useSiteActions({
   refreshStatus,
   checkinForm,
 }: Deps) {
-  async function addTask(kind: TaskKind) {
+  async function addTask(kind: TaskKind, site?: string, binding?: DailyBinding) {
     // 签到要先绑定站点账号：任务在绑定成功之后才建
     if (kind === "site-checkin") {
       if (templates.length === 0) {
@@ -58,10 +59,11 @@ export function useSiteActions({
     }
     setNewCheckin(null);
     try {
-      const id = await api.addTask("", kind);
+      const id = kind === "daily-checkin" && binding ? await api.bindDaily(binding)
+        : kind === "manual-checkin" ? await api.addManualCheckin(site ?? "") : await api.addTask("", kind);
       await loadAll();
       setShowAddTask(false);
-      notify(`已添加「${KIND_LABEL[kind]}」任务`);
+      notify(kind === "daily-checkin" ? "账号授权已验证，任务已保存" : `已添加「${KIND_LABEL[kind]}」任务`);
       return id;
     } catch (e) {
       notify(`添加任务失败: ${e}`);

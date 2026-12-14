@@ -83,6 +83,7 @@ pub fn site_payload(data_dir: &Path, cfg: &AppConfig, task: &TaskConfig) -> Resu
         "done_field": status.done_field,
         "receipt_field": receipt_field,
         "checkin_path": action_api,
+        "status_path": status.api,
         "self_path": tpl.self_api,
     }))
 }
@@ -123,6 +124,14 @@ pub(super) fn upload(
 /// 改一个任务的「由云端执行」并落盘。成功后它随之进出本地的时间表。
 pub(super) fn set_cloud(state: &AppState, task_id: &str, cloud: bool) -> Result<(), String> {
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    if cloud && let Some(task) = cfg.tasks.iter().find(|t| t.id == task_id) {
+        if let Some(reason) = cfg.cloud_blocker(task) {
+            return Err(reason);
+        }
+        if !crate::checkin::acceptance::eligible(&cfg, task, false) {
+            return Err("授权或验收已变更，请重新核对".into());
+        }
+    }
     let task = cfg
         .tasks
         .iter_mut()
@@ -184,6 +193,11 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
     if let Some(reason) = cfg.cloud_blocker(task) {
         return Err(reason);
     }
+    if !crate::checkin::acceptance::eligible(&cfg, task, false) {
+        return Err("请先在本机完成两个签到日和重启验证".into());
+    }
+    let _daily_guard = matches!(task.spec, TaskSpec::DailyCheckin { .. })
+        .then(|| state.run_lock.lock().unwrap_or_else(|e| e.into_inner()));
     let key = CredentialKey::of(task);
 
     let (label, origin, payload) = match &task.spec {
@@ -193,6 +207,10 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
             (label, String::new(), payload)
         }
         TaskSpec::SiteCheckin { .. } => export_site(&state, &cfg, task)?,
+        TaskSpec::DailyCheckin { site } => {
+            crate::commands::daily_payload(*site, task, &st.server_origin())?
+        }
+        TaskSpec::ManualCheckin { .. } => return Err("人工签到提醒只能在本地执行".into()),
     };
     upload(&client, &data_dir, &key, label, origin, payload)?;
 
@@ -217,6 +235,11 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
     refresh_tray_title(app);
     if let Err(e) = sync::push(app) {
         log::warn!("开启云端执行后同步失败，稍后会自动重试: {e}");
+        if matches!(task.spec, TaskSpec::DailyCheckin { .. }) {
+            return Err(
+                "授权已上传，计划尚未同步。请保持客户端运行，确认云端任务出现后再关机".into(),
+            );
+        }
     }
     Ok(())
 }

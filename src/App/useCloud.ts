@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type CloudState } from "../api";
+import { api, type AppCloudDashboard, type CloudState } from "../api";
 
 export interface CloudCtl {
   cloud: CloudState | null;
+  dashboard: AppCloudDashboard | null;
   origin: string;
   setOrigin: (value: string) => void;
   code: string;
@@ -21,8 +22,12 @@ export interface CloudCtl {
    * 之后用它补救，不必把任务关掉再开一次。
    */
   retryCreds: () => Promise<void>;
+  login: (email: string, password: string) => Promise<CloudState>;
+  connectDevice: () => Promise<CloudState>;
+  logout: () => Promise<void>;
   /** 后端状态变了（比如被吊销）：重读一遍 */
   reload: () => void;
+  refreshDashboard: () => Promise<AppCloudDashboard | null>;
 }
 
 export interface CloudFeedback {
@@ -36,6 +41,7 @@ export interface CloudFeedback {
  */
 export function useCloud(): CloudCtl {
   const [cloud, setCloud] = useState<CloudState | null>(null);
+  const [dashboard, setDashboard] = useState<AppCloudDashboard | null>(null);
   const [origin, setOrigin] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -61,6 +67,16 @@ export function useCloud(): CloudCtl {
     api.getCloudState().then(setCloud).catch(() => {});
   }, []);
 
+  const refreshDashboard = useCallback(async () => {
+    if (!cloud?.logged_in) {
+      setDashboard(null);
+      return null;
+    }
+    const next = await api.getAppCloudDashboard();
+    setDashboard(next);
+    return next;
+  }, [cloud?.logged_in]);
+
   useEffect(() => {
     api
       .getCloudState()
@@ -70,6 +86,11 @@ export function useCloud(): CloudCtl {
       })
       .catch((e) => setMsg({ kind: "error", text: `读取云端状态失败: ${e}` }));
   }, []);
+
+  useEffect(() => {
+    if (cloud?.logged_in) void refreshDashboard().catch(() => {});
+    else setDashboard(null);
+  }, [cloud?.logged_in, refreshDashboard]);
 
   function time(ts: number): string {
     return ts > 0 ? new Date(ts * 1000).toLocaleString() : "从未";
@@ -186,8 +207,57 @@ export function useCloud(): CloudCtl {
     }
   }
 
+  async function login(email: string, password: string): Promise<CloudState> {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const s = await api.cloudLogin(email, password);
+      setCloud(s);
+      setMsg({ kind: "success", text: s.paired ? "已登录并连接这台设备" : "已登录云端账号" });
+      return s;
+    } catch (e) {
+      setMsg({ kind: "error", text: String(e) });
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function connectDevice(): Promise<CloudState> {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const s = await api.cloudConnectDevice();
+      setCloud(s);
+      setMsg({ kind: "success", text: "已连接这台设备" });
+      return s;
+    } catch (e) {
+      setMsg({ kind: "error", text: String(e) });
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function logout() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const s = await api.cloudLogout();
+      setCloud(s);
+      setDashboard(null);
+      setMsg({ kind: "success", text: "已退出云端账号；已托管任务继续运行" });
+    } catch (e) {
+      setMsg({ kind: "error", text: String(e) });
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return {
     cloud,
+    dashboard,
     origin,
     setOrigin: editOrigin,
     code,
@@ -201,6 +271,10 @@ export function useCloud(): CloudCtl {
     unpair,
     sync,
     retryCreds,
+    login,
+    connectDevice,
+    logout,
     reload,
+    refreshDashboard,
   };
 }

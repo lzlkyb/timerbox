@@ -18,9 +18,12 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[path = "人工签到核对.rs"]
+mod assisted;
 mod click;
 mod login;
 mod probe;
+pub use assisted::assist;
 
 use click::*;
 use login::*;
@@ -154,6 +157,8 @@ pub fn run(
         }
     };
     let step = match &input.tpl.action {
+        // 需要人工操作的模板在所有触发来源下都只能读状态，不能进入点击分支。
+        _ if input.tpl.assisted() => assisted::scheduled(verify_status(&mut browser, input)),
         Action::Relogin { .. } => relogin(&mut browser, input, before_submit, obs),
         Action::Click { .. } => click_checkin(&mut browser, input, before_submit, obs),
     };
@@ -161,52 +166,43 @@ pub fn run(
     step
 }
 
+/// 只读试跑与回执恢复共用账号核对和状态解析，不经过签到动作或提交登记。
+pub fn preview(input: &RunInput) -> Result<String, String> {
+    if input.tpl.action.status_query().is_none() {
+        return Err("登录触发型站点不支持只读查询".into());
+    }
+    let mut browser =
+        Browser::open(&launch_options(input)).map_err(|_| "无法启动浏览器，请检查本机浏览器")?;
+    let verdict = verify_status(&mut browser, input);
+    browser.close();
+    match verdict {
+        StatusVerdict::CheckedIn { .. } => Ok("今日已签到，未提交".into()),
+        StatusVerdict::NotCheckedIn => Ok("今日尚未签到，未提交".into()),
+        StatusVerdict::Unavailable { detail, .. } => Err(detail),
+    }
+}
+
 /// 只读回查：当前登录态下今天的签到是否已经完成。
 pub fn verify_status(browser: &mut Browser, input: &RunInput) -> StatusVerdict {
-    let Action::Click { page, status, .. } = &input.tpl.action else {
+    let Action::Click { status, .. } = &input.tpl.action else {
         return StatusVerdict::Unavailable {
             detail: "该站点没有状态回查能力".into(),
             auth_lost: false,
         };
     };
-    let mut flow = Flow::new(
-        &mut browser.cdp,
-        input.tpl,
-        vec![input.tpl.self_api.clone(), status.api.clone()],
-        ua_of(input.conn),
-    );
-    let main = match open_page(&mut flow, input, page) {
-        Ok(s) => s,
-        Err(e) => {
-            return StatusVerdict::Unavailable {
-                detail: format!("无法打开站点页面: {e}"),
-                auth_lost: false,
-            };
-        }
-    };
-    if !probe_logged_in(&mut flow, &main, input) {
-        return StatusVerdict::Unavailable {
-            detail: "站点登录已失效".into(),
-            auth_lost: true,
-        };
-    }
-    match flow.eval(&main, &js_fetch("GET", &status.api), API_TIMEOUT) {
-        Ok(v) if v["body"]["success"] == true => {
-            if is_done(status, &v["body"]) {
-                StatusVerdict::CheckedIn {
-                    evidence: format!("回执丢失后状态回查：{}=true", status.done_field),
-                }
-            } else {
-                StatusVerdict::NotCheckedIn
-            }
-        }
-        Ok(v) => StatusVerdict::Unavailable {
-            detail: format!("状态回查失败（HTTP {}）", v["status"]),
-            auth_lost: false,
+    match with_bound_session(browser, input, |flow, session| {
+        flow.eval(session, &js_fetch("GET", &status.api), API_TIMEOUT)
+            .ok()
+            .and_then(|v| today_state(status, &v))
+            .ok_or_else(|| "无法确认今日状态".into())
+    }) {
+        Ok(true) => StatusVerdict::CheckedIn {
+            evidence: format!("回执丢失后状态回查：{}=true", status.done_field),
         },
-        Err(e) => StatusVerdict::Unavailable {
-            detail: format!("状态回查失败: {e}"),
-            auth_lost: false,
+        Ok(false) => StatusVerdict::NotCheckedIn,
+        Err(detail) => StatusVerdict::Unavailable {
+            auth_lost: detail.starts_with("登录已失效"),
+            detail,
         },
     }
 }
@@ -252,7 +248,7 @@ pub(crate) fn with_bound_session<T>(
     match probe_self(&mut flow, &session, input) {
         SelfProbe::LoggedIn(data) => {
             let got = account_id_of(&data, &input.tpl.identity_id);
-            if got != input.conn.account_id {
+            if got.is_empty() || got != input.conn.account_id {
                 // 会话还有效，但登录的换了个人：同样不能当成绑定账号的会话交出去
                 return Err(format!("{expired}（当前登录的不是绑定的那个账号）"));
             }

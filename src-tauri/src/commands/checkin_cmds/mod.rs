@@ -53,6 +53,60 @@ pub fn list_checkin_templates(state: State<AppState>) -> Vec<SiteTemplateView> {
     crate::checkin::health::apply(views, &ledger, &today)
 }
 
+#[tauri::command]
+pub async fn preview_checkin(
+    app: AppHandle,
+    task_id: String,
+    assist: Option<bool>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use crate::checkin::{acceptance, adapter};
+        let state = app.state::<AppState>();
+        let cfg = state
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let task = cfg
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id && !t.cloud)
+            .ok_or("请选择本机站点任务")?;
+        let (template, connection) = task.spec.checkin_ref().ok_or("请选择站点签到任务")?;
+        if !acceptance::eligible(&cfg, task, true) {
+            return Err("请先绑定有效的站点账号".into());
+        }
+        let tpl = template::resolve(&cfg, template).ok_or("找不到签到模板")?;
+        let conn = cfg
+            .site_connections
+            .iter()
+            .find(|c| c.id == connection)
+            .ok_or("请先绑定站点账号")?;
+        let lock = state.profile_lock(connection);
+        let _lease = lock
+            .try_lock()
+            .map_err(|_| "该站点会话正在使用，请稍后再试")?;
+        let interactive = assist.unwrap_or(false);
+        if interactive && (!task.enabled || !tpl.assisted()) {
+            return Err("请先启用本机人工核对任务".into());
+        }
+        let input = adapter::RunInput {
+            tpl: &tpl,
+            conn,
+            profile_dir: browser::profile_dir(&state.data_dir, connection),
+            headless: !interactive,
+            button_timeout: None,
+        };
+        if interactive {
+            adapter::assist(&input)
+        } else {
+            adapter::preview(&input)
+        }
+    })
+    .await
+    .map_err(|_| "查询站点状态失败")?
+}
+
 /// 保存一个用户添加的站点（由探测生成、用户确认）。保存前按内置目录规范化：
 /// 提供方规则只认目录里的，导航白名单由入口与目录推出来。
 ///
