@@ -30,7 +30,14 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Agent, setGlobalDispatcher } from "undici";
 import { findBundleFile } from "./release-paths.mjs";
+
+// Gitee 上传大文件（mac 包 11.6 MB）会撞上 undici 默认的 300 秒 headersTimeout。
+// 只在 --push 时放宽，避免影响纯生成清单的路径。
+if (process.argv.includes("--push")) {
+  setGlobalDispatcher(new Agent({ headersTimeout: 900_000, bodyTimeout: 900_000 }));
+}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const conf = JSON.parse(readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8"));
@@ -70,6 +77,13 @@ async function api(path, { method = "GET", body, form, allow404 = false } = {}) 
   } else {
     url.searchParams.set("access_token", token);
   }
+  // 大文件上传必须放宽超时。undici 的默认 headersTimeout 是 **300 秒**，
+  // 而 `AbortSignal.timeout()` 只能让它**更早**中止、不能延长 —— 实测过：
+  // 给内置 fetch 传 signal=600s，服务端拖 2 秒照样正常返回，说明 signal 与
+  // headersTimeout 是两条独立的线，后者更早触发就以它为准。
+  // 0.2.3 实测：11.6 MB 的 mac 包从 03:38:22 传到 03:43:27 整 305 秒后报
+  // `fetch failed`；Windows 包只有 4.6 MB，所以前三个版本从没踩到。
+  // 真正起作用的是文件顶部那个 setGlobalDispatcher（已验证能接管内置 fetch）。
   const res = await fetch(url, init);
   const text = await res.text();
   // 404 在「先查有没有」的场景是正常结果，不该当成失败
@@ -173,16 +187,12 @@ async function pushAll({ files, manifestPath, policy }) {
   for (const file of files) {
       if ((assets || []).some((asset) => asset.name === basename(file))) continue;
       if (!existsSync(file)) die(`找不到附件 ${file}`);
+      const bytes = readFileSync(file);
       const form = new FormData();
       form.set("access_token", token);
-      form.set("file", new Blob([readFileSync(file)]), basename(file));
-      const res = await fetch(`${API}/releases/${release.id}/attach_files`, {
-        method: "POST",
-        body: form,
-      });
-      const text = await res.text();
-      if (!res.ok) die(`上传 ${basename(file)} 失败：${res.status}\n${text.slice(0, 400)}`);
-      console.log(`已上传 ${basename(file)}`);
+      form.set("file", new Blob([bytes]), basename(file));
+      await api(`/releases/${release.id}/attach_files`, { method: "POST", form });
+      console.log(`已上传 ${basename(file)}（${(bytes.length / 1024 / 1024).toFixed(1)} MB）`);
   }
 
   // 3. 分支上的文件：先确保分支存在，再逐个 upsert。

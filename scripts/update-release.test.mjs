@@ -171,3 +171,34 @@ test("仓库自带的 CHANGELOG 当前版本段必须合规", () => {
   const r = validateChangelog(text, { version, file: "CHANGELOG.md" });
   assert.equal(r.status, "ok", r.problems.join("\n"));
 });
+
+// Gitee 上传 mac 包（11.6 MB）撞上 undici 默认 300 秒 headersTimeout，
+// 0.2.3 实测 305 秒后 `fetch failed`。关键陷阱：AbortSignal.timeout() 只能
+// **更早**中止，不能延长 —— 它和 headersTimeout 是两条独立的线，后者先触发
+// 就以它为准。所以「加个 signal=600s」是无效修法，必须换 dispatcher。
+test("Gitee 上传放宽 undici headersTimeout，且不靠 AbortSignal", async () => {
+  const fs = await import("node:fs/promises");
+  const source = await fs.readFile(new URL("./publish-gitee.mjs", import.meta.url), "utf8");
+  assert.ok(
+    /setGlobalDispatcher\(\s*new Agent\(\s*\{\s*headersTimeout/.test(source),
+    "必须用 setGlobalDispatcher 放宽 headersTimeout；AbortSignal 延长不了它",
+  );
+  const ms = source.match(/headersTimeout:\s*([\d_]+)/);
+  assert.ok(ms, "找不到 headersTimeout 取值");
+  const value = Number(ms[1].replace(/_/g, ""));
+  assert.ok(
+    value >= 600_000,
+    `headersTimeout=${value}ms 太小：mac 包 11.6 MB 实测要 5 分钟以上`,
+  );
+  // 反向约束：别再试图用 signal 延长（无效修法，会给人「已经修了」的错觉）。
+  // 只查真正的调用点 —— 注释里解释「为什么不能用它」不算违规。
+  const signalCalls = source
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("//"))
+    .filter((line) => line.includes("AbortSignal.timeout"));
+  assert.deepEqual(
+    signalCalls,
+    [],
+    "AbortSignal.timeout 不能延长 undici 的 headersTimeout，不要用它兜底",
+  );
+});
