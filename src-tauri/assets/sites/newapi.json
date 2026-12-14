@@ -30,17 +30,20 @@
       "alt_origins": [],
       "methods": ["github", "linuxdo"],
       "action": {
-        "relogin": {
-          "receipt_field": "checked_in",
-          "receipt_text": "签到成功",
-          "already_messages": []
+        "click": {
+          "page": "/console",
+          "button_text": "签到",
+          "action_api": "/api/user/checkin",
+          "receipt_field": "quota_awarded",
+          "status_api": "/api/user/checkin",
+          "status_field": "stats.checked_in_today"
         }
       },
       "balance": { "field": "quota", "per_unit": 500000 },
-      "version": 1,
+      "version": 2,
       "status": "pending",
       "verified_at": null,
-      "//": "2026-12-12 实测（经本机系统代理）：域名存活，但 /api/status 返回的是 JS 反爬挑战页（Content-Type: text/html，混淆脚本），不是 JSON。结论有两条：① 靠「粘地址自动识别」进不来，会报「认不出是什么站点」，这类站点只能从内置列表里直接选；② 签到执行走内嵌浏览器，能跑 JS 过挑战，所以条目本身仍然可用。协议细节与签到方式仍未验证，状态保持 pending。"
+      "//": "2026-12-14 实测（纯 HTTP，Windows 本机 OpenSSL 栈）：/api/status 被阿里云盾挡成 200 + gzip 挑战页（arg1），算出 acw_sc__v2 并带上 acw_tc/cdn_sec_tc 后返回 200 JSON —— system_name=Any Router，version=v1.0.0-rc.52，checkin_enabled=true，turnstile_check=false。结论：这是标准的独立签到接口站点，签到不需要人机验证，云端能跑（云端走 newapi.rs 的 acw 解算，不依赖浏览器）。status 仍为 pending 的原因：带登录态的 /api/user/checkin 形状还没验证过（无凭据只回 401），今天已签字段按上游标准 stats.checked_in_today 填；本机 click 的按钮文案「签到」未实测，云端不使用该字段。"
     },
     {
       "id": "seekai.daily-checkin",

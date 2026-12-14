@@ -104,6 +104,30 @@ pub(super) fn api_checkin_sites_can_run_in_the_cloud() {
     assert!(gone.cloud_blocker(&task).unwrap().contains("找不到"));
 }
 
+/// 内置站点里只有「独立签到接口」的能上云。AnyRouter 以前按登录触发处理，
+/// 2026-12-14 实测它有独立签到活动（`/api/status` 的 `checkin_enabled=true`，
+/// 且阿里云盾能由云端纯计算绕开），模板已改成 click —— 这条断言防止被悄悄改回去。
+#[test]
+pub(super) fn builtin_sites_are_cloud_capable_only_when_they_have_a_checkin_api() {
+    let anyrouter =
+        crate::checkin::registry::find("anyrouter.daily-checkin").expect("内置 AnyRouter 模板");
+    assert!(template_cloud_capable(anyrouter), "AnyRouter 有独立签到接口，应该能上云");
+    assert!(
+        anyrouter
+            .action
+            .status_query()
+            .is_some_and(|s| s.api == "/api/user/checkin"),
+        "云端靠这个接口确认当日结果"
+    );
+
+    let agentrouter =
+        crate::checkin::registry::find("agentrouter.daily-login").expect("内置 AgentRouter 模板");
+    assert!(
+        !template_cloud_capable(agentrouter),
+        "登录触发型模板没有可回查的签到接口，不能上云"
+    );
+}
+
 /// 状态接口为空：云端无从确认这一天的结果，同样不能上云。
 #[test]
 pub(super) fn a_click_site_without_a_status_api_is_not_cloud_capable() {

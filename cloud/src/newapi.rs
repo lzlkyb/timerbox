@@ -1,11 +1,12 @@
 //! New API 站点签到：纯 HTTP，不开浏览器。
 //!
-//! 与桌面端同一套语义：先查状态，已签就跳过；提交拿回执；提交后结果不明只回查、不重发。
+//! 分三层：`waf` 只算挑战，`outbound` 管一次往返与 cookie，这里只做 New API 的协议
+//! 编排 —— 先查状态，已签就跳过；提交拿回执；提交后结果不明只回查、不重发。
+//!
 //! 字段路径可以由凭据覆盖（自定义站点），默认是 New API 的形状。
 
 use anyhow::{Context, Result};
-use reqwest::StatusCode;
-use reqwest::header::{ACCEPT, AUTHORIZATION, COOKIE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 
@@ -13,6 +14,8 @@ use crate::executor::Verdict;
 use crate::http;
 use crate::ledger::{self, ClaimKey, Slot};
 use crate::models::TenantId;
+use crate::outbound::{self, PageKind, Probe, Reply};
+use crate::waf::CookieJar;
 
 const DEFAULT_DONE: &str = "stats.checked_in_today";
 const DEFAULT_RECEIPT: &str = "quota_awarded";
@@ -83,18 +86,15 @@ impl Cred {
         }
     }
 
-    fn headers(&self) -> HeaderMap {
+    /// 鉴权头。**不含 `Cookie`** —— 会话与 WAF 挑战解出的 cookie 由 [`Probe`] 统一
+    /// 拼进去，否则挑战后的新 cookie 会漏在请求外面。
+    fn auth_headers(&self) -> HeaderMap {
         let mut h = HeaderMap::new();
         h.insert(ACCEPT, HeaderValue::from_static("application/json"));
         if let Some(token) = &self.token
             && let Ok(v) = HeaderValue::from_str(&format!("Bearer {token}"))
         {
             h.insert(AUTHORIZATION, v);
-        }
-        if let Some(cookie) = &self.cookie
-            && let Ok(v) = HeaderValue::from_str(cookie)
-        {
-            h.insert(COOKIE, v);
         }
         if let Ok(v) = HeaderValue::from_str(&self.user_id.to_string()) {
             h.insert(USER_HEADER.clone(), v);
@@ -127,18 +127,6 @@ fn site_of(origin: &str) -> String {
         .unwrap_or_else(|| origin.chars().take(60).collect())
 }
 
-/// 拼接口地址，并且必须落在站点自己的 origin 内。
-///
-/// `checkin_path` / `self_path` 来自凭据 payload（自定义站点会覆盖默认值），云端
-/// 直接信任 payload —— 所以必须自己守。否则一份被改过的 payload 就能让这个租户的
-/// 授权（Bearer + Cookie）被发到任意域名。三处请求都走这里。
-fn endpoint(base: &url::Url, path: &str) -> Result<url::Url, &'static str> {
-    match base.join(path) {
-        Ok(u) if u.origin() == base.origin() => Ok(u),
-        _ => Err("签到接口地址不合法"),
-    }
-}
-
 fn today_state(body: &Value, field: &str) -> Option<bool> {
     if body["success"] != true || body["data"].get("enabled").is_some_and(|v| v != true) {
         return None;
@@ -151,58 +139,47 @@ fn is_unauthenticated(body: &Value) -> bool {
     msg.contains("未登录") || msg.contains("access token") || msg.contains("无权")
 }
 
-fn retry_after_secs(res: &reqwest::Response) -> i64 {
-    let secs = res
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(300);
-    secs.clamp(60, 3 * 3600)
+/// 「站点没让请求进业务」的统一说法：明确告诉用户这次**没有提交**，以及该怎么办。
+fn page_reason(kind: PageKind) -> String {
+    match kind {
+        PageKind::Waf => "云端出口被站点 WAF 拦下，签到没有提交；请稍后重试或改用本机执行".into(),
+        PageKind::Manual => "站点要求人机验证，云端无法完成；请改用本机执行".into(),
+        PageKind::Plain => "站点返回的是网页而不是接口数据，可能要求登录或被防护拦截".into(),
+    }
 }
 
 /// 读状态：`Some(true)` 今天已签，`Some(false)` 还没签，`None` 查不到（站点不支持或返回异常）。
 async fn read_status(
-    client: &reqwest::Client,
+    probe: &mut Probe<'_>,
     base: &url::Url,
     cred: &Cred,
 ) -> Result<Option<bool>, AuthOrTransient> {
-    let url = match endpoint(base, &cred.status_path) {
-        Ok(u) => u,
-        Err(msg) => return Err(AuthOrTransient::Transient(msg.into())),
-    };
-    let res = client
-        .get(url)
-        .headers(cred.headers())
-        .send()
-        .await
-        .map_err(|_| AuthOrTransient::Transient("状态查询没有回应".into()))?;
-    match res.status() {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            return Err(AuthOrTransient::Auth("站点登录已失效".into()));
+    let url = outbound::site_url(base, &cred.status_path)
+        .map_err(|msg| AuthOrTransient::Transient(msg.into()))?;
+    match probe.get(url, Some(&cred.auth_headers())).await {
+        Reply::Json(body) => {
+            if body["success"] == Value::Bool(false) {
+                if is_unauthenticated(&body) {
+                    return Err(AuthOrTransient::Auth("站点登录已失效".into()));
+                }
+                return Ok(None);
+            }
+            Ok(today_state(&body, &cred.done_field))
         }
-        StatusCode::TOO_MANY_REQUESTS => {
-            return Err(AuthOrTransient::RateLimited(retry_after_secs(&res)));
-        }
-        s if s != StatusCode::OK => {
-            return Err(AuthOrTransient::Transient(format!("状态查询返回 {s}")));
-        }
-        _ => {}
+        Reply::RateLimited(after) => Err(AuthOrTransient::RateLimited(after)),
+        Reply::Auth(msg) => Err(AuthOrTransient::Auth(msg)),
+        Reply::Page(kind) => Err(AuthOrTransient::Blocked(page_reason(kind))),
+        Reply::Transport(msg) => Err(AuthOrTransient::Transient(msg)),
+        Reply::Other(status) => Err(AuthOrTransient::Transient(format!("状态查询返回 {status}"))),
     }
-    let body: Value = res.json().await.unwrap_or(Value::Null);
-    if body["success"] == Value::Bool(false) {
-        if is_unauthenticated(&body) {
-            return Err(AuthOrTransient::Auth("站点登录已失效".into()));
-        }
-        return Ok(None);
-    }
-    Ok(today_state(&body, &cred.done_field))
 }
 
 enum AuthOrTransient {
     RateLimited(i64),
     Auth(String),
     Transient(String),
+    /// 请求被挡在业务之外，或站点要求人工介入。重试不会变好，也不该记成「结果不明」。
+    Blocked(String),
 }
 
 enum Submitted {
@@ -210,34 +187,26 @@ enum Submitted {
     RateLimited(i64),
     Auth(String),
     Rejected(String),
+    /// 被防护挡下 / 要人机验证：确定没有进入业务，可以安全收账
+    Blocked(String),
     /// 请求发出后没有拿到可信回执：可能已提交，也可能没有
     Unknown,
 }
 
-async fn submit(client: &reqwest::Client, base: &url::Url, cred: &Cred) -> Submitted {
-    let Ok(url) = endpoint(base, &cred.checkin_path) else {
+async fn submit(probe: &mut Probe<'_>, base: &url::Url, cred: &Cred) -> Submitted {
+    let Ok(url) = outbound::site_url(base, &cred.checkin_path) else {
         return Submitted::Rejected("签到接口地址不合法".into());
     };
-    let res = client.post(url).headers(cred.headers()).send().await;
-    let res = match res {
-        Ok(r) => r,
-        // 连接失败也可能是请求已送达但回执丢了，一律按结果不明处理
-        Err(_) => return Submitted::Unknown,
+    let body = match probe.post(url, Some(&cred.auth_headers())).await {
+        Reply::Json(body) => body,
+        Reply::RateLimited(after) => return Submitted::RateLimited(after),
+        Reply::Auth(msg) => return Submitted::Auth(msg),
+        // 5xx 与网络故障：请求可能已经落到业务层，一律按结果不明处理
+        Reply::Transport(_) => return Submitted::Unknown,
+        // 挑战页 / 验证页：被挡在业务之前，确定没有提交
+        Reply::Page(kind) => return Submitted::Blocked(page_reason(kind)),
+        Reply::Other(status) => return Submitted::Rejected(format!("站点返回 {status}")),
     };
-    let status = res.status();
-    if status == StatusCode::TOO_MANY_REQUESTS {
-        return Submitted::RateLimited(retry_after_secs(&res));
-    }
-    if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-        return Submitted::Auth("站点登录已失效".into());
-    }
-    if status.is_server_error() {
-        return Submitted::Unknown;
-    }
-    if !status.is_success() {
-        return Submitted::Rejected(format!("站点返回 {status}"));
-    }
-    let body: Value = res.json().await.unwrap_or(Value::Null);
     if body["success"] == Value::Bool(true) {
         let award = dig(&body["data"], &cred.receipt_field);
         let detail = match award.as_i64() {
@@ -261,13 +230,14 @@ async fn submit(client: &reqwest::Client, base: &url::Url, cred: &Cred) -> Submi
 }
 
 /// 余额：尽力而为，读不到不影响签到结论。
-async fn read_balance(client: &reqwest::Client, base: &url::Url, cred: &Cred) -> Option<Value> {
+async fn read_balance(probe: &mut Probe<'_>, base: &url::Url, cred: &Cred) -> Option<Value> {
     if cred.self_path.is_empty() {
         return None;
     }
-    let url = endpoint(base, &cred.self_path).ok()?;
-    let res = client.get(url).headers(cred.headers()).send().await.ok()?;
-    let body: Value = res.json().await.ok()?;
+    let url = outbound::site_url(base, &cred.self_path).ok()?;
+    let Reply::Json(body) = probe.get(url, Some(&cred.auth_headers())).await else {
+        return None;
+    };
     let quota = body["data"]["quota"].as_i64()?;
     let per_unit = body["data"]["quota_per_unit"].as_i64().unwrap_or(500_000);
     Some(json!({ "quota": quota, "per_unit": per_unit }))
@@ -282,6 +252,23 @@ pub async fn checkin(
     business_day: &str,
 ) -> Result<Verdict> {
     let (client, base) = http::client_for(&cred.origin, allow_private).await?;
+    let mut probe = Probe::new(&client, CookieJar::from_header(cred.cookie.as_deref()));
+
+    // 预检不占账本名额：先问清站点有没有开签到、要不要人机验证。
+    // 拿不到（老版本站点没有 /api/status）就照常往下走，不阻塞。
+    if let Some(site) = outbound::probe_site(&mut probe, &base).await {
+        if site.turnstile_check == Some(true) {
+            return Ok(Verdict::Failed {
+                detail: "站点签到要求人机验证，云端无法完成；请改用本机执行".into(),
+            });
+        }
+        if site.checkin_enabled == Some(false) {
+            return Ok(Verdict::Failed {
+                detail: "站点没有开启签到活动".into(),
+            });
+        }
+    }
+
     let key = ClaimKey {
         site: &site_of(&cred.origin),
         account: &cred.account(),
@@ -301,11 +288,11 @@ pub async fn checkin(
                 detail: "上一笔签到还在处理中".into(),
             });
         }
-        Slot::Uncertain => return recheck(pool, tenant, &key, &client, &base, cred).await,
+        Slot::Uncertain => return recheck(pool, tenant, &key, &mut probe, &base, cred).await,
         Slot::Fresh => {}
     }
 
-    match read_status(&client, &base, cred).await {
+    match read_status(&mut probe, &base, cred).await {
         Ok(Some(true)) => {
             ledger::settle(pool, tenant, &key).await?;
             return Ok(Verdict::Already {
@@ -330,6 +317,10 @@ pub async fn checkin(
             ledger::abort(pool, tenant, &key).await?;
             return Ok(Verdict::NeedsAuth { detail: msg });
         }
+        Err(AuthOrTransient::Blocked(msg)) => {
+            ledger::abort(pool, tenant, &key).await?;
+            return Ok(Verdict::Failed { detail: msg });
+        }
         Err(AuthOrTransient::Transient(msg)) => {
             ledger::abort(pool, tenant, &key).await?;
             return Ok(Verdict::Retry {
@@ -339,17 +330,20 @@ pub async fn checkin(
         }
     }
 
-    match submit(&client, &base, cred).await {
+    match submit(&mut probe, &base, cred).await {
         Submitted::Done(detail) => {
             // 上游返回成功后可能仍在处理，确认到账前只允许只读复核。
-            if !matches!(read_status(&client, &base, cred).await, Ok(Some(true))) {
+            if !matches!(
+                read_status(&mut probe, &base, cred).await,
+                Ok(Some(true))
+            ) {
                 ledger::mark_uncertain(pool, tenant, &key).await?;
                 return Ok(Verdict::Uncertain {
                     detail: "收到签到回执，今日状态仍未确认，请到站点核对".into(),
                 });
             }
             ledger::settle(pool, tenant, &key).await?;
-            let balance = read_balance(&client, &base, cred).await;
+            let balance = read_balance(&mut probe, &base, cred).await;
             Ok(Verdict::Done { detail, balance })
         }
         Submitted::RateLimited(after) => {
@@ -367,10 +361,15 @@ pub async fn checkin(
             ledger::abort(pool, tenant, &key).await?;
             Ok(Verdict::Failed { detail: msg })
         }
+        Submitted::Blocked(msg) => {
+            // 没进业务，账本可以干净收回，下次还能正常跑
+            ledger::abort(pool, tenant, &key).await?;
+            Ok(Verdict::Failed { detail: msg })
+        }
         Submitted::Unknown => {
             // 提交后没有回执：只回查，绝不重发
             ledger::mark_uncertain(pool, tenant, &key).await?;
-            recheck(pool, tenant, &key, &client, &base, cred).await
+            recheck(pool, tenant, &key, &mut probe, &base, cred).await
         }
     }
 }
@@ -379,11 +378,11 @@ async fn recheck(
     pool: &SqlitePool,
     tenant: TenantId,
     key: &ClaimKey<'_>,
-    client: &reqwest::Client,
+    probe: &mut Probe<'_>,
     base: &url::Url,
     cred: &Cred,
 ) -> Result<Verdict> {
-    match read_status(client, base, cred).await {
+    match read_status(probe, base, cred).await {
         Ok(Some(true)) => {
             ledger::settle(pool, tenant, key).await?;
             Ok(Verdict::Already {
@@ -400,6 +399,10 @@ async fn recheck(
             detail: "回查限流，已停止提交，请手动核实".into(),
         }),
         Err(AuthOrTransient::Auth(msg)) => Ok(Verdict::NeedsAuth { detail: msg }),
+        // 已经提交过，回查被挡不能当成「没签」——保守报待核实
+        Err(AuthOrTransient::Blocked(msg)) => Ok(Verdict::Uncertain {
+            detail: format!("{msg}；无法确认是否已签到，请手动核实"),
+        }),
         Err(AuthOrTransient::Transient(msg)) => Ok(Verdict::Uncertain {
             detail: format!("回查失败：{msg}；为避免重复提交已停止，请稍后手动核实"),
         }),
@@ -409,7 +412,6 @@ async fn recheck(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn cred_parses_defaults_and_overrides() {
@@ -439,20 +441,33 @@ mod tests {
         assert!(Cred::parse("https://x.example", &json!({"user_id": 1})).is_err());
     }
 
+    /// 会话 cookie 必须留给通道层拼，鉴权头里带一份就会盖掉挑战后的新 cookie。
     #[test]
-    fn endpoints_must_stay_on_the_site_origin() {
-        let base = url::Url::parse("https://api.example.com").unwrap();
-        assert!(endpoint(&base, "/api/user/checkin").is_ok());
-        assert!(endpoint(&base, "/../api/user/checkin").is_ok());
-        for off_site in [
-            "https://evil.example/x",
-            "//evil.example/x",
-            "javascript:alert(1)",
-        ] {
-            assert!(
-                endpoint(&base, off_site).is_err(),
-                "{off_site} 不该被当成站内接口"
-            );
-        }
+    fn auth_headers_never_carry_cookies() {
+        let c = Cred::parse(
+            "https://x.example",
+            &json!({"token": "abc", "cookie": "session=1", "user_id": 7}),
+        )
+        .unwrap();
+        let h = c.auth_headers();
+        assert!(h.get(reqwest::header::COOKIE).is_none());
+        assert_eq!(h.get(USER_HEADER).unwrap(), "7");
+        assert!(h.get(AUTHORIZATION).unwrap().to_str().unwrap().starts_with("Bearer "));
+    }
+
+    #[test]
+    fn status_path_falls_back_to_checkin_path() {
+        let c = Cred::parse(
+            "https://x.example",
+            &json!({"token": "t", "user_id": 1, "checkin_path": "/api/user/checkin"}),
+        )
+        .unwrap();
+        assert_eq!(c.status_path, "/api/user/checkin");
+        let c = Cred::parse(
+            "https://x.example",
+            &json!({"token": "t", "user_id": 1, "status_path": "/api/user/checkin/status"}),
+        )
+        .unwrap();
+        assert_eq!(c.status_path, "/api/user/checkin/status");
     }
 }

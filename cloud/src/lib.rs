@@ -23,6 +23,7 @@ pub mod ledger;
 pub mod models;
 pub mod newapi;
 pub mod notify;
+pub mod outbound;
 pub mod quota;
 pub mod repo;
 pub mod rotation;
@@ -34,6 +35,7 @@ pub mod web_admin;
 pub mod web_exec;
 pub mod web_notify;
 pub mod web_register;
+pub mod waf;
 impl daily::Site {
     pub fn from_kind(kind: &str) -> Option<Self> {
         [Self::Workbuddy, Self::Xingchi]
