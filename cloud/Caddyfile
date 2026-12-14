@@ -11,11 +11,17 @@
 # DNS 已配 *.ccbridges.xyz 泛解析，加新服务只改这个文件，不用再动 DNS。
 # 证书由 Caddy 自动申请续期，每个子域名一张普通证书（不是通配符，不需要 DNS-01）。
 {
-	# Let's Encrypt 通知邮箱
-	email admin@ccbridges.xyz
+	# 只用 Let's Encrypt。
+	# Caddy 默认还会兜底 ZeroSSL，但 ZeroSSL 注册需要能收信的邮箱；
+	# 用域名邮箱（admin@ccbridges.xyz）收不到信，它会持续报 invalid_email，
+	# 把整次签发标记为失败，干扰排查。
+	email caddy@qq.com
 
-	# 注意：绝不要开 on_demand_tls。泛解析 + on_demand 会让任何人
-	# 用乱写的子域名消耗你的证书配额（每周 50 个）。
+	acme_ca https://acme-v02.api.letsencrypt.org/directory
+
+	# 浏览器/客户端用裸 IP 访问时不发 SNI，Caddy 无从选择证书，
+	# 握手会回 alert 80 (internal error)。default_sni 指定兜底证书。
+	default_sni 43.143.88.91
 }
 
 # ── TimerBox 云端 ──────────────────────────────────────────────
@@ -56,3 +62,56 @@ timerbox.ccbridges.xyz {
 # 		reverse_proxy 127.0.0.1:3000
 # 	}
 # }
+
+# ── 明文入口 8080（内测期，无证书）────────────────────────────
+# 为什么存在：域名未备案，80/443 被腾讯云拦到 webblock 页，
+# Let's Encrypt 的 http-01 / tls-alpn-01 全部失败，签不出证书。
+# 8080 不在备案拦截范围内，可以先用明文跑通前后端联调。
+#
+# 🔴 这是过渡方案：
+#   1. 浏览器访问会显示「不安全」，且 Cookie 不能带 Secure
+#   2. 桌面端令牌在网络上明文传输
+#   3. 备案通过后，把这一段删掉，走 https://timerbox.ccbridges.xyz
+#
+# 用 :8080 而不是 timerbox.ccbridges.xyz:8080：后者会让 Caddy 尝试
+# 为这个站点自动签证书，又一次触发上面那些注定失败的 ACME 校验。
+http://:8080 {
+	encode zstd gzip
+
+	# 明文站点不能发 HSTS：发了会把浏览器永久锁到 https，
+	# 万一以后要回退到 8080 就打不开了。
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:3000
+}
+
+# ── IP 证书入口（当前正式入口）────────────────────────────────
+# 为什么用裸 IP：域名未备案，腾讯云只拦 Host 是域名的请求，裸 IP 不拦。
+# Let's Encrypt 自 2026-01 起签发公网 IP 证书，profile 必须 shortlived。
+# 有效期约 6 天，靠 Caddy 的 ARI 自动续期（约第 3 天）。
+#
+# default_sni（全局块）是必需的：裸 IP 访问不发 SNI，没有兜底证书会 alert 80。
+https://43.143.88.91 {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+	encode zstd gzip
+
+	# 有真证书了，可以发 HSTS 和 Secure Cookie
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:3000
+}
