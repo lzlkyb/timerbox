@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Cloud, ShieldCheck } from "lucide-react";
+import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
 
 interface Props {
@@ -41,6 +42,7 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
       <p>{purpose ?? "连接后可以查看云端任务、设备和执行记录。"}</p>
       <form onSubmit={submit}>
         {server && <span className="muted cloud-server">{server}</span>}
+        {cloud.cloud?.insecure && <CloudInsecureNotice />}
         {login ? <>
           <label className="cloud-login-field">
             <span>邮箱</span>

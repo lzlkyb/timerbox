@@ -58,6 +58,7 @@ tokio = { version = "1", features = ["fs", "io-util", "time", "sync", "macros", 
 # 安装包身份 = sha256(版本 + 签名)，写在包体前 32 字节，防止拿旧包/错包去安装
 sha2 = "0.11"
 aes = "0.8"
+aes-gcm = "0.10"
 cbc = "0.1"
 block-padding = "0.3"
 base64 = "0.22"

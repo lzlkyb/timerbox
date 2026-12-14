@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { RefreshCw, ShieldCheck, LogOut } from "lucide-react";
 import CloudAccess from "./CloudAccess";
+import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
 
 type Section = "overview" | "tasks" | "devices" | "runs" | "jobs";
@@ -107,6 +108,7 @@ export default function CloudCenterView({ active, cloud }: Props) {
             <span>{cloud.cloud?.device_name || "此设备"} · 云端已连接</span>
             {dashboard?.is_admin && <span className="tag">管理员</span>}
           </div>
+          {cloud.cloud?.insecure && <CloudInsecureNotice />}
           <nav className="cloud-section-nav" aria-label="云端中心">
             {SECTIONS.map((item) => <button key={item.id} type="button" aria-current={section === item.id ? "page" : undefined} onClick={() => setSection(item.id)}>{item.label}</button>)}
           </nav>

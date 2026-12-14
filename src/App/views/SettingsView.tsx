@@ -1,4 +1,5 @@
 import { GAP_LIMIT } from "../../normalize";
+import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
 import type { UpdateController } from "../../useUpdate";
 import SettingsAbout from "./SettingsAbout";
@@ -85,6 +86,8 @@ export default function SettingsView({
             {state?.paired ? "已连接" : "未连接"}
           </span>
         </div>
+
+        {state?.insecure && <CloudInsecureNotice />}
 
         {!state?.paired && (
           <>

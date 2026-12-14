@@ -4,12 +4,13 @@
 //! （[`CloudClient::put_credential`]）：站点会话或 Zepp 账号密码作为请求体发给云端，
 //! 由云端加密保存 —— 请求体不记日志、不出现在任何返回值里（见 `creds`）。
 
-use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use crate::net::FallbackClient;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// 拉云端执行记录时一页要多少条。服务器上限 200；一次要满，离线期间攒下的结果
@@ -60,23 +61,23 @@ pub struct Command {
 pub struct CloudClient {
     base: String,
     token: String,
-    http: Client,
+    http: FallbackClient,
     /// 带着令牌请求却被云端拒了：它已经不认这台电脑。见 [`CloudClient::revoked`]。
     revoked: AtomicBool,
 }
 
 impl CloudClient {
     pub fn new(origin: &str, token: &str) -> Result<Self, String> {
-        let http = Client::builder()
-            .timeout(TIMEOUT)
-            .redirect(Policy::none())
-            .user_agent(concat!(
-                "TimerBox/",
-                env!("CARGO_PKG_VERSION"),
-                " (cloud sync)"
-            ))
-            .build()
-            .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
+        let http = FallbackClient::blocking(|b| {
+            b.timeout(TIMEOUT)
+                .redirect(Policy::none())
+                .user_agent(concat!(
+                    "TimerBox/",
+                    env!("CARGO_PKG_VERSION"),
+                    " (cloud sync)"
+                ))
+        })
+        .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))?;
         Ok(Self {
             base: origin.trim_end_matches('/').to_string(),
             token: token.to_string(),
@@ -197,29 +198,39 @@ impl CloudClient {
     }
 
     fn get(&self, path: &str) -> Result<Value, String> {
-        let mut req = self.http.get(format!("{}{}", self.base, path));
-        if !self.token.is_empty() {
-            req = req.bearer_auth(&self.token);
-        }
-        let resp = req.send().map_err(request_error)?;
-        self.parse(resp)
+        self.send(reqwest::Method::GET, path, None)
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
-        let mut req = self.http.post(format!("{}{}", self.base, path)).json(body);
-        if !self.token.is_empty() {
-            req = req.bearer_auth(&self.token);
-        }
-        let resp = req.send().map_err(request_error)?;
-        self.parse(resp)
+        self.send(reqwest::Method::POST, path, Some(body))
     }
 
     fn delete(&self, path: &str) -> Result<Value, String> {
-        let mut req = self.http.delete(format!("{}{}", self.base, path));
-        if !self.token.is_empty() {
-            req = req.bearer_auth(&self.token);
-        }
-        let resp = req.send().map_err(request_error)?;
+        self.send(reqwest::Method::DELETE, path, None)
+    }
+
+    /// 所有请求的唯一出口：直连失败（连接没建立）且系统有代理时，`FallbackClient`
+    /// 会用系统代理重建请求再试一次。请求未发到云端，重试不会造成重复写入。
+    fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, String> {
+        let url = format!("{}{}", self.base, path);
+        let resp = self
+            .http
+            .send(|client| {
+                let mut req = client.request(method.clone(), &url);
+                if let Some(body) = body {
+                    req = req.json(body);
+                }
+                if !self.token.is_empty() {
+                    req = req.bearer_auth(&self.token);
+                }
+                req
+            })
+            .map_err(request_error)?;
         self.parse(resp)
     }
 

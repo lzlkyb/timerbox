@@ -340,6 +340,11 @@ export interface CloudState {
   origin: string;
   default_origin: string;
   /**
+   * 当前生效的云端地址是明文 http（非回环）：登录密码、设备令牌和站点登录会话
+   * 会在网络上明文传输。为 true 时界面必须常驻警告，不能只留控制台日志。
+   */
+  insecure: boolean;
+  /**
    * 官方地址还没配（编译时没设 `TIMERBOX_CLOUD_ORIGIN`，还是示例域名）。
    *
    * 为 true 时不能把用户往「测试连接」上引：那个域名不存在，报的错看起来

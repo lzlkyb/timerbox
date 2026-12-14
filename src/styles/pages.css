@@ -72,6 +72,19 @@
 .cloud-error-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .cloud-error-row > span { min-width: 0; flex: 1 1 auto; }
 .cloud-notice { margin: 4px 18px 12px; color: var(--warn); font-size: var(--fs-sm); }
+/* 明文 http 云端地址警告：必须有边框和底色，不能只是普通提示文字 */
+.cloud-insecure {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+.cloud-panel .cloud-insecure { margin: 0 18px 12px; }
+.cloud-login-card .cloud-insecure { margin: 10px 0 0; }
 .cloud-msg { margin: 4px 18px 12px; padding: 8px 12px; border: 1px solid transparent; border-radius: var(--r-sm); font-size: var(--fs-sm); }
 .cloud-msg-success { border-color: color-mix(in srgb, var(--ok) 24%, transparent); background: color-mix(in srgb, var(--ok) 9%, transparent); color: var(--ok); }
 .cloud-msg-error { border-color: color-mix(in srgb, var(--danger) 26%, transparent); background: color-mix(in srgb, var(--danger) 9%, transparent); color: var(--danger); }

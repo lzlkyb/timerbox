@@ -117,9 +117,12 @@ fn download_candidates_actually_applies_the_rank() {
     assert!(body.contains("custom"), "自定义端点必须跳过派生与排序");
 }
 
-/// 守卫：`dangerousInsecureTransportProtocol` 是为了让本地假服务器（http）能联调才打开的，
-/// 它会把插件自带的「端点必须 https」拦截关掉。那道门必须在这里补回来 ——
-/// 否则将来有人把清单地址写成 `http://` 不会有任何报错，用户就在明文通道上取清单。
+/// 守卫：插件自带的「端点必须 https」拦截不能被生产配置关掉。
+///
+/// 只有 `--verify-update-channel` 诊断入口会在进程内临时打开
+/// `dangerousInsecureTransportProtocol`（拿回环 http 假服务器跑 CI 冒烟，见
+/// `lib.rs::app_context`）。配置文件里必须保持关闭，否则将来有人把清单地址写成
+/// `http://` 在发布版里不会有任何报错，用户就在明文通道上取清单。
 #[test]
 fn configured_endpoints_must_be_https() {
     let conf: serde_json::Value =
@@ -135,6 +138,11 @@ fn configured_endpoints_must_be_https() {
             "生产清单端点必须是 https（当前 {raw}）"
         );
     }
+    assert_ne!(
+        conf["plugins"]["updater"]["dangerousInsecureTransportProtocol"],
+        serde_json::Value::Bool(true),
+        "生产配置不能打开 dangerousInsecureTransportProtocol（它只允许在诊断入口进程内临时打开）"
+    );
 }
 
 /// 守卫：安装包的签名里必须写明它是为哪个版本签的，且与清单声明的版本一致。

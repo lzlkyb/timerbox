@@ -119,6 +119,7 @@ export function cloudState(over: Partial<CloudState> = {}): CloudState {
   return {
     origin: "",
     default_origin: "https://timerbox.example.com",
+    insecure: false,
     // 开发/测试环境没有官方服务器：默认按占位处理，与真实编译出的开发包一致
     default_is_placeholder: true,
     paired: false,

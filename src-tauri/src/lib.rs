@@ -16,6 +16,7 @@ pub mod logger;
 pub mod mac_window;
 pub mod marker;
 pub mod migrate;
+pub mod net;
 pub mod notify;
 pub mod run_log;
 pub mod runner;
@@ -24,6 +25,7 @@ pub mod store;
 pub mod supervisor;
 pub mod token_cache;
 pub mod update;
+pub mod vault;
 pub mod window;
 pub mod window_guard;
 pub mod zepp;
@@ -45,16 +47,27 @@ pub const APP_NAME: &str = "TimerBox";
 /// mac 为什么不用无边框：tao 对无边框窗口的最大化走 setFrame 硬铺而不是 zoom，
 /// 会丢掉原生全屏与窗口动画，并让 `is_maximized()` 失效。详见 `mac_window`。
 fn app_context() -> tauri::Context<tauri::Wry> {
+    let mut context = tauri::generate_context!();
+    // 生产配置不允许非 https 更新端点（见 `tauri.conf.json` 与
+    // `configured_endpoints_must_be_https`）。只有 `--verify-update-channel`
+    // 诊断入口需要拿回环 http 假服务器验证整条链路（CI 冒烟用它），
+    // 所以只在那个进程里临时打开插件的放行开关；正常启动的发布版永远不认。
+    if diag::verifying_channel()
+        && let Some(updater) = context
+            .config_mut()
+            .plugins
+            .0
+            .get_mut("updater")
+            .and_then(|v| v.as_object_mut())
+    {
+        updater.insert(
+            "dangerousInsecureTransportProtocol".into(),
+            serde_json::Value::Bool(true),
+        );
+    }
     #[cfg(target_os = "macos")]
-    {
-        let mut context = tauri::generate_context!();
-        mac_window::configure(&mut context);
-        context
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        tauri::generate_context!()
-    }
+    mac_window::configure(&mut context);
+    context
 }
 
 /// 跑一次更新通道诊断并退出。

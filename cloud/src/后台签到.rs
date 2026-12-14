@@ -111,6 +111,9 @@ pub fn valid(token: &str) -> bool {
 pub struct Api<'a> {
     pub site: Site,
     client: Client,
+    /// 直连（或环境变量代理）连接失败时重建请求用的客户端。
+    /// 桌面端注入系统代理客户端；云端执行器不设（服务器只认环境变量/直连）。
+    fallback: Option<Client>,
     token: &'a str,
     origin: &'a str,
 }
@@ -119,9 +122,16 @@ impl<'a> Api<'a> {
         Self {
             site,
             client,
+            fallback: None,
             token,
             origin: site.origin(),
         }
+    }
+    /// 连接都没建立起来时改走这份客户端再试一次（与 `crate::net` 的兜底策略一致）。
+    /// 只在 `is_connect` 时重试：请求尚未发到应用层，不会造成重复提交。
+    pub fn with_fallback(mut self, client: Client) -> Self {
+        self.fallback = Some(client);
+        self
     }
     #[cfg(test)]
     pub fn mock(site: Site, token: &'a str, origin: &'a str) -> Self {
@@ -130,6 +140,7 @@ impl<'a> Api<'a> {
             site,
             token,
             origin,
+            fallback: None,
             client: Client::builder()
                 .no_proxy()
                 .timeout(std::time::Duration::from_secs(3))
@@ -137,7 +148,7 @@ impl<'a> Api<'a> {
                 .unwrap(),
         }
     }
-    fn request(&self, claim: bool) -> reqwest::RequestBuilder {
+    fn request_to(&self, client: &Client, claim: bool) -> reqwest::RequestBuilder {
         use reqwest::Method;
         let (method, path) = match (self.site, claim) {
             (Site::Workbuddy, false) => (Method::POST, STATUS),
@@ -145,17 +156,26 @@ impl<'a> Api<'a> {
             (Site::Xingchi, false) => (Method::GET, XINGCHI),
             (Site::Xingchi, true) => (Method::POST, XINGCHI),
         };
-        self.client
+        client
             .request(method, format!("{}{path}", self.origin))
             .bearer_auth(self.token)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
     }
+    async fn send(&self, claim: bool) -> Result<reqwest::Response, reqwest::Error> {
+        match self.request_to(&self.client, claim).send().await {
+            Err(e) if e.is_connect() => match &self.fallback {
+                Some(client) => self.request_to(client, claim).send().await,
+                None => Err(e),
+            },
+            other => other,
+        }
+    }
     pub async fn status(&self) -> State {
         if !valid(self.token) {
             return State::Auth;
         }
-        let Ok(response) = self.request(false).send().await else {
+        let Ok(response) = self.send(false).await else {
             return State::Retry;
         };
         match response.status().as_u16() {
@@ -174,7 +194,7 @@ impl<'a> Api<'a> {
         if today() != day {
             return false;
         }
-        let _ = self.request(true).send().await;
+        let _ = self.send(true).await;
         self.status().await == State::Signed && today() == day
     }
 }

@@ -3,8 +3,9 @@
 //! 拿到假 ID 会返回 success 但第三方不同步——这是刷步数最大的坑。
 
 use anyhow::{Result, anyhow};
-use reqwest::blocking::Client;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::net::FallbackClient;
 
 pub const FAKE_DEVICE_ID: &str = "DA932FFFFE8816E7";
 
@@ -17,36 +18,36 @@ pub struct Device {
 /// 查绑定设备列表，优先 device_type==0（手环/手表），否则取第一个。
 pub fn get_bound_device(app_token: &str, user_id: &str) -> Result<Option<Device>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let client = Client::builder().timeout(Duration::from_secs(10)).build()?;
+    let client = FallbackClient::blocking(|b| b.timeout(Duration::from_secs(10)))?;
 
-    let resp = client
-        .get("https://api-mifit-cn.huami.com/v1/device/lists.json")
-        .query(&[
-            ("t", now.to_string()),
-            ("callid", now.to_string()),
-            ("userid", user_id.to_string()),
-            ("device", "android_35".to_string()),
-            ("device_type", "android_phone".to_string()),
-            ("enableMultiDevice", "false".to_string()),
-            ("v", "2.0".to_string()),
-            ("lang", "zh_CN".to_string()),
-            ("channel", "Normal".to_string()),
-            ("country", "CN".to_string()),
-            ("timezone", "Asia/Shanghai".to_string()),
-            ("cv", "50813_6.14.0".to_string()),
-        ])
-        .header("Accept", "application/json")
-        .header("Accept-Language", "zh-CN,zh;q=0.8")
-        .header("Connection", "keep-alive")
-        .header("app_name", "com.xiaomi.hm.health")
-        .header("appname", "com.xiaomi.hm.health")
-        .header("appplatform", "android_phone")
-        .header("apptoken", app_token)
-        .header(
-            "User-Agent",
-            "MiFit6.14.0 (2211133C; Android 15; Density/2.75)",
-        )
-        .send()?;
+    let resp = client.send(|c| {
+        c.get("https://api-mifit-cn.huami.com/v1/device/lists.json")
+            .query(&[
+                ("t", now.to_string()),
+                ("callid", now.to_string()),
+                ("userid", user_id.to_string()),
+                ("device", "android_35".to_string()),
+                ("device_type", "android_phone".to_string()),
+                ("enableMultiDevice", "false".to_string()),
+                ("v", "2.0".to_string()),
+                ("lang", "zh_CN".to_string()),
+                ("channel", "Normal".to_string()),
+                ("country", "CN".to_string()),
+                ("timezone", "Asia/Shanghai".to_string()),
+                ("cv", "50813_6.14.0".to_string()),
+            ])
+            .header("Accept", "application/json")
+            .header("Accept-Language", "zh-CN,zh;q=0.8")
+            .header("Connection", "keep-alive")
+            .header("app_name", "com.xiaomi.hm.health")
+            .header("appname", "com.xiaomi.hm.health")
+            .header("appplatform", "android_phone")
+            .header("apptoken", app_token)
+            .header(
+                "User-Agent",
+                "MiFit6.14.0 (2211133C; Android 15; Density/2.75)",
+            )
+    })?;
 
     let body: serde_json::Value = resp.json()?;
     if body.get("code").and_then(|v| v.as_i64()) != Some(1) {

@@ -42,6 +42,26 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|_| "网络初始化失败".into())
 }
 
+/// 直连失败时改走系统代理的备用客户端（见 `crate::net`）。没有系统代理就不设。
+fn proxy_client() -> Option<reqwest::Client> {
+    let addr = crate::net::system_proxy()?;
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(15))
+        .proxy(reqwest::Proxy::all(&addr).ok()?)
+        .build()
+        .ok()
+}
+
+/// 令牌后台签到的客户端：默认直连（或环境变量代理），连接失败时用系统代理再试一次。
+fn api<'a>(site: Site, token: &'a str) -> Result<Api<'a>, String> {
+    let mut api = Api::new(site, client()?, token);
+    if let Some(fallback) = proxy_client() {
+        api = api.with_fallback(fallback);
+    }
+    Ok(api)
+}
+
 // 保留旧提醒的计划和暂停状态。只有用户主动绑定后才升级。
 //
 // `new_id` 由调用方预先生成：绑定要分「锁内校验 → 锁外写凭据 → 锁内提交」三段，
@@ -129,7 +149,7 @@ pub async fn bind_daily(
     token: String,
 ) -> Result<String, String> {
     let token = token.trim();
-    let status = Api::new(site, client()?, token).status().await;
+    let status = api(site, token)?.status().await;
     if !matches!(status, State::Ready | State::Signed) {
         return Err(status.detail().into());
     }
@@ -266,15 +286,17 @@ pub(crate) fn daily_result(
 pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str) -> RunOutcome {
     let start = Instant::now();
     let day = daily::today();
-    let outcome = match (load_token(&task.id), client()) {
-        (Ok(token), Ok(client)) => tauri::async_runtime::block_on(execute_daily(
-            &Api::new(site, client, &token),
-            &state.data_dir,
-            &task.id,
-            &day,
-        )),
-        (Err(reason), _) => CheckinOutcome::NeedsAuth { reason },
-        (_, Err(detail)) => CheckinOutcome::Retryable { detail },
+    let outcome = match load_token(&task.id) {
+        Err(reason) => CheckinOutcome::NeedsAuth { reason },
+        Ok(token) => match api(site, &token) {
+            Ok(api) => tauri::async_runtime::block_on(execute_daily(
+                &api,
+                &state.data_dir,
+                &task.id,
+                &day,
+            )),
+            Err(detail) => CheckinOutcome::Retryable { detail },
+        },
     };
     to_outcome(
         task,

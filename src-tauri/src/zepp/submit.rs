@@ -3,15 +3,17 @@
 
 use anyhow::{Result, anyhow};
 use chrono::Local;
-use reqwest::blocking::Client;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::net::FallbackClient;
 use crate::zepp::device::FAKE_DEVICE_ID;
 
 const TEMPLATE: &str = include_str!("data_template.txt");
 
-fn client() -> Result<Client> {
-    Ok(Client::builder().timeout(Duration::from_secs(15)).build()?)
+fn client() -> Result<FallbackClient> {
+    Ok(FallbackClient::blocking(|b| {
+        b.timeout(Duration::from_secs(15))
+    })?)
 }
 
 /// 北京时间当天日期 YYYY-MM-DD。
@@ -70,13 +72,12 @@ pub fn post_step(step: u32, app_token: &str, user_id: &str, device_id: &str) -> 
 
     let mut last_err: Option<anyhow::Error> = None;
     for attempt in 1..=3u32 {
-        match client
-            .post(&url)
-            .header("apptoken", app_token)
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body.clone())
-            .send()
-        {
+        match client.send(|c| {
+            c.post(&url)
+                .header("apptoken", app_token)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .body(body.clone())
+        }) {
             Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>() {
                 Ok(v) => {
                     if v.get("message").and_then(|x| x.as_str()) == Some("success") {
@@ -108,39 +109,40 @@ pub fn post_step(step: u32, app_token: &str, user_id: &str, device_id: &str) -> 
 /// 只取第一个 data 行的 summary。
 pub fn read_today_steps(app_token: &str, user_id: &str) -> Result<Option<u64>> {
     let today = beijing_today();
-    let resp = client()?
-        .get("https://api-mifit-cn.huami.com/v1/data/band_data.json")
-        .query(&[
-            ("query_type", "detail"),
-            ("from_date", today.as_str()),
-            ("to_date", today.as_str()),
-            ("device_type", "android_phone"),
-            ("userid", user_id),
-            ("appid", "428135909242707968"),
-            ("country", "CN"),
-            ("cv", "50818_6.14.0"),
-            ("v", "2.0"),
-            ("lang", "zh_CN"),
-            ("timezone", "Asia/Shanghai"),
-            ("channel", "Normal"),
-            ("device", "android_35"),
-        ])
-        .header("apptoken", app_token)
-        .header("appname", "com.xiaomi.hm.health")
-        .header("app_name", "com.xiaomi.hm.health")
-        .header("appplatform", "android_phone")
-        .header("Accept", "application/json")
-        .header(
-            "User-Agent",
-            "MiFit6.14.0 (2211133C; Android 15; Density/2.75)",
-        )
-        .header("v", "2.0")
-        .header("country", "CN")
-        .header("lang", "zh_CN")
-        .header("timezone", "Asia/Shanghai")
-        .header("cv", "50818_6.14.0")
-        .header("channel", "Normal")
-        .send()?;
+    let client = client()?;
+    let resp = client.send(|c| {
+        c.get("https://api-mifit-cn.huami.com/v1/data/band_data.json")
+            .query(&[
+                ("query_type", "detail"),
+                ("from_date", today.as_str()),
+                ("to_date", today.as_str()),
+                ("device_type", "android_phone"),
+                ("userid", user_id),
+                ("appid", "428135909242707968"),
+                ("country", "CN"),
+                ("cv", "50818_6.14.0"),
+                ("v", "2.0"),
+                ("lang", "zh_CN"),
+                ("timezone", "Asia/Shanghai"),
+                ("channel", "Normal"),
+                ("device", "android_35"),
+            ])
+            .header("apptoken", app_token)
+            .header("appname", "com.xiaomi.hm.health")
+            .header("app_name", "com.xiaomi.hm.health")
+            .header("appplatform", "android_phone")
+            .header("Accept", "application/json")
+            .header(
+                "User-Agent",
+                "MiFit6.14.0 (2211133C; Android 15; Density/2.75)",
+            )
+            .header("v", "2.0")
+            .header("country", "CN")
+            .header("lang", "zh_CN")
+            .header("timezone", "Asia/Shanghai")
+            .header("cv", "50818_6.14.0")
+            .header("channel", "Normal")
+    })?;
     let body: serde_json::Value = resp.json()?;
     let rows = match body.get("data").and_then(|v| v.as_array()) {
         Some(r) => r,

@@ -16,6 +16,11 @@ pub struct CloudView {
     pub origin: String,
     /// 编译进二进制的官方地址
     pub default_origin: String,
+    /// 当前生效的地址是明文 http（非回环）：凭据会在网络上裸传。
+    ///
+    /// 界面必须把它显示出来，不能只留一条控制台日志——用户填完 `http://公网IP`
+    /// 之后没有任何反馈，是安全也同时是交互问题。
+    pub insecure: bool,
     /// 官方地址是不是还没配（编译时没设 `TIMERBOX_CLOUD_ORIGIN`）。
     ///
     /// 界面据此提示「请填自己的服务器」，而不是让用户对着一个示例域名点
@@ -54,6 +59,7 @@ fn view(st: &CloudState, cfg: &AppConfig) -> CloudView {
     CloudView {
         origin: st.origin.clone(),
         default_origin: store::DEFAULT_ORIGIN.to_string(),
+        insecure: origin_insecure(st),
         default_is_placeholder: store::is_placeholder(store::DEFAULT_ORIGIN),
         paired: st.paired(),
         logged_in: !st.account_token.is_empty(),
@@ -119,13 +125,33 @@ fn creds_view(cfg: &AppConfig, st: &CloudState) -> Vec<CloudCred> {
         .collect()
 }
 
+/// 解析当前生效的云端地址；明文 http 时统一打一条警告。
+///
+/// 所有连接入口（登录、配对、测试、同步）都经过这里，所以日志覆盖是齐的。
 fn effective_origin(origin: &str) -> Result<String, String> {
     let parsed = store::normalize_origin_loose(origin)?;
+    if parsed.insecure {
+        log::warn!(
+            "云端地址是明文 http（{}）：令牌会在网络上裸传，仅用于内测",
+            parsed.origin
+        );
+    }
     Ok(if parsed.origin.is_empty() {
         store::DEFAULT_ORIGIN.to_string()
     } else {
         parsed.origin
     })
+}
+
+/// 当前生效的地址是不是明文 http。地址坏了按「不是」处理：解析错误会在真正
+/// 连接时报出来，不该在面板视图里变成一条误导性的安全警告。
+fn origin_insecure(st: &CloudState) -> bool {
+    let effective = if st.origin.trim().is_empty() {
+        store::DEFAULT_ORIGIN
+    } else {
+        st.origin.as_str()
+    };
+    store::normalize_origin_loose(effective).is_ok_and(|p| p.insecure)
 }
 
 #[tauri::command]

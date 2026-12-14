@@ -2,19 +2,19 @@
 //! 对应上游 zepp_helper.py 的 login_access_token + grant_login_tokens。
 
 use anyhow::{Result, anyhow};
-use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::net::FallbackClient;
 use crate::zepp::aes::encrypt_login;
 
-fn client() -> Result<Client> {
-    Ok(Client::builder()
-        .timeout(Duration::from_secs(15))
-        // 登录接口靠 303 的 Location 头传 code，必须禁止自动跟随
-        .redirect(Policy::none())
-        .build()?)
+fn client() -> Result<FallbackClient> {
+    Ok(FallbackClient::blocking(|b| {
+        b.timeout(Duration::from_secs(15))
+            // 登录接口靠 303 的 Location 头传 code，必须禁止自动跟随
+            .redirect(Policy::none())
+    })?)
 }
 
 /// 从重定向地址里抠出 access= 后面的 code
@@ -67,23 +67,24 @@ pub fn login_access_token(user: &str, password: &str) -> Result<String> {
     let plaintext = pairs.join("&").into_bytes();
     let cipher = encrypt_login(&plaintext)?;
 
-    let resp = client()?
-        .post("https://api-user.zepp.com/v2/registrations/tokens")
-        .header(
-            "content-type",
-            "application/x-www-form-urlencoded; charset=UTF-8",
-        )
-        .header(
-            "user-agent",
-            "MiFit6.14.0 (M2007J1SC; Android 12; Density/2.75)",
-        )
-        .header("app_name", "com.xiaomi.hm.health")
-        .header("appname", "com.xiaomi.hm.health")
-        .header("appplatform", "android_phone")
-        .header("x-hm-ekv", "1")
-        .header("hm-privacy-ceip", "false")
-        .body(cipher)
-        .send()?;
+    let client = client()?;
+    let resp = client.send(|c| {
+        c.post("https://api-user.zepp.com/v2/registrations/tokens")
+            .header(
+                "content-type",
+                "application/x-www-form-urlencoded; charset=UTF-8",
+            )
+            .header(
+                "user-agent",
+                "MiFit6.14.0 (M2007J1SC; Android 12; Density/2.75)",
+            )
+            .header("app_name", "com.xiaomi.hm.health")
+            .header("appname", "com.xiaomi.hm.health")
+            .header("appplatform", "android_phone")
+            .header("x-hm-ekv", "1")
+            .header("hm-privacy-ceip", "false")
+            .body(cipher.clone())
+    })?;
 
     if resp.status().as_u16() != 303 {
         return Err(anyhow!("登录异常: HTTP {}", resp.status()));
@@ -136,20 +137,21 @@ pub fn grant_login_tokens(access_token: &str, device_id: &str, is_phone: bool) -
         form.insert("allow_registration=", "false");
     }
 
-    let resp = client()?
-        .post("https://account.huami.com/v2/client/login")
-        .header("app_name", "com.xiaomi.hm.health")
-        .header("appname", "com.xiaomi.hm.health")
-        .header("cv", "50818_6.14.0")
-        .header("v", "2.0")
-        .header("appplatform", "android_phone")
-        .header("accept-language", "zh-CN")
-        .header(
-            "content-type",
-            "application/x-www-form-urlencoded; charset=UTF-8",
-        )
-        .form(&form)
-        .send()?;
+    let client = client()?;
+    let resp = client.send(|c| {
+        c.post("https://account.huami.com/v2/client/login")
+            .header("app_name", "com.xiaomi.hm.health")
+            .header("appname", "com.xiaomi.hm.health")
+            .header("cv", "50818_6.14.0")
+            .header("v", "2.0")
+            .header("appplatform", "android_phone")
+            .header("accept-language", "zh-CN")
+            .header(
+                "content-type",
+                "application/x-www-form-urlencoded; charset=UTF-8",
+            )
+            .form(&form)
+    })?;
 
     let body: serde_json::Value = resp.json()?;
     if body.get("result").and_then(|v| v.as_str()) != Some("ok") {
