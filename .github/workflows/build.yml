@@ -308,9 +308,9 @@ jobs:
         working-directory: cloud
 
   # ── 发布：Windows 与 macOS 各自打包，最后在一个 job 里合并清单并发布 ──
-  # 三个 job 而不是一个，是因为 mac 的包必须在 macOS 上构建（签名与公证也只能
-  # 在那里做）。两个平台各自产出「只含自己平台的清单」，合并放到 publish，
-  # 这样任何一方的条目都不会被另一方的 job 覆写。
+  # 三个 job 而不是一个，是因为 mac 的包必须在 macOS 上构建（lipo 合并架构、
+  # codesign 也只能在那里做）。两个平台各自产出「只含自己平台的清单」，
+  # 合并放到 publish，这样任何一方的条目都不会被另一方的 job 覆写。
   release-windows:
     name: Windows 打包
     # 只在打 tag 时构建产物。日常 push 只跑门禁，省 CI 时间
@@ -413,10 +413,21 @@ jobs:
           path: dist
           if-no-files-found: error
 
-  # mac 的包只能在 macOS 上构建，签名与公证更是如此。这里做 universal 包：
+  # mac 的包只能在 macOS 上构建。这里做 universal 包：
   # 一份产物同时覆盖 Apple Silicon 与 Intel，清单里因此会写两条平台条目。
+  #
+  # 🔴 签名路线：**ad-hoc（`signingIdentity: "-"`），不做 Developer ID、不做公证**。
+  # 这是刻意的取舍，抄自 cc-bridge，理由与代价都已在 docs/mac-release.md 写明：
+  #   · 省掉 Apple Developer Program（US$99/年）与 7 个 APPLE_* 凭据
+  #   · 代价：经浏览器/网盘下载的包带 com.apple.quarantine，首次打开要用户手动放行一次
+  #   · 自动更新不受影响：updater 程序化解压替换，新包不带隔离属性
+  # 什么时候该切回真签名：真实 mac 用户 ≥ 10 人 / 要上架 / Gatekeeper 抱怨成为主要问题。
+  #
+  # 只出 .app，**不出 dmg**：dmg 从未在任何一轮 CI 里构建验证过，
+  # 多一个未验证的产物等于多一个「用户装了打不开」的来源。app.tar.gz 由
+  # createUpdaterArtifacts 自动产出，够内部分发用。
   release-macos:
-    name: macOS 打包（universal）
+    name: macOS 打包（universal / ad-hoc）
     if: startsWith(github.ref, 'refs/tags/v')
     needs: preflight
     runs-on: macos-latest
@@ -424,32 +435,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 缺凭据就不要往下走。没有 Developer ID 与公证，产物在用户机器上会被
-      # Gatekeeper 判「已损坏」—— 构建失败我们看得见，用户打不开只会变成流失。
-      - name: 检查签名凭据
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      # 不检查 Apple 凭据：ad-hoc 签名不需要任何证书与账号。
+      # （旧版这里会断言 7 个 APPLE_* Secret 齐全，那是 Developer ID + 公证路线的要求。）
+      #
+      # 仍然校验更新签名密钥：TAURI_SIGNING_PRIVATE_KEY 是 minisign 私钥，
+      # 和 Apple 代码签名完全是两套东西。缺了它 updater 验签会报
+      # 「signature was created with a different key」，用户下到包却永远装不上。
+      - name: 校验更新签名密钥
         run: |
-          missing=""
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
-                      APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID KEYCHAIN_PASSWORD; do
-            value="${!name}"
-            # 用 if 而不是 `[ -z ] && ...`：Actions 默认 bash -e，
-            # 后者在变量非空时返回 1，会让整个步骤提前退出。
-            if [ -z "$value" ]; then
-              missing="$missing $name"
-            fi
-          done
-          if [ -n "$missing" ]; then
-            echo "::error::缺少 mac 发布凭据：$missing —— 配置方法见 docs/mac-release.md"
+          RAW='${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}'
+          if [ -z "$(printf '%s' "$RAW" | tr -d '[:space:]')" ]; then
+            echo "::error::TAURI_SIGNING_PRIVATE_KEY 未设置：mac 包无法签名，updater 验签必然失败"
             exit 1
           fi
+          echo "✅ 更新签名密钥已配置（不打印内容）"
 
       - name: 安装 Rust（含两个 mac 目标）
         uses: dtolnay/rust-toolchain@1.96.0
@@ -476,44 +475,29 @@ jobs:
       - name: 抽取用户向更新说明
         run: node scripts/release-notes.mjs
 
-      # 证书从 Secret 里的 base64 p12 导入临时钥匙串；job 结束随 runner 一起消失。
-      - name: 导入签名证书
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
-        run: |
-          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          KEYCHAIN="$RUNNER_TEMP/app-signing.keychain-db"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" \
-            -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12
-          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security list-keychain -d user -s "$KEYCHAIN"
-
       # 一次构建两个架构：universal 包里两个 slice 都在，用户在 Intel 上也能跑。
-      # updater 签名（TAURI_SIGNING_PRIVATE_KEY）与代码签名是两套，缺一不可。
-      - name: 构建 universal 包（签名 + 公证）
+      #
+      # 不传任何 APPLE_* 变量 —— 传了反而可能让 tauri 走进真签名分支。
+      # 签名身份来自 tauri.conf.json 的 `bundle.macOS.signingIdentity: "-"`。
+      # 只给 TAURI_SIGNING_PRIVATE_KEY：那是更新包的 minisign 签名。
+      - name: 构建 universal 包（ad-hoc）
         env:
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # 与 Windows 同一个值：两个平台的默认云端地址必须一致，
           # 否则同一次发版里 mac 用户与 Windows 用户连的是两台服务器
           TIMERBOX_CLOUD_ORIGIN: ${{ vars.TIMERBOX_CLOUD_ORIGIN }}
-        run: npx tauri build --target universal-apple-darwin --bundles app,dmg
+        run: npx tauri build --target universal-apple-darwin --bundles app
 
       # --target 让脚本去 universal 目录找产物；架构由 lipo 读出来，
       # universal 会写 darwin-aarch64 与 darwin-x86_64 两条。
       - name: 生成 macOS 更新清单
         run: node scripts/generate-updater-json.mjs --target universal-apple-darwin --out dist/updater-darwin.json
 
-      - name: 校验签名与公证
+      # 校验 ad-hoc 签名成立 + universal 架构齐全 + 更新包与签名都在。
+      # 不再传 --strict：那条路线要求 Developer ID 证书链与公证票据，ad-hoc 必然不过。
+      # 何时切回：真实 mac 用户 ≥ 10 人 / 要上架 / Gatekeeper 抱怨成为主要问题。
+      - name: 校验 ad-hoc 签名与产物
         run: node scripts/verify-mac-release.mjs
 
       - name: 上传 macOS 产物

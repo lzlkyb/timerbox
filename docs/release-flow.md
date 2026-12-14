@@ -15,7 +15,7 @@ pre-push 十项门禁（本机）
 CI: preflight ──┬── check（Windows 全量门禁，含浏览器 e2e）──┐
      （20 秒）  ├── mac（macOS 原生代码门禁）              ├──▶ publish ──▶ gitee-mirror
                 ├── release-windows（打包 + 装一遍冒烟）    │   （草稿→核对→公开）
-                └── release-macos（universal + 签名公证）──┘
+                └── release-macos（universal + ad-hoc 签名）──┘
 ```
 
 验证与构建**并行**，靠 `publish` 的 `needs` 卡住；`gitee-mirror` 排在发布之后，失败只影响国内通道。
@@ -79,7 +79,8 @@ cargo test 之后，第二次只跑前八项（约 1 分钟），省 5~6 分钟�
 - `mac`：macOS 原生代码门禁。`mac_window` / `window_guard` 的 mac 分支在 Windows 上被
   `cfg` 跳过，不单独跑一台 mac 等于没验过
 - `release-windows`：打包 → 生成清单 → 验签 → **装一遍冒烟**
-- `release-macos`：universal 包 → 签名公证 → 四项硬校验 → 上传
+- `release-macos`：universal 包 → ad-hoc 签名（无 Apple 证书、不公证）→ 四项硬校验 → 上传
+  仅出 `.app` 与 `.app.tar.gz`，不出 DMG。签名路线与代价见 [mac-release.md](mac-release.md)
 
 > 装一遍冒烟（`.github/scripts/windows-release-smoke.ps1`）验的是「用户双击之后会发生什么」：
 > 静默安装 → 读 PE 的 ProductVersion → 启动后观察 8 秒仍在运行。WebView2 缺失、签名后

@@ -1,13 +1,13 @@
 # TimerBox
 
-桌面端本地定时任务工具（Windows / macOS）。目前只做一件事：**按你设定的时间点，把当日步数写进 Zepp Life。**
+TimerBox 是一款本机优先的个人自动化工具（Windows / macOS），支持 Zepp Life 步数写入和站点签到任务，并可为符合条件的任务配置云端执行。
 
 [![release](https://img.shields.io/github/v/release/lzlkyb/timerbox?style=flat-square)](https://github.com/lzlkyb/timerbox/releases)
 [![build](https://github.com/lzlkyb/timerbox/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/lzlkyb/timerbox/actions/workflows/build.yml)
 ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64%20%C2%B7%20macOS%2010.15%2B-c98a2e?style=flat-square)
 ![stack](https://img.shields.io/badge/Tauri%202-Rust%20%2B%20React%20%2B%20TS-6b4a24?style=flat-square)
 
-它不是云服务，没有账号体系，不联网上报任何东西。跑在你自己的机器上，数据只落在本地磁盘。
+日常调度默认由本机执行。启用云端执行后，指定任务及其所需凭据会同步到已配置的 TimerBox 云端服务。各任务的执行位置、支持条件和实测状态见下方说明。
 
 ![浅色主题](docs/screenshots/light.png)
 
@@ -20,22 +20,49 @@
 
 ---
 
-## 特性
+## 当前功能与验收状态
 
-| | |
+| 功能 | 当前状态 | 执行位置与限制 |
+|---|---|---|
+| Zepp Life 步数写入 | Windows 本机已完成真机全链路验证 | 支持多个启用账号。本机执行需要 TimerBox 进程运行且网络可用 |
+| 站点签到任务 | 本机签到流程和站点模板已实现，内置模板及用户添加站点的真实签到仍待验证 | 使用独立浏览器和站点授权。本机执行需要 TimerBox 进程运行且网络可用 |
+| 定时调度、补跑、重试和执行日志 | 已实现 | 本机错过的计划只会在 TimerBox 进程重新启动后按补跑规则处理，不保证设备关机或休眠期间准时执行 |
+| 云端执行 | 桌面端与云端服务链路已实现，自动化验证使用 mock 上游 | 需连接已部署的 TimerBox 云端服务。符合条件的任务可在电脑关闭时由云端执行。真实站点和 Zepp 接口尚未在云端验收 |
+| AI 对话建任务与故障分析 | 当前版本尚未实现 | 见 [产品路线图](docs/产品路线图.md) |
+
+### 站点签到支持范围
+
+| 站点或类型 | 本机状态 | 云端状态 |
+|---|---|---|
+| AgentRouter | 内置模板，支持 GitHub 或 Linux DO 登录流程，真实账号跨日续登和签到回执待验证 | 不支持。该模板依赖浏览器中的退出后重新登录流程 |
+| AnyRouter | 内置模板，协议细节和真实签到仍待验证 | 不支持。当前模板依赖浏览器登录流程 |
+| 其他 New API / One API 站点 | 可探测和添加兼容站点，须逐站授权并验证 | 仅支持具备独立签到接口和状态查询能力的站点。每个站点仍须单独验证 |
+
+“待验证”表示代码中有对应模板或执行流程，但尚无本机真实账号的完整验收记录。站点改版、登录提供方限制或人机验证都可能影响可用性。
+
+### 本机与云端的执行边界
+
+- **本机执行**由桌面端调度。关闭主窗口后，托盘进程继续运行。电脑关机、TimerBox 完全退出或网络不可用时，任务不能按原计划执行。应用下次启动时会按补跑规则处理当天最近的错过时间点。
+- **云端执行**需要桌面端已配对到可用的 TimerBox 云端服务，并在具体任务上启用。电脑可以关闭，但云端服务必须运行且能访问目标站点。云端执行所需的任务信息和凭据会上传并加密保存。
+- **站点签到上云有限制。** 只有可由独立接口执行且可查询签到状态的模板才适合云端。AgentRouter 和 AnyRouter 当前使用浏览器登录流程，因此只能本机执行。
+- **云端真实站点尚未验收。** 云端仓库目前只完成 mock 上游自动化测试，New API 站点和 Zepp Life 的真实云端调用都没有实测。部署说明和边界见 [云端 README](cloud/README.md)。
+- **当前没有 AI 功能。** 本版本没有自然语言建任务或 AI 故障诊断。
+
+## 其他功能
+
+| 功能 | 说明 |
 |---|---|
 | **多账号** | 逐账号执行，账号之间留可配间隔（默认 15s），降低触发 429 的概率 |
 | **灵活时间表** | 每条任务可配多个时间点、星期白名单、随机延迟（只往后抖，不会提前） |
-| **补跑** | 关机、休眠或崩溃错过执行点，下次启动会补跑当天最近那个已过的时间点 |
-| **失败重试** | 一轮里所有账号都失败才重试，间隔 30 分钟递增，最多 2 次；有账号成功则不重试 |
-| **写入回读** | 提交后回读云端当日 `stp.ttl`，对不上就判失败，不靠「接口返回 200」当成功 |
+| **刷步失败重试** | 一轮里所有 Zepp 账号都失败才重试，最多 2 次；有账号成功则不重试 |
+| **写入回读** | 提交后回读 Zepp Life 当日 `stp.ttl`，对不上就判失败，不靠「接口返回 200」当成功 |
 | **Token 缓存** | 复用已有 `app_token`，避免每次完整登录；缓存失效才重新登录 |
-| **加密落盘** | 账号密码与 token 用 AES-128-CBC + 随机 IV 加密；写入走「临时文件 + fsync + rename」，断电不会留下半截配置 |
+| **本地加密存储** | 桌面账号密码与 token 使用 AES-128-CBC 加随机 IV 加密；密钥随应用分发，因此属于避免明文落盘的本地保护，不是强安全边界 |
+| **原子写入** | 配置通过临时文件、`fsync` 和 `rename` 更新，降低中断写入留下半份配置的风险 |
 | **只报失败** | 只有存在失败账号时才弹系统通知，成功静默 |
 | **托盘常驻** | 悬停托盘看下次执行时间与上次结果；关掉窗口会释放 WebView 内存，后台调度继续跑 |
-| **开机自启** | 默认开启，每次启动按配置自愈注册表项（exe 路径变化也能纠正） |
-| **双主题** | 自动跟随系统 / 浅色 / 深色，选择存本地 |
-| **自动更新** | 三源竞速 + 断点续传 + minisign 验签，装完自动重启 |
+| **开机自启** | 默认开启，应用启动时按配置维护自启项 |
+| **主题与自动更新** | 自动 / 浅色 / 深色主题；更新包支持多源竞速、断点续传和 minisign 验签 |
 
 ## 下载安装
 
@@ -45,18 +72,33 @@
 - Windows 10 / 11 x64。Windows 11 自带 WebView2；Windows 10 若提示缺失，装一次 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) 即可
 - 安装包未做代码签名，首次运行会被 SmartScreen 拦一次：点「更多信息」→「仍要运行」
 
-**macOS**：`TimerBox_<版本>_universal.dmg`（Apple Silicon 与 Intel 同一份）
-- macOS 10.15 及以上。拖进「应用程序」即可
-- 已签名并公证，首次打开是正常的「从互联网下载」确认，不是「已损坏」
-- 发布细节与凭据配置见 [docs/mac-release.md](docs/mac-release.md)
+**macOS**：`TimerBox_<版本>_universal.app.tar.gz`（Apple Silicon 与 Intel 同一份，解压得 `TimerBox.app`）
+- macOS 10.15 及以上。把 `TimerBox.app` 拖进「应用程序」即可
+- **包是 ad-hoc 签名，未做 Apple 公证**，所以首次打开会被 Gatekeeper 拦一次。这是刻意的取舍（省下每年 US$99 的 Apple Developer 费用），不是包坏了：
 
-国内网络可从 [Gitee 镜像](https://gitee.com/lzul/timerbox/releases) 下载，更新包同一份；DMG 只在 GitHub 提供。
+  **方式一（推荐，一次性）** — 打开「终端」执行：
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/TimerBox.app
+  ```
+  之后双击就能开。
+
+  **方式二** — 双击 → 被拦 → **系统设置 → 隐私与安全性** → 下拉找到 TimerBox 的提示 → 点「仍要打开」。
+
+  > ⚠️ **macOS 15 (Sequoia) 起，老办法「右键 → 打开」已经失效**，必须走上面两条之一。
+
+  > 如果你用 `spctl -a -vvv` 查过看到 `rejected`，**不用在意**：它判的是「能否过公证策略」，ad-hoc 包永远过不了；而 Gatekeeper 实际只拦带隔离属性的包。清掉隔离属性后即可正常运行（这一点在 cc-bridge 的 CI 里用「带/不带隔离属性各启动一次」实测过）。
+
+- **自动更新不受影响**：更新器直接解压替换 `.app`，不经浏览器那条路，新包不会带隔离属性。所以只有**首次安装**需要放行一次，之后全程无感
+- 建议装在 `~/Applications/`（用户级）。装到 `/Applications/` 也能用，但每次更新会弹管理员密码框
+- 发布细节见 [docs/mac-release.md](docs/mac-release.md)
+
+国内网络可从 [Gitee 镜像](https://gitee.com/lzul/timerbox/releases) 下载，更新包同一份。
 
 ## 上手三步
 
-1. **加账号** — 右侧「账号 › 添加」，填 Zepp Life 的邮箱或手机号 + 密码。保存后密码只显示为「已保存」，不回显
-2. **配任务** — 任务卡里点「展开」，设置时间点、星期、随机抖动、步数区间；时间用选择器点，不用手输
-3. **等它跑** — 也可以随时点「执行」单跑一次。结果看「执行日志」，失败会弹通知
+1. **添加账号或站点授权** — Zepp Life 账号在「账号」页添加；站点签到从计划页创建任务，并在专用浏览器中完成授权
+2. **配置任务** — 选择任务类型、执行时间、星期和所需账号。任务卡会显示授权状态及本机或云端执行位置
+3. **先运行并核对结果** — 用「执行」单跑一次，结果查看「执行日志」。站点签到的内置模板仍待真实账号验证，启用定时前请先确认站点流程可用
 
 > 账号需要在 Zepp Life 里绑定微信或支付宝，否则提交会成功但步数不会同步到运动页。App 里也提示了这一点。
 
@@ -75,7 +117,7 @@
 ### 调度
 
 - 每个任务一条独立的执行轨道，各自算下一执行点；改时间表会即时重算，不需要重启
-- 「今天跑没跑过」记在 `marker` 里，按任务 id 分开记，所以刷步和未来的签到互不影响
+- 「今天跑没跑过」记在 `marker` 里，按任务 id 分开记，不同任务互不影响
 - 调度线程有独立的监管者：线程 panic 后会被重启（带退避），不会静默死掉
 
 ## 数据存在哪
@@ -123,10 +165,10 @@ macOS 打 universal 包（Apple Silicon + Intel 合一）：
 
 ```bash
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-npx tauri build --target universal-apple-darwin --bundles app,dmg
+npx tauri build --target universal-apple-darwin --bundles app
 ```
 
-mac 的产物必须签名并公证才能给别人用，配置见 [docs/mac-release.md](docs/mac-release.md)。
+签名路线（ad-hoc，不需要 Apple 账号）与首次安装的放行方式见 [docs/mac-release.md](docs/mac-release.md)。
 
 `npm run build` 会先跑 `scripts/sync-version.mjs`，把 `package.json`、`Cargo.toml`、`tauri.conf.json` 三处版本号对齐 —— 版本号只有一个真源。
 
@@ -183,10 +225,11 @@ src-tauri/src/              Rust 后端
 
 ## 已知限制
 
-- **Windows 已跑通全链路真机验证**。macOS 的窗口层、签名与公证已经进 CI（`macos-latest` 门禁 + universal 构建），但真机安装、拖拽手感与自动更新还差一次人工验收
-- 任务类型有「刷步」和「站点签到」。签到目前只接了 AgentRouter（登录即签到），**还没有用真实账号完成验收**：跨日续登、站点日切、GitHub / Linux DO 是否会要求人工确认都待实测；站点改版后需要更新模板并升版本号
+- **Windows 已跑通全链路真机验证**。macOS 的窗口层已进 CI（`macos-latest` 门禁 + universal 构建），但真机安装、拖拽手感与自动更新还差一次人工验收
+- 站点签到目前内置 AgentRouter 和 AnyRouter 模板，并可添加兼容的 New API / One API 站点。内置模板状态为「待验证」，用户添加的站点也需要逐站验收。AgentRouter 的跨日续登、签到日切及不同登录提供方的实际表现仍待真实账号验证
+- 云端执行目前只通过 mock 上游自动化测试，尚未用真实 New API 站点或 Zepp Life 账号验收。AgentRouter 和 AnyRouter 的浏览器登录模板不能由云端执行；云端刷步只支持单个启用的 Zepp 账号
 - 依赖 Zepp 的非公开接口，官方改动可能导致某天突然失效。失效时日志里会有明确的 HTTP 状态与返回体
-- Windows 安装包没有代码签名证书，每次新版本首次运行都会被 SmartScreen 提示；macOS 的包已签名并公证，不受此影响
+- Windows 安装包没有代码签名证书，每次新版本首次运行都会被 SmartScreen 提示；macOS 包是 ad-hoc 签名（未公证），首次打开需要手动放行一次，详见[下载安装](#下载安装)
 
 ## 免责声明
 

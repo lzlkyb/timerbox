@@ -30,7 +30,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -76,13 +76,46 @@ function parseArgs(argv) {
 }
 
 /**
+ * `.app` 里真正的可执行文件路径。
+ *
+ * 🔴 不能拿 app 名去掉 `.app` 当二进制名：app 名来自 `productName`，
+ * 而 `Contents/MacOS/` 下的文件名来自 Cargo 的 package name，两者常常不一致
+ * （TimerBox.app 里装的是 `timerbox`）。写错就 `lipo` 读不到，架构退化成
+ * 构建机单架构 —— 清单只写一条平台 key，另一架构的用户从此收不到更新。
+ *
+ * 优先读 Info.plist 的 CFBundleExecutable；读不到再退回目录里的唯一可执行文件。
+ */
+export function appBinaryPath(appDir) {
+  const macosDir = join(appDir, "Contents", "MacOS");
+  try {
+    const plist = join(appDir, "Contents", "Info.plist");
+    // Info.plist 是二进制 plist，用 PlistBuddy 读；非 mac 上拿不到就往下走
+    const name = execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleExecutable", plist], {
+      encoding: "utf8",
+    }).trim();
+    if (name) {
+      const candidate = join(macosDir, name);
+      if (existsSync(candidate)) return candidate;
+    }
+  } catch {
+    // 非 mac / 没有 PlistBuddy：退回扫目录
+  }
+  try {
+    const files = readdirSync(macosDir);
+    const hit = files.find((f) => !f.startsWith(".") && !f.endsWith(".dylib"));
+    return hit ? join(macosDir, hit) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * 读 `.app` 可执行文件的真实架构。
  *
  * `lipo -archs` 在 universal 包上输出 `x86_64 arm64`，单架构包输出一个。
  * 拿不到（非 mac、文件缺失、没装 lipo）时退回构建机架构——单架构构建下它是对的。
  */
-export function macPlatformsFor(appBinary) {
-  const fallback = [process.arch === "arm64" ? "darwin-aarch64" : "darwin-x86_64"];
+export function macPlatformsFor(appBinary) {  const fallback = [process.arch === "arm64" ? "darwin-aarch64" : "darwin-x86_64"];
   if (!appBinary || !existsSync(appBinary)) return fallback;
   try {
     const archs = execFileSync("lipo", ["-archs", appBinary], { encoding: "utf8" })
@@ -129,9 +162,7 @@ function detectArtifacts(bundleDir) {
   const macDir = join(bundleDir, "macos");
   if (existsSync(macDir)) {
     const appName = readdirSync(macDir).find((f) => f.endsWith(".app"));
-    const binary = appName
-      ? join(macDir, appName, "Contents", "MacOS", basename(appName, ".app"))
-      : null;
+    const binary = appName ? appBinaryPath(join(macDir, appName)) : null;
     for (const file of readdirSync(macDir).filter((f) => f.endsWith(".app.tar.gz"))) {
       const sigPath = join(macDir, `${file}.sig`);
       if (!existsSync(sigPath)) continue;
