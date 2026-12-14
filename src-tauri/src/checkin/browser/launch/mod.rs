@@ -132,6 +132,7 @@ impl Drop for ProcessJob {
     }
 }
 
+#[cfg(windows)]
 pub fn find_browser() -> Option<PathBuf> {
     if let Some(explicit) = crate::diag::debug_env(ENV_BROWSER_EXE) {
         let p = PathBuf::from(explicit.trim());
@@ -154,6 +155,51 @@ pub fn find_browser() -> Option<PathBuf> {
     .into_iter()
     .map(PathBuf::from)
     .find(|p| p.is_file())
+}
+
+/// macOS 的浏览器是一个 `.app` 包，可执行文件在 `Contents/MacOS/` 下。
+///
+/// 以前这里只有上面那份 Windows 路径表：`ProgramFiles` 等在 mac 上不存在，
+/// 六条全是空串拼出来的废路径，**结果永远是 `None`**。表现是 mac 上每一个
+/// 站点签到任务都秒失败「没有找到 Microsoft Edge 或 Chrome」，与网络、账号无关。
+///
+/// 同时查 `/Applications` 与用户目录下的 `~/Applications`：装在后者是允许的，
+/// 只查系统目录会让一部分人永远用不了签到。
+#[cfg(target_os = "macos")]
+pub fn find_browser() -> Option<PathBuf> {
+    if let Some(explicit) = crate::diag::debug_env(ENV_BROWSER_EXE) {
+        let p = PathBuf::from(explicit.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+        log::warn!("{ENV_BROWSER_EXE} 指向的文件不存在: {}", p.display());
+    }
+    // 优先 Chrome 再 Edge：两者都安装时用户多半日常在用 Chrome，登录态也更可能有
+    const APPS: [(&str, &str); 2] = [
+        ("Google Chrome.app", "Google Chrome"),
+        ("Microsoft Edge.app", "Microsoft Edge"),
+    ];
+    let mut roots = vec![PathBuf::from("/Applications")];
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join("Applications"));
+    }
+    for root in roots {
+        for (bundle, exe) in APPS {
+            let p = root.join(bundle).join("Contents/MacOS").join(exe);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// 其它平台（Linux 等）没有内置的查找表：只能靠 `TIMERBOX_BROWSER_EXE` 显式指定。
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn find_browser() -> Option<PathBuf> {
+    let explicit = crate::diag::debug_env(ENV_BROWSER_EXE)?;
+    let p = PathBuf::from(explicit.trim());
+    p.is_file().then_some(p)
 }
 
 pub fn launch(opts: &LaunchOptions) -> Result<BrowserProcess> {
@@ -210,6 +256,14 @@ pub fn launch(opts: &LaunchOptions) -> Result<BrowserProcess> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // macOS/Linux：让浏览器自成进程组，收尾时按组结束才能带走 renderer/GPU 子进程。
+    // 不加这一句，`kill_tree` 里的 `kill -<pid>` 打的是主进程所在的组（也就是我们
+    // 自己的组），等于没打 —— 更糟的是会把 TimerBox 自己一起带走。
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
     let mut child = cmd
         .spawn()
         .with_context(|| format!("启动浏览器失败: {}", exe.display()))?;
@@ -341,9 +395,43 @@ fn kill_tree(child: &mut Child) -> bool {
     }
 }
 
+/// macOS/Linux：用进程组结束整棵树。
+///
+/// 只 `child.kill()` 会留下 renderer / GPU 子进程。它们继续占着
+/// `--user-data-dir` 指向的配置目录，下一次启动 Chromium 就报
+/// `RESULT_CODE_PROFILE_IN_USE`（21）然后立刻退出，被上层记成「浏览器启动后立即退出」
+/// 这种看不出因果的错误 —— 而真正的原因是上一次没清干净。
+///
+/// 启动时用 `process_group(0)` 让子进程自成一组（见 `launch`），这里对 `-pid` 发信号
+/// 就能一次带走整组。先 TERM 给它收尾的机会，短暂等待后再 KILL 兜底。
 #[cfg(not(windows))]
 fn kill_tree(child: &mut Child) -> bool {
-    child.kill().is_ok()
+    let pid = child.id();
+
+    // 对整组发信号：`-<pid>` 里的负号就是「进程组」的意思。
+    // 组不存在（浏览器已正常退出）时 kill 会返回非零，这里不当作失败。
+    fn signal_group(pid: u32, sig: &str) {
+        let _ = Command::new("kill")
+            .args([sig, &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    signal_group(pid, "-TERM");
+    // 最多等 1 秒让 Chromium 自己收尾，超时再强杀
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut exited = false;
+    while Instant::now() < deadline {
+        if child.try_wait().ok().flatten().is_some() {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // 主进程退了不代表子进程也退了，照样补一刀（组不存在时是空操作）
+    signal_group(pid, "-KILL");
+    exited || child.kill().is_ok()
 }
 
 #[cfg(test)]

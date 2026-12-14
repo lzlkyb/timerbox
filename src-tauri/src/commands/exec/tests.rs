@@ -19,3 +19,57 @@ fn an_empty_local_schedule_says_when_the_cloud_runs_it_instead() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 算托盘文案时不能把 `last` 锁带出去。
+///
+/// 这是 mac 上「点全部执行后整窗未响应」的核心条件：`refresh_tray_title` 接下来
+/// 要写托盘，而 tauri 在 macOS 上是**同步**回主线程（`run_item_main_thread!` 里
+/// `rx.recv()`）。主线程此时可能正跑同步命令 `get_status`，它要读的正是这把锁 ——
+/// 带出去一次，两边就互等到用户强杀进程。
+///
+/// 用 `try_lock` 断言「返回后有人能立刻拿到」，比断言「没死锁」更早、更直接：
+/// 后者只能靠超时才失败，前者在单元测试里几十毫秒就能说明问题。
+#[test]
+fn tray_summary_releases_the_last_lock_before_returning() {
+    let dir = std::env::temp_dir().join(format!("timerbox_tray_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = AppState::new(dir.clone(), AppConfig::default());
+
+    // 先放一份上一轮结果，走到「有内容」那条分支（空的那条更容易过）
+    {
+        let mut last = state.last.lock().unwrap();
+        *last = Some(LastRun {
+            time: "2026-12-14 19:00".into(),
+            trigger: "手动".into(),
+            task_id: "t1".into(),
+            task_name: "刷步".into(),
+            results: Vec::new(),
+            success: 1,
+            failed: 0,
+            checkin: None,
+        });
+    }
+
+    let text = tray_summary(&state);
+    assert!(text.contains("刷步"), "应该是上一轮的任务名: {text}");
+
+    // 关键断言：函数返回后锁必须是放开的。拿不到就说明 guard 还活着。
+    let free = state.last.try_lock();
+    assert!(
+        free.is_ok(),
+        "tray_summary 返回后仍握着 last 锁 —— 写托盘时会把主线程一起锁死"
+    );
+    drop(free);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 没跑过任务时也给一行字，不能让 tooltip 变成空串。
+#[test]
+fn tray_summary_says_never_ran_when_there_is_no_history() {
+    let dir = std::env::temp_dir().join(format!("timerbox_tray2_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = AppState::new(dir.clone(), AppConfig::default());
+    assert_eq!(tray_summary(&state), "尚未执行");
+    let _ = std::fs::remove_dir_all(&dir);
+}

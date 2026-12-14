@@ -327,13 +327,51 @@ pub async fn acknowledge_checkin(app: AppHandle, key: String) -> Result<bool, St
 ///
 /// 托盘图标保持固定（不叠加运行中/失败状态点）：状态点在小尺寸托盘里辨识度低，
 /// 而「上次结果」已经在 tooltip 和界面状态栏里写清楚了。
+///
+/// # 为什么写托盘要另起线程
+///
+/// `tray.set_title` / `set_tooltip` 在 macOS 上是**同步回主线程**的：tauri 的
+/// `run_item_main_thread!` 先 `run_on_main_thread()` 投递，再 `rx.recv()` 等主线程
+/// 把活干完（见 `tauri/src/menu/mod.rs`）。于是出现这类互等：
+///
+/// - 后台线程刚跑完一个任务，手握执行锁走进来要写托盘 → 卡在 `rx.recv()`；
+/// - 主线程正在跑同步命令 `get_status`（每 30 秒一次，前端收到 `run-complete`
+///   也会立刻刷一次）→ 它要读 `last` / `config` / `sched` / `running`；
+/// - 两边的锁一旦有一把重叠，就谁都不动。窗口标题栏变「未响应」。
+///
+/// Windows 上不显现，是因为那边的托盘写入不需要回主线程。所以症状只在 mac 复现，
+/// 而「全部执行」几乎必中：一次批量跑完好几个任务，`finish` 每个都要刷一次托盘，
+/// 撞上那 30 秒一次的轮询只是时间问题。
+///
+/// 两道保险，缺一不可：
+/// 1. 锁只包住「读一份快照」，算字符串与写托盘都在锁外；
+/// 2. 写托盘再挪到独立线程 —— 调用方可能正握着执行锁或配置锁，它们在别的路径上
+///    也是主线程要的。放到独立线程后，最坏只是那个线程多等一会儿，谁都不会被拖住。
 pub fn refresh_tray_title(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
     let next = next_run_text(&state);
+    let summary = tray_summary(&state);
+
+    let Some(tray) = app.tray_by_id("main-tray") else {
+        return;
+    };
+    // `TrayIcon` 是 Send + Sync（tauri 显式实现），可以直接交给别的线程。
+    std::thread::spawn(move || {
+        let _ = tray.set_title(Some(&format!("TimerBox · {next}")));
+        let _ = tray.set_tooltip(Some(&format!("{next}\n{summary}")));
+    });
+}
+
+/// tooltip 的第二行：上一轮结果。**返回时 `last` 锁一定已经放开**。
+///
+/// 单独抽出来是为了能写测试钉住这一点：这个函数的返回值一旦被拼进字符串，
+/// 调用方接下来就要去写托盘，而写托盘在 macOS 上会同步等主线程 —— 主线程又要
+/// 这把锁。少放一次就是一次「未响应」。
+fn tray_summary(state: &AppState) -> String {
     let last = state.last.lock().unwrap_or_else(|e| e.into_inner());
-    let summary = match &*last {
+    match &*last {
         Some(x) => {
             let verdict = match &x.checkin {
                 // 签到看核验结论，「成功 1 / 失败 0」对「待确认」说不清
@@ -343,11 +381,6 @@ pub fn refresh_tray_title(app: &AppHandle) {
             format!("上次 {} · {} {}", x.task_name, x.time, verdict)
         }
         None => "尚未执行".to_string(),
-    };
-
-    if let Some(tray) = app.tray_by_id("main-tray") {
-        let _ = tray.set_title(Some(&format!("TimerBox · {}", next)));
-        let _ = tray.set_tooltip(Some(&format!("{}\n{}", next, summary)));
     }
 }
 
