@@ -30,22 +30,35 @@ pub(super) async fn seed_due_jobs(pool: &SqlitePool) -> Result<()> {
         {
             continue;
         }
-        let Some(first) = first_time_minutes(&schedule) else {
+        let Some(slot) = due_slot(&schedule, local.hour() * 60 + local.minute()) else {
             continue;
         };
-        if local.hour() * 60 + local.minute() < first {
-            continue;
-        }
         let day = local.date_naive().to_string();
         // 套餐里每天的云端执行次数有限额，到了就不再新建作业
         if !crate::quota::cloud_runs_available(pool, TenantId(tenant_id)).await? {
             continue;
         }
+        // 手动触发（slot = -1）占住今天的这一次：它已经跑过或还在队列里，
+        // 计划时间点不再叠加。同一个计划时间点也只建一条。
+        let slots: Vec<i64> = sqlx::query_scalar(
+            "SELECT slot FROM cloud_jobs \
+             WHERE tenant_id = ? AND device_id = ? AND task_local_id = ? AND business_day = ?",
+        )
+        .bind(tenant_id)
+        .bind(device_id)
+        .bind(&local_id)
+        .bind(&day)
+        .fetch_all(pool)
+        .await?;
+        let slot = i64::from(slot);
+        if slots.contains(&-1) || slots.contains(&slot) {
+            continue;
+        }
         sqlx::query(
             "INSERT OR IGNORE INTO cloud_jobs \
-             (id, tenant_id, device_id, task_local_id, kind, business_day, status, attempts, run_at, \
-              trigger, detail, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'schedule', '', ?)",
+             (id, tenant_id, device_id, task_local_id, kind, business_day, slot, status, attempts, \
+              run_at, trigger, detail, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'schedule', '', ?)",
         )
         .bind(new_id())
         .bind(tenant_id)
@@ -53,6 +66,7 @@ pub(super) async fn seed_due_jobs(pool: &SqlitePool) -> Result<()> {
         .bind(&local_id)
         .bind(&kind)
         .bind(&day)
+        .bind(slot)
         .bind(now)
         .bind(now)
         .execute(pool)
@@ -116,9 +130,9 @@ pub(super) async fn run_task(
         });
     };
 
-    if !enabled && crate::daily::Site::from_kind(&kind).is_some() {
-        return Ok(Verdict::Failed {
-            detail: "账号任务已暂停，未提交".into(),
+    if !enabled {
+        return Ok(Verdict::Skipped {
+            detail: "任务已暂停，本次不执行".into(),
         });
     }
     let tenant = TenantId(job.tenant_id);
@@ -216,18 +230,31 @@ async fn run_daily(
         }
         State::Ready => {}
     }
-    let slot = ledger::begin(pool, tenant, &key).await?;
-    if slot == Slot::Fresh {
-        if api.submit_once(day).await {
-            ledger::settle(pool, tenant, &key).await?;
-            return Ok(Verdict::Done {
-                detail: State::Signed.detail().into(),
-                balance: None,
-            });
+    // 账本已经定过的结论要照实回，不能一律报「待核实」：那会让界面把
+    // 「今天已签」「上一笔还在飞」都说成结果不明。
+    match ledger::begin(pool, tenant, &key).await? {
+        Slot::Fresh => {
+            if api.submit_once(day).await {
+                ledger::settle(pool, tenant, &key).await?;
+                return Ok(Verdict::Done {
+                    detail: State::Signed.detail().into(),
+                    balance: None,
+                });
+            }
+            ledger::mark_uncertain(pool, tenant, &key).await?;
+            Ok(Verdict::Uncertain {
+                detail: "领取结果待核实，今天不重复提交".into(),
+            })
         }
-        ledger::mark_uncertain(pool, tenant, &key).await?;
+        Slot::Done => Ok(Verdict::Already {
+            detail: "今天已经签过".into(),
+        }),
+        Slot::InFlight => Ok(Verdict::Retry {
+            after: 60,
+            detail: "上一笔签到还在处理中".into(),
+        }),
+        Slot::Uncertain => Ok(Verdict::Uncertain {
+            detail: "结果待核实，今天不重复提交".into(),
+        }),
     }
-    Ok(Verdict::Uncertain {
-        detail: "领取结果待核实，今天不重复提交".into(),
-    })
 }

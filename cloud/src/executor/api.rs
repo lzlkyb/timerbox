@@ -25,9 +25,12 @@ pub async fn trigger(
     if !crate::quota::cloud_runs_available(pool, tenant).await? {
         return Ok(Trigger::QuotaFull);
     }
-    let existing: Option<(String, i64)> = sqlx::query_as(
-        "SELECT status, attempts FROM cloud_jobs \
-         WHERE tenant_id = ? AND device_id = ? AND task_local_id = ? AND business_day = ?",
+    // 一天里可能有多条作业（每个时间点一条），手动触发只认最近那条：
+    // 已经有就复用，不再叠加一条。
+    let existing: Option<(String, String)> = sqlx::query_as(
+        "SELECT id, status FROM cloud_jobs \
+         WHERE tenant_id = ? AND device_id = ? AND task_local_id = ? AND business_day = ? \
+         ORDER BY slot DESC LIMIT 1",
     )
     .bind(tenant.0)
     .bind(device)
@@ -36,29 +39,27 @@ pub async fn trigger(
     .fetch_optional(pool)
     .await?;
     let now = Utc::now().timestamp();
-    match existing.as_ref().map(|(s, _)| s.as_str()) {
-        Some("done") => return Ok(Trigger::AlreadyDone),
-        Some("queued" | "running") => return Ok(Trigger::AlreadyQueued),
-        Some(_) => {
-            sqlx::query(
-                "UPDATE cloud_jobs SET status = 'queued', run_at = ?, attempts = 0, detail = '', \
-                 updated_at = ? \
-                 WHERE tenant_id = ? AND device_id = ? AND task_local_id = ? AND business_day = ?",
-            )
-            .bind(now)
-            .bind(now)
-            .bind(tenant.0)
-            .bind(device)
-            .bind(task_local_id)
-            .bind(&day)
-            .execute(pool)
-            .await?;
-        }
+    match existing {
+        Some((id, status)) => match status.as_str() {
+            "done" => return Ok(Trigger::AlreadyDone),
+            "queued" | "running" => return Ok(Trigger::AlreadyQueued),
+            _ => {
+                sqlx::query(
+                    "UPDATE cloud_jobs SET status = 'queued', run_at = ?, attempts = 0, detail = '', \
+                     updated_at = ? WHERE id = ?",
+                )
+                .bind(now)
+                .bind(now)
+                .bind(&id)
+                .execute(pool)
+                .await?;
+            }
+        },
         None => {
             sqlx::query(
                 "INSERT INTO cloud_jobs (id, tenant_id, device_id, task_local_id, kind, \
-                 business_day, status, attempts, run_at, trigger, detail, updated_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, ?, 'web', '', ?)",
+                 business_day, slot, status, attempts, run_at, trigger, detail, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, -1, 'queued', 0, ?, 'web', '', ?)",
             )
             .bind(new_id())
             .bind(tenant.0)

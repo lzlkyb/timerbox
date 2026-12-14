@@ -336,8 +336,10 @@ async fn web_trigger_runs_a_cloud_task_once() {
     assert_eq!(shared.lock().unwrap().posts, 1);
 }
 
+/// 同一个计划时间点一天只建一条作业（这里是单时间点的默认任务，多时间点各建一条
+/// 由 `executor::tests::due_slot_is_the_latest_passed_time` 覆盖）。
 #[tokio::test]
-async fn one_job_per_task_per_business_day() {
+async fn one_job_per_schedule_slot_per_business_day() {
     let (t, shared) = newapi_ready().await;
     for _ in 0..3 {
         executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();

@@ -24,10 +24,10 @@ use std::time::{Duration, Instant};
 
 mod api;
 mod apply;
-mod job;
 #[cfg(test)]
 #[path = "多账号签到测试.rs"]
 mod daily_tests;
+mod job;
 
 pub use api::*;
 use apply::*;
@@ -81,6 +81,11 @@ pub enum Verdict {
     Uncertain {
         detail: String,
     },
+    /// 作业排下了但任务已经不在可执行状态（停用 / 已删除）。不写运行记录、
+    /// 不发通知 —— 这是用户的意图，不是一次失败。
+    Skipped {
+        detail: String,
+    },
 }
 
 pub fn status_label(status: &str) -> String {
@@ -114,16 +119,35 @@ fn today_in(tz: &str) -> String {
     Utc::now().with_timezone(&tz).date_naive().to_string()
 }
 
-fn first_time_minutes(schedule: &Value) -> Option<u32> {
+fn time_minutes(schedule: &Value) -> Vec<u32> {
     schedule["times"]
-        .as_array()?
-        .iter()
-        .filter_map(|v| v.as_str())
-        .filter_map(|s| {
-            let (h, m) = s.trim().split_once(':')?;
-            Some(h.parse::<u32>().ok()? * 60 + m.parse::<u32>().ok()?)
+        .as_array()
+        .map(|times| {
+            times
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter_map(minutes)
+                .collect()
         })
-        .min()
+        .unwrap_or_default()
+}
+
+fn minutes(s: &str) -> Option<u32> {
+    let (h, m) = s.trim().split_once(':')?;
+    let h = h.parse::<u32>().ok()?;
+    let m = m.parse::<u32>().ok()?;
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// 已经到点的时间点里最晚的那个（当天的分钟数）。
+///
+/// 服务重启时可能一次错过好几个时间点，只补最近一次 —— 历史时间点不重放，
+/// 否则会连跑几次、白耗套餐配额。
+fn due_slot(schedule: &Value, now_min: u32) -> Option<u32> {
+    time_minutes(schedule)
+        .into_iter()
+        .filter(|m| *m <= now_min)
+        .max()
 }
 
 /// 一轮调度：补作业、回收僵死作业、执行到点的作业。返回本轮执行的作业数。
@@ -180,4 +204,36 @@ pub fn balance_text(balance_json: Option<&str>) -> Option<String> {
         .filter(|p| *p > 0.0)
         .unwrap_or(500_000.0);
     Some(format!("{:.2}", quota / per_unit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 多个时间点：取「已到点里最晚的那个」，不是最早的那个（早的那个会一直
+    /// 占位，让后面的时间点永远轮不到）。
+    #[test]
+    fn due_slot_is_the_latest_passed_time() {
+        let schedule = serde_json::json!({ "times": ["21:00", "09:00"] });
+        assert_eq!(due_slot(&schedule, 8 * 60), None, "还没到第一个时间点");
+        assert_eq!(due_slot(&schedule, 9 * 60), Some(540));
+        assert_eq!(due_slot(&schedule, 15 * 60), Some(540), "下一个点还没到");
+        assert_eq!(due_slot(&schedule, 21 * 60), Some(1260));
+        assert_eq!(
+            due_slot(&schedule, 23 * 60),
+            Some(1260),
+            "错过多个点只补最近一个"
+        );
+    }
+
+    #[test]
+    fn malformed_times_are_dropped() {
+        let schedule = serde_json::json!({ "times": ["7:5", "25:00", "09:70", "", "08:30"] });
+        assert_eq!(time_minutes(&schedule), vec![425, 510]);
+        assert_eq!(due_slot(&serde_json::json!({}), 1440), None);
+        assert_eq!(
+            due_slot(&serde_json::json!({ "times": "09:00" }), 1440),
+            None
+        );
+    }
 }

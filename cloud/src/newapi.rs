@@ -127,6 +127,18 @@ fn site_of(origin: &str) -> String {
         .unwrap_or_else(|| origin.chars().take(60).collect())
 }
 
+/// 拼接口地址，并且必须落在站点自己的 origin 内。
+///
+/// `checkin_path` / `self_path` 来自凭据 payload（自定义站点会覆盖默认值），云端
+/// 直接信任 payload —— 所以必须自己守。否则一份被改过的 payload 就能让这个租户的
+/// 授权（Bearer + Cookie）被发到任意域名。三处请求都走这里。
+fn endpoint(base: &url::Url, path: &str) -> Result<url::Url, &'static str> {
+    match base.join(path) {
+        Ok(u) if u.origin() == base.origin() => Ok(u),
+        _ => Err("签到接口地址不合法"),
+    }
+}
+
 fn today_state(body: &Value, field: &str) -> Option<bool> {
     if body["success"] != true || body["data"].get("enabled").is_some_and(|v| v != true) {
         return None;
@@ -155,9 +167,9 @@ async fn read_status(
     base: &url::Url,
     cred: &Cred,
 ) -> Result<Option<bool>, AuthOrTransient> {
-    let url = match base.join(&cred.status_path) {
-        Ok(u) if u.origin() == base.origin() => u,
-        _ => return Err(AuthOrTransient::Transient("签到接口地址不合法".into())),
+    let url = match endpoint(base, &cred.status_path) {
+        Ok(u) => u,
+        Err(msg) => return Err(AuthOrTransient::Transient(msg.into())),
     };
     let res = client
         .get(url)
@@ -203,7 +215,7 @@ enum Submitted {
 }
 
 async fn submit(client: &reqwest::Client, base: &url::Url, cred: &Cred) -> Submitted {
-    let Ok(url) = base.join(&cred.checkin_path) else {
+    let Ok(url) = endpoint(base, &cred.checkin_path) else {
         return Submitted::Rejected("签到接口地址不合法".into());
     };
     let res = client.post(url).headers(cred.headers()).send().await;
@@ -253,7 +265,7 @@ async fn read_balance(client: &reqwest::Client, base: &url::Url, cred: &Cred) ->
     if cred.self_path.is_empty() {
         return None;
     }
-    let url = base.join(&cred.self_path).ok()?;
+    let url = endpoint(base, &cred.self_path).ok()?;
     let res = client.get(url).headers(cred.headers()).send().await.ok()?;
     let body: Value = res.json().await.ok()?;
     let quota = body["data"]["quota"].as_i64()?;
@@ -425,5 +437,22 @@ mod tests {
     fn user_id_is_mandatory() {
         assert!(Cred::parse("https://x.example", &json!({"token": "abc"})).is_err());
         assert!(Cred::parse("https://x.example", &json!({"user_id": 1})).is_err());
+    }
+
+    #[test]
+    fn endpoints_must_stay_on_the_site_origin() {
+        let base = url::Url::parse("https://api.example.com").unwrap();
+        assert!(endpoint(&base, "/api/user/checkin").is_ok());
+        assert!(endpoint(&base, "/../api/user/checkin").is_ok());
+        for off_site in [
+            "https://evil.example/x",
+            "//evil.example/x",
+            "javascript:alert(1)",
+        ] {
+            assert!(
+                endpoint(&base, off_site).is_err(),
+                "{off_site} 不该被当成站内接口"
+            );
+        }
     }
 }

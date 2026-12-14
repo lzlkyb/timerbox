@@ -20,6 +20,8 @@ pub(super) async fn site_guard(pool: &SqlitePool, origin: &str) -> Result<Option
             detail: "站点已被暂停云端访问".into(),
         }));
     }
+    // 站点配额是全局的（所有租户打在同一个站点上的次数），所以按 UTC 日切分：
+    // 统一窗口对跨时区的站点才公平，不要跟着某个租户的业务日漂。
     let day_start = Utc::now()
         .date_naive()
         .and_hms_opt(0, 0, 0)
@@ -72,6 +74,8 @@ pub(super) async fn apply(
             Some(("uncertain", detail.clone(), None, None)),
             None,
         ),
+        // 任务已停用：作业到此为止，不写运行记录也不通知（用户主动停的，不算失败）
+        Verdict::Skipped { .. } => ("failed", None, None),
         Verdict::Retry { after, detail } => {
             let after = (*after).clamp(60, 3 * 3600);
             if job.attempts >= MAX_ATTEMPTS {
@@ -89,7 +93,7 @@ pub(super) async fn apply(
     let detail_for_job = match &run {
         Some((_, detail, _, _)) => detail.clone(),
         None => match &verdict {
-            Verdict::Retry { detail, .. } => detail.clone(),
+            Verdict::Retry { detail, .. } | Verdict::Skipped { detail } => detail.clone(),
             _ => String::new(),
         },
     };
