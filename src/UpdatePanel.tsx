@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowUpCircle, X } from "lucide-react";
 import { busyWarning, progressPercent, updateErrorHint } from "./api";
@@ -68,6 +68,60 @@ export default function UpdatePanel({ update }: Props) {
     setOpen(false);
   };
 
+  // 弹窗打开期间：Escape 关闭（忙碌时不行），Tab 在弹窗内循环，
+  // 焦点落在弹窗上而不是留在背后的页面上；关闭后把焦点还回原处。
+  // dismiss / busy 用 ref 拿最新值：effect 只在打开/关闭时挂卸，
+  // 免得 busy 一变就重新抢焦点。
+  const cardRef = useRef<HTMLDivElement>(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const dismissRef = useRef(dismiss);
+  dismissRef.current = dismiss;
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const card = cardRef.current;
+    card?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (!busyRef.current) {
+          e.preventDefault();
+          dismissRef.current();
+          setOpen(false);
+        }
+        return;
+      }
+      if (e.key !== "Tab" || !card) return;
+      const focusable = Array.from(
+        card.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.getClientRects().length > 0);
+      if (focusable.length === 0) {
+        e.preventDefault();
+        card.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (active === first || !card.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !card.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      previous?.focus?.();
+    };
+  }, [open]);
+
   const openReleasePage = () => {
     void openUrl(RELEASES_URL).catch(() => {
       /* 浏览器打不开时用户仍可从设置里看到版本号 */
@@ -78,7 +132,7 @@ export default function UpdatePanel({ update }: Props) {
   // 杀软拦截或文件替换上，几十秒没有反应时用户必须能判断「是在装」还是
   // 「已经死了」，并且要有退出通道 —— 否则只能强杀进程。
   if (state.phase === "installing") return (
-    <div className="update-gate"><div className="update-gate-card">
+    <div className="update-gate"><div className="update-gate-card" role="dialog" aria-modal="true" aria-label="正在安装更新">
       <h2>正在安装更新</h2>
       <p>安装完成后软件会自动重启。如果长时间没有反应，可能是系统在等你确认权限。</p>
       <div className="update-progress">
@@ -98,7 +152,7 @@ export default function UpdatePanel({ update }: Props) {
     const current = policy.currentVersion ?? state.info?.currentVersion ?? "未知";
     return (
       <div className="update-gate">
-        <div className="update-gate-card">
+        <div className="update-gate-card" role="dialog" aria-modal="true" aria-label="需要更新后才能继续使用">
           <h2>需要更新后才能继续使用</h2>
           <p>{policy.message}</p>
           <p className="muted">
@@ -167,9 +221,17 @@ export default function UpdatePanel({ update }: Props) {
 
       {open && (
         <div className="update-overlay" onClick={() => !busy && close()}>
-          <div className="update-card" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="update-card"
+            ref={cardRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="update-title"
+            tabIndex={-1}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="update-head">
-              <h3>
+              <h3 id="update-title">
                 {state.phase === "staged"
                   ? "更新已就绪"
                   : upToDate
@@ -179,7 +241,7 @@ export default function UpdatePanel({ update }: Props) {
                       : state.phase === "idle" ? "当前已是最新版本" : state.phase === "checking" ? "正在检查更新" : `发现新版本 ${state.info?.version ?? ""}`}
               </h3>
               {!busy && (
-                <button className="icon-btn" onClick={close} title="关闭">
+                <button className="icon-btn" onClick={close} title="关闭" aria-label="关闭">
                   <X size={18} aria-hidden="true" />
                 </button>
               )}
