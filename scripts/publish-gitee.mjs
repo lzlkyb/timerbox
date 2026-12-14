@@ -28,7 +28,7 @@
  * 失败不会静默：任何一步非 2xx 都打印响应并退出 1。
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBundleFile } from "./release-paths.mjs";
 
@@ -107,6 +107,37 @@ function readPolicy() {
   return { file, sig, signature };
 }
 
+/**
+ * 从 GitHub 清单推导镜像清单与待上传附件。
+ *
+ * 0.2.3 踩过的坑：两个 darwin 架构共用同一个 universal 包，原来的数组 push
+ * 会把包和 sig 各记两次；附件快照又在循环外只取一次，于是同一个文件真的
+ * 上传了两遍（Gitee release 里 TimerBox.app.tar.gz 出现两份）。
+ */
+export function buildGiteePlan(gh, rootDir) {
+  const platforms = {};
+  // 两个 darwin 架构共用一份 universal 包：按路径去重，平台清单照旧两条。
+  const uploads = new Set();
+  for (const [platform, entry] of Object.entries(gh.platforms || {})) {
+    if (!entry?.signature) throw new Error(`${platform} 条目缺签名`);
+    const fileName = decodeURIComponent(basename(entry.url));
+    const installer = findBundleFile(rootDir, platform, fileName);
+    if (!installer) throw new Error(`找不到 ${platform} 的安装包 ${fileName}（先构建该平台）`);
+    const sig = `${installer}.sig`;
+    if (!existsSync(sig)) throw new Error(`找不到签名文件 ${sig}`);
+    platforms[platform] = {
+      // 同一个文件、同一串签名 —— 见文件头「签名必须对应同一份字节」
+      signature: entry.signature,
+      url: `${downloadBase}/${tag}/${encodeURIComponent(fileName)}`,
+    };
+    uploads.add(installer);
+    uploads.add(sig);
+    console.log(`  ${platform}: ${fileName}`);
+  }
+  if (!uploads.size) throw new Error("主清单里没有任何平台条目");
+  return { platforms, uploads: [...uploads] };
+}
+
 async function main() {
   const gh = readGithubManifest();
   const policy = readPolicy();
@@ -116,24 +147,7 @@ async function main() {
 
   // 主清单里有几个平台，镜像就同步几个。只搬 Windows 会让 mac 用户在国内
   // 只能走 GitHub —— 那正是这条镜像存在的原因。
-  const platforms = {};
-  const uploads = [];
-  for (const [platform, entry] of Object.entries(gh.platforms || {})) {
-    if (!entry?.signature) die(`${platform} 条目缺签名`);
-    const fileName = decodeURIComponent(basename(entry.url));
-    const installer = findBundleFile(root, platform, fileName);
-    if (!installer) die(`找不到 ${platform} 的安装包 ${fileName}（先构建该平台）`);
-    const sig = `${installer}.sig`;
-    if (!existsSync(sig)) die(`找不到签名文件 ${sig}`);
-    platforms[platform] = {
-      // 同一个文件、同一串签名 —— 见文件头「签名必须对应同一份字节」
-      signature: entry.signature,
-      url: `${downloadBase}/${tag}/${encodeURIComponent(fileName)}`,
-    };
-    uploads.push(installer, sig);
-    console.log(`  ${platform}: ${fileName}`);
-  }
-  if (!uploads.length) die("主清单里没有任何平台条目");
+  const { platforms, uploads } = buildGiteePlan(gh, root);
 
   const giteeManifest = {
     version: gh.version,
@@ -207,16 +221,21 @@ async function pushAll({ files, manifestPath, policy }) {
 
   // 2. 上传安装包（已存在同名附件就跳过，脚本可重复跑）
   const assets = await api(`/releases/${release.id}/attach_files`, { method: "GET" });
+  // 快照只取一次不够：mac 包一次上传要三分钟，这期间 Gitee 的列表接口未必
+  // 已经把它列出来。上传成功后立刻记进集合，同一轮里就不会再撞第二次。
+  const uploaded = new Set((assets || []).map((asset) => asset.name));
   // 附件分别判断：只上传了包或 sig 时重跑必须补齐另一份。
   for (const file of files) {
-      if ((assets || []).some((asset) => asset.name === basename(file))) continue;
-      if (!existsSync(file)) die(`找不到附件 ${file}`);
-      const bytes = readFileSync(file);
-      const form = new FormData();
-      form.set("access_token", token);
-      form.set("file", new Blob([bytes]), basename(file));
-      await api(`/releases/${release.id}/attach_files`, { method: "POST", form });
-      console.log(`已上传 ${basename(file)}（${(bytes.length / 1024 / 1024).toFixed(1)} MB）`);
+    const name = basename(file);
+    if (uploaded.has(name)) continue;
+    if (!existsSync(file)) die(`找不到附件 ${file}`);
+    const bytes = readFileSync(file);
+    const form = new FormData();
+    form.set("access_token", token);
+    form.set("file", new Blob([bytes]), name);
+    await api(`/releases/${release.id}/attach_files`, { method: "POST", form });
+    uploaded.add(name);
+    console.log(`已上传 ${name}（${(bytes.length / 1024 / 1024).toFixed(1)} MB）`);
   }
 
   // 3. 分支上的文件：先确保分支存在，再逐个 upsert。
@@ -264,4 +283,8 @@ async function ensureBranch() {
   console.log(`✅ 已创建分支 ${MANIFEST_BRANCH}`);
 }
 
-main()?.catch((error) => die(error.message));
+// 只在被直接执行时跑 main；被测试 import 时只暴露 buildGiteePlan。
+// 没有这道守卫，测试一 import 就会去读 dist/updater.json 并 die。
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main()?.catch((error) => die(error.message));
+}

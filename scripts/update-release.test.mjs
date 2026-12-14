@@ -215,3 +215,39 @@ test("Gitee 上传放宽 headersTimeout：动态 import，且不靠 AbortSignal"
     "AbortSignal.timeout 不能延长 undici 的 headersTimeout，不要用它兜底",
   );
 });
+
+// 0.2.3 的清单里 darwin-aarch64 / darwin-x86_64 指向同一个 universal 包，
+// uploads 用数组 push 导致包和 sig 各上传两遍（Gitee release 里各有两份附件）。
+// 这条用例直接构造双 darwin 清单，验的是真实收集逻辑，不是源码里有没有 Set。
+test("两个 darwin 架构共用 universal 包时，待上传附件只列一次", async () => {
+  const { buildGiteePlan } = await import("./publish-gitee.mjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "timerbox-gitee-test-"));
+  try {
+    const dir = path.join(root, "src-tauri/target/universal-apple-darwin/release/bundle/macos");
+    fs.mkdirSync(dir, { recursive: true });
+    const pkg = path.join(dir, "TimerBox.app.tar.gz");
+    fs.writeFileSync(pkg, "universal bundle");
+    fs.writeFileSync(`${pkg}.sig`, "signature");
+    const manifest = {
+      version: "0.2.3",
+      platforms: Object.fromEntries(
+        ["darwin-aarch64", "darwin-x86_64"].map((p) => [
+          p,
+          {
+            signature: "signature",
+            url: "https://github.com/lzul/timerbox/releases/download/v0.2.3/TimerBox.app.tar.gz",
+          },
+        ]),
+      ),
+    };
+    const plan = buildGiteePlan(manifest, root);
+    assert.deepEqual(Object.keys(plan.platforms).sort(), ["darwin-aarch64", "darwin-x86_64"]);
+    assert.equal(
+      plan.uploads.length,
+      2,
+      `同一份 universal 包被列了 ${plan.uploads.length} 次：${plan.uploads.join(", ")}`,
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
