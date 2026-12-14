@@ -377,6 +377,18 @@ pub fn run() {
         .expect("error while building tauri application");
 
     app.run(|app_handle, event| {
+        // mac：点 Dock 图标得把窗口叫回来。
+        //
+        // tao 的 `applicationShouldHandleReopen` 直接返回 `has_visible_windows`
+        // （tao-0.38.0/src/platform_impl/macos/app_delegate.rs:154）。窗口只是被
+        // `hide()` 时它是 false，AppKit 就什么都不做 —— 而我们在 mac 上的关窗
+        // 语义正是「隐藏」，于是点 Dock 图标毫无反应，用户只能从菜单栏托盘进。
+        // 走 `window::ensure`：它同时处理「窗口已销毁要先重建」和「最小化要还原」。
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = &event {
+            crate::window::ensure(app_handle);
+        }
+
         // 关窗销毁最后一个窗口后，Tauri 会触发 ExitRequested 并默认退出进程。
         // 对一个托盘常驻应用来说这是灾难：关个窗口就把所有定时任务停掉，而用户
         // 完全不会意识到（没有报错、没有提示）。所以只有托盘「退出」才真退出。
