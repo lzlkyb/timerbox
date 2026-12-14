@@ -24,6 +24,30 @@ fn tmp() -> PathBuf {
     dir
 }
 
+/// 多个线程同时追加日志：写锁下沉到函数内部后，一批都不能丢。
+#[test]
+fn concurrent_appends_keep_every_batch() {
+    let dir = tmp();
+    let threads: Vec<_> = (0..8)
+        .map(|i| {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                for j in 0..5 {
+                    let mut record = make_record("task", "任务", "测试", vec![]);
+                    record.id = format!("t{i}-{j}");
+                    append(&dir, record).unwrap();
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    let ids: std::collections::HashSet<_> = load(&dir).into_iter().map(|r| r.id).collect();
+    assert_eq!(ids.len(), 40, "并发写入不能丢记录");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// 加签到之前的日志文件（没有 checkin 字段）必须照常读出来。
 #[test]
 fn pre_checkin_logs_still_load() {

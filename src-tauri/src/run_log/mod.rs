@@ -9,12 +9,18 @@ use chrono::TimeZone;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::checkin::{CheckinOutcome, CheckinResult};
 use crate::config::{AppConfig, TaskSpec};
 use crate::runner::AccountResult;
 
 const MAX_LOGS: usize = 200;
+
+/// 写者互斥：`write_batch` 是「读旧文件 → 合并 → 原子写」，两个线程同时进会
+/// 丢掉其中一个的整批记录。原来靠调用方各自持锁（执行持 `run_lock`、云端拉取
+/// 用 `try_acquire`），锁下沉到函数内部，新加写入方不用记得约定。
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRecord {
@@ -71,6 +77,7 @@ fn write_batch(
     batch: impl IntoIterator<Item = RunRecord>,
     skip_known: bool,
 ) -> Result<usize> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut records = load(data_dir);
     let mut added = 0;
     for record in batch {
@@ -90,6 +97,7 @@ fn write_batch(
 }
 
 pub fn clear(data_dir: &Path) -> Result<()> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     crate::atomic::write(&data_file(data_dir), b"[]")?;
     Ok(())
 }

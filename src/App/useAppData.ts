@@ -17,7 +17,6 @@ export interface AppData {
   running: boolean;
   /** 还没提交的输入。后台重新读配置时要把它们留住 */
   unsaved: React.RefObject<PendingEdits>;
-  now: Date;
   refreshConfig: () => Promise<AppConfig | null>;
   refreshStatus: () => Promise<void>;
   refreshLogs: () => Promise<void>;
@@ -35,7 +34,6 @@ export function useAppData(notify: (msg: string) => void): AppData {
   const [last, setLast] = useState<LastRun | null>(null);
   const [pendingRun, setPendingRun] = useState(false);
   const [templates, setTemplates] = useState<SiteTemplate[]>([]);
-  const [now, setNow] = useState(() => new Date());
   const unsaved = useRef<PendingEdits>(new Set());
 
   // 「正在执行」以后端的登记为准：主窗口在任务跑到一半时重建，开始事件早就发过了，
@@ -92,10 +90,11 @@ export function useAppData(notify: (msg: string) => void): AppData {
     await refreshLogs();
   }, [refreshConfig, refreshStatus, refreshLogs]);
 
-  // 复用状态刷新节拍，让时间尺在跨过午夜时也能切到新一天的计划。
+  // 30 秒一次的轮询只刷后端状态。时间显示由需要按分钟走时的组件自己维护
+  // （见 useNow / useLocalDay）：原先在这里 setNow(new Date()) 会让整棵应用树
+  // 每 30 秒重渲一遍，日志、任务卡这些跟时间无关的部分也一起陪跑。
   useEffect(() => {
     const id = window.setInterval(() => {
-      setNow(new Date());
       refreshStatus();
     }, 30_000);
     return () => window.clearInterval(id);
@@ -113,7 +112,6 @@ export function useAppData(notify: (msg: string) => void): AppData {
     setPendingRun,
     running,
     unsaved,
-    now,
     refreshConfig,
     refreshStatus,
     refreshLogs,

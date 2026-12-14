@@ -11,7 +11,7 @@ use crate::runner::{self, AccountResult, StepParams};
 use crate::scheduler::{self, PlanInstance};
 use serde::Serialize;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -423,11 +423,55 @@ pub fn refresh_tray_title(app: &AppHandle) {
     let Some(tray) = app.tray_by_id("main-tray") else {
         return;
     };
+    let payload = (
+        tray,
+        format!("TimerBox · {next}"),
+        format!("{next}\n{summary}"),
+    );
     // `TrayIcon` 是 Send + Sync（tauri 显式实现），可以直接交给别的线程。
-    std::thread::spawn(move || {
-        let _ = tray.set_title(Some(&format!("TimerBox · {next}")));
-        let _ = tray.set_tooltip(Some(&format!("{next}\n{summary}")));
-    });
+    // 写托盘不再每次新建线程，而是进单一后台队列按顺序写（见 tray_worker）。
+    if let Some((tray, title, tooltip)) = enqueue_tray_update(payload) {
+        // 队列线程不可用（起线程失败或已退出）时退回原来的一次一线程
+        std::thread::spawn(move || {
+            let _ = tray.set_title(Some(&title));
+            let _ = tray.set_tooltip(Some(&tooltip));
+        });
+    }
+}
+
+/// 写托盘在 macOS 上同步回主线程，不能留在调用方（见 [`refresh_tray_title`] 的说明）。
+///
+/// 原来每次刷新都 `std::thread::spawn` 一个新线程。「全部执行」一次批量跑完好几个
+/// 任务会连着触发很多次刷新，线程数跟着尖峰走；而这些线程最终又都要回主线程排队，
+/// 主线程越忙，互等窗口越长。改成固定一个后台线程，按到达顺序一条条写。
+type TrayUpdate = (tauri::tray::TrayIcon, String, String);
+
+fn tray_worker() -> Option<&'static Mutex<std::sync::mpsc::Sender<TrayUpdate>>> {
+    static TX: OnceLock<Option<Mutex<std::sync::mpsc::Sender<TrayUpdate>>>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<TrayUpdate>();
+        std::thread::Builder::new()
+            .name("tray-title".into())
+            .spawn(move || {
+                while let Ok((tray, title, tooltip)) = rx.recv() {
+                    let _ = tray.set_title(Some(&title));
+                    let _ = tray.set_tooltip(Some(&tooltip));
+                }
+            })
+            .ok()
+            .map(|_| Mutex::new(tx))
+    })
+    .as_ref()
+}
+
+/// 交给后台队列；`None` 表示队列不可用，调用方自行兜底。
+fn enqueue_tray_update(update: TrayUpdate) -> Option<TrayUpdate> {
+    let worker = tray_worker()?;
+    let sender = worker.lock().unwrap_or_else(|e| e.into_inner());
+    match sender.send(update) {
+        Ok(()) => None,
+        Err(std::sync::mpsc::SendError(update)) => Some(update),
+    }
 }
 
 /// tooltip 的第二行：上一轮结果。**返回时 `last` 锁一定已经放开**。

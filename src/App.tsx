@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { CircleAlert, Clock3, FileText, Cloud } from "lucide-react";
 import { api } from "./api";
 import UpdatePanel from "./UpdatePanel";
@@ -106,7 +106,7 @@ export default function App() {
     setUnread(0);
   }
 
-  async function doClearLogs() {
+  const doClearLogs = useCallback(async () => {
     try {
       await api.clearLogs();
       await data.refreshLogs();
@@ -116,7 +116,7 @@ export default function App() {
     } catch (e) {
       notify(`清空失败: ${e}`);
     }
-  }
+  }, [data.refreshLogs, data.refreshStatus, notify]);
 
   const cfg = data.cfg;
   const enabledAccounts = cfg.accounts.filter((a) => a.enabled).length;
@@ -243,7 +243,6 @@ export default function App() {
             connections={cfg.site_connections}
             status={data.status}
             last={data.last}
-            now={data.now}
             running={data.running}
             accountCount={enabledAccounts}
             templates={data.templates}

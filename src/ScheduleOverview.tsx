@@ -2,6 +2,7 @@ import { History } from "lucide-react";
 import type { LastRun, TaskConfig } from "./api";
 import { checkinLabel, checkinTone } from "./checkin";
 import { dailySlots, MINUTES_PER_DAY, splitNextRun } from "./scheduleTimeline";
+import { useNow } from "./useNow";
 
 const RULER_HOURS = [0, 6, 12, 18, 24];
 const DATE_FORMAT = new Intl.DateTimeFormat("zh-CN", { month: "long", day: "numeric", weekday: "short" });
@@ -11,7 +12,6 @@ const CLOCK_FORMAT = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute:
 const STAGE_CLASS = { ok: "stage-ok", warn: "stage-warn", muted: undefined } as const;
 
 interface Props {
-  now: Date;
   nextRun: string;
   last: LastRun | null;
   tasks: TaskConfig[];
@@ -21,7 +21,9 @@ function position(minute: number) {
   return `${(minute / MINUTES_PER_DAY) * 100}%`;
 }
 
-export default function ScheduleOverview({ now, nextRun, last, tasks }: Props) {
+export default function ScheduleOverview({ nextRun, last, tasks }: Props) {
+  // 自己走时：只有这块时间表需要每 30 秒刷新「当前」指针，不必让整页跟着重渲
+  const now = useNow(30_000);
   const upcoming = splitNextRun(nextRun);
   const slots = dailySlots(tasks, now.getDay());
   const current = position(now.getHours() * 60 + now.getMinutes());

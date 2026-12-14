@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Check, CircleAlert, History, Minus, Trash2 } from "lucide-react";
 import type { LastRun, RunRecord } from "../../api";
 import { balanceText, checkinDetail, checkinLabel, checkinTone, retryText } from "../../checkin";
@@ -10,7 +11,7 @@ interface Props {
 }
 
 /** 执行日志：一条记录一张卡，签到记录没有逐账号的结果列表，结论都在 checkin 里 */
-export default function LogsView({ active, logs, last, onClear }: Props) {
+function LogsView({ active, logs, last, onClear }: Props) {
   return (
     <section id="view-logs" hidden={!active} aria-labelledby="logs-heading">
       <div className="page-head">
@@ -90,3 +91,7 @@ export default function LogsView({ active, logs, last, onClear }: Props) {
     </section>
   );
 }
+
+// 日志列表可能很长，而父组件会因为 toast、更新时间等无关状态重渲：
+// props 没变（logs 数组引用、active、onClear）就跳过。
+export default memo(LogsView);

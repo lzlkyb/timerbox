@@ -29,7 +29,6 @@ interface Props {
   connections: SiteConnection[];
   status: Status | null;
   last: LastRun | null;
-  now: Date;
   running: boolean;
   accountCount: number;
   templates: SiteTemplate[];
@@ -82,7 +81,6 @@ export default function PlanView({
   connections,
   status,
   last,
-  now,
   running,
   accountCount,
   templates,
@@ -178,7 +176,7 @@ export default function PlanView({
         </div>
       </div>
 
-      <ScheduleOverview now={now} nextRun={status?.next_run ?? "计算中…"} last={last} tasks={admitted} />
+      <ScheduleOverview nextRun={status?.next_run ?? "计算中…"} last={last} tasks={admitted} />
 
       <section className="list-section" aria-labelledby="tasks-heading">
         <div className="section-heading">
@@ -387,7 +385,6 @@ export default function PlanView({
               onCommit={onCommit}
               onChangeSchedule={(patch) => onChangeSchedule(task.id, patch)}
               onRun={() => onRun(task)}
-              now={now}
               onConfirmManual={onConfirmManual}
               onRemove={() => onRemove(task)}
               onBind={onBind}

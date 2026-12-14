@@ -22,6 +22,7 @@ import {
 } from "./api";
 import { cloudBlockReason, checkinAuth, runBlockReason, taskCanRun } from "./checkin";
 import { useTwoStep } from "./useTwoStep";
+import { useLocalDay } from "./useNow";
 
 const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
 
@@ -41,7 +42,6 @@ interface Props {
   onCommit: () => void;
   onChangeSchedule: (patch: Partial<Schedule>) => void;
   onRun: () => void;
-  now?: Date;
   onConfirmManual?: (id: string, day: string) => Promise<void>;
   onRemove: () => void;
   /** 签到任务：绑定账号，或给已有授权重新登录 */
@@ -70,7 +70,6 @@ export default function TaskCard({
   onCommit,
   onChangeSchedule,
   onRun,
-  now = new Date(),
   onConfirmManual,
   onRemove,
   onBind,
@@ -92,7 +91,7 @@ export default function TaskCard({
   const spec = specOf(task);
   const manual = task.kind === "manual-checkin" ? task : null;
   const target = manual && candidates.find((s) => s.id === manual.site);
-  const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+  const day = useLocalDay();
   const confirmed = manual?.confirmed_day === day;
   const [confirming, setConfirming] = useState(false);
   const [previewing, setPreviewing] = useState(false);
