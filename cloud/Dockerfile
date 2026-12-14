@@ -6,6 +6,12 @@
 # 改版本时与 rust-toolchain.toml 一起改，`scripts/toolchain-pin.mjs` 会拦住漏改。
 FROM rust:1.96.0-bookworm AS build
 WORKDIR /app
+# 部署机到 crates.io 不可达（2026-12-14 实测卡在 `Updating crates.io index`），
+# 只有 rsproxy 镜像通。写进 $CARGO_HOME 而不是仓库里的 .cargo/config.toml —— 
+# 后者会让本地 `cd cloud && cargo test` 也被换成镜像源。
+RUN printf '[source.crates-io]\nreplace-with = "rsproxy-sparse"\n\n[source.rsproxy-sparse]\nregistry = "sparse+https://rsproxy.cn/index/"\n' > "$CARGO_HOME/config.toml"
+# 1.9G 内存 + 2G swap 的部署机：293 个包按默认并行编会 OOM，钉到 2 路。
+ENV CARGO_BUILD_JOBS=2
 COPY Cargo.toml Cargo.lock ./
 # 依赖层缓存：占位源码先编一次依赖，换真源码时只重编本 crate
 RUN mkdir -p src \
