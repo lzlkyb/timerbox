@@ -42,14 +42,21 @@ export function useAppData(notify: (msg: string) => void): AppData {
   // 靠配对开始/结束事件会一直显示「没在跑」。
   const running = pendingRun || status?.running != null;
 
+  // 后端 `get_status` 是 async 的（磁盘 IO 与锁都在阻塞线程池里等），两次请求
+  // 可以同时在飞：30 秒的轮询撞上 `run-complete` 的立即刷新时，先发的那次可能
+  // 后回来，把「正在执行」这类状态覆盖成旧的。只认最后一次请求的结果。
+  const statusSeq = useRef(0);
   const refreshStatus = useCallback(async () => {
+    const seq = ++statusSeq.current;
     try {
       const s = await api.getStatus();
+      if (seq !== statusSeq.current) return;
       setStatus(s);
       setLast(s.last);
       // 没有任务在跑，点「执行」时立的那块占位才可以撤
       if (!s.running) setPendingRun(false);
     } catch (e) {
+      if (seq !== statusSeq.current) return;
       notify(`读取状态失败: ${e}`);
     }
   }, [notify]);

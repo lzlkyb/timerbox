@@ -3,15 +3,27 @@
 //! 从 `commands.rs` 单文件拆出，纯搬移，逻辑未改。
 //! 之后因「由云端执行」改过一处：时间表空着时「下次执行」的文案（见 `exec::next_run_text`）。
 
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 
 use crate::app_state::AppState;
 use crate::run_log::{self, RunRecord};
 use crate::scheduler;
 
+/// 界面状态快照。
+///
+/// 这个命令每 30 秒被调一次，`run-complete` 后前端还会立刻再调一次，而它要读签到
+/// 台账（磁盘）并依次抢 config / last / running / bind 四把锁。Tauri 2 的**同步**
+/// 命令直接跑在命令线程上，macOS 那侧就是主线程，所以它慢一点，整个窗口的按钮都
+/// 在排队。做成 `async` + `spawn_blocking`，磁盘和锁都在阻塞线程池里等。
 #[tauri::command]
-pub fn get_status(state: State<AppState>) -> Result<serde_json::Value, String> {
-    let next = super::exec::next_run_text(&state);
+pub async fn get_status(app: AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || status_snapshot(&app.state::<AppState>()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn status_snapshot(state: &AppState) -> Result<serde_json::Value, String> {
+    let next = super::exec::next_run_text(state);
     let last = state
         .last
         .lock()
@@ -81,4 +93,25 @@ pub fn clear_logs(state: State<AppState>) -> Result<(), String> {
     // 日志清空后状态条不应再显示上一轮结果
     *state.last.lock().unwrap_or_else(|e| e.into_inner()) = None;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// 守住 `get_status` 的执行位置：Tauri 2 的同步命令直接跑在命令线程上
+    /// （macOS 即主线程），一旦有人把它改回 `pub fn`，读台账的磁盘 IO 和四把锁
+    /// 就重新回到主线程，界面又会在状态刷新时整体卡顿。这条不测行为，只测结构 ——
+    /// 行为层面的代价（卡几百毫秒）在单测里根本看不出来。
+    #[test]
+    fn get_status_stays_off_the_command_thread() {
+        let src = include_str!("status_cmds.rs");
+        let body = src
+            .split("pub async fn get_status")
+            .nth(1)
+            .expect("get_status 应当是 async：同步命令跑在命令线程（macOS 主线程）上");
+        let head = &body[..body.find("fn status_snapshot").unwrap_or(body.len())];
+        assert!(
+            head.contains("spawn_blocking"),
+            "get_status 必须把磁盘与锁操作丢进阻塞线程池"
+        );
+    }
 }

@@ -19,8 +19,9 @@ pub fn write(path: &Path, data: &[u8]) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| anyhow!("文件名非法: {}", path.display()))?;
-    // 临时名必须唯一：save_config / add_account / set_account_enabled 等命令
-    // 各自跑在独立 IPC 线程，固定名会让两个写入互相截断对方的临时文件。
+    // 临时名必须唯一：写入既可能来自命令线程，也可能来自调度线程、云同步线程或
+    // `spawn_blocking` 里的后台任务（如绑定授权），固定名会让两处写入互相截断
+    // 对方的临时文件。
     let tmp = dir.join(format!(".{}.{}.tmp", name, uuid::Uuid::new_v4()));
 
     {
