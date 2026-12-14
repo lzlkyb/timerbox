@@ -21,6 +21,7 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
 
 mod api;
 mod apply;
@@ -38,6 +39,11 @@ pub const MAX_ATTEMPTS: i64 = 5;
 
 /// 步数上限，与桌面端一致
 pub const MAX_STEP_LIMIT: u32 = 100_000;
+
+/// 同一轮最多同时执行几个作业。执行过程绝大部分时间在等对端站点回应（网络 I/O），
+/// 并发能把「一个慢站点拖住整轮」的影响压到最小；上限同时压住对站点和 SQLite
+/// 写锁的压力。
+const MAX_CONCURRENCY: usize = 4;
 
 #[derive(Debug, Clone, sqlx::FromRow, Serialize)]
 pub struct Job {
@@ -154,6 +160,9 @@ fn due_slot(schedule: &Value, now_min: u32) -> Option<u32> {
 ///
 /// 取作业时跳过被封租户的：已经排下的作业原样留着，解封后接着跑，
 /// 封禁期间不去碰站点、也不产生运行记录和通知。
+///
+/// 到点作业并发执行（见 [`MAX_CONCURRENCY`]）：一个站点慢或超时，
+/// 不该把同一轮里其他租户的作业一起拖住。
 pub async fn tick(pool: &SqlitePool, keys: &Keyring, cfg: &Config) -> Result<usize> {
     seed_due_jobs(pool).await?;
     reclaim_stale(pool).await?;
@@ -169,9 +178,11 @@ pub async fn tick(pool: &SqlitePool, keys: &Keyring, cfg: &Config) -> Result<usi
     .fetch_all(pool)
     .await?;
 
-    let mut ran = 0;
+    // 先把认领做完再并发执行：认领是 WHERE status = 'queued' 的条件更新，
+    // 逐条串行才看得见别人的结果，不会把同一个作业交给两个执行者。
+    let mut claimed = Vec::with_capacity(due.len());
     for job in due {
-        let claimed = sqlx::query(
+        let rows = sqlx::query(
             "UPDATE cloud_jobs SET status = 'running', attempts = attempts + 1, updated_at = ? \
              WHERE id = ? AND status = 'queued'",
         )
@@ -180,11 +191,37 @@ pub async fn tick(pool: &SqlitePool, keys: &Keyring, cfg: &Config) -> Result<usi
         .execute(pool)
         .await?
         .rows_affected();
-        if claimed != 1 {
-            continue;
+        if rows == 1 {
+            claimed.push(job);
         }
-        ran += 1;
-        execute(pool, keys, cfg, job).await;
+    }
+    let ran = claimed.len();
+    if ran == 0 {
+        return Ok(0);
+    }
+
+    let permits = Arc::new(Semaphore::new(MAX_CONCURRENCY));
+    let mut running = tokio::task::JoinSet::new();
+    for job in claimed {
+        let permit = permits
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("信号量不会关闭");
+        let pool = pool.clone();
+        let keys = keys.clone();
+        let cfg = cfg.clone();
+        running.spawn(async move {
+            // 许可跟着任务走到这里才释放：在跑数永远不超过 MAX_CONCURRENCY
+            let _permit = permit;
+            execute(&pool, &keys, &cfg, job).await;
+        });
+    }
+    while let Some(finished) = running.join_next().await {
+        if let Err(e) = finished {
+            // execute 自己吞掉错误；走到这里说明任务 panic 或被取消
+            tracing::error!("作业执行任务异常退出: {e}");
+        }
     }
     Ok(ran)
 }

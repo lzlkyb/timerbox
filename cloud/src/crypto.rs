@@ -19,6 +19,7 @@ use crate::models::TenantId;
 const NONCE_LEN: usize = 12;
 const HKDF_SALT: &[u8] = b"timerbox-cloud-v1";
 
+#[derive(Clone)]
 pub struct Keyring {
     master: [u8; 32],
 }

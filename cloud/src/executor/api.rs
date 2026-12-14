@@ -22,7 +22,8 @@ pub async fn trigger(
         return Ok(Trigger::NotCloud);
     };
     let day = today_in(&timezone);
-    if !crate::quota::cloud_runs_available(pool, tenant).await? {
+    let now = Utc::now().timestamp();
+    if !crate::quota::cloud_runs_available(pool, tenant, &timezone, now).await? {
         return Ok(Trigger::QuotaFull);
     }
     // 一天里可能有多条作业（每个时间点一条），手动触发只认最近那条：
@@ -38,14 +39,15 @@ pub async fn trigger(
     .bind(&day)
     .fetch_optional(pool)
     .await?;
-    let now = Utc::now().timestamp();
     match existing {
         Some((id, status)) => match status.as_str() {
             "done" => return Ok(Trigger::AlreadyDone),
             "queued" | "running" => return Ok(Trigger::AlreadyQueued),
             _ => {
+                // 不清零 attempts：手动触发只是额外给一次机会，累计次数仍然生效，
+                // 否则每点一次又获得 MAX_ATTEMPTS 次后台自动重试（原来 attempts = 0）。
                 sqlx::query(
-                    "UPDATE cloud_jobs SET status = 'queued', run_at = ?, attempts = 0, detail = '', \
+                    "UPDATE cloud_jobs SET status = 'queued', run_at = ?, detail = '', \
                      updated_at = ? WHERE id = ?",
                 )
                 .bind(now)
@@ -58,8 +60,8 @@ pub async fn trigger(
         None => {
             sqlx::query(
                 "INSERT INTO cloud_jobs (id, tenant_id, device_id, task_local_id, kind, \
-                 business_day, slot, status, attempts, run_at, trigger, detail, updated_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, -1, 'queued', 0, ?, 'web', '', ?)",
+                 business_day, slot, status, attempts, run_at, trigger, detail, updated_at, created_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, -1, 'queued', 0, ?, 'web', '', ?, ?)",
             )
             .bind(new_id())
             .bind(tenant.0)
@@ -67,6 +69,7 @@ pub async fn trigger(
             .bind(task_local_id)
             .bind(&kind)
             .bind(&day)
+            .bind(now)
             .bind(now)
             .bind(now)
             .execute(pool)
