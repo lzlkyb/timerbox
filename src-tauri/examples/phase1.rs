@@ -1,6 +1,11 @@
 //! Phase 1 命令行原型：验证登录 -> 查设备 -> 提交 -> 回读校验全链路。
+//!
 //! 用法（在 src-tauri 目录下）：
-//!   cargo run --bin phase1 -- --user 账号 --pwd 密码 [--min 18000] [--max 25000]
+//!   cargo run --example phase1 -- --user 账号 --pwd 密码 [--min 18000] [--max 25000]
+//!
+//! 放在 examples/ 而不是 src/bin/：tauri 的 bundler 会把每个 [[bin]] 都当作
+//! 要打进安装包的文件，universal 构建只 lipo 主二进制，phase1 不存在于合并
+//! 目录，mac 打包会失败。examples 不参与打包。
 
 use timerbox_lib::zepp;
 

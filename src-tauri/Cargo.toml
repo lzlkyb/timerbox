@@ -4,8 +4,15 @@ version = "0.2.3"
 description = "本地定时任务工具（TimerBox）"
 authors = ["TimerBox"]
 edition = "2024"
-# 本包有两个 bin（timerbox 应用本体 / phase1 命令行原型），
-# 不指定 default-run 时 `cargo run` 与 `tauri dev` 会直接报错拒跑。
+# 应用本体是唯一的 bin。命令行原型 phase1 放在 examples/ 下，
+# 不参与打包（`cargo run --example phase1 -- ...`）。
+#
+# 为什么不做成第二个 [[bin]]：tauri 的 bundler 会把每个 bin 都当成要打进
+# .app 的文件去复制，而 universal 构建只对主二进制做 lipo，phase1 在
+# `target/universal-apple-darwin/release/` 下根本不存在 —— mac 打包直接失败：
+#   failed to bundle project: Failed to copy binary from ".../release/phase1"
+# Windows 不受影响（非 universal，bin 就在那儿），所以这个坑只在 mac 暴露。
+# examples/ 不在 bundler 的收集范围里，`clippy --all-targets` 照样检查它。
 default-run = "timerbox"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -23,10 +30,6 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [[bin]]
 name = "timerbox"
 path = "src/main.rs"
-
-[[bin]]
-name = "phase1"
-path = "src/bin/phase1.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
