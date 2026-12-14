@@ -358,9 +358,10 @@ fn unbinding_keeps_the_task_switch_but_drops_it_from_the_schedule() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 同一次运行里也必须凑够两天 + 足够长的间隔：连点两次不能自证。
 #[test]
-fn verification_requires_distinct_days_and_restart_for_this_login() {
-    use crate::checkin::acceptance::{eligible, record_session};
+fn verification_needs_a_gap_when_the_process_keeps_running() {
+    use crate::checkin::acceptance::{eligible, record_at};
     let tpl = template::find("agentrouter.daily-login").unwrap();
     let mut c = bound("c1", "42", Vec::new());
     c.auth_state = AUTH_OK.into();
@@ -371,12 +372,21 @@ fn verification_requires_distinct_days_and_restart_for_this_login() {
     };
     assert!(eligible(&cfg(c.clone()), &task, true));
     assert!(!eligible(&cfg(c.clone()), &task, false));
-    record_session(&mut c, tpl, "2026-12-13", "a");
-    record_session(&mut c, tpl, "2026-12-13", "b");
-    record_session(&mut c, tpl, "2026-12-14", "a");
-    assert!(!eligible(&cfg(c.clone()), &task, false));
-    record_session(&mut c, tpl, "2026-12-14", "b");
-    assert!(eligible(&cfg(c.clone()), &task, false));
+
+    let t0 = 1_766_000_000;
+    record_at(&mut c, tpl, "2026-12-13", "a", t0);
+    record_at(&mut c, tpl, "2026-12-13", "a", t0 + 3600);
+    record_at(&mut c, tpl, "2026-12-14", "a", t0 + 3600);
+    assert!(
+        !eligible(&cfg(c.clone()), &task, false),
+        "同一天重复、以及跨天但只隔一小时的证据都不算数"
+    );
+    record_at(&mut c, tpl, "2026-12-14", "a", t0 + 21 * 3600);
+    assert!(
+        eligible(&cfg(c.clone()), &task, false),
+        "跨天且间隔够久就该进调度，不必等用户重启"
+    );
+
     c.login_method = "linuxdo".into();
     assert!(!eligible(&cfg(c.clone()), &task, false));
     c.login_method = "github".into();
@@ -384,6 +394,30 @@ fn verification_requires_distinct_days_and_restart_for_this_login() {
     assert!(!eligible(&cfg(c.clone()), &task, false));
     c.auth_state = crate::config::AUTH_NEEDS_REAUTH.into();
     assert!(!eligible(&cfg(c), &task, true));
+}
+
+/// 重启过的用户不必等间隔：换了进程本身就是独立证据。
+#[test]
+fn verification_accepts_a_restart_right_away() {
+    use crate::checkin::acceptance::{eligible, record_at};
+    let tpl = template::find("agentrouter.daily-login").unwrap();
+    let mut c = bound("c1", "42", Vec::new());
+    c.auth_state = AUTH_OK.into();
+    let task = checkin_task("t1", "c1", true);
+    let before = config::AppConfig {
+        site_connections: vec![c.clone()],
+        ..Default::default()
+    };
+    assert!(!eligible(&before, &task, false));
+
+    let t0 = 1_766_000_000;
+    record_at(&mut c, tpl, "2026-12-13", "before-restart", t0);
+    record_at(&mut c, tpl, "2026-12-14", "after-restart", t0 + 3600);
+    let after = config::AppConfig {
+        site_connections: vec![c],
+        ..Default::default()
+    };
+    assert!(eligible(&after, &task, false));
 }
 
 #[test]

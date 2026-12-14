@@ -5,10 +5,22 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 
+/// 两次证据至少要隔这么久，才认作「独立的第二次成功」。
+///
+/// 原来只认「进程重启」（比较进程级 UUID）。但 TimerBox 是常驻托盘应用，用户可能
+/// 几周不重启，于是那个条件永远不成立、任务永远进不了调度 —— 界面上只显示「等待
+/// 站点授权或跨日验证」，没人知道要重启。改成「换进程 **或** 间隔够久」，跨天这个
+/// 硬条件不变：同一次运行里连点两次仍然不算数。
+const DISTINCT_PROOF_SECS: i64 = 20 * 3600;
+
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Verification {
     scope: Vec<u8>,
     first_day: String,
+    /// 首次证据的时刻（Unix 秒）。老配置没有这一项，读出来是 0，下一次跨天证据
+    /// 直接成立 —— 正是这些卡着的数据该走的路。
+    #[serde(default)]
+    first_at: i64,
     first_session: String,
     pub verified_day: Option<String>,
 }
@@ -36,14 +48,25 @@ pub fn invalidate_if_changed(conn: &mut SiteConnection, tpl: &SiteTemplate) {
 pub fn record(conn: &mut SiteConnection, tpl: &SiteTemplate, day: &str) {
     static SESSION: OnceLock<String> = OnceLock::new();
     let session = SESSION.get_or_init(|| uuid::Uuid::new_v4().to_string());
-    record_session(conn, tpl, day, session);
+    record_at(conn, tpl, day, session, chrono::Utc::now().timestamp());
 }
 
+#[cfg(test)]
 pub(crate) fn record_session(
     conn: &mut SiteConnection,
     tpl: &SiteTemplate,
     day: &str,
     session: &str,
+) {
+    record_at(conn, tpl, day, session, chrono::Utc::now().timestamp());
+}
+
+pub(crate) fn record_at(
+    conn: &mut SiteConnection,
+    tpl: &SiteTemplate,
+    day: &str,
+    session: &str,
+    now: i64,
 ) {
     let key = scope(conn, tpl);
     let v = &mut conn.verification;
@@ -51,10 +74,14 @@ pub(crate) fn record_session(
         *v = Verification {
             scope: key,
             first_day: day.into(),
+            first_at: now,
             first_session: session.into(),
             verified_day: None,
         };
-    } else if v.verified_day.is_none() && v.first_session != session && day > v.first_day.as_str() {
+    } else if v.verified_day.is_none()
+        && day > v.first_day.as_str()
+        && (v.first_session != session || now.saturating_sub(v.first_at) >= DISTINCT_PROOF_SECS)
+    {
         v.verified_day = Some(day.into());
     }
 }

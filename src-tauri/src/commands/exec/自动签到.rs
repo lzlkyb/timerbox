@@ -46,6 +46,14 @@ fn client() -> Result<reqwest::Client, String> {
 //
 // `new_id` 由调用方预先生成：绑定要分「锁内校验 → 锁外写凭据 → 锁内提交」三段，
 // 提交时会再跑一遍本函数，两次必须落在同一个 id 上，否则凭据会挂在新建任务之外的 id 上。
+fn display_name(site: Site, alias: &str) -> Result<String, String> {
+    let alias = alias.trim();
+    if alias.is_empty() || alias.chars().count() > 24 || alias.chars().any(char::is_control) {
+        return Err("请填写 1 至 24 字的账号昵称".into());
+    }
+    Ok(format!("{} · {}", site.label(), alias))
+}
+
 fn prepare(
     site: Site,
     cfg: &mut AppConfig,
@@ -57,31 +65,45 @@ fn prepare(
     if let Some(id) = target {
         let task = cfg
             .tasks
-            .iter_mut()
+            .iter()
             .find(|t| t.id == id)
             .ok_or("找不到原任务")?;
         if task.cloud {
             return Err("请先切回本机更新授权，再切回云端".into());
         }
-        if task.spec == spec {
-            return Ok(task.id.clone());
-        }
-        if !matches!(&task.spec,TaskSpec::ManualCheckin{site:old,..} if old==site.id()) {
+        let same_spec = task.spec == spec;
+        let from_reminder =
+            matches!(&task.spec, TaskSpec::ManualCheckin { site: old, .. } if old == site.id());
+        if !same_spec && !from_reminder {
             return Err("任务与站点不匹配".into());
         }
-    }
-    let alias = alias.trim();
-    if alias.is_empty() || alias.chars().count() > 24 || alias.chars().any(char::is_control) {
-        return Err("请填写 1 至 24 字的账号昵称".into());
-    }
-    let name = format!("{} · {}", site.label(), alias);
-    if cfg.tasks.iter().any(|t| t.spec == spec && t.name == name) {
-        return Err("该昵称已有任务，请换个昵称或选择更新授权".into());
-    }
-    if let Some(task) = cfg.tasks.iter_mut().find(|t| Some(t.id.as_str()) == target) {
-        task.name = name;
+        // 昵称可以顺便改：前端更新授权时会带上原昵称，留空表示沿用。
+        let name = match alias.trim() {
+            "" => None,
+            alias => Some(display_name(site, alias)?),
+        };
+        if let Some(name) = &name
+            && cfg
+                .tasks
+                .iter()
+                .any(|t| t.id != id && t.spec == spec && t.name == *name)
+        {
+            return Err("该昵称已有任务，请换个昵称或选择更新授权".into());
+        }
+        let task = cfg
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == id)
+            .expect("上一段已确认存在");
+        if let Some(name) = name {
+            task.name = name;
+        }
         task.spec = spec;
         return Ok(task.id.clone());
+    }
+    let name = display_name(site, alias)?;
+    if cfg.tasks.iter().any(|t| t.spec == spec && t.name == name) {
+        return Err("该昵称已有任务，请换个昵称或选择更新授权".into());
     }
     let id = new_id.to_string();
     cfg.tasks.push(TaskConfig {
@@ -186,10 +208,6 @@ fn bind_daily_core(
 
     // 第三段：锁内重新校验并提交
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-    let existing = cfg
-        .tasks
-        .iter()
-        .any(|t| t.id == id && t.spec == (TaskSpec::DailyCheckin { site }));
     let mut next = cfg.clone();
     let committed = match prepare(site, &mut next, alias, target, &new_id) {
         Ok(v) => v,
@@ -209,7 +227,8 @@ fn bind_daily_core(
         restore_token(&id, previous.as_deref());
         return Err(e.to_string());
     }
-    if !existing && let Err(e) = config::save(&state.data_dir, &next) {
+    // 更新已有任务时改名也要落盘，所以不再看「配置有没有变」。
+    if let Err(e) = config::save(&state.data_dir, &next) {
         drop(cfg);
         restore_token(&id, previous.as_deref());
         return Err(e.to_string());

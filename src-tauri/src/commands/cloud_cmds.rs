@@ -149,6 +149,10 @@ pub async fn cloud_login(
         let base = effective_origin(&origin)?;
         let session = CloudClient::new(&base, "")?.app_login(&email, &password)?;
         if st.paired() && !st.email.eq_ignore_ascii_case(&session.email) {
+            // 会话已经建出来了，不撤销就会在服务端留一条没人认领的登录记录
+            if let Ok(client) = CloudClient::new(&base, &session.token) {
+                let _ = client.app_logout();
+            }
             return Err("这台设备已连接另一个云端账号，请先解除设备连接".into());
         }
         st.account_token = session.token;
@@ -217,8 +221,13 @@ pub async fn cloud_logout(app: AppHandle, state: State<'_, AppState>) -> Result<
     let data_dir = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut st = store::load(&data_dir);
-        if !st.account_token.is_empty() {
-            CloudClient::new(&st.server_origin(), &st.account_token)?.app_logout()?;
+        if !st.account_token.is_empty()
+            && let Err(e) = CloudClient::new(&st.server_origin(), &st.account_token)
+                .and_then(|client| client.app_logout())
+        {
+            // 断网、服务器下线时也必须能退出：本地凭据以本地清理为准，
+            // 远端那条会话到期后自己失效。
+            log::warn!("云端退出登录未成功，本地仍会清除会话: {e}");
         }
         st.account_token.clear();
         st.account_email.clear();
