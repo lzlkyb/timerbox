@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import test from "node:test";
 import {
   bumpVersion,
@@ -105,4 +106,26 @@ test("摘要里的竖线换成全角", () => {
 
 test("README 里找不到版本表时返回 null，由调用方中止", () => {
   assert.equal(insertVersionRow("# 没有表格\n", "0.3.0", "2026-12-13", "x"), null);
+});
+
+// 发版门禁曾经用 execFileSync("npx", ...)：Windows 上 npx 只有 npx.cmd，
+// execFileSync 不补扩展名 → spawnSync ENOENT，发版在门禁第一步就断，
+// 而此时版本号已经被改成新版本，留下半成品工作区。这条守卫盯住调用方式。
+test("门禁命令不直接调 npx：Windows 上会 ENOENT", async () => {
+  const source = await fs.readFile(new URL("./release.mjs", import.meta.url), "utf8");
+  // 只认真正的调用点 run("npx", ...)，注释里提到 npx 不算
+  const calls = source.split("\n").filter((line) => /run\(\s*["']npx["']/.test(line));
+  assert.deepEqual(calls, [], `发现直接 spawn npx 的调用：\n${calls.join("\n")}`);
+});
+
+test("门禁改用 node 跑本地入口，不依赖 PATH 里的包装脚本", async () => {
+  const source = await fs.readFile(new URL("./release.mjs", import.meta.url), "utf8");
+  assert.ok(
+    source.includes("node_modules/typescript/bin/tsc"),
+    "tsc 应通过本地 JS 入口调用",
+  );
+  assert.ok(
+    source.includes("node_modules/vitest/vitest.mjs"),
+    "vitest 应通过本地 JS 入口调用",
+  );
 });

@@ -321,8 +321,11 @@ async function main() {
 
   if (!SKIP_TESTS) {
     step("门禁：类型 / 前端测试 / Rust");
-    run("npx", ["tsc", "--noEmit"]);
-    run("npx", ["vitest", "run", "--root", "."]);
+    // 不走 npx：Windows 上 npx 只有 npx.cmd，execFileSync 不会补扩展名，
+    // 直接 spawnSync ENOENT，整个发版在门禁这一步断掉（0.2.3 实测踩过）。
+    // 直接用 node 跑本地的 JS 入口，跨平台一致。
+    run("node", ["node_modules/typescript/bin/tsc", "--noEmit"]);
+    run("node", ["node_modules/vitest/vitest.mjs", "run", "--root", "."]);
     run("cargo", ["test", "--manifest-path", "src-tauri/Cargo.toml"]);
     run("cargo", ["clippy", "--manifest-path", "src-tauri/Cargo.toml", "--all-targets", "--", "-D", "warnings"]);
   } else {
