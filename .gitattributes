@@ -9,6 +9,13 @@ src/changelog.generated.ts text eol=lf
 # `bad interpreter: /bin/bash^M`，compose/Caddyfile 也会因 \r 解析失败。
 cloud/** text eol=lf
 
+# 品牌标必须逐字节一致（check-brand.mjs 直接比两个文件的文本内容）。
+# 只给 cloud/ 钉 LF 是不够的：public/timerbox.svg 不匹配任何规则，CI 的
+# Windows runner 上 core.autocrlf=true 会把它检出成 CRLF，而 cloud/ 那份
+# 是 LF —— 比对必然失败。本地能过只是因为本地工作区恰好是 LF，
+# 这类「本地绿、CI 红」最难查，所以在属性层钉死，不靠人记得。
+*.svg text eol=lf
+
 *.png binary
 *.ico binary
 *.icns binary

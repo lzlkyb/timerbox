@@ -97,3 +97,19 @@ test("BMP 解析：侧栏图是 164x314 24bpp", () => {
 test("PNG 尺寸解析读的是 IHDR 而不是文件大小", () => {
   assert.deepEqual(pngSize(readFileSync("src-tauri/icons/128x128@2x.png")), { w: 256, h: 256 });
 });
+
+// check-brand 用 readFileSync(…, "utf8") 直接比两个标的内容，所以结果依赖
+// **检出时的换行**。只给 cloud/ 钉 eol=lf 时，public/timerbox.svg 在
+// Windows runner 上（core.autocrlf=true）会被检出成 CRLF，CI 红而本地绿。
+// 这条守卫直接读 .gitattributes，防止以后加了新标又漏配规则。
+test("所有 svg 都被钉成 eol=lf：否则 CI 与本地比对结果不一致", () => {
+  const attrs = readFileSync(".gitattributes", "utf8");
+  const rules = attrs
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  assert.ok(
+    rules.some((rule) => /^\*\.svg\s.*eol=lf/.test(rule)),
+    ".gitattributes 缺少 *.svg text eol=lf",
+  );
+});
