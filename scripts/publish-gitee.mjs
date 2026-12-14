@@ -30,14 +30,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Agent, setGlobalDispatcher } from "undici";
 import { findBundleFile } from "./release-paths.mjs";
-
-// Gitee 上传大文件（mac 包 11.6 MB）会撞上 undici 默认的 300 秒 headersTimeout。
-// 只在 --push 时放宽，避免影响纯生成清单的路径。
-if (process.argv.includes("--push")) {
-  setGlobalDispatcher(new Agent({ headersTimeout: 900_000, bodyTimeout: 900_000 }));
-}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const conf = JSON.parse(readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8"));
@@ -114,7 +107,7 @@ function readPolicy() {
   return { file, sig, signature };
 }
 
-function main() {
+async function main() {
   const gh = readGithubManifest();
   const policy = readPolicy();
   if (gh.version !== version) {
@@ -158,7 +151,38 @@ function main() {
     return;
   }
   if (!token) die("--push 需要 GITEE_TOKEN 环境变量");
+  await relaxUploadTimeout();
   return pushAll({ files: uploads, manifestPath: out, policy });
+}
+
+/**
+ * 放宽上传超时。**只在 --push 时调用**，且用动态 import。
+ *
+ * 两个理由：
+ * 1. undici 默认 headersTimeout 是 300 秒。0.2.3 实测：11.6 MB 的 mac 包从
+ *    03:38:22 传到 03:43:27 整 305 秒后报 `fetch failed`；Windows 包只有
+ *    4.6 MB，所以前三个版本从没踩到。
+ * 2. `AbortSignal.timeout()` 延长不了它 —— 只能让请求更早中止，和 headersTimeout
+ *    是两条独立的线。实测：给内置 fetch 传 signal=600s，服务端拖 2 秒照样返回。
+ *    真正有效的是换掉全局 dispatcher（已验证能接管内置 fetch）。
+ *
+ * 动态 import 是因为 publish job 只跑 `node scripts/*.mjs`、从不 `npm ci`：
+ * 那里只需要生成清单，不该为了一个只在镜像 job 用到的包把依赖树搬进去。
+ * 顶部静态 import 会让那个 job 在 ERR_MODULE_NOT_FOUND 上直接死（0.2.3 踩过）。
+ */
+async function relaxUploadTimeout() {
+  let undici;
+  try {
+    undici = await import("undici");
+  } catch {
+    die(
+      "上传大文件需要 undici（放宽 headersTimeout）：先在仓库根目录跑 npm ci。\n" +
+        "  不加 --push 时不需要它。",
+    );
+  }
+  undici.setGlobalDispatcher(
+    new undici.Agent({ headersTimeout: 900_000, bodyTimeout: 900_000 }),
+  );
 }
 
 async function pushAll({ files, manifestPath, policy }) {

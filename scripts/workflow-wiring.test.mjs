@@ -131,3 +131,30 @@ test("真实工作流的 publish 等待 e2e 与云端门禁", () => {
   assert.ok(jobs.e2e, "e2e job 不见了");
   assert.ok(jobs.e2e.needs.includes("e2e-scope"), "e2e 没接上 e2e-scope");
 });
+
+
+// publish-gitee.mjs 的 --push 才需要 npm 依赖（undici 放宽上传超时），
+// 而 publish job 只生成清单、从不 npm ci。0.2.3 因为把 undici 写成静态
+// import，publish 在 ERR_MODULE_NOT_FOUND 上直接死，发版卡在最后一步。
+// 这条守卫钉住分工：只用清单的 job 不许有 npm ci，会 --push 的必须有。
+test("publish 不装依赖、gitee-mirror 装依赖：写反了任一边都会挂", () => {
+  const jobBlock = (name) => {
+    const re = new RegExp("^  " + name + ":\s*$", "m");
+    const start = realWorkflow.search(re);
+    assert.notEqual(start, -1, "找不到 job " + name);
+    const rest = realWorkflow.slice(start + 1);
+    const next = rest.search(/^  [a-zA-Z0-9_-]+:\s*$/m);
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+  const publish = jobBlock("publish");
+  const mirror = jobBlock("gitee-mirror");
+
+  assert.ok(
+    !publish.includes("npm ci"),
+    "publish 不该 npm ci：它只生成清单，install 一次要多等一分多钟",
+  );
+  assert.ok(
+    mirror.includes("npm ci"),
+    "gitee-mirror 必须 npm ci：--push 要动态 import undici",
+  );
+});

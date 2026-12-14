@@ -667,6 +667,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+
+      # 只有这个 job 需要 npm 依赖：publish-gitee.mjs 的 --push 会动态 import
+      # undici 来放宽上传超时（mac 包 11.6 MB 会撞上默认 300 秒 headersTimeout）。
+      # publish job 只生成清单、不 --push，所以那边不用装依赖。
+      - run: npm ci
 
       - name: 取回 Windows 安装包
         uses: actions/download-artifact@v4

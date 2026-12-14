@@ -173,28 +173,41 @@ test("仓库自带的 CHANGELOG 当前版本段必须合规", () => {
 });
 
 // Gitee 上传 mac 包（11.6 MB）撞上 undici 默认 300 秒 headersTimeout，
-// 0.2.3 实测 305 秒后 `fetch failed`。关键陷阱：AbortSignal.timeout() 只能
-// **更早**中止，不能延长 —— 它和 headersTimeout 是两条独立的线，后者先触发
-// 就以它为准。所以「加个 signal=600s」是无效修法，必须换 dispatcher。
-test("Gitee 上传放宽 undici headersTimeout，且不靠 AbortSignal", async () => {
+// 0.2.3 实测 305 秒后 fetch failed。两个陷阱：
+// 1. AbortSignal.timeout() 只能更早中止，延长不了 headersTimeout；
+// 2. undici 不能静态 import —— publish job 只跑 node 脚本、从不 npm ci，
+//    静态 import 会让它在 ERR_MODULE_NOT_FOUND 上直接死（0.2.3 第二次踩到）。
+test("Gitee 上传放宽 headersTimeout：动态 import，且不靠 AbortSignal", async () => {
   const fs = await import("node:fs/promises");
   const source = await fs.readFile(new URL("./publish-gitee.mjs", import.meta.url), "utf8");
+
+  // 动态 import，不能是顶部静态 import
   assert.ok(
-    /setGlobalDispatcher\(\s*new Agent\(\s*\{\s*headersTimeout/.test(source),
-    "必须用 setGlobalDispatcher 放宽 headersTimeout；AbortSignal 延长不了它",
+    source.includes('await import("undici")'),
+    "undici 必须动态 import：publish job 没有 node_modules",
+  );
+  assert.ok(
+    !/^import\s[^;]*from\s+"undici"/m.test(source),
+    "undici 不能静态 import，否则 publish job 直接 ERR_MODULE_NOT_FOUND",
+  );
+
+  // 真正起作用的是 dispatcher，不是 signal
+  assert.ok(
+    source.includes("setGlobalDispatcher("),
+    "必须用 setGlobalDispatcher 放宽 headersTimeout",
   );
   const ms = source.match(/headersTimeout:\s*([\d_]+)/);
   assert.ok(ms, "找不到 headersTimeout 取值");
-  const value = Number(ms[1].replace(/_/g, ""));
   assert.ok(
-    value >= 600_000,
-    `headersTimeout=${value}ms 太小：mac 包 11.6 MB 实测要 5 分钟以上`,
+    Number(ms[1].replace(/_/g, "")) >= 600_000,
+    "headersTimeout=" + ms[1] + "ms 太小：mac 包 11.6 MB 实测要 5 分钟以上",
   );
-  // 反向约束：别再试图用 signal 延长（无效修法，会给人「已经修了」的错觉）。
-  // 只查真正的调用点 —— 注释里解释「为什么不能用它」不算违规。
+
+  // 反向约束：按调用点禁止 AbortSignal.timeout 兜底（注释里解释不算）
   const signalCalls = source
     .split("\n")
-    .filter((line) => !line.trimStart().startsWith("//"))
+    // 注释（// 与 JSDoc 的 *）里解释「为什么不能用它」不算违规
+    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
     .filter((line) => line.includes("AbortSignal.timeout"));
   assert.deepEqual(
     signalCalls,
