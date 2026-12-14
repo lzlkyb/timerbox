@@ -346,15 +346,26 @@ async function main() {
   // --only + 路径：只提交这 8 个文件的工作区状态，暂存区里别的改动原样留着。
   // 不带 --only 时哪怕上面按路径 add 过，git 也会把整个暂存区一起提交。
   run("git", ["commit", "--only", "-m", `chore(release): v${next}`, "--", ...RELEASE_FILES]);
-  run("git", ["tag", `v${next}`]);
+  // 必须是 annotated tag（-a）。lightweight tag 不会被 `git push --follow-tags`
+  // 带上去 —— 下面两条 push 会显示成功、远端 master 也更新了，但 tag 一动不动，
+  // CI 的 tag 触发条件永远不满足，构建压根不会开始。0.2.3 实测踩过：
+  // 打完 push 完两个远端都查不到 refs/tags/v0.2.3。
+  // 显式推 refs/tags 而不是依赖 --follow-tags，也不让「tag 类型对不对」决定成败。
+  run("git", ["tag", "-a", `v${next}`, "-m", `v${next}`]);
 
   const push = await ask(`推送到两个远端并推送 tag v${next}？（y/N）`, "y");
   if (push.toLowerCase() !== "y") {
-    console.log(`\n已提交并打 tag。Push 由你决定：\n  git push origin master --follow-tags\n  git push gitee master --follow-tags`);
+    console.log(
+      `\n已提交并打 tag。Push 由你决定：\n` +
+        `  git push origin master && git push origin refs/tags/v${next}\n` +
+        `  git push gitee master && git push gitee refs/tags/v${next}`,
+    );
     return;
   }
-  run("git", ["push", "origin", "master", "--follow-tags"]);
-  run("git", ["push", "gitee", "master", "--follow-tags"]);
+  for (const remote of ["origin", "gitee"]) {
+    run("git", ["push", remote, "master"]);
+    run("git", ["push", remote, `refs/tags/v${next}`]);
+  }
   console.log(`\n\x1b[32m✅ v${next} 已发版。\x1b[0m CI 会构建安装包并生成 updater.json。`);
 }
 

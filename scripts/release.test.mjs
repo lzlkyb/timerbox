@@ -129,3 +129,24 @@ test("门禁改用 node 跑本地入口，不依赖 PATH 里的包装脚本", as
     "vitest 应通过本地 JS 入口调用",
   );
 });
+
+// `git push --follow-tags` 只带 annotated tag。用 lightweight tag 时：
+// push 返回 0、远端 master 也更新了，但 refs/tags/vX.Y.Z 查不到，
+// CI 的 tag 触发条件不满足 —— 看起来发完了，其实一次构建都没起。
+test("发版 tag 必须是 annotated，且显式推送 refs/tags", async () => {
+  const source = await fs.readFile(new URL("./release.mjs", import.meta.url), "utf8");
+  assert.ok(
+    /\["tag",\s*"-a",/.test(source),
+    "git tag 必须带 -a（annotated），否则 --follow-tags 不会推它",
+  );
+  assert.ok(
+    /refs\/tags\/v\$\{next\}/.test(source),
+    "必须显式推送 refs/tags/vX.Y.Z，不能依赖 --follow-tags",
+  );
+  // 只查真正的调用点：注释里解释「为什么不用 --follow-tags」不算违规
+  const followTagCalls = source
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("//"))
+    .filter((line) => line.includes("--follow-tags"));
+  assert.deepEqual(followTagCalls, [], "不要再用 --follow-tags：它对 lightweight tag 静默无效");
+});
