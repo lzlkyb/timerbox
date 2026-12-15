@@ -1,5 +1,22 @@
 use super::*;
 
+#[test]
+fn menu_bar_stays_busy_between_tasks_then_restores_the_schedule() {
+    let dir = std::env::temp_dir().join(format!("timerbox_menu_{}", uuid::Uuid::new_v4()));
+    let state = AppState::new(dir.clone(), AppConfig::default());
+    let title = || tray_title(&state, "08:30");
+    assert_eq!(title(), "TimerBox · 08:30");
+    *state.running.lock().unwrap() =
+        Some(crate::app_state::RunningTask::new("a", "隐私任务", "test"));
+    assert_eq!(title(), "TimerBox · 执行中");
+    state.running_all.store(true, Ordering::SeqCst);
+    *state.running.try_lock().unwrap() = None;
+    assert_eq!(title(), "TimerBox · 执行中");
+    state.running_all.store(false, Ordering::SeqCst);
+    assert_eq!(title(), "TimerBox · 08:30");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// 时间表空着时「下次执行」怎么说：启用着的任务全由云端执行，不等于没设时间。
 #[test]
 fn an_empty_local_schedule_says_when_the_cloud_runs_it_instead() {

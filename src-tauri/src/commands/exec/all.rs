@@ -10,16 +10,24 @@ pub fn trigger_all(app: &AppHandle, trigger: &str) -> RunSummary {
 
 pub fn batch_ids(cfg: &AppConfig, approved: Option<&[String]>) -> Vec<String> {
     let has_zepp = cfg.accounts.iter().any(|a| a.enabled);
-    cfg.tasks.iter().filter(|t| {
-        // 预览和确认之间可能收到其他设备的修改，不能顺带执行刚启用的任务。
-        approved.is_none_or(|ids| ids.contains(&t.id))
-            && !cfg.handoffs.get(&t.id).is_some_and(|h| h.pending)
-            && crate::app_state::is_schedulable(cfg, t)
-            && (!t.spec.needs_zepp_account() || has_zepp)
-    }).map(|t| t.id.clone()).collect()
+    cfg.tasks
+        .iter()
+        .filter(|t| {
+            // 预览和确认之间可能收到其他设备的修改，不能顺带执行刚启用的任务。
+            approved.is_none_or(|ids| ids.contains(&t.id))
+                && !cfg.handoffs.get(&t.id).is_some_and(|h| h.pending)
+                && crate::app_state::is_schedulable(cfg, t)
+                && (!t.spec.needs_zepp_account() || has_zepp)
+        })
+        .map(|t| t.id.clone())
+        .collect()
 }
 
-pub fn trigger_selection(app: &AppHandle, trigger: &str, approved: Option<&[String]>) -> RunSummary {
+pub fn trigger_selection(
+    app: &AppHandle,
+    trigger: &str,
+    approved: Option<&[String]>,
+) -> RunSummary {
     let state = app.state::<AppState>();
     if state
         .running_all
@@ -29,7 +37,7 @@ pub fn trigger_selection(app: &AppHandle, trigger: &str, approved: Option<&[Stri
         log::info!("「执行全部」已在进行，忽略这次触发（{trigger}）");
         return RunSummary::empty();
     }
-    let _once = RunAllGuard(&state);
+    let _once = RunAllGuard(&state, app);
 
     let ids: Vec<String> = {
         let cfg = state
@@ -51,11 +59,27 @@ pub fn trigger_selection(app: &AppHandle, trigger: &str, approved: Option<&[Stri
 }
 
 /// 「执行全部」的占位守卫：离开作用域（含 panic 展开）时放行下一次。
-pub(super) struct RunAllGuard<'a>(&'a AppState);
+pub(super) struct RunAllGuard<'a>(&'a AppState, &'a AppHandle);
 
 impl Drop for RunAllGuard<'_> {
     fn drop(&mut self) {
         self.0.running_all.store(false, Ordering::SeqCst);
+        refresh_mac_status(self.1);
+    }
+}
+
+/// 「下次执行」那一栏的文字：时间表上最早的那一次。
+///
+/// 时间表空着时说明原因 —— 启用着的任务都由云端执行，还是真的没设时间
+/// （见 [`crate::app_state::idle_label`]）。
+pub fn next_run_text(state: &AppState) -> String {
+    match state.sched.next_run_ts() {
+        Some(ts) => scheduler::next_run_label(Some(ts)),
+        // 配置锁只在这一句里拿着，读完即放：下面还要拿别的锁，不叠着拿
+        None => {
+            crate::app_state::idle_label(&state.config.lock().unwrap_or_else(|e| e.into_inner()))
+                .to_string()
+        }
     }
 }
 
@@ -81,20 +105,5 @@ mod tests {
         assert!(batch_ids(&cfg, Some(&approved)).is_empty());
         cfg.accounts[0].enabled = false;
         assert!(batch_ids(&cfg, None).is_empty());
-    }
-}
-
-/// 「下次执行」那一栏的文字：时间表上最早的那一次。
-///
-/// 时间表空着时说明原因 —— 启用着的任务都由云端执行，还是真的没设时间
-/// （见 [`crate::app_state::idle_label`]）。
-pub fn next_run_text(state: &AppState) -> String {
-    match state.sched.next_run_ts() {
-        Some(ts) => scheduler::next_run_label(Some(ts)),
-        // 配置锁只在这一句里拿着，读完即放：下面还要拿别的锁，不叠着拿
-        None => {
-            crate::app_state::idle_label(&state.config.lock().unwrap_or_else(|e| e.into_inner()))
-                .to_string()
-        }
     }
 }

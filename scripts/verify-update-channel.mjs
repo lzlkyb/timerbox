@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createServer } from "node:http";
+import { loopback } from "./回环更新源.mjs";
 import { spawn } from "node:child_process";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -13,34 +13,12 @@ const filename = decodeURIComponent(path.posix.basename(new URL(entry.url).pathn
 const installer = path.join(root, "src-tauri/target/release/bundle/nsis", filename);
 const bytes = fs.readFileSync(installer);
 const exe = process.argv[2] || path.join(root, "src-tauri/target/release/timerbox.exe");
-let port;
-const server = createServer((req, res) => {
-  if (req.url === "/updater.json") {
-    res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ ...manifest, platforms: {
-      "windows-x86_64": { ...entry, url: `http://127.0.0.1:${port}/installer.exe` },
-    } }));
-  } else if (req.url === "/installer.exe") {
-    const offset = Number(/^bytes=(\d+)-$/.exec(req.headers.range || "")?.[1] || 0);
-    if (offset >= bytes.length) { res.writeHead(416); res.end(); return; }
-    res.setHeader("accept-ranges", "bytes");
-    res.setHeader("content-length", bytes.length - offset);
-    if (offset > 0) {
-      res.statusCode = 206;
-      res.setHeader("content-range", `bytes ${offset}-${bytes.length - 1}/${bytes.length}`);
-    }
-    res.end(bytes.subarray(offset));
-  } else { res.writeHead(404); res.end(); }
-});
+const server = await loopback();
 try {
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  port = server.address().port;
+  server.serve(manifest, "windows-x86_64", bytes);
   const child = spawn(exe, ["--verify-update-channel"], {
     cwd: root, windowsHide: true,
-    env: { ...process.env, TIMERBOX_UPDATE_ENDPOINT: `http://127.0.0.1:${port}/updater.json` },
+    env: { ...process.env, TIMERBOX_UPDATE_ENDPOINT: server.url },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
@@ -57,6 +35,5 @@ try {
     throw new Error(`更新通道验证未完整通过（exit=${code}）`);
   }
 } finally {
-  server.closeAllConnections();
-  await new Promise((resolve) => server.close(resolve));
+  server.close();
 }

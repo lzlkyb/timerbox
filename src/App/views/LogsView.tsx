@@ -1,9 +1,9 @@
 import "./secondary.css";
 import { memo, useLayoutEffect, useMemo, useState } from "react";
 import { Check, CircleAlert, History, Minus, Trash2 } from "lucide-react";
-import type { AccountResult, LastRun, RunRecord, TaskConfig } from "../../api";
-import { balanceText, stepText } from "../../执行明细";
-import { checkinDetail, checkinLabel, checkinTone, retryText } from "../../checkin";
+import type { LastRun, RunRecord, TaskConfig } from "../../api";
+import { balanceText, runVerdict, stepText, uncertainStep } from "../../执行明细";
+import { checkinDetail, checkinTone, retryText } from "../../checkin";
 import { useTwoStep } from "../../useTwoStep";
 
 interface Props {
@@ -19,24 +19,12 @@ interface Props {
 const filters = ["全部", "失败", "待核实"] as const;
 const empty = { status: "全部", account: "", device: "", date: "", query: "" };
 
-// 旧的云端刷步日志将 uncertain 也记入 failed，只有回执文本能与普通失败区分。
-function uncertain(row: AccountResult) {
-  return !row.success && row.message.startsWith("结果待核实");
-}
-
 function describe(record: RunRecord) {
-  const outcome = record.checkin?.outcome;
-  const uncertainCount = record.results.filter(uncertain).length;
-  const pending = outcome ? ["needs-verification", "unconfirmed"].includes(outcome.code)
-    : uncertainCount > 0;
-  const failed = outcome ? !pending && checkinTone(outcome) === "warn" : record.failed > uncertainCount;
-  const status = outcome ? checkinLabel(outcome) : failed ? record.success ? "部分失败" : "失败"
-    : pending ? "已提交，待核实" : record.success ? "成功" : "无结果";
+  const { failed, pending, status, summary: totals } = runVerdict(record);
   const source = record.trigger === "云端" ? "云端" : "本机";
   const rows = record.checkin ? [{ user: record.checkin.account, device: "" }] : record.results;
   const summary = record.checkin ? balanceText(record.checkin) || checkinDetail(record.checkin.outcome)
-    : rows.length === 1 ? pending ? record.results[0].message : stepText(record.results[0]) || record.results[0].message
-    : "成功 " + record.success + " · 失败 " + (record.failed - uncertainCount) + (pending ? " · 待核实 " + uncertainCount : "");
+    : rows.length === 1 ? stepText(record.results[0]) || record.results[0].message : totals;
   return { record, failed, pending, source, status, rows, summary };
 }
 
@@ -55,14 +43,16 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
   }
   const matches = items.filter(({ record, failed, pending, source, rows }) => {
     if ((filter.status === "失败" && !failed) || (filter.status === "待核实" && !pending)) return false;
-    if (!record.time.startsWith(filter.date) || !(record.task_name || "刷步").toLowerCase().includes(query)) return false;
+    if (!record.time.startsWith(filter.date)) return false;
+    const named = (record.task_name || "刷步").toLowerCase().includes(query);
     const byDevice = filter.device && filter.device !== source;
-    if (!filter.account && !byDevice) return true;
+    if (named && !filter.account && !byDevice) return true;
     return rows.some((row, index) => {
+      if (!named && !row.user.toLowerCase().includes(query)) return false;
       if (filter.account && row.user !== filter.account || byDevice && row.device !== filter.device) return false;
       if (record.checkin || filter.status === "全部") return true;
       const result = record.results[index];
-      return filter.status === "待核实" ? uncertain(result) : !result.success && !uncertain(result);
+      return filter.status === "待核实" ? uncertainStep(result) : !result.success && !uncertainStep(result);
     });
   });
 
@@ -118,7 +108,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
             {status} {status === "全部" ? items.length : items.filter(i => status === "失败" ? i.failed : i.pending).length}
           </button>)}
         </div>
-        <input type="search" aria-label="搜索日志任务" placeholder="搜索任务" value={filter.query} onChange={e => setFilter({ ...filter, query: e.target.value })} />
+        <input type="search" aria-label="搜索日志任务或账号" placeholder="搜索任务或账号" value={filter.query} onChange={e => setFilter({ ...filter, query: e.target.value })} />
         <select aria-label="筛选账号" value={filter.account} onChange={e => setFilter({ ...filter, account: e.target.value })}>
           <option value="">全部账号</option>
           {[...accounts].map(a => <option key={a}>{a}</option>)}
@@ -181,10 +171,10 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
                 ) : (
                   record.results.map((result, index) => (
                     <div className="log-row" key={index}>
-                      {result.success ? <Check size={15} className="ok" aria-label="成功" /> : <CircleAlert size={15} className={uncertain(result) ? "warn" : "is-error"} aria-label={uncertain(result) ? "待核实" : "失败"} />}
+                      {result.success ? <Check size={15} className="ok" aria-label="成功" /> : <CircleAlert size={15} className={uncertainStep(result) ? "warn" : "is-error"} aria-label={uncertainStep(result) ? "待核实" : "失败"} />}
                       <span className="log-user">{result.user}</span>
                       <span className="log-msg">
-                        {!uncertain(result) && <span className="log-note">{stepText(result, true)}</span>}
+                        {!uncertainStep(result) && <span className="log-note">{stepText(result, true)}</span>}
                         {result.message}
                         <small>{result.device && result.device + " · "}{result.elapsed_ms} ms</small>
                       </span>

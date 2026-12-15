@@ -35,13 +35,49 @@ pub use pull::*;
 const TICK: Duration = Duration::from_secs(30);
 
 /// 没变化也每小时推一次，防止云端数据被误清后一直空着。
-const FULL_PUSH_SECS: i64 = 3600;
+const FULL_PUSH_SECS: u64 = 3600;
 
 /// 读不到时区名时的退路：云端自己的默认值也是它。
 const FALLBACK_TIMEZONE: &str = "Asia/Shanghai";
 
 /// 手动同步与后台同步可能同时发生，串行化，免得来回覆盖 last_sync。
-static PUSH_LOCK: Mutex<()> = Mutex::new(());
+static PUSH_LOCK: Mutex<Option<ConfirmedPush>> = Mutex::new(None);
+
+struct ConfirmedPush {
+    device: i64,
+    origin: String,
+    hash: String,
+    at: std::time::Instant,
+}
+
+fn should_push(last: Option<&ConfirmedPush>, st: &CloudState, snapshot: &Value) -> bool {
+    handoff::needs_retry(snapshot)
+        || last.is_none_or(|p| {
+            p.device != st.device_id
+                || p.origin != st.server_origin()
+                || p.hash != hash_json(snapshot)
+                || p.at.elapsed() >= Duration::from_secs(FULL_PUSH_SECS)
+        })
+}
+
+// 手动和后台推送共用最后一次确认。否则 A → 手动推送 B → A 会漏发第二次 A。
+fn push_and_remember(
+    last: &mut Option<ConfirmedPush>,
+    st: &CloudState,
+    snapshot: &Value,
+    send: impl FnOnce() -> Result<usize, String>,
+) -> Result<usize, String> {
+    // 请求失败也可能已由服务端落库，下一轮必须重新核对。
+    *last = None;
+    let result = send()?;
+    *last = Some(ConfirmedPush {
+        device: st.device_id,
+        origin: st.server_origin(),
+        hash: hash_json(snapshot),
+        at: std::time::Instant::now(),
+    });
+    Ok(result)
+}
 
 /// 复用的 HTTP 客户端：每次新建阻塞客户端都会另起一个运行时线程并重新加载 TLS，
 /// 30 秒一轮重建一次不划算。连接池只有地址或令牌变了才换（被 401 拒掉的那只也换）。
@@ -139,7 +175,7 @@ fn snapshot_json(cfg: &AppConfig, cloud_tasks_only: bool) -> Value {
 
 /// 立刻推一轮快照。失败时把原因记进 `last_error`，不弹窗、不阻塞执行。
 pub fn push(app: &AppHandle) -> Result<usize, String> {
-    let _guard = PUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut last = PUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let state = app.state::<AppState>();
     let data_dir = state.data_dir.clone();
     let st = store::load(&data_dir);
@@ -153,7 +189,9 @@ pub fn push(app: &AppHandle) -> Result<usize, String> {
         .unwrap_or_else(|e| e.into_inner().clone());
     let snapshot = snapshot_json(&cfg, st.cloud_tasks_only);
     let client = cached_client(&st.server_origin(), &st.token)?;
-    let n = match send_snapshot(app, &client, &snapshot) {
+    let n = match push_and_remember(&mut last, &st, &snapshot, || {
+        send_snapshot(app, &client, &snapshot)
+    }) {
         Ok(n) => n,
         Err(e) => {
             store::note_error(&data_dir, &e);
@@ -172,8 +210,6 @@ pub fn push(app: &AppHandle) -> Result<usize, String> {
 /// 起后台同步线程。与调度线程一样，只依赖 `AppState`，不依赖窗口。
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last_hash = String::new();
-        let mut last_push: i64 = 0;
         // 上一次拉云端执行结果失败的原因。同一个失败每 30 秒重来一次，只记第一次
         let mut runs_error = String::new();
         // 云端状态来自 cloud.dat：没有别处写过就不必每轮重新读盘解密
@@ -198,7 +234,7 @@ pub fn start(app: AppHandle) {
                 }
             };
             if !st.paired() {
-                last_hash.clear();
+                *PUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 continue;
             }
             let client = match cached_client(&st.server_origin(), &st.token) {
@@ -224,7 +260,7 @@ pub fn start(app: AppHandle) {
             }
 
             // 整份替换会删除缺失的任务，后台旧快照不能越过用户刚完成的切换。
-            let push_guard = PUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut push_guard = PUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             if stamp != store::generation()
                 && !revocation_still_applies(&store::load(&data_dir), &st.token)
             {
@@ -244,16 +280,12 @@ pub fn start(app: AppHandle) {
                     .is_some_and(|tasks| tasks.iter().any(|t| t["executor"] == "cloud"));
                 (snapshot, has)
             };
-            let hash = hash_json(&snapshot);
-            let now = chrono::Utc::now().timestamp();
-            if handoff::needs_retry(&snapshot)
-                || hash != last_hash
-                || now - last_push >= FULL_PUSH_SECS
-            {
-                match send_snapshot(&app, &client, &snapshot) {
+            if should_push(push_guard.as_ref(), &st, &snapshot) {
+                match push_and_remember(&mut push_guard, &st, &snapshot, || {
+                    send_snapshot(&app, &client, &snapshot)
+                }) {
                     Ok(_) => {
-                        last_hash = hash;
-                        last_push = now;
+                        let now = chrono::Utc::now().timestamp();
                         let mut st = store::load(&data_dir);
                         st.last_sync = now;
                         st.last_error.clear();

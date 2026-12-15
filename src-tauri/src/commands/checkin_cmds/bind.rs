@@ -98,11 +98,7 @@ pub fn start_site_bind(
         if b.is_some() {
             return Err("已有账号绑定正在进行".into());
         }
-        *b = Some(BindProgress {
-            template: tpl.id.clone(),
-            site: tpl.label.clone(),
-            reauth: reauth.is_some(),
-        });
+        *b = Some(BindProgress::new(&tpl.id, &tpl.label, reauth.is_some()));
     }
     state.bind_cancel.store(false, Ordering::SeqCst);
 
@@ -290,12 +286,13 @@ pub(super) fn run_bind(
         .or(created.as_deref())
         .unwrap_or("__bind__")
         .to_string();
-    let record = crate::run_log::make_checkin_record(
+    let mut record = crate::run_log::make_checkin_record(
         &task_id,
         &format!("{} 账号绑定", job.tpl.label),
         "绑定",
         &result,
     );
+    record.connection_id = Some(conn.id.clone());
     let _ = crate::run_log::append(&state.data_dir, record);
     Ok((ok, receipt, created))
 }

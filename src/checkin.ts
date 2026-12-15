@@ -66,18 +66,6 @@ export function hostOf(origin: string): string {
   }
 }
 
-/**
- * 这次运行读到的余额，一句人话；没读到就是 null。
- * 只显示站点原样报的数，不拿签到前后相减推「这次赚了多少」——
- * 站点偶尔会把余额报成 0，相减会得出耸人听闻的结果。
- */
-export function balanceText(r: CheckinResult): string | null {
-  const b = r.balance?.after ?? r.balance?.before ?? null;
-  if (!b) return null;
-  if (!b.per_unit) return `余额 ${b.quota} 额度`;
-  return `余额 $${(b.quota / b.per_unit).toFixed(2)}`;
-}
-
 /** 站点限流时要求的最短等待，一句人话；没有限流就是 null。 */
 export function retryText(r: CheckinResult): string | null {
   const s = r.retry_after;
@@ -112,6 +100,15 @@ export function checkinAuth(
     return { state: "reauth", connection };
   }
   return { state: "bound", connection };
+}
+
+// 与后端批量预览共用的验收规则。站内登录只核验到账，其他登录方式仍需跨日验收。
+export function siteVerification(task: TaskConfig, auth: CheckinAuth | null) {
+  const template = task.kind === "site-checkin" ? task.template : null;
+  const assisted = template === "jianzhile.assisted";
+  const siteAudit = template === "agentrouter.daily-login" && auth?.state === "bound" && auth.connection.login_method === "site";
+  const pending = !task.cloud && !assisted && !siteAudit && auth?.state === "bound" && !auth.connection.verification?.verified_day;
+  return { assisted, siteAudit, pending };
 }
 
 /** 由云端执行的任务不在这台电脑上跑：「执行」按钮的说明，也是「全部执行一次」跳过它的原因 */

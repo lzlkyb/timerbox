@@ -213,6 +213,7 @@ fn unpairing_takes_every_delegated_task_back_and_collects_its_credentials() {
                 pending: true,
                 cloud: true,
                 last: Default::default(),
+                claim_day: None,
             },
         );
     }

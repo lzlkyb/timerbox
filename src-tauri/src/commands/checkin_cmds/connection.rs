@@ -168,7 +168,7 @@ pub(super) fn save_connection(
 
     // 任务和授权记录写在同一份配置里：要么都在，要么都不在
     let created = create_task.then(|| {
-        let id = super::super::task_cmds::next_task_id(&cfg, crate::config::SITE_CHECKIN_ID);
+        let id = super::super::task_cmds::new_task_id(crate::config::SITE_CHECKIN_ID);
         let mut task = config::TaskConfig {
             id: id.clone(),
             name: if tpl.local_trial() {
@@ -194,7 +194,9 @@ pub(super) fn save_connection(
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
     *current = cfg;
-    state.sched.update_tracks(crate::app_state::tracks_of(&current));
+    state
+        .sched
+        .update_tracks(crate::app_state::tracks_of(&current));
     drop(current);
     for old in &stale {
         if let Err(e) = browser::remove_profile(&state.data_dir, &old.id) {

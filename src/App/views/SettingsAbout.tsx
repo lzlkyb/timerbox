@@ -3,6 +3,7 @@ import { api } from "../../api";
 import { ChevronDown, FileText } from "lucide-react";
 import ChangelogView from "../../ChangelogView";
 import StatusPill from "../../update/StatusPill";
+import { formatCheckedAt } from "../../update/progress";
 import type { UpdateController } from "../../useUpdate";
 import pkg from "../../../package.json";
 
@@ -44,8 +45,6 @@ export default function SettingsAbout({ focusSignal, update }: Props) {
           <p>
             TimerBox v{pkg.version} · 任务按时间表执行，电脑关着也能交给云端代跑。
           </p>
-          {/* 是否最新版是「关于」该回答的第一个问题，不该只藏在页脚徽章里 */}
-          <StatusPill update={update} />
         </div>
         <button
           type="button"
@@ -60,9 +59,26 @@ export default function SettingsAbout({ focusSignal, update }: Props) {
       </div>
 
       <div className="setting-row">
-        <div><strong>诊断日志</strong><p>查看连接、同步和任务执行时的错误信息。</p>
+        <div><strong>软件更新</strong>{update.lastCheckedAt && <p>{formatCheckedAt(update.lastCheckedAt)}</p>}</div>
+        <StatusPill update={update} />
+      </div>
+      <div className="setting-row">
+        <div><label htmlFor="update-preload">自动预下载更新</label>
+          <p>使用网络和磁盘在后台下载并校验安装包，安装和重启前会请你确认。</p></div>
+        <span className="switch">
+          <input id="update-preload" type="checkbox" role="switch" checked={update.autoPreload}
+            onChange={event => update.setAutoPreload(event.target.checked)} />
+          <span className="track" />
+        </span>
+      </div>
+      <div className="setting-row">
+        <div><strong>诊断日志</strong><p>导出仅含版本、平台、错误统计和界面异常时间，不含账号与日志正文。</p>
           {error && <p className="is-error" role="alert">{error}</p>}
         </div>
+        <button className="btn btn-ghost btn-sm" onClick={() => {
+          setError("");
+          void api.exportDiagnostics().catch(e => setError("导出诊断失败，" + String(e)));
+        }}>导出诊断</button>
         <button className="btn btn-ghost btn-sm" onClick={() => {
           setError("");
           void api.openLogFile().catch(e => setError("打开日志失败，" + String(e)));

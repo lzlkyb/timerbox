@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { Sparkles, X } from "lucide-react";
+import { compareVersion } from "../changelog";
+import { PENDING_VERSION_KEY } from "../useUpdate";
 
 /**
  * 上次运行过的版本。
@@ -18,6 +20,7 @@ interface Props {
   currentVersion: string;
   /** 「查看更新内容」：跳到设置页并展开更新历史 */
   onOpenHistory: () => void;
+  onRetry?: () => void;
 }
 
 /**
@@ -29,8 +32,9 @@ interface Props {
  * 只在**版本号变化**的那次启动出现：首次安装没有上次记录，不显示，
  * 免得新用户以为自己刚升级过。
  */
-export default function UpgradeWelcomeBar({ currentVersion, onOpenHistory }: Props) {
+export default function UpgradeWelcomeBar({ currentVersion, onOpenHistory, onRetry }: Props) {
   const [fromVersion, setFromVersion] = useState<string | null>(null);
+  const [incomplete, setIncomplete] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
 
   useEffect(() => {
@@ -38,31 +42,36 @@ export default function UpgradeWelcomeBar({ currentVersion, onOpenHistory }: Pro
     let last: string | null = null;
     try {
       last = localStorage.getItem(LAST_RUN_KEY);
+      const target = localStorage.getItem(PENDING_VERSION_KEY);
+      if (target) {
+        localStorage.removeItem(PENDING_VERSION_KEY);
+        if (compareVersion(currentVersion, target) < 0) setIncomplete(target);
+      }
       localStorage.setItem(LAST_RUN_KEY, currentVersion);
     } catch {
       // 存储不可用（隐私模式等）：静默降级为不显示
       return;
     }
-    if (last && last !== currentVersion) setFromVersion(last);
+    if (last && compareVersion(currentVersion, last) > 0) setFromVersion(last);
   }, [currentVersion]);
 
   useEffect(() => {
-    if (!fromVersion) return;
+    if (!fromVersion || incomplete) return;
     const timer = setTimeout(() => setHidden(true), AUTO_HIDE_MS);
     return () => clearTimeout(timer);
-  }, [fromVersion]);
+  }, [fromVersion, incomplete]);
 
-  if (!fromVersion || hidden) return null;
+  if ((!fromVersion && !incomplete) || hidden) return null;
 
   return (
     <div className="upgrade-welcome" role="status">
       <Sparkles size={13} aria-hidden="true" />
       <span className="uw-text">
-        已升级到 <b>v{currentVersion}</b>
-        <em>从 v{fromVersion}</em>
+        {incomplete ? <>上次更新未完成，当前 v{currentVersion}，目标 v{incomplete}</>
+          : <>已升级到 <b>v{currentVersion}</b><em>从 v{fromVersion}</em></>}
       </span>
-      <button type="button" className="uw-link" onClick={onOpenHistory}>
-        查看更新内容
+      <button type="button" className="uw-link" onClick={incomplete ? () => { setHidden(true); onRetry?.(); } : onOpenHistory}>
+        {incomplete ? "重新检查" : "查看更新内容"}
       </button>
       <button
         type="button"

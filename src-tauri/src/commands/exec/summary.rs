@@ -30,8 +30,6 @@ impl RunSummary {
 pub(super) struct RunOutcome {
     pub(super) record: RunRecord,
     pub(super) last: LastRun,
-    /// 第一条错误文案
-    pub(super) first_error: String,
     pub(super) retryable: bool,
     /// 站点限流时要求的最短重试间隔（秒）
     pub(super) retry_after: Option<i64>,
@@ -65,7 +63,6 @@ pub(super) fn to_outcome(
         retry_after: result.retry_after,
         record,
         last,
-        first_error: result.outcome.message(),
         pause_for,
     }
 }

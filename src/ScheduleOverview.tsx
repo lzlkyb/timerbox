@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Clock3 } from "lucide-react";
 import type { AppConfig, LastRun, Status, TaskConfig } from "./api";
 import { runSummary } from "./执行明细";
 import { MINUTES_PER_DAY, splitNextRun } from "./scheduleTimeline";
@@ -8,6 +8,7 @@ import PlanDrawer from "./TaskCard/PlanDrawer";
 import { useNow } from "./useNow";
 
 interface Props {
+  onLocate: (key: string) => void;
   status: Status | null;
   last: LastRun | null;
   tasks: TaskConfig[];
@@ -19,7 +20,7 @@ interface Props {
 
 const position = (minute: number) => (minute / MINUTES_PER_DAY) * 100 + "%";
 
-export default function ScheduleOverview({ status, last, tasks, remote, device, cloudData, handoffs }: Props) {
+export default function ScheduleOverview({ status, last, tasks, remote, device, cloudData, handoffs, onLocate }: Props) {
   const [open, setOpen] = useState(false);
   const now = useNow();
   const localStatus = new Map(status?.tasks.map(t => [t.task_id, t]));
@@ -27,11 +28,11 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
     const local = localStatus.get(t.id);
     const cloud = t.cloud ? cloudData.get(taskKey(device, t.id))?.task : null;
     const pending = handoffs?.[t.id]?.pending;
-    return { name: t.name, enabled: t.enabled, schedule: t.schedule, zone: cloud?.timezone,
+    return { key: taskKey(null, t.id), name: t.name, enabled: t.enabled, schedule: t.schedule, zone: cloud?.timezone,
       reason: pending ? "交接中" : !t.enabled ? "已暂停" : t.cloud && !cloud?.next_run_at ? "待同步" : "",
       source: t.cloud ? "云端" : "本地", label: t.cloud ? undefined : local?.next_run,
       ts: pending ? null : t.cloud ? cloud?.next_run_at : local?.next_run_at };
-  }).concat(remote.map(t => ({ name: t.name, enabled: t.enabled,
+  }).concat(remote.map(t => ({ key: "remote:" + taskKey(t.device_id, t.local_id), name: t.name, enabled: t.enabled,
     reason: !t.enabled ? "已暂停" : !t.next_run_at ? "待同步" : "",
     schedule: { times: t.schedule?.times ?? [], weekdays: t.schedule?.weekdays ?? [], jitter_mins: t.schedule?.jitter_mins ?? 0 },
     source: "云端 · " + (t.device_name || "其他设备"), zone: t.timezone, ts: t.next_run_at, label: undefined })));
@@ -50,22 +51,47 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
     if (t.schedule.weekdays.length && !t.schedule.weekdays.includes(weekday)) return [];
     return t.schedule.times.map(time => ({ ...t, time, minute: Number(time.slice(0, 2)) * 60 + Number(time.slice(3)) }));
   }).sort((a, b) => a.minute - b.minute);
+  // 密集时点共用入口，避免多个按钮互相覆盖。准确时间仍可在时间表逐条查看。
+  const groups: (typeof slots)[] = [];
+  for (const slot of slots) {
+    if (slot.reason || !Number.isFinite(slot.minute)) continue;
+    const group = groups[groups.length - 1];
+    if (group && slot.minute - group[0].minute < 52) group.push(slot);
+    else groups.push([slot]);
+  }
   return <section className="schedule-board" aria-label="调度概览">
-    <div className="next-execution"><span>下次执行</span><strong>{clock || "—"}</strong></div>
+    <svg className="plan-landscape" aria-hidden="true" viewBox="0 0 510 150" preserveAspectRatio="xMaxYMid slice">
+      <circle cx="338" cy="60" r="31" fill="currentColor" opacity=".72" />
+      {[45, 59, 74, 91, 110].map(r => <circle key={r} cx="338" cy="60" r={r} fill="none" stroke="currentColor" opacity=".28" />)}
+      <path d="M0 107Q80 105 152 77T292 66Q367 90 440 64T520 38V160H0Z" fill="var(--stage)" />
+      <path d="M0 107Q80 105 152 77T292 66Q367 90 440 64T520 38V160H0Z" fill="currentColor" opacity=".12" />
+      <path d="M92 110Q201 102 280 79T437 74T510 45V150H92Z" fill="currentColor" opacity=".18" />
+      <path d="M0 99Q144 69 255 88T438 79T530 67V150H0Z" fill="var(--stage)" />
+    </svg>
+    <div className="next-execution"><span><Clock3 size={14} /> 下次执行</span><strong>{clock || "—"}</strong></div>
     <div className="next-info">
-      <b>{title?.name || localLabel || "正在读取计划…"}</b>
+      <b>{title?.name || localLabel || (status ? "暂无计划" : "正在读取计划…")}</b>
       <span>{title ? [title.source, clock ? context : localLabel].filter(Boolean).join(" · ") : "按计划自动运行"}</span>
     </div>
-    <div className="day-plot" aria-hidden="true">
-      {[...new Set(slots.filter(t => !t.reason).map(t => t.minute))].map(m => <i className="day-slot" key={m} style={{ left: position(m) }} />)}
-      <i className="day-now" style={{ left: current }} />
-      <div className="axis-labels"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
-    </div>
     <button className="agenda-open" onClick={() => setOpen(true)}>今日时间表<ChevronRight size={16} /></button>
+    <div className="day-plot" role="group" aria-label="今日计划时点，不含随机延迟和重试">
+      <div className="day-elapsed" style={{ width: current }} />
+      <time className="day-now" style={{ left: current }}><span>{now.toTimeString().slice(0, 5)}</span></time>
+      {groups.map(group => {
+        const first = group[0];
+        const label = group.map(s => s.time + " " + s.name + " · " + s.source).join("，");
+        return <button key={first.minute} className="day-slot" style={{ left: position(first.minute) }}
+          aria-label={label} title={label} onClick={() => group.length === 1 ? onLocate(first.key) : setOpen(true)}>
+          <span>{group.length > 1 && group.length}</span>
+        </button>;
+      })}
+      <div className="axis-labels" aria-hidden="true">{[0,3,6,9,12,15,18,21,24].map(hour => <span key={hour}>{String(hour).padStart(2, "0")}</span>)}</div>
+    </div>
     {open && <PlanDrawer title="今日时间表" close={() => setOpen(false)}>
       <p className="hint">{now.toLocaleDateString("zh-CN")} · 按计划设定时点排列，不含随机延迟和重试。</p>
       {!slots.length && <p>今日暂无本时区计划</p>}
-      {slots.map((t, i) => <div className="agenda-row" key={i}><b>{t.time}</b><div>{t.name}<div className="hint">{t.source} {t.zone} {t.reason}</div></div></div>)}
+      {slots.map((t, i) => <div className="agenda-row" key={i}><b>{t.time}</b><div>{t.name}<div className="hint">{t.source} {t.zone} {t.reason}</div></div>
+        <button className="btn btn-ghost btn-sm" onClick={() => { setOpen(false); onLocate(t.key); }}>查看任务</button></div>)}
       {separate.length > 0 && <h3>其他时区及待同步计划</h3>}
       {separate.map((t, i) => <div className="agenda-row" key={i}><div>{t.name} · {t.source} {t.reason}
         <div className="hint">{t.zone || "时区待同步"} · {t.schedule.times.join(" / ") || "暂无时点"}</div></div></div>)}

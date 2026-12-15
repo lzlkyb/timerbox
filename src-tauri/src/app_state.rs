@@ -84,19 +84,47 @@ pub struct LastRun {
 /// 进行中的账号绑定，供界面显示「请在弹出的窗口里完成登录」。
 #[derive(Debug, Clone, Serialize)]
 pub struct BindProgress {
+    /// 同一站点重新绑定也要重新确认中断。仅更新预检对外提供这个标识。
+    #[serde(skip)]
+    pub activity_id: String,
     pub template: String,
     pub site: String,
     /// 绑定新账号，还是给已有授权重新登录
     pub reauth: bool,
 }
 
+impl BindProgress {
+    pub fn new(template: &str, site: &str, reauth: bool) -> Self {
+        Self {
+            activity_id: uuid::Uuid::new_v4().to_string(),
+            template: template.into(),
+            site: site.into(),
+            reauth,
+        }
+    }
+}
+
 /// 此刻正在执行的任务。`kind` 是任务类型 id（`zepp-step` / `site-checkin`），
 /// 启动时的签到核实用 `recover`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunningTask {
+    /// 每轮执行独立生成，避免上一次确认沿用到同一任务的重试。
+    #[serde(skip)]
+    pub activity_id: String,
     pub task_id: String,
     pub task_name: String,
     pub kind: String,
+}
+
+impl RunningTask {
+    pub fn new(task_id: &str, task_name: &str, kind: &str) -> Self {
+        Self {
+            activity_id: uuid::Uuid::new_v4().to_string(),
+            task_id: task_id.into(),
+            task_name: task_name.into(),
+            kind: kind.into(),
+        }
+    }
 }
 
 /// 配置 -> 调度轨道。放在这里而不是各调用点各拼一份，避免漏字段。

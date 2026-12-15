@@ -157,31 +157,7 @@ impl CheckinOutcome {
     }
 }
 
-/// 站点额度：用户对象里的余额，连同站点的换算比例。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Balance {
-    /// 余额，站点自己的额度单位
-    pub quota: u64,
-    /// 多少额度单位等于 1 美元
-    pub per_unit: u64,
-}
-
-impl Balance {
-    /// 折成美元。换算比例为 0 时折不了。
-    pub fn dollars(&self) -> Option<f64> {
-        (self.per_unit > 0).then(|| self.quota as f64 / self.per_unit as f64)
-    }
-}
-
-/// 这次运行读到的站点额度：签到前、签到后。读不到的那一头就没有。
-///
-/// 只记站点原样报的数，不去推「这次拿了多少」：站点偶尔会把余额显示成 0
-/// （官网自己都把它列进常见问题），拿两次读数相减会得出耸人听闻的结果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct BalanceReading {
-    pub before: Option<Balance>,
-    pub after: Option<Balance>,
-}
+pub use crate::readings::{Balance, BalanceReading};
 
 /// 一次签到执行的完整结果。不含任何凭据：账号只有脱敏标签。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

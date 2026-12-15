@@ -149,6 +149,11 @@ pub(super) fn probed_site_is_added_bound_and_checked_in() {
     );
     assert_eq!(st(&sb.site).checkin_calls, 1);
 
+    // 模拟同期消费了 20 额度，不能把净增 80 当作回执的 100。
+    assert_eq!(r.balance.before.unwrap().quota, 2000);
+    assert_eq!(r.balance.after.unwrap().quota, 2080);
+    assert_eq!(r.balance.reward.unwrap().amount.as_u64(), Some(100));
+
     // 再跑一次：状态回查说今天已签，不再点按钮
     reopen_today(&sb, &conn);
     let again = run(&sb, &conn, "手动");
@@ -157,6 +162,7 @@ pub(super) fn probed_site_is_added_bound_and_checked_in() {
         "得到 {}",
         again.outcome.message()
     );
+    assert!(again.balance.reward.is_none());
     assert_eq!(st(&sb.site).checkin_calls, 1, "已签到的日子不应再点签到");
 }
 

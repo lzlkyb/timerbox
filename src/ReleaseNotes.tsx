@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { memo, useId, useState, type ReactNode } from "react";
 import { ChevronDown, Sparkles } from "lucide-react";
 import ChangelogView from "./ChangelogView";
 import UpdateNotes from "./UpdateNotes";
@@ -7,6 +7,7 @@ import type { UpdateInfo } from "./api";
 
 interface Props {
   info: UpdateInfo;
+  expanded?: boolean;
 }
 
 /** 分类的色调要和 UpdateNotes 里的保持一致，否则同一个「新增」两处颜色不同 */
@@ -59,14 +60,16 @@ function Fold({ label, children }: { label: string; children: ReactNode }) {
  * 目标版优先用清单里的正文（`body`）——那是发版那一刻从 CHANGELOG 抽的，
  * 万一发布后又更正过，以服务器上的为准；更早的版本只能从包内 CHANGELOG 取。
  */
-export default function ReleaseNotes({ info }: Props) {
+function ReleaseNotes({ info, expanded = true }: Props) {
   const crossed = versionsBetween(info.currentVersion, info.version);
   const target = crossed.find((entry) => entry.version === info.version);
   // 严格早于目标版的那几个「被跳过的版本」
   const older = crossed.filter((entry) => entry.version !== info.version);
   const hasBody = Boolean(info.body?.trim());
 
-  if (!hasBody && crossed.length === 0) return null;
+  if (!hasBody && crossed.length === 0) {
+    return info.currentVersion === info.version ? null : <p className="muted">本次更新暂无说明。</p>;
+  }
 
   const counts = categoryCounts(crossed);
   const total = counts.reduce((sum, row) => sum + row.count, 0);
@@ -75,6 +78,12 @@ export default function ReleaseNotes({ info }: Props) {
 
   return (
     <div className="release-notes">
+      {hasBody ? (
+        <UpdateNotes body={info.body!} expanded={expanded} />
+      ) : target ? (
+        <ChangelogView entries={[target]} limit={1} />
+      ) : <p className="muted">本次更新暂无说明。</p>}
+
       {crossed.length > 1 && total > 0 ? (
         <div className="rn-stats">
           <span className="rn-stats-total">
@@ -90,11 +99,11 @@ export default function ReleaseNotes({ info }: Props) {
         </div>
       ) : null}
 
-      {picks.length >= 2 ? (
+      {expanded && picks.length >= 2 ? (
         <section className="rn-highlights" aria-label="升级亮点">
           <div className="rn-hl-head">
             <Sparkles size={14} aria-hidden="true" />
-            <h4>这次升级，值得期待的变化</h4>
+            <h4>跨版本亮点</h4>
             <span className="rn-hl-count">精选 {picks.length} 项</span>
           </div>
           <ul>
@@ -109,12 +118,6 @@ export default function ReleaseNotes({ info }: Props) {
         </section>
       ) : null}
 
-      {hasBody ? (
-        <UpdateNotes body={info.body} />
-      ) : target ? (
-        <ChangelogView entries={[target]} limit={1} />
-      ) : null}
-
       {older.length > 0 ? (
         <Fold label={`这次还跨过了 ${older.length} 个版本`}>
           <ChangelogView entries={older} limit={older.length} />
@@ -123,3 +126,5 @@ export default function ReleaseNotes({ info }: Props) {
     </div>
   );
 }
+
+export default memo(ReleaseNotes);

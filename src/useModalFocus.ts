@@ -35,7 +35,7 @@ export function useModalFocus<T extends HTMLElement>(
       if (e.key !== "Tab" || !card) return;
       const focusable = Array.from(
         card.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          'a[href], summary, button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
         ),
       ).filter((el) => el.getClientRects().length > 0);
       if (focusable.length === 0) {
@@ -47,7 +47,7 @@ export function useModalFocus<T extends HTMLElement>(
       const last = focusable[focusable.length - 1];
       const current = document.activeElement as HTMLElement | null;
       if (e.shiftKey) {
-        if (current === first || !card.contains(current)) {
+        if (current === card || current === first || !card.contains(current)) {
           e.preventDefault();
           last.focus();
         }

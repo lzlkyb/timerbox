@@ -95,8 +95,61 @@ fn read_request(stream: &mut TcpStream) -> Request {
 }
 
 #[test]
+fn settings_read_public_build_info_and_accept_older_responses() {
+    for with_build in [false, true] {
+        let (client, requests) = fake_cloud(move |_| {
+            let mut body = json!({
+                "service": "timerbox-cloud", "version": "0.3.0", "api_version": 1,
+                "registration": "invite", "agentrouter_claim": true
+            });
+            if with_build {
+                body["snapshot_schema"] = json!(3);
+                body["revision"] = json!("abc1234");
+                body["built_at"] = json!("2026-12-15T01:02:03Z");
+            }
+            (200, body.to_string())
+        });
+        let meta =
+            tauri::async_runtime::block_on(crate::commands::test_cloud(client.base)).unwrap();
+        let request = requests.recv().unwrap();
+        assert_eq!(request.target, "/api/meta");
+        assert!(request.authorization.is_empty());
+        let result = serde_json::to_value(meta).unwrap();
+        assert_eq!(result["agentrouter_claim"], true);
+        if with_build {
+            assert_eq!(result["snapshot_schema"], 3);
+            assert_eq!(result["revision"], "abc1234");
+            assert_eq!(result["built_at"], "2026-12-15T01:02:03Z");
+        } else {
+            assert_eq!(result["snapshot_schema"], 0);
+            assert!(result["revision"].is_null() && result["built_at"].is_null());
+        }
+    }
+}
+
+#[test]
+fn settings_reject_unrelated_services_and_unsupported_or_missing_apis() {
+    for (service, api, reason) in [
+        ("other", Some(1), "不是 TimerBox"),
+        ("timerbox-cloud", Some(2), "不兼容"),
+        ("timerbox-cloud", None, "缺少 API"),
+    ] {
+        let (client, _) = fake_cloud(move |_| {
+            let mut body = json!({"service": service, "version": "1", "registration": "open"});
+            if let Some(api) = api {
+                body["api_version"] = json!(api);
+            }
+            (200, body.to_string())
+        });
+        let err =
+            tauri::async_runtime::block_on(crate::commands::test_cloud(client.base)).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    }
+}
+
+#[test]
 fn handoff_requires_explicit_server_support() {
-    for schema in [None, Some(1), Some(2)] {
+    for schema in [None, Some(1), Some(2), Some(3)] {
         let (client, requests) = fake_cloud(move |_| {
             let mut body = json!({"service":"timerbox-cloud","version":"1","api_version":1,"registration":"invite"});
             if let Some(v) = schema {
@@ -104,7 +157,7 @@ fn handoff_requires_explicit_server_support() {
             }
             (200, body.to_string())
         });
-        assert_eq!(client.require_handoff().is_ok(), schema == Some(2));
+        assert_eq!(client.require_handoff().is_ok(), schema >= Some(2));
         assert_eq!(requests.recv().unwrap().target, "/api/meta");
     }
 }

@@ -21,10 +21,11 @@ import {
   type TaskStatus,
   specOf,
 } from "./api";
-import { checkinDetail, checkinTone, cloudBlockReason, checkinAuth, runBlockReason, taskCanRun } from "./checkin";
+import { checkinDetail, checkinTone, cloudBlockReason, checkinAuth, runBlockReason, siteVerification, taskCanRun } from "./checkin";
 import PlanDrawer from "./TaskCard/PlanDrawer";
-import { cloudProgress, displayTime, nextCloudTime, type CloudSnapshot } from "./planState";
-import { balanceText, stepText, runSummary } from "./执行明细";
+import Receipt, { type ReceiptControl } from "./TaskCard/任务回执";
+import { displayTime, nextCloudTime, taskResult, type CloudSnapshot } from "./planState";
+import { balanceText, stepText, uncertainStep } from "./执行明细";
 import { useTwoStep } from "./useTwoStep";
 import { useLocalDay } from "./useNow";
 import type { Notify } from "./App/useToast";
@@ -32,11 +33,13 @@ import type { Notify } from "./App/useToast";
 const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
 
 interface Props {
+  receipt?: ReceiptControl;
   onDrawerChange?: (open: boolean) => void;
   task: TaskConfig;
   snapshot?: CloudSnapshot;
   accountLabel?: string;
   record?: RunRecord;
+  resultState?: ReturnType<typeof taskResult>;
   onViewLog?: (id: string) => void;
   status?: TaskStatus;
   running: boolean;
@@ -70,9 +73,11 @@ interface Props {
 }
 
 export default function TaskCard({
+  receipt,
   onDrawerChange,
   task,
   record,
+  resultState,
   snapshot,
   accountLabel,
   onViewLog,
@@ -119,7 +124,7 @@ export default function TaskCard({
   const spec = specOf(task);
   const manual = task.kind === "manual-checkin" ? task : null;
   const target = manual && candidates.find((s) => s.id === manual.site);
-  const day = useLocalDay();
+  const day = useLocalDay(task.kind === "daily-checkin" ? "Asia/Shanghai" : undefined);
   const confirmed = manual?.confirmed_day === day;
   const [confirming, setConfirming] = useState(false);
   const [previewing, setPreviewing] = useState(false);
@@ -175,21 +180,22 @@ export default function TaskCard({
     : runBlockReason(task, accountCount, connections);
   const needsAuth = auth !== null && auth.state !== "bound";
   const cloudOn = task.cloud;
-  const assisted = checkin?.template === "jianzhile.assisted";
-  const pending = !assisted && !cloudOn && auth?.state === "bound" && !bound?.verification?.verified_day;
+  const claiming = task.kind === "daily-checkin" && task.site === "agentrouter-claim";
+  const auditing = task.kind === "daily-checkin" && task.site === "agentrouter";
+  const { assisted, siteAudit, pending } = siteVerification(task, auth);
   const progress = bound?.verification?.first_day
     ? "已验证 1 天 · 重启 TimerBox 后请在另一天再执行一次"
     : "待验证 · 请先单独执行，跨日并重启验证后开始定时";
   const cloudReason = cloudBlockReason(task, accountCount, templates) ??
     (!cloudOn && needsAuth ? "请先绑定有效的站点账号，再切换到云端" : pending ? "请先在本机完成两个签到日和重启验证" : null);
-  // 不满足条件的任务不提供开关，只把原因淡淡地写在那里；
-  // 已经开着的一律留开关 —— 总得关得掉
-  const cloudOffered = cloudOn || cloudReason === null;
+  // AgentRouter 暂停新增云端任务，已托管的任务仍要能切回本地。
+  const hideCloud = !cloudOn && (claiming || auditing || checkin?.template === "agentrouter.daily-login");
+  const cloudOffered = cloudOn || (!hideCloud && cloudReason === null);
 
   const waiting = Boolean(cloud && !cloud.cloud);
   const switching = cloudBusy !== null;
   const locked = handingOff || switching || waiting || cloud?.busy || !onSetCloud;
-  const uploadHint = task.kind === "daily-checkin" ? "加密上传该账号的访问令牌" : checkin ? "加密上传站点登录会话" : "加密上传 Zepp 账号和密码";
+  const uploadHint = claiming ? "加密上传站内密码和个人令牌" : task.kind === "daily-checkin" ? "加密上传该账号的访问令牌" : checkin ? "加密上传站点登录会话" : "加密上传 Zepp 账号和密码";
 
   /** 开关「由云端执行」。后端给的原因原样留在卡片上：toast 一闪而过，来不及读 */
   async function setCloud(enabled: boolean) {
@@ -262,34 +268,47 @@ export default function TaskCard({
       : task.schedule.weekdays.map((d) => `周${WEEK_LABELS[d]}`).join("、");
   const jitterText = task.schedule.jitter_mins > 0 ? `+0~${task.schedule.jitter_mins} 分` : "准点";
   const timeText = task.schedule.times.join(" / ");
-  const previousAccount = record?.checkin?.account || (record?.results.length === 1 ? record.results[0].user : "");
-  const accountChanged = record?.checkin && (task.kind === "site-checkin"
-    ? record.checkin.template_id !== task.template || previousAccount !== bound?.account_label
-    : task.kind === "daily-checkin" && previousAccount !== task.name);
+  const { previousAccount, accountChanged, info, useCloudResult, summary, attention, uncertain: pendingResult } =
+    resultState ?? taskResult(task, record, snapshot, task.kind === "daily-checkin" ? task.name :
+      task.kind === "zepp-step" && accountCount === 1 ? accountLabel : bound?.account_label, day);
   const isRunning = running && runningTaskId === task.id;
 
-  const info = cloudProgress(snapshot);
   const cloudPending = task.cloud && (info.busy || sending);
   const blocked = switching || handingOff || isRunning || cloudPending;
   const Tile = manual ? Bell : task.kind === "zepp-step" ? Footprints : checkin ? KeyRound : Gift;
   const next = handingOff ? "交接中" : !task.enabled ? "已暂停" : !timeText ? "未设时间"
     : task.cloud ? nextCloudTime(snapshot?.task?.next_run_at) : needsAuth ? "待授权" : pending ? "待验证"
     : status?.next_run.split("（")[0] || "计算中…";
-  const useCloudResult = task.cloud && info.label && (info.busy || !record ||
-    (info.at ?? 0) * 1000 > Date.parse(record.time.replace(" ", "T")));
   const outcome = record?.checkin?.outcome;
-  const uncertain = !manual && !needsAuth && (useCloudResult ? info.uncertain : outcome?.code === "needs-verification" || outcome?.code === "unconfirmed");
+  const uncertain = !manual && !needsAuth && pendingResult;
   const notice = handingOff ? "等待同步" : switching ? "正在切换" : isRunning || sending ? "执行中…"
     : needsAuth ? (auth.state === "reauth" ? "需重新授权" : "待授权") : status?.has_retry ? "待重试"
     : manual ? confirmed ? "今日已手动确认" : "待手动签到" : pending ? progress.split(" · ")[0] : blockReason;
-  const summary = useCloudResult ? info.label : accountChanged ? "历史账号记录" : record ? runSummary(record) : "尚无记录";
   const [headline, ...rest] = summary.split(" · ");
-  const tone = notice || uncertain || (useCloudResult ? info.attention : record && (record.failed || (outcome && checkinTone(outcome) === "warn")))
-    ? "warn" : !useCloudResult && record && (outcome ? checkinTone(outcome) === "ok" : record.success && record.results.every(r => r.cloud_step != null)) ? "ok" : "";
+  const tone = notice || attention ? "warn" : !useCloudResult && !accountChanged && record &&
+    (outcome ? checkinTone(outcome) === "ok" : record.success && record.results.every(r => r.cloud_step != null)) ? "ok" : "";
   const resultTime = useCloudResult ? displayTime(info.at) : record?.time.slice(5, 16);
   const context = useCloudResult ? info.retry : rest.join(" · ");
   const shortTime = task.schedule.times.length > 1 ? task.schedule.times.length + " 个时点" : timeText;
-  const account = bound?.account_label || target?.label || (task.kind === "zepp-step" && accountLabel) || siteLabel || KIND_LABEL[task.kind];
+  const account = bound?.account_label || target?.label || (task.kind === "zepp-step" && accountLabel) || siteLabel || (claiming ? "自动领取" : auditing ? "只核验到账" : KIND_LABEL[task.kind]);
+
+  const result = (open || receipt?.selected) && <div className="drawer-result">
+    <strong className={tone}>{notice || (record && record.results.length > 1 ? summary : headline)}</strong>
+    {notice && <p>{pending ? progress : handingOff ? "等待交接回执，确认前本机暂停执行" : summary}</p>}
+    {useCloudResult && <p>{resultTime} {info.retry} {info.detail}</p>}
+    {record && <>
+      <p className="receipt-time">{useCloudResult ? "上一条日志 · " : accountChanged ? "历史账号 · " : ""}{record.time} · {record.trigger} {previousAccount !== task.name && previousAccount}</p>
+      {record.checkin ? <>
+        <div className="receipt-readings">{balanceText(record.checkin, true).split(" · ").filter(Boolean).map((text, i) => <span key={i}>{text}</span>)}</div>
+        <p>{checkinDetail(record.checkin.outcome)}</p>
+      </> : record.results.map((r, i) => <div key={i} className="receipt-account">
+        {record.results.length > 1 && <b>{r.user}</b>}
+        {!uncertainStep(r) && <div className="receipt-readings">{stepText(r, true).split(" · ").filter(Boolean).map((text, n) => <span key={n}>{text}</span>)}</div>}
+        <p>{r.message}</p>
+      </div>)}
+      {onViewLog && <button className="btn btn-ghost btn-sm" onClick={() => { if (open) setOpen(false); onViewLog(record.id); }}>查看执行日志</button>}
+    </>}
+  </div>;
 
   return (
     <div className="task" data-task-id={task.id}>
@@ -299,14 +318,14 @@ export default function TaskCard({
           <div className="task-main">
             <button className="task-name" onClick={() => setOpen(true)}>{task.name || KIND_LABEL[task.kind]}</button>
             <div className="task-tags">
-              <div className="task-location">
+              {hideCloud ? <span>本地</span> : <div className="task-location">
                 <button type="button" aria-pressed={cloudOn} disabled={locked || blocked || !cloudOffered}
                   title={cloudOn ? "切回本地执行" : cloudReason ?? "切换到云端，将" + uploadHint}
                   onClick={() => requestLocation(!cloudOn)}>
                   {cloudOn ? <Cloud size={13} /> : <Monitor size={13} />}{cloudOn ? "云端" : "本地"}
                   {cloudOffered && <ChevronDown size={11} />}
                 </button>
-              </div>
+              </div>}
               <span>{account}</span>
             </div>
           </div>
@@ -315,12 +334,12 @@ export default function TaskCard({
           <strong>{next}</strong>
           <span>{timeText ? [weekdayText, shortTime, task.schedule.jitter_mins ? jitterText : ""].filter(Boolean).join(" · ") : "未设置执行时间"}</span>
         </button>
-        <button className="task-result" onClick={() => setOpen(true)}>
+        <button className="task-result" aria-expanded={receipt?.selected} title="查看执行回执" onClick={receipt?.toggle ?? (() => setOpen(true))}>
           <strong className={tone}>{tone === "ok" ? <CircleCheck size={14} /> : tone === "warn" ? <CircleAlert size={14} /> : <History size={14} />}{notice || headline}</strong>
           <span>{[resultTime, notice ? (record || useCloudResult ? summary : "") : context].filter(Boolean).join(" · ") || (task.enabled ? "查看详情" : "定时执行已关闭")}</span>
         </button>
         <div className="task-actions">
-          {handingOff || cloudPending || uncertain ? (
+          {handingOff || cloudPending || (uncertain && !auditing && !siteAudit) ? (
             <button className="btn btn-ghost btn-sm" onClick={() => setOpen(true)}>{uncertain ? "查看结果" : "查看进度"}</button>
           ) : !task.enabled && !needsAuth ? (
             <button className="btn btn-ghost btn-sm" disabled={blocked} onClick={() => { onChange({ enabled: true }); onCommit(); }}>恢复</button>
@@ -384,22 +403,16 @@ export default function TaskCard({
         {cloud?.cloud?.paired && <button className="btn btn-sm btn-ghost" disabled={cloud.busy} onClick={cloud.sync}>重新同步</button>}
       </p>}
       {!handingOff && cloudError && <p className="hint location-feedback task-cloud-error" role="alert">{cloudError}</p>}
+      {receipt?.selected && !open && <Receipt control={receipt} title={task.name || KIND_LABEL[task.kind]}
+        subtitle={[account, cloudOn ? "云端执行" : "本地执行", next].join(" · ")} onDetails={() => setOpen(true)}>
+        {result}
+      </Receipt>}
       {open && !locationAction && (
         <PlanDrawer title="任务详情" close={() => setOpen(false)}>
           <h3>{task.name}</h3>
           {bound?.verification?.verified_day && !needsAuth && <p className="hint">{siteLabel} · 本机已验证 · {bound.verification.verified_day}</p>}
           <p className="hint">{KIND_LABEL[task.kind]} · {account} · {cloudOn ? "云端执行" : "本地执行"}</p>
-          <div className="drawer-result">
-            <strong className={tone}>{notice || summary}</strong>
-            {notice && <p>{pending ? progress : handingOff ? "等待交接回执，确认前本机暂停执行" : summary}</p>}
-            {useCloudResult && <p>{resultTime} {info.retry} {info.detail}</p>}
-            {record && <>
-              <p>{record.time} · {record.trigger} {previousAccount}</p>
-              {record.checkin ? <p>{balanceText(record.checkin, true)} {checkinDetail(record.checkin.outcome)}</p> :
-                record.results.map((r, i) => <p key={i}>{r.user} · {stepText(r, true)} {r.message}</p>)}
-              {onViewLog && <button className="btn btn-ghost btn-sm" onClick={() => { setOpen(false); onViewLog(record.id); }}>查看执行日志</button>}
-            </>}
-          </div>
+          {result}
           {cloudError && <p className="hint task-cloud-error">{cloudError}</p>}
           <fieldset disabled={blocked} className="task-body">
           <div className="drawer-actions">
@@ -445,7 +458,10 @@ export default function TaskCard({
           </div>
 
           {task.kind === "daily-checkin" && (
-            <p className="hint">后台查询今日状态，未签才领取。云端按北京时间执行。授权过期时，先切回本机，再从新建任务更新该账号的授权。</p>
+            <p className="hint">
+              {claiming ? "按北京时间核对流水，未到账时自动登录领取。" : auditing ? "仅核对今日签到流水和余额，不代领。" : "后台查询今日状态，未签才领取。"}
+              {!claiming && !hideCloud && "云端按北京时间执行。授权过期时，先切回本机，再从新建任务更新该账号的授权。"}
+            </p>
           )}
           {manual && (
             <div className="field">
@@ -460,7 +476,7 @@ export default function TaskCard({
               <p className="hint">{target?.note} 确认只记录本机日期，不核验到账。{manual.confirmed_day && " 上次确认 " + manual.confirmed_day}</p>
             </div>
           )}
-          <CloudField
+          {!hideCloud && <CloudField
             taskId={task.id}
             checkin={checkin !== null}
             offered={cloudOffered}
@@ -471,7 +487,7 @@ export default function TaskCard({
             onToggle={requestLocation}
             disabled={locked}
             onRetry={cloud?.retryCreds}
-          />
+          />}
 
           {checkin && (
             <div className="field">
@@ -481,8 +497,12 @@ export default function TaskCard({
                   <span>
                     {siteLabel} · {auth.connection.account_label}
                   </span>
-                  <span className="muted">通过 {methodLabel} 登录</span>
-                  {!task.cloud && site && "Click" in site.action && (
+                  <span className="muted">{siteAudit ? "站内登录 · 仅定时核验到账" : "通过 " + methodLabel + " 登录"}</span>
+                  {!task.cloud && site?.id === "agentrouter.daily-login" && onBind && (
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={running || binding || previewing}
+                      onClick={() => onBind(checkin, "reauth")}>重新登录并核对</button>
+                  )}
+                  {!task.cloud && site && ("Click" in site.action || site.id === "agentrouter.daily-login") && (
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => void preview()}
                       disabled={running || binding || previewing} title="仅查询当前账号，不提交签到，不计入验收">
                       {previewing ? "正在查询…" : "只查今日状态"}

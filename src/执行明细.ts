@@ -1,5 +1,5 @@
 import type { AccountResult, CheckinResult, LastRun, RunRecord } from "./api";
-import { checkinLabel } from "./checkin";
+import { checkinLabel, checkinTone } from "./checkin";
 
 const numbers = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 17 });
 const fmt = (n: number) => numbers.format(n);
@@ -11,7 +11,13 @@ function change(label: string, before: number, after: number, unit: string) {
   return label + (after < before ? "净减 " : "净增 ") + fmt(Math.abs(after - before)) + " " + unit;
 }
 
+// 旧云端把待核实的刷步计入 failed，回执文本是旧日志保留的唯一判据。
+export function uncertainStep(row: AccountResult) {
+  return !row.success && row.message.startsWith("结果待核实");
+}
+
 export function stepText(row: AccountResult, full = false) {
+  if (uncertainStep(row)) return "";
   const { reading, step, cloud_step: after } = row;
   const before = reading?.before;
   const target = count(step) ? fmt(step) + " 步" : "";
@@ -32,7 +38,7 @@ export function balanceText(result: CheckinResult, full = false) {
   const b = result.balance;
   const before = b?.before?.quota;
   const after = b?.after?.quota;
-  if (b && ["agentrouter.daily-login", "agentrouter-audit-checkin"].includes(result.template_id)) {
+  if (b && ["agentrouter.daily-login", "agentrouter-audit-checkin", "agentrouter-claim-checkin"].includes(result.template_id)) {
     const amount = b.today_usd;
     const usd = (n: number) => "$" + fmt(Math.round(n * 1e6) / 1e6);
     const total = (label: string, value?: number | null) =>
@@ -61,11 +67,25 @@ export function balanceText(result: CheckinResult, full = false) {
   ]);
 }
 
+export function runVerdict(run: Pick<LastRun, "success" | "failed" | "results" | "checkin">) {
+  if (run.checkin) {
+    const { outcome } = run.checkin;
+    const pending = outcome.code === "needs-verification" || outcome.code === "unconfirmed";
+    const status = checkinLabel(outcome);
+    return { status, pending, failed: !pending && checkinTone(outcome) === "warn",
+      summary: join([status, balanceText(run.checkin)]) };
+  }
+  const count = run.results?.filter(uncertainStep).length ?? 0;
+  const failures = Math.max(0, run.failed - count);
+  const status = failures ? run.success ? "部分失败" : "失败"
+    : count ? "结果待核实" : run.success ? "成功" : "无结果";
+  const summary = run.results?.length === 1 ? join([status, stepText(run.results[0])])
+    : join(["成功 " + run.success, "失败 " + failures, count > 0 && "待核实 " + count]);
+  return { status, pending: count > 0, failed: failures > 0, summary };
+}
+
 export function runSummary(run: Pick<LastRun, "success" | "failed" | "results" | "checkin">) {
-  if (run.checkin) return join([checkinLabel(run.checkin.outcome), balanceText(run.checkin)]);
-  const row = run.results?.length === 1 ? run.results[0] : null;
-  if (row) return join([row.success ? "成功" : "失败", stepText(row)]);
-  return "成功 " + run.success + " · 失败 " + run.failed;
+  return runVerdict(run).summary;
 }
 
 // 云端补拉的旧记录可能比本地新记录更晚入库。相同时间保留日志靠前的一条。

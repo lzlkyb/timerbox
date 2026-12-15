@@ -1,3 +1,9 @@
+:root[data-panel-paused] *,
+:root[data-panel-paused] *::before,
+:root[data-panel-paused] *::after {
+  animation-play-state: paused !important;
+}
+
 /* Theme roles are shared by the workbench, its editors, and update dialogs. */
 :root {
   color-scheme: light;

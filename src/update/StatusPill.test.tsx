@@ -13,6 +13,11 @@ const idle: UpdateState = {
 function controller(over: Partial<UpdateController> = {}): UpdateController {
   return {
     state: idle,
+    autoPreload: true,
+    setAutoPreload: vi.fn(),
+    ignore: vi.fn(),
+    prompted: null,
+    markPrompted: vi.fn(),
     busy: false,
     busyLabel: "",
     busyTask: null,

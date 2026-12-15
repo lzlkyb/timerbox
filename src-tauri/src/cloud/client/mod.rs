@@ -24,7 +24,11 @@ pub struct Meta {
     pub api_version: u32,
     #[serde(default)]
     pub snapshot_schema: u32,
+    #[serde(default)]
+    pub agentrouter_claim: bool,
     pub registration: String,
+    pub revision: Option<String>,
+    pub built_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -99,6 +103,9 @@ impl CloudClient {
 
     pub fn meta(&self) -> Result<Meta, String> {
         let v = self.get("/api/meta")?;
+        if v["service"] == "timerbox-cloud" && v["api_version"].is_null() {
+            return Err("云端缺少 API 版本，无法确认兼容性".into());
+        }
         serde_json::from_value(v).map_err(|e| format!("服务端返回的版本信息不对: {e}"))
     }
 

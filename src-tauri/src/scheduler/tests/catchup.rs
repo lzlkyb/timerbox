@@ -87,3 +87,29 @@ pub(super) fn catch_up_slot_maps_to_todays_plan_instance() {
     );
     assert_eq!(slot_ts_of_day("25:00", now), None);
 }
+
+#[test]
+fn returning_task_replays_only_the_latest_unacknowledged_slot_in_transit() {
+    let start = at("2026-12-10 08:29:00").timestamp_millis();
+    let now = at("2026-12-10 08:31:00");
+    let slot = at("2026-12-10 08:30:00").timestamp();
+    let next = at("2026-12-10 12:00:00").timestamp();
+    let mut prior = Marker {
+        date: "2026-12-10".into(),
+        slot: "08:00".into(),
+    };
+    let restored = |last: &Marker, since, now| {
+        let mut task = new_track(seed("returned", &["08:00", "08:30", "12:00"], 0));
+        resume_track(&mut task, last, since, now);
+        task.plan.unwrap()
+    };
+    let due = restored(&prior, start, now);
+    assert_eq!((due.slot_ts, due.fire_ts), (slot, now.timestamp()));
+    assert_eq!(restored(&prior, now.timestamp_millis(), now).slot_ts, next);
+    assert_eq!(
+        restored(&prior, start, at("2026-12-10 08:29:59")).fire_ts,
+        slot
+    );
+    prior.slot = "08:30".into();
+    assert_eq!(restored(&prior, start, now).slot_ts, next);
+}

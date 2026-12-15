@@ -44,4 +44,35 @@ describe("状态刷新的先后顺序", () => {
     await act(async () => { pending[0](status({ next_run: "旧的" })); });
     expect(data.status?.next_run).toBe("新的");
   });
+
+  it("轮询回来的内容没变就不重设状态、不重渲", async () => {
+    mocks.invoke.mockImplementation((name: string) => {
+      if (name === "get_status") return Promise.resolve(status({ next_run: "同一刻" }));
+      return Promise.resolve(null);
+    });
+
+    let renders = 0;
+    let data!: AppData;
+    function Probe() {
+      renders += 1;
+      data = useAppData(() => {});
+      return null;
+    }
+    await act(async () => {
+      root.render(<Probe />);
+    });
+    // 先读一次，记下当前状态对象
+    await act(async () => {
+      await data.refreshStatus();
+    });
+    const beforeStatus = data.status;
+    const beforeRenders = renders;
+
+    // 同样内容再来一次：状态对象保持原引用，组件不再重渲
+    await act(async () => {
+      await data.refreshStatus();
+    });
+    expect(data.status).toBe(beforeStatus);
+    expect(renders).toBe(beforeRenders);
+  });
 });

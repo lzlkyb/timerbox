@@ -18,12 +18,17 @@ pub mod marker;
 pub mod migrate;
 pub mod net;
 pub mod notify;
+#[path = "../../cloud/src/执行读数.rs"]
+pub mod readings;
 pub mod run_log;
 pub mod runner;
 pub mod scheduler;
 pub mod store;
 pub mod supervisor;
 pub mod token_cache;
+#[path = "托盘更新.rs"]
+mod tray_update;
+mod ui_health;
 pub mod update;
 pub mod vault;
 pub mod window;
@@ -38,6 +43,11 @@ use app_state::AppState;
 
 /// 展示名，统一从这里取，避免窗口/托盘/通知各写一遍导致不一致。
 pub const APP_NAME: &str = "TimerBox";
+
+// macOS 关窗只隐藏。主窗口还在时的系统退出请求包括 ⌘Q。
+fn prevent_exit(quitting: bool, mac: bool, code: Option<i32>, window_alive: bool) -> bool {
+    !(quitting || mac && (code.is_some() || window_alive))
+}
 
 /// 生成 Tauri 上下文，并在 mac 上把主窗口改写成 Overlay 标题栏。
 ///
@@ -144,6 +154,7 @@ pub fn run() {
             // 而 release 构建没有控制台，晚一步初始化就等于这几步全部无声。
             logger::init(&data_dir);
 
+            ui_health::init(app);
             // 改名迁移：必须在 config::load 之前，否则读到的是空配置
             let report = migrate::migrate_data_dir(&data_dir);
             if report.did_migrate() {
@@ -214,7 +225,7 @@ pub fn run() {
                 .menu(&menu)
                 .title(APP_NAME)
                 .tooltip("TimerBox · 本地定时任务")
-                .show_menu_on_left_click(false)
+                .show_menu_on_left_click(cfg!(target_os = "macos"))
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => window::ensure(app),
                     "run" => {
@@ -236,6 +247,9 @@ pub fn run() {
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
+                    if cfg!(target_os = "macos") {
+                        return;
+                    }
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
@@ -249,6 +263,7 @@ pub fn run() {
                 .build(app)?;
 
             app.manage(state);
+            tray_update::start(handle.clone());
 
             // 恢复上次的窗口尺寸/位置（首次启动 prefs 里没有坐标，直接跳过）。
             // 放在 setup 里而不是等前端，是为了避免「先按默认尺寸画一帧再跳」。
@@ -330,16 +345,19 @@ pub fn run() {
                     // 必须当场修：切应用回来可能只来这一个事件，等不到第二次。
                     window_guard::guard(window, window_guard::Trigger::Focus);
                 }
-                #[cfg(target_os = "macos")]
                 WindowEvent::Destroyed if window.label() == window::MAIN => {
+                    ui_health::closed(window.app_handle());
                     // 观察者绑定在 NSWindow 上，窗口销毁后必须摘掉，否则重建时
                     // 会留下指向旧窗口的引用。
+                    #[cfg(target_os = "macos")]
                     mac_window::detach();
                 }
                 _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
+            ui_health::ui_heartbeat,
+            ui_health::export_diagnostics,
             commands::get_config,
             commands::save_config,
             commands::preview_run_now,
@@ -391,6 +409,8 @@ pub fn run() {
             update::check_update,
             update::download_update,
             update::install_update,
+            update::restart_update,
+            tray_update::update_preferences,
             update::cancel_download,
             update::get_update_state,
             update::update_activity,
@@ -418,18 +438,29 @@ pub fn run() {
 
         // 关窗销毁最后一个窗口后，Tauri 会触发 ExitRequested 并默认退出进程。
         // 对一个托盘常驻应用来说这是灾难：关个窗口就把所有定时任务停掉，而用户
-        // 完全不会意识到（没有报错、没有提示）。所以只有托盘「退出」才真退出。
+        // 完全不会意识到（没有报错、没有提示）。保留显式退出和升级重启。
         //
         // 这一条是实测抓出来的：改造后第一次关窗，宿主进程直接消失，
         // 只剩 WebView2 少了一个 —— 如果不拦，功能会从「省内存」变成「关窗即停」。
-        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+        if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
             let quitting = app_handle
                 .try_state::<AppState>()
                 .map(|state| state.quitting.load(std::sync::atomic::Ordering::SeqCst))
                 .unwrap_or(false);
-            if !quitting {
+            let alive =
+                cfg!(target_os = "macos") && app_handle.get_webview_window(window::MAIN).is_some();
+            if prevent_exit(quitting, cfg!(target_os = "macos"), code, alive) {
                 api.prevent_exit();
             }
         }
     });
+}
+
+#[test]
+fn closing_last_window_keeps_scheduler_but_explicit_quit_and_restart_work() {
+    assert!(prevent_exit(false, false, None, false));
+    assert!(prevent_exit(false, true, None, false));
+    assert!(!prevent_exit(false, true, None, true));
+    assert!(!prevent_exit(false, true, Some(0), false));
+    assert!(!prevent_exit(true, false, Some(0), true));
 }

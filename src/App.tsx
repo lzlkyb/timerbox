@@ -403,7 +403,7 @@ export default function App() {
         </div>
       )}
 
-      <UpgradeWelcomeBar currentVersion={pkg.version} onOpenHistory={openHistory} />
+      <UpgradeWelcomeBar currentVersion={pkg.version} onOpenHistory={openHistory} onRetry={update.check} />
     </div>
   );
 }

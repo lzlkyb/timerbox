@@ -24,7 +24,7 @@ jobs:
   # 其余三条在 scripts/preflight-release.mjs 里，本地能直接跑、也有单测。
   preflight:
     name: 发版前置检查（tag 归属 / 版本号 / 更新日志）
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -68,6 +68,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 覆盖升级脚本测试直接读取历史标签
 
       - name: 安装 Rust
         uses: dtolnay/rust-toolchain@1.96.0
@@ -307,6 +309,54 @@ jobs:
         run: cargo test
         working-directory: cloud
 
+      - name: 备份恢复和宿主机告警
+        run: python3 -B -m unittest discover -s ops -p 'test_*.py'
+        working-directory: cloud
+
+  # 与正式构建分机。手动运行即便选中 tag 也只做验收，正式构建依赖 push 专有的 preflight。
+  upgrade:
+    name: 隔离覆盖升级（${{ matrix.baseline }} / ${{ matrix.platform }}）
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline: [same, v0.2.4]
+        platform: [windows-x86_64, darwin-aarch64, darwin-x86_64]
+        include:
+          - os: windows-latest
+            platform: windows-x86_64
+          - os: macos-15
+            platform: darwin-aarch64
+          - os: macos-15-intel
+            platform: darwin-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: 旧版发起更新并验证新版调度
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: node scripts/覆盖升级.mjs ${{ matrix.platform }} ${{ matrix.baseline }}
+      - name: 留存脱敏结果与窗口截图
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upgrade-${{ matrix.baseline }}-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/p3-evidence/
+          if-no-files-found: error
+          retention-days: 14
+
   # ── 发布：Windows 与 macOS 各自打包，最后在一个 job 里合并清单并发布 ──
   # 三个 job 而不是一个，是因为 mac 的包必须在 macOS 上构建（lipo 合并架构、
   # codesign 也只能在那里做）。两个平台各自产出「只含自己平台的清单」，
@@ -524,8 +574,8 @@ jobs:
   # 却是一个「已经发布、但装了会 404」的版本。核对过再公开，出错留在草稿里。
   publish:
     name: 合并清单并发布
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [preflight, check, cloud, e2e, mac, release-windows, release-macos]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [preflight, check, cloud, e2e, mac, upgrade, release-windows, release-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

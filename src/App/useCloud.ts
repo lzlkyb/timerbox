@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type AppCloudDashboard, type CloudState } from "../api";
+import { whileVisible } from "../panelActivity";
+import { api, type AppCloudDashboard, type CloudMeta, type CloudState } from "../api";
 
 export interface CloudCtl {
   cloud: CloudState | null;
@@ -16,7 +17,7 @@ export interface CloudCtl {
   /** 时间戳 → 本地时间；0 表示从未同步过 */
   time: (ts: number) => string;
   saveOrigin: (raw: string) => Promise<void>;
-  test: () => Promise<void>;
+  test: () => Promise<CloudMeta | null>;
   pair: () => Promise<void>;
   unpair: () => Promise<void>;
   sync: () => Promise<void>;
@@ -83,6 +84,7 @@ export function useCloud(): CloudCtl {
 
   function editOrigin(value: string) {
     feedbackVersion.current += 1;
+    setMsg(null);
     setOrigin(value);
   }
 
@@ -127,14 +129,7 @@ export function useCloud(): CloudCtl {
 
   useEffect(() => {
     if (!cloud?.logged_in) return;
-    const refreshVisible = () => { if (!document.hidden) void refreshDashboard(); };
-    refreshVisible();
-    const timer = window.setInterval(refreshVisible, 30_000);
-    document.addEventListener("visibilitychange", refreshVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshVisible);
-    };
+    return whileVisible(refreshDashboard, 30_000, true);
   }, [cloud?.logged_in, cloud?.account_email, cloud?.origin, cloud?.device_id, cloud?.last_sync, refreshDashboard]);
 
   function time(ts: number): string {
@@ -174,11 +169,8 @@ export function useCloud(): CloudCtl {
     setMsg(null);
     try {
       if (pendingSave) await pendingSave;
-      if (version !== feedbackVersion.current) return;
-      const meta = await api.testCloud(origin);
-      publishFeedback(version, { kind: "success", text: `连接成功：${meta.service} ${meta.version}` });
-    } catch (e) {
-      publishFeedback(version, { kind: "error", text: String(e) });
+      if (version !== feedbackVersion.current) return null;
+      return await api.testCloud(cloud?.paired ? cloud.origin : origin);
     } finally {
       setBusy(false);
     }

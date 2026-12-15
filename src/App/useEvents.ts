@@ -1,7 +1,8 @@
 import { useCallback, useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type BindComplete } from "../api";
-import { checkinLabel, checkinMessage } from "../checkin";
+import { runSummary } from "../执行明细";
+import { checkinLabel } from "../checkin";
 import type { LiveResult } from "./meta";
 import type { AppData } from "./useAppData";
 import type { Notify } from "./useToast";
@@ -61,18 +62,10 @@ export function useEvents(
     });
     const offDone = listen("run-complete", (event) => {
       const p = event.payload as LiveResult;
-      if (p.checkin) {
-        // 签到的结论是一整句话，照原样说
-        const who = p.task_name ? `「${p.task_name}」` : "";
-        notify(`${who}${checkinMessage(p.checkin.outcome)}`);
-      } else {
-        const who = p.task_name ? `「${p.task_name}」` : "";
-        notify(
-          `${who}执行完成：成功 ${p.success} / 失败 ${p.failed}${
-            p.message ? ` · ${p.message}` : ""
-          }`
-        );
-      }
+      const who = p.task_name ? "「" + p.task_name + "」" : "";
+      const account = p.checkin?.account || (p.results?.length === 1 ? p.results[0].user : "");
+      const prefix = account && account !== p.task_name ? account + " · " : "";
+      notify(who + prefix + (p.message || runSummary(p)));
       // 签到可能暂停了任务、或把授权标成失效：界面上的配置要跟上。
       // 用户敲到一半的输入不能被这次重读抹掉（见 mergeRemote）。
       if (p.checkin) void refreshConfig();

@@ -182,7 +182,9 @@ fn drive(
             check_same_account(opts, &account_id)?;
             let (user_agent, ua_ch) = read_user_agent(&mut flow, &session);
             // 回执先算出来：account_id 马上要被移进 BindSuccess
-            let receipt = if tpl.action.status_query().is_some() {
+            let receipt = if tpl.agentrouter() {
+                crate::checkin::adapter::binding_evidence(&mut flow, &session, &account_id)
+            } else if tpl.action.status_query().is_some() {
                 CheckinOutcome::Unconfirmed {
                     detail: "已绑定账号，尚未执行独立签到".into(),
                 }
@@ -251,15 +253,20 @@ fn drive(
                         .ok_or("未取得有效的今日签到状态，暂时无法绑定。可继续使用本机提醒。")?;
                 }
                 let (user_agent, ua_ch) = read_user_agent(&mut flow, &session);
+                let receipt = if tpl.agentrouter() {
+                    crate::checkin::adapter::binding_evidence(&mut flow, &session, &account_id)
+                } else {
+                    CheckinOutcome::Unconfirmed {
+                        detail: "未捕获到授权回调，只确认了站点已登录".into(),
+                    }
+                };
                 return Ok(BindSuccess {
                     login_method: selected.id.clone(),
                     account_id,
                     account_label,
                     user_agent,
                     ua_ch,
-                    receipt: CheckinOutcome::Unconfirmed {
-                        detail: "未捕获到授权回调，只确认了站点已登录".into(),
-                    },
+                    receipt,
                     captured: false,
                 });
             }

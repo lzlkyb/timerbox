@@ -17,8 +17,8 @@ export interface Schedule {
  * 任务类型的参数。`kind` 是判别字段（后端 `#[serde(tag = "kind")]`）。
  * 加新任务类型时在这里加一个成员，并在 TaskCard 里加一个参数编辑区。
  */
-export type DailySite = "workbuddy" | "xingchi";
-export interface DailyBinding { site: DailySite; target?: string; alias: string; token: string }
+export type DailySite = "workbuddy" | "xingchi" | "agentrouter" | "agentrouter-claim";
+export interface DailyBinding { site: DailySite; accountId?: string; password?: string; target?: string; alias: string; token: string }
 export type TaskSpec =
   | { kind: "zepp-step"; min_step: number; max_step: number; verify: boolean }
   | { kind: "site-checkin"; template: string; connection: string }
@@ -46,7 +46,7 @@ export type SiteCheckinTask = TaskBase & Extract<TaskSpec, { kind: "site-checkin
 /** 人工提醒签到。confirmed_day 是用户自我确认日期，不是站点回执。 */
 export type ManualCheckinTask = TaskBase & Extract<TaskSpec, { kind: "manual-checkin" }>;
 
-export type TaskConfig = ZeppStepTask | SiteCheckinTask | ManualCheckinTask | (TaskBase & { kind: "daily-checkin"; site: DailySite });
+export type TaskConfig = ZeppStepTask | SiteCheckinTask | ManualCheckinTask | (TaskBase & { kind: "daily-checkin"; site: DailySite; binding_id?: string });
 
 /**
  * 任务上可以直接改的字段。
@@ -68,6 +68,7 @@ export function specOf(t: TaskConfig): TaskSpec {
 }
 
 export interface AppConfig {
+  daily_bindings?: Record<string, string>;
   schema: number;
   handoffs?: Record<string, { pending: boolean; cloud: boolean }>;
   accounts: Account[];
@@ -100,6 +101,8 @@ export interface AccountResult {
 }
 
 export interface RunRecord {
+  connection_id?: string | null;
+  binding_id?: string | null;
   id: string;
   time: string;
   trigger: string;
@@ -335,7 +338,11 @@ export interface CloudMeta {
   service: string;
   version: string;
   api_version: number;
+  /** 老服务未声明快照协议时，桌面端返回 0。 */
+  snapshot_schema?: number;
   registration: "invite" | "open";
+  revision?: string | null;
+  built_at?: string | null;
 }
 
 /**
@@ -457,11 +464,14 @@ export type UpdatePhase =
   | "checking"
   | "available"
   | "downloading"
+  | "verifying"
   | "staged"
+  | "ready"
   | "installing"
   | "error";
 
 export interface UpdateInfo {
+  packageId?: string;
   version: string;
   currentVersion: string;
   body: string | null;
@@ -470,6 +480,10 @@ export interface UpdateInfo {
 
 /** 后端强制更新判定；非 null 即当前版本低于最低支持版本。 */
 export interface ForceUpdatePolicy {
+  mandatory?: boolean;
+  latestVersion?: string;
+  graceUntil?: string;
+  expiresAt?: string;
   message: string;
   min: string;
   currentVersion?: string;
@@ -485,8 +499,11 @@ export interface UpdateState {
   total: number;
   /** 是否命中磁盘缓存（重启后恢复的「已下载待安装」，不必再下载） */
   cached: boolean;
+  automatic?: boolean;
+  offline?: boolean;
   error: string | null;
   errorKind: string | null;
+  errorSource?: "check" | "download" | "install" | null;
 }
 
 /**
@@ -496,6 +513,7 @@ export interface UpdateState {
  * 分类码与 `BUSY:` 错误里的那套完全一致，前端不必维护两份映射。
  */
 export interface UpdateActivity {
+  id?: string;
   state: "idle" | "zepp" | "checkin" | "bind" | "other";
   task: string;
 }

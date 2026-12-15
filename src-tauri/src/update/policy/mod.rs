@@ -8,7 +8,7 @@
 //! ## 判定原则：fail-open
 //!
 //! **只有明确拿到一份结构合法、语义自洽、签名有效的策略时才可能锁界面。**
-//! 网络失败、文件缺失、字段非法、`min > latest`（发版时手滑）、签名不对、
+//! 网络失败时沿用有效缓存。没有有效缓存、字段非法、`min > latest`（发版时手滑）、签名不对、
 //! 时间戳过期或落在未来，一律判「不强制」。
 //!
 //! 理由：一次 CDN 抖动或一次配置写错就让所有用户打不开软件，风险远大于有人靠断网
@@ -38,7 +38,7 @@ use std::time::Duration;
 
 mod source;
 
-pub use source::*;
+pub(super) use source::*;
 
 const SUPPORTED_SCHEMA: u32 = 1;
 
@@ -78,23 +78,75 @@ pub enum Verdict {
     Required { message: String, min: String },
 }
 
-/// 一次判定的完整结果，`source` 只用于日志与排查。
+/// 保留验签后的原策略。宽限期和有效期可能在两次轮询之间跨过。
 #[derive(Debug, Clone)]
-pub struct Resolution {
-    pub verdict: Verdict,
+pub(super) struct Resolution {
     pub source: &'static str,
     pub current: String,
-    pub latest: Option<String>,
+    pub policy: UpdatePolicy,
+    fetched_at: i64,
 }
 
 impl Resolution {
-    fn not_required(source: &'static str, current: &str, latest: Option<String>) -> Self {
-        Self {
-            verdict: Verdict::NotRequired,
-            source,
-            current: current.into(),
-            latest,
+    fn fresh(&self, now: i64) -> bool {
+        (0..=CACHE_TTL_DAYS * 86_400).contains(&(now - self.fetched_at))
+            && validate_at(&self.policy, now).is_ok()
+    }
+
+    fn valid(&self, now: i64) -> bool {
+        self.fresh(now)
+            && self
+                .policy
+                .expires_at
+                .as_deref()
+                .and_then(parse_rfc3339)
+                .is_none_or(|end| now < end)
+    }
+
+    fn minimum_at(&self, now: i64) -> Option<String> {
+        if self.fresh(now)
+            && let Verdict::Required { min, .. } = judge_at(&self.policy, &self.current, now)
+        {
+            Some(min)
+        } else {
+            None
         }
+    }
+
+    pub(super) fn minimum(&self) -> Option<String> {
+        self.minimum_at(now_ts())
+    }
+
+    // 清单落后时不锁界面，但不能让旧安装包借此绕过已生效的最低版本。
+    pub(super) fn response(&self, reachable: bool) -> Option<serde_json::Value> {
+        self.response_at(reachable, now_ts())
+    }
+
+    fn response_at(&self, reachable: bool, now: i64) -> Option<serde_json::Value> {
+        if !self.valid(now) {
+            return None;
+        }
+        let required = judge_at(&self.policy, &self.current, now);
+        let mandatory = reachable && matches!(required, Verdict::Required { .. });
+        let mut out = serde_json::json!({
+            "mandatory": mandatory,
+            "min": self.policy.min_supported_version,
+            "currentVersion": self.current,
+            "latestVersion": self.policy.latest_version,
+            "source": self.source,
+        });
+        if let Verdict::Required { message, .. } = required {
+            out["message"] = message.into();
+        } else if let Some(message) = &self.policy.message {
+            out["message"] = message.clone().into();
+        }
+        if let Some(grace) = &self.policy.grace_until {
+            out["graceUntil"] = grace.clone().into();
+        }
+        if let Some(end) = &self.policy.expires_at {
+            out["expiresAt"] = end.clone().into();
+        }
+        Some(out)
     }
 }
 
@@ -211,7 +263,7 @@ fn judge_at(policy: &UpdatePolicy, current: &str, now: i64) -> Verdict {
     // 过期 = 策略失效（防止旧策略永久锁死）
     if let Some(e) = &policy.expires_at
         && let Some(ts) = parse_rfc3339(e)
-        && now > ts
+        && now >= ts
     {
         return Verdict::NotRequired;
     }
@@ -258,7 +310,8 @@ pub fn requirement_reachable(min: &str, offered: Option<&str>) -> bool {
         return false;
     };
     // 清单里的版本号可能带 `v` 前缀（标签名的习惯），策略字段是严格解析过的
-    let offered = offered.trim_start_matches(['v', 'V']);
+    let min = min.trim().trim_start_matches(['v', 'V']);
+    let offered = offered.trim().trim_start_matches(['v', 'V']);
     super::sources::version_cmp(offered, min) != std::cmp::Ordering::Less
 }
 

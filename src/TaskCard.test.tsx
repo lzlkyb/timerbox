@@ -148,7 +148,7 @@ afterEach(async () => {
 describe("签到任务卡的授权状态", () => {
   it("授权可用：显示站点与脱敏账号，可以执行", async () => {
     await mount(checkinTask(), [conn()]);
-    expect(tags()).toEqual(["ab***wxyz"]);
+    expect(tags()).toEqual(["本地", "ab***wxyz"]);
     await expand();
     expect(host.textContent).toContain("AgentRouter · 本机已验证");
     expect(button("执行")).toBeDefined();
@@ -296,11 +296,31 @@ describe("由云端执行", () => {
     expect(host.textContent).toContain("云端刷步目前只支持单个启用的账号（当前启用了 0 个）");
   });
 
-  it("靠重新登录签到的站点不能由云端执行：不出开关，写明必须在浏览器里完成", async () => {
-    await mount(checkinTask(), [conn()]);
+  it("其他重新登录站点仍说明云端限制", async () => {
+    const template = "other.daily-login";
+    await mount(checkinTask({ template }), [conn({ template })], false, { templates: [{ ...tpl, id: template }] });
     await expand();
     expect(cloudSwitch()).toBeNull();
     expect(host.textContent).toContain("必须在浏览器里完成，暂不支持由云端执行");
+  });
+
+  it.each(["browser", "agentrouter", "agentrouter-claim"] as const)("AgentRouter 本地任务 %s 隐藏两处上云入口", async (site) => {
+    const task: TaskConfig = site === "browser" ? checkinTask() : { ...checkinTask(), kind: "daily-checkin", site };
+    await mount(task, [conn()], false, { onSetCloud });
+    expect(host.querySelector(".task-location button")).toBeNull();
+    expect(host.querySelector(".task-tags")?.textContent).toContain("本地");
+    await expand();
+    expect(cloudSwitch()).toBeNull();
+    expect(host.textContent).not.toContain("云端");
+  });
+
+  it("已在云端的 AgentRouter 任务仍能切回本地", async () => {
+    const task: TaskConfig = { ...checkinTask(), kind: "daily-checkin", site: "agentrouter-claim", cloud: true };
+    await mount(task, [], false, { onSetCloud });
+    await expand();
+    await flip();
+    await click("确认切回本地");
+    expect(onSetCloud).toHaveBeenCalledWith(task, false);
   });
 
   it("有独立签到接口的站点可以由云端执行", async () => {

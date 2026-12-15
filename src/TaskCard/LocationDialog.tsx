@@ -16,7 +16,8 @@ interface Props {
 
 export default function LocationDialog({ action, task, cloud, onCancel, onContinue }: Props) {
   const local = action === "local";
-  const loginInfo = task.kind === "daily-checkin" ? "该账号的签到访问令牌" : task.kind === "site-checkin" ? "站点登录会话" : "Zepp 账号和密码";
+  const claiming = task.kind === "daily-checkin" && task.site === "agentrouter-claim";
+  const loginInfo = claiming ? "AgentRouter 用户 ID、站内密码和个人令牌" : task.kind === "daily-checkin" ? (task.site === "agentrouter" ? "仅用于查询余额与流水的用户 ID 和访问令牌" : "该账号的签到访问令牌") : task.kind === "site-checkin" ? "站点登录会话" : "Zepp 账号和密码";
   return (
     <BaseDialog
       aria-label={local ? "切回本地执行" : "连接云端"}
@@ -40,7 +41,7 @@ export default function LocationDialog({ action, task, cloud, onCancel, onContin
       ) : action === "enable" && cloud?.cloud?.paired ? (
         <div className="panel cloud-login-card">
           <h2>切换到云端执行？</h2>
-          <p>将加密上传{loginInfo}，由云端按计划执行「{task.name}」。交接后本机不再运行，关机也能执行。</p>
+          <p>将加密上传{loginInfo}，{claiming ? "关机也能自动领取，切回本地后删除云端凭据。" : <>由云端按计划执行「{task.name}」。交接后本机不再运行，关机也能执行。</>}</p>
           <div className="cloud-access-actions">
             <button className="btn btn-ghost" onClick={onCancel}>取消</button>
             <button className="btn btn-primary" onClick={onContinue}>确认切换到云端</button>

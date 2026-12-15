@@ -234,6 +234,10 @@ pub fn path_matches(path: &str, pattern: &str) -> bool {
 }
 
 impl SiteTemplate {
+    pub fn agentrouter(&self) -> bool {
+        self.id == "agentrouter.daily-login" || (cfg!(test) && self.id == "mock.agentrouter")
+    }
+
     pub fn assisted(&self) -> bool {
         self.id == "jianzhile.assisted"
     }

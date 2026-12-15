@@ -117,14 +117,14 @@ pub fn trigger_task_with(
         );
         return RunSummary::empty();
     }
-    let _running = mark_running(&state, &task.id, &task.name, task.spec.kind_id());
+    let _running = mark_running(app, &state, &task.id, &task.name, task.spec.kind_id());
 
     let _ = app.emit(
         "run-start",
         serde_json::json!({ "task_id": task.id, "task_name": task.name, "trigger": trigger }),
     );
 
-    let outcome = match &task.spec {
+    let mut outcome = match &task.spec {
         TaskSpec::ZeppStep { .. } => {
             // 「有没有可用的账号」按任务类型判断：刷步看 Zepp 账号，
             // 签到看自己的站点授权 —— 只有站点账号的用户也应该能执行签到。
@@ -152,6 +152,8 @@ pub fn trigger_task_with(
             manual_result(&task, trigger, target, day, outcome)
         }
     };
+    outcome.record.binding_id = cfg.daily_bindings.get(&task.id).cloned();
+    outcome.record.connection_id = task.spec.checkin_ref().map(|(_, id)| id.to_owned());
     let summary = finish(app, &state, &task, trigger, outcome);
     // 交接也持有 run_lock，避免请求结束后读到旧标记。
     if let Some(plan) = plan
@@ -185,38 +187,38 @@ fn skip(app: &AppHandle, task_id: &str, trigger: &str, message: &str) {
 ///
 /// 安装前的忙碌判定与界面上的「正在执行」都读这份登记：`last` 是上一轮的结果，
 /// 任务跑着的时候它还是旧的。
-struct RunningMark<'a>(&'a AppState);
+struct RunningMark<'a>(&'a AppState, &'a AppHandle);
 
 impl Drop for RunningMark<'_> {
     fn drop(&mut self) {
         *self.0.running.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        refresh_mac_status(self.1);
     }
 }
 
 fn mark_running<'a>(
+    app: &'a AppHandle,
     state: &'a AppState,
     task_id: &str,
     task_name: &str,
     kind: &str,
 ) -> RunningMark<'a> {
     *state.running.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some(crate::app_state::RunningTask {
-            task_id: task_id.to_string(),
-            task_name: task_name.to_string(),
-            kind: kind.to_string(),
-        });
-    RunningMark(state)
+        Some(crate::app_state::RunningTask::new(task_id, task_name, kind));
+    refresh_mac_status(app);
+    RunningMark(state, app)
+}
+
+fn refresh_mac_status(app: &AppHandle) {
+    if cfg!(target_os = "macos") {
+        refresh_tray_title(app);
+    }
 }
 
 fn run_zepp(state: &AppState, cfg: &AppConfig, task: &TaskConfig, trigger: &str) -> RunOutcome {
     let results = execute(&task.spec, cfg, &state.data_dir);
     let success = results.iter().filter(|r| r.success).count();
     let failed = results.len() - success;
-    let first_error = results
-        .iter()
-        .find(|r| !r.success)
-        .map(|r| r.message.clone())
-        .unwrap_or_default();
     let record = run_log::make_record(&task.id, &task.name, trigger, results.clone());
     let last = LastRun {
         time: runner::beijing_now(),
@@ -233,7 +235,6 @@ fn run_zepp(state: &AppState, cfg: &AppConfig, task: &TaskConfig, trigger: &str)
         retry_after: None,
         record,
         last,
-        first_error,
         pause_for: None,
     }
 }
@@ -362,14 +363,7 @@ fn finish(
         }
     } else if run.last.failed > 0 {
         // 只在失败时弹系统通知：成功是常态，每天弹三次会让人关掉通知
-        crate::notify::failure(
-            app,
-            &task.name,
-            trigger,
-            run.last.success,
-            run.last.failed,
-            &run.first_error,
-        );
+        crate::notify::failure(app, &task.name, trigger, run.last.success, run.last.failed);
     }
 
     if let Some((connection, reason)) = &run.pause_for
@@ -429,6 +423,28 @@ pub async fn acknowledge_checkin(app: AppHandle, key: String) -> Result<bool, St
 /// 2. 写托盘再挪到独立线程 —— 调用方可能正握着执行锁或配置锁，它们在别的路径上
 ///    也是主线程要的。放到独立线程后，最坏只是那个线程多等一会儿，谁都不会被拖住。
 pub fn refresh_tray_title(app: &AppHandle) {
+    // 只排刷新请求。等到实际写入前再读状态，避免旧请求覆盖刚结束的任务。
+    if let Some(worker) = tray_worker() {
+        match worker.try_send(app.clone()) {
+            Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => return,
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {}
+        }
+    }
+    let app = app.clone();
+    let _ = std::thread::Builder::new().spawn(move || write_tray(&app));
+}
+
+fn tray_title(state: &AppState, next: &str) -> String {
+    let busy = state.running_all.load(Ordering::SeqCst)
+        || state
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+    format!("TimerBox · {}", if busy { "执行中" } else { next })
+}
+
+fn write_tray(app: &AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
@@ -438,55 +454,31 @@ pub fn refresh_tray_title(app: &AppHandle) {
     let Some(tray) = app.tray_by_id("main-tray") else {
         return;
     };
-    let payload = (
-        tray,
-        format!("TimerBox · {next}"),
-        format!("{next}\n{summary}"),
-    );
-    // `TrayIcon` 是 Send + Sync（tauri 显式实现），可以直接交给别的线程。
-    // 写托盘不再每次新建线程，而是进单一后台队列按顺序写（见 tray_worker）。
-    if let Some((tray, title, tooltip)) = enqueue_tray_update(payload) {
-        // 队列线程不可用（起线程失败或已退出）时退回原来的一次一线程
-        std::thread::spawn(move || {
-            let _ = tray.set_title(Some(&title));
-            let _ = tray.set_tooltip(Some(&tooltip));
-        });
+    if cfg!(target_os = "macos") {
+        let _ = tray.set_title(Some(&tray_title(&state, &next)));
     }
+    let _ = tray.set_tooltip(Some(&format!("{next}\n{summary}")));
 }
 
 /// 写托盘在 macOS 上同步回主线程，不能留在调用方（见 [`refresh_tray_title`] 的说明）。
 ///
 /// 原来每次刷新都 `std::thread::spawn` 一个新线程。「全部执行」一次批量跑完好几个
-/// 任务会连着触发很多次刷新，线程数跟着尖峰走；而这些线程最终又都要回主线程排队，
-/// 主线程越忙，互等窗口越长。改成固定一个后台线程，按到达顺序一条条写。
-type TrayUpdate = (tauri::tray::TrayIcon, String, String);
-
-fn tray_worker() -> Option<&'static Mutex<std::sync::mpsc::Sender<TrayUpdate>>> {
-    static TX: OnceLock<Option<Mutex<std::sync::mpsc::Sender<TrayUpdate>>>> = OnceLock::new();
+/// 任务会连着触发很多次刷新。只留一个待处理请求，后台线程始终读取最新状态。
+fn tray_worker() -> Option<&'static std::sync::mpsc::SyncSender<AppHandle>> {
+    static TX: OnceLock<Option<std::sync::mpsc::SyncSender<AppHandle>>> = OnceLock::new();
     TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<TrayUpdate>();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<AppHandle>(1);
         std::thread::Builder::new()
             .name("tray-title".into())
             .spawn(move || {
-                while let Ok((tray, title, tooltip)) = rx.recv() {
-                    let _ = tray.set_title(Some(&title));
-                    let _ = tray.set_tooltip(Some(&tooltip));
+                while let Ok(app) = rx.recv() {
+                    write_tray(&app);
                 }
             })
             .ok()
-            .map(|_| Mutex::new(tx))
+            .map(|_| tx)
     })
     .as_ref()
-}
-
-/// 交给后台队列；`None` 表示队列不可用，调用方自行兜底。
-fn enqueue_tray_update(update: TrayUpdate) -> Option<TrayUpdate> {
-    let worker = tray_worker()?;
-    let sender = worker.lock().unwrap_or_else(|e| e.into_inner());
-    match sender.send(update) {
-        Ok(()) => None,
-        Err(std::sync::mpsc::SendError(update)) => Some(update),
-    }
 }
 
 /// tooltip 的第二行：上一轮结果。**返回时 `last` 锁一定已经放开**。

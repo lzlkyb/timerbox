@@ -179,6 +179,28 @@ pub fn catch_up_slot(
         .map(|m| format!("{:02}:{:02}", m / 60, m % 60))
 }
 
+/// 交接版本由发起端的 Unix 毫秒生成。只追补交接期间最近的未处理时点，
+/// 避免用户在下午切回时意外执行早上已经错过的任务。
+pub(super) fn resume_track(
+    track: &mut Track,
+    last: &Marker,
+    started_ms: i64,
+    now: chrono::DateTime<Local>,
+) {
+    let seed = &track.seed;
+    if let Some(slot) = catch_up_slot(&seed.times, &seed.weekdays, last, now)
+        && let Some(slot_ts) = slot_ts_of_day(&slot, now)
+        && slot_ts >= started_ms.div_euclid(1000)
+    {
+        track.plan = Some(Plan {
+            slot_ts,
+            fire_ts: now.timestamp(),
+        });
+    }
+    // 确认时还未到点，也要立即排好下一次，避免线程唤醒跨过时点。
+    plan_pending_tracks(std::slice::from_mut(track), now);
+}
+
 /// 下一轮重试延迟（秒）；达到上限返回 None 表示放弃本轮。
 pub(super) fn retry_delay_secs(retries: u32) -> Option<i64> {
     if retries >= MAX_RETRIES {

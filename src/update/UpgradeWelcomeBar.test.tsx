@@ -36,6 +36,19 @@ afterEach(async () => {
 });
 
 describe("升级后的欢迎条", () => {
+  it("回退版本不报升级成功", async () => {
+    localStorage.setItem(RUN_KEY, "0.3.1");
+    await render("0.3.0");
+    expect(bar()).toBeNull();
+  });
+
+  it("安装后重新运行仍未达到目标，提示未完成并消费记录", async () => {
+    localStorage.setItem(RUN_KEY, "0.2.4");
+    localStorage.setItem("timerbox_pending_update_version", "0.3.0");
+    await render("0.2.4");
+    expect(bar()?.textContent).toContain("上次更新未完成");
+    expect(localStorage.getItem("timerbox_pending_update_version")).toBeNull();
+  });
   it("首次安装不显示，免得新用户以为自己刚升级过", async () => {
     await render("0.2.2");
     expect(bar()).toBeNull();

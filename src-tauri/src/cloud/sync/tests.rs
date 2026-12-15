@@ -404,3 +404,25 @@ fn the_notice_says_what_happened_to_the_tasks() {
     assert!(unsaved.contains("2 个任务没能改回本地执行"));
     assert!(unsaved.contains("手动关闭「由云端执行」"));
 }
+
+#[test]
+fn manual_push_updates_background_baseline_even_when_user_reverts() {
+    let mut st = CloudState::default();
+    let mut config = cfg();
+    config.tasks[0].cloud = true;
+    config.tasks[0].enabled = false;
+    let paused = snapshot_json(&config, true);
+    config.tasks[0].enabled = true;
+    let enabled = snapshot_json(&config, true);
+    let mut last = None;
+    push_and_remember(&mut last, &st, &paused, || Ok(1)).unwrap();
+    assert!(!should_push(last.as_ref(), &st, &paused));
+    push_and_remember(&mut last, &st, &enabled, || Ok(1)).unwrap();
+    assert!(should_push(last.as_ref(), &st, &paused));
+    assert!(!should_push(last.as_ref(), &st, &enabled));
+    st.device_id += 1;
+    assert!(should_push(last.as_ref(), &st, &enabled));
+    st.device_id -= 1;
+    assert!(push_and_remember(&mut last, &st, &paused, || Err("断网".into())).is_err());
+    assert!(should_push(last.as_ref(), &st, &enabled));
+}

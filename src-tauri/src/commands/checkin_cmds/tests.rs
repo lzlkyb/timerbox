@@ -156,12 +156,13 @@ fn a_binding_can_land_its_new_task_in_the_same_save() {
     });
     let (conn, created) = save_connection(&state, &request, &success("7"), "c9").unwrap();
 
-    assert_eq!(created.as_deref(), Some("site-checkin"));
+    let created = created.unwrap();
+    assert!(created.starts_with("site-checkin-"));
     let saved = config::load(&dir);
     let task = saved
         .tasks
         .iter()
-        .find(|t| t.id == "site-checkin")
+        .find(|t| t.id == created)
         .expect("新任务要落盘");
     assert!(task.enabled);
     assert!(!task.cloud);

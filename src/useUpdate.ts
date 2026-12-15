@@ -16,7 +16,17 @@ const IDLE: UpdateState = {
 };
 
 const LAST_CHECK_KEY = "timerbox_last_update_check";
-const DISMISSED_KEY = "timerbox_dismissed_update_version";
+// 老版本的“稍后”也会写入旧键，不能把它升级为用户永久忽略的决定。
+const DISMISSED_KEY = "timerbox_ignored_update_version";
+const PRELOAD_KEY = "timerbox_auto_preload_update";
+export const PENDING_VERSION_KEY = "timerbox_pending_update_version";
+
+function remember(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch { /* 存储不可用时保留本次会话的行为 */ }
+}
 
 function readLastCheck(): number | null {
   try {
@@ -51,7 +61,7 @@ export interface UpdateController {
   policy: ForceUpdatePolicy | null;
   /** 上次完成检查的时间（毫秒时间戳） */
   lastCheckedAt: number | null;
-  /** 是否已点过「稍后」抑制当前版本 */
+  /** 是否已明确忽略当前版本 */
   isDismissed: (version?: string) => boolean;
   /** 打开请求的递增信号：设置页的状态胶囊点一下就回到弹框 */
   openSignal: number;
@@ -59,7 +69,12 @@ export interface UpdateController {
   openPanel: () => void;
   check: () => void;
   download: () => void;
-  install: (force?: boolean) => void;
+  install: (confirmed?: string) => void;
+  autoPreload: boolean;
+  setAutoPreload: (enabled: boolean) => void;
+  ignore: () => void;
+  prompted: string | null;
+  markPrompted: (version: string) => void;
   cancel: () => void;
   dismiss: () => void;
   refreshPolicy: () => void;
@@ -77,7 +92,16 @@ export function useUpdate(onNotify: Notify): UpdateController {
   const [busyTask, setBusyTask] = useState<Busy | null>(null);
   const [speed, setSpeed] = useState(0);
   const [sourceIndex, setSourceIndex] = useState(1);
-  const [policy, setPolicy] = useState<ForceUpdatePolicy | null>(null);
+  const [verdict, setVerdict] = useState<ForceUpdatePolicy | null>(null);
+  const policy = verdict?.min && verdict.mandatory !== false ? verdict : null;
+  const [prefsReady, setPrefsReady] = useState(false);
+  const [autoPreload, setPreload] = useState(() => {
+    try { return localStorage.getItem(PRELOAD_KEY) !== "false"; } catch { return true; }
+  });
+  const attempted = useRef<string | null>(null);
+  const [paused, setPaused] = useState<string | null>(null);
+  const [prompted, markPrompted] = useState<string | null>(null);
+  const installing = useRef(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(readLastCheck);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(readDismissed);
   const [openSignal, setOpenSignal] = useState(0);
@@ -106,45 +130,85 @@ export function useUpdate(onNotify: Notify): UpdateController {
     policyPending.current = true;
     api
       .getUpdatePolicy()
-      .then(setPolicy)
-      .catch(() => setPolicy(null))
+      .then(setVerdict)
+      .catch(() => { /* IPC 失败不是已撤销，保留上次有效判定 */ })
       .finally(() => { policyPending.current = false; });
   }, []);
 
-  useUpdatePolling(refreshPolicy, lastCheckedRef);
+  useUpdatePolling(refreshPolicy, lastCheckedRef, stateRef, verdict);
+
+  useEffect(() => {
+    if (prefsReady) void api.updatePreferences(autoPreload, dismissedVersion, paused, prompted).catch(() => {});
+  }, [prefsReady, autoPreload, dismissedVersion, paused, prompted]);
 
   useEffect(() => {
     let alive = true;
 
     let revision = 0;
+    let checking = false;
     const unlisteners: Array<() => void> = [];
+    const retries = new Set<number>();
 
-    listen<UpdateState>("update:state", (e) => {
+    // 重试订阅时不能反复恢复偏好，否则会覆盖用户刚做的暂停和稍后选择。
+    void api.updatePreferences(autoPreload, dismissedRef.current, null, null, true).catch(() => null).then(prefs => {
       if (!alive) return;
-      revision += 1;
-      if (stateRef.current.phase === "checking" && ["idle", "available", "staged"].includes(e.payload.phase)) markChecked();
-      stateRef.current = e.payload;
-      setState(e.payload);
+      if (prefs) {
+        setPaused(prefs[0]);
+        markPrompted(prefs[1]);
+      }
+      setPrefsReady(true);
+    });
+
+    function accept(next: UpdateState) {
+      if (next.phase === "error") remember(PENDING_VERSION_KEY, null);
+      // 命中缓存时会先经过 verifying。仅远端确认过的结果刷新检查时间。
+      if (next.phase === "checking") checking = true;
+      else if (next.phase !== "verifying") {
+        if (checking && !next.offline && ["idle", "available", "staged"].includes(next.phase)) markChecked();
+        checking = false;
+      }
+      stateRef.current = next;
+      setState(next);
       // 阶段离开下载态就把速度归零，否则弹窗会一直显示上次的速度
-      if (e.payload.phase !== "downloading") {
+      if (next.phase !== "downloading") {
         setSpeed(0);
         setSourceIndex(1);
       }
-    }).then(async (un) => {
-      if (!alive) { un(); return; }
-      unlisteners.push(un);
-      const at = revision;
-      try {
-        const snapshot = await api.getUpdateState();
-        if (alive && at === revision) {
-          stateRef.current = snapshot;
-          setState(snapshot);
-        }
-      } catch { /* 后端未就绪，等待后续事件或手动检查 */ }
-    }).catch((e) => { void api.logFrontendError("更新状态订阅失败", String(e)).catch(() => {}); });
+    }
+
+    function snapshot() {
+      const at = ++revision;
+      void api.getUpdateState().then(next => {
+        if (alive && at === revision) accept(next);
+      }).catch(() => {});
+    }
+
+    // 每个通道单独重试，避免重复注册正常通道。状态订阅恢复后再读一次，补齐漏掉的事件。
+    function subscribe<T>(name: string, handler: (event: { payload: T }) => void, delay = 1000) {
+      void listen<T>(name, handler).then(un => {
+        if (!alive) { un(); return; }
+        unlisteners.push(un);
+        if (name === "update:state") snapshot();
+      }, error => {
+        if (!alive) return;
+        if (delay === 1000) void api.logFrontendError(name + " 订阅失败", String(error)).catch(() => {});
+        if (name === "update:state" || name === "update:progress") snapshot();
+        const timer = window.setTimeout(() => {
+          retries.delete(timer);
+          subscribe(name, handler, Math.min(delay * 2, 5000));
+        }, delay);
+        retries.add(timer);
+      });
+    }
+
+    subscribe<UpdateState>("update:state", ({ payload }) => {
+      if (!alive) return;
+      revision++;
+      accept(payload);
+    });
 
     // 进度事件比状态事件高频（250ms 一次），单独处理以免覆盖 phase
-    listen<{ downloaded: number; total: number; bytesPerSec?: number }>(
+    subscribe<{ downloaded: number; total: number; bytesPerSec?: number }>(
       "update:progress",
       (e) => {
         if (!alive) return;
@@ -155,90 +219,89 @@ export function useUpdate(onNotify: Notify): UpdateController {
         );
         setSpeed(e.payload.bytesPerSec ?? 0);
       }
-    ).then((un) => {
-      if (alive) unlisteners.push(un);
-      else un();
-    });
+    );
 
     // 切源：主连接太慢，后端换了一条路接着下。告诉用户一声，
     // 否则进度条会莫名回退（新源的已下字节可能更少）。
-    listen<number>("update:switch-source", (e) => {
+    subscribe<number>("update:switch-source", (e) => {
       if (alive) setSourceIndex(e.payload);
-    }).then((un) => {
-      if (alive) unlisteners.push(un);
-      else un();
     });
 
     return () => {
       alive = false;
+      for (const timer of retries) window.clearTimeout(timer);
       for (const un of unlisteners) un();
     };
   }, [markChecked]);
 
-  const reportCheckError = useCallback(
-    (e: unknown, prefix: string) => {
-      // 自动检查失败只写日志；用户主动点才用 toast，避免开机弹红条。
-      api.logFrontendError(prefix, String(e)).catch(() => {});
-    },
-    []
-  );
-
+  const openPanel = useCallback(() => setOpenSignal((n) => n + 1), []);
   const check = useCallback(() => {
-    api.checkUpdate().catch((e) => {
-      reportCheckError(e, "手动检查更新失败");
-      onNotify(`检查更新失败: ${e}`, "error");
-    });
-  }, [onNotify, reportCheckError]);
+    openPanel();
+    refreshPolicy();
+    api.checkUpdate(true).catch(() => onNotify("检查更新失败，请查看错误详情", "error"));
+  }, [onNotify, openPanel, refreshPolicy]);
 
-  const download = useCallback(() => {
-    api.downloadUpdate().catch((e) => onNotify(`下载失败: ${e}`));
-  }, [onNotify]);
-
-  const install = useCallback(
-    (force = false) => {
-      setBusyTask(null);
-      api.installUpdate(force).catch((e: unknown) => {
-        // 后端用 `BUSY:分类:任务名` 表示「有事情正在进行」，前端据此给出
-        // 对得上的后果说明和「仍要更新」
-        const busy = parseBusy(e);
-        if (busy) {
-          setBusyTask(busy);
-          return;
-        }
-        onNotify(`安装失败: ${e}`, "error");
-      });
-    },
-    [onNotify]
-  );
-
-  const cancel = useCallback(() => {
-    api.cancelDownload().catch((e) => onNotify(`取消失败: ${e}`));
-  }, [onNotify]);
-
-  const dismiss = useCallback(() => {
-    setBusyTask(null);
-    // 错误态的「关闭」只复位提示；有版本可忽略时才按版本记忆。
-    if (stateRef.current.phase === "error") {
-      setState((prev) => (prev.phase === "error" ? IDLE : prev));
-      return;
-    }
+  const startDownload = useCallback((automatic: boolean) => {
     const version = stateRef.current.info?.version;
-    if (!version) return;
-    dismissedRef.current = version;
-    setDismissedVersion(version);
-    try {
-      localStorage.setItem(DISMISSED_KEY, version);
-    } catch {
-      /* localStorage 不可用时只影响本次会话 */
+    if (!automatic) setPaused(null);
+    attempted.current = version ?? null;
+    api.downloadUpdate(version, automatic).catch(() => {
+      if (!automatic) onNotify("下载失败，请查看更新详情", "error");
+    });
+  }, [onNotify]);
+  const download = useCallback(() => startDownload(false), [startDownload]);
+  const cancel = useCallback(() => {
+    setPaused(stateRef.current.info?.version ?? null);
+    api.cancelDownload().catch(() => onNotify("取消下载失败，请重试", "error"));
+  }, [onNotify]);
+  const setAutoPreload = useCallback((enabled: boolean) => {
+    setPreload(enabled);
+    remember(PRELOAD_KEY, String(enabled));
+    if (enabled) {
+      attempted.current = null;
+      setPaused(null);
     }
   }, []);
+
+  useEffect(() => {
+    const version = state.info?.version;
+    if (!prefsReady || !autoPreload || state.phase !== "available" || !version ||
+        paused === version || attempted.current === version ||
+        (!policy && dismissedVersion === version)) return;
+    startDownload(true);
+  }, [prefsReady, autoPreload, state, dismissedVersion, policy, startDownload, paused]);
+
+  const install = useCallback((confirmed?: string) => {
+    const { info, phase } = stateRef.current;
+    if (installing.current || !info) return;
+    if (phase !== "ready" && !info.packageId) { check(); return; }
+    installing.current = true;
+    setBusyTask(null);
+    // Windows 安装器接管后进程可能直接退出，须先记下目标供下次启动核对。
+    remember(PENDING_VERSION_KEY, info.version);
+    const action = phase === "ready" ? api.restartUpdate(confirmed ?? null)
+      : api.installUpdate(info.version, info.packageId!, confirmed ?? null);
+    action.catch((e: unknown) => {
+      if (phase !== "ready") remember(PENDING_VERSION_KEY, null);
+      const busy = parseBusy(e);
+      if (busy) setBusyTask(busy);
+      else onNotify(String(e), "error");
+    }).finally(() => { installing.current = false; });
+  }, [check, onNotify]);
+
+  const dismiss = useCallback(() => setBusyTask(null), []);
+  const ignore = useCallback(() => {
+    const version = stateRef.current.info?.version;
+    if (!version || policy) return;
+    dismissedRef.current = version;
+    setDismissedVersion(version);
+    remember(DISMISSED_KEY, version);
+  }, [policy]);
 
   const isDismissed = useCallback(
     (version?: string) => Boolean(version && version === dismissedRef.current),
     []
   );
-
-  const openPanel = useCallback(() => setOpenSignal((n) => n + 1), []);
 
   const quitApp = useCallback(() => {
     api.quitApp().catch((e) => onNotify(`退出失败: ${e}`));
@@ -247,9 +310,11 @@ export function useUpdate(onNotify: Notify): UpdateController {
   const busy =
     state.phase === "checking" ||
     state.phase === "downloading" ||
+    state.phase === "verifying" ||
+    (state.phase === "ready" && !state.error) ||
     state.phase === "installing";
 
-  const busyLabel =
+  const busyLabel = state.phase === "verifying" ? "正在校验…" : state.phase === "ready" ? "正在重启…" :
     state.phase === "checking"
       ? "正在检查…"
       : state.phase === "downloading"
@@ -267,6 +332,11 @@ export function useUpdate(onNotify: Notify): UpdateController {
     sourceIndex,
     policy,
     lastCheckedAt,
+    autoPreload,
+    setAutoPreload,
+    ignore,
+    prompted,
+    markPrompted,
     isDismissed,
     openSignal,
     openPanel,

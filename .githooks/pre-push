@@ -131,6 +131,26 @@ if ! node scripts/sync-version.mjs --check; then
   exit 1
 fi
 
+# GitHub 和 Gitee 共用。校验推送目标，不让工作区的改动掩盖已提交的问题。
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "$local_ref" ] && [ "$local_ref" != '(delete)' ] || continue
+  case "$remote_ref" in
+    refs/tags/cloud-v*) set -- --tag "${remote_ref#refs/tags/}" ;;
+    refs/heads/*)
+      git cat-file -e "$local_sha:cloud/CHANGELOG.md" 2>/dev/null || continue
+      set --
+      if git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+        git diff --quiet "$remote_sha" "$local_sha" -- cloud/ && continue
+        set -- --base "$remote_sha"
+      fi ;;
+    *) continue ;;
+  esac
+  if command -v python >/dev/null 2>&1; then cloud_python=python; else cloud_python=python3; fi
+  "$cloud_python" -B -X utf8 cloud/ops/check_version.py --commit "$local_sha" "$@"
+done <<EOF
+$PUSH_REFS
+EOF
+
 # ── 8. 发布脚本回归（node:test，几百毫秒）──
 # 发版脚本改坏了要在这里就知道，而不是等 `npm run release` 跑一半才炸。
 # 走 package script 而不是自己写 glob：交互稿的测试在 design-prototype/ 下，

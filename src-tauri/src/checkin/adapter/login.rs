@@ -1,4 +1,6 @@
 use super::*;
+use crate::checkin::browser::flow::agent_login_button;
+use crate::daily::agent::{self, Evidence};
 
 /// 登录触发签到：退出站点会话 → 重新登录 → 读登录回调的响应。
 pub(super) fn relogin(
@@ -19,10 +21,19 @@ pub(super) fn relogin(
         });
     };
 
+    let agent = input.tpl.agentrouter();
+    let audit_only = agent && method.id == "site";
     let mut flow = Flow::new(
         &mut browser.cdp,
         input.tpl,
-        vec![method.callback_api.clone(), input.tpl.self_api.clone()],
+        [
+            method.callback_api.clone(),
+            input.tpl.self_api.clone(),
+            "/api/oauth/state".into(),
+        ]
+        .into_iter()
+        .filter(|p| !p.is_empty())
+        .collect(),
         ua_of(input.conn),
     );
     let main = match open_page(&mut flow, input, &input.tpl.login_path) {
@@ -34,7 +45,35 @@ pub(super) fn relogin(
     //    只在本地清掉会话而不通知站点，不算是官网意义上的退出。
     match probe_self(&mut flow, &main, input) {
         SelfProbe::LoggedIn(data) => {
-            obs.balance.before = balance_of(input.tpl, &data);
+            if account_id_of(&data, &input.tpl.identity_id) != input.conn.account_id {
+                return RunStep::Done(CheckinOutcome::NeedsAuth {
+                    reason: "当前账号与绑定账号不一致，未退出或提交".into(),
+                });
+            }
+            let balance = balance_of(input.tpl, &data);
+            if agent {
+                match audit::read(&mut flow, &main, &input.conn.account_id, &mut obs.balance) {
+                    Evidence::Paid { .. } => {
+                        obs.balance.record_after(balance);
+                        return RunStep::Done(CheckinOutcome::AlreadyCheckedIn {
+                            evidence: agent::CONFIRMED.into(),
+                        });
+                    }
+                    Evidence::Unknown => {
+                        return RunStep::Done(CheckinOutcome::Retryable {
+                            detail: "未能核对当前账号的签到流水，未退出或重登".into(),
+                        });
+                    }
+                    Evidence::Missing if audit_only => {
+                        obs.balance.record_after(balance);
+                        return RunStep::Done(CheckinOutcome::UserActionRequired {
+                            detail: "暂未查到今日签到流水，请在任务详情点「重新登录并核对」".into(),
+                        });
+                    }
+                    Evidence::Missing => {}
+                }
+            }
+            obs.balance.record_before(balance);
             let status = flow
                 .eval(&main, &js_fetch("GET", &input.tpl.logout_api), API_TIMEOUT)
                 .ok()
@@ -56,49 +95,77 @@ pub(super) fn relogin(
                 return pre_submit(e);
             }
         }
+        SelfProbe::LoggedOut if audit_only => {
+            return RunStep::Done(CheckinOutcome::NeedsAuth {
+                reason: "站内登录已失效，请重新授权".into(),
+            });
+        }
         SelfProbe::LoggedOut => {}
         SelfProbe::Unsure(why) => return read_failed(why),
     }
 
-    // 2) 等登录入口出现
-    let point = match flow.locate(
-        &main,
-        &js_find_clickable(&method.button_text),
-        input.button_timeout(),
-    ) {
-        Ok(Some(p)) => p,
-        Ok(None) => {
-            return RunStep::Done(CheckinOutcome::SiteRejected {
-                detail: format!("登录页上没有找到「{}」入口，站点可能已改版", method.label),
+    let finder = if agent {
+        agent_login_button(&method.id, &method.button_text)
+    } else {
+        js_find_clickable(&method.button_text)
+    };
+    let mut retried = false;
+    let started = chrono::Utc::now().timestamp();
+    loop {
+        let point = match flow.locate(&main, &finder, input.button_timeout()) {
+            Ok(Some(p)) => p,
+            Ok(None) if agent => {
+                return RunStep::Done(CheckinOutcome::Retryable {
+                    detail: format!(
+                        "{} 登录配置或按钮未就绪，请检查网络并在任务详情重新授权",
+                        method.label
+                    ),
+                });
+            }
+            Ok(None) => {
+                return RunStep::Done(CheckinOutcome::SiteRejected {
+                    detail: format!("登录页上没有找到「{}」入口，站点可能已改版", method.label),
+                });
+            }
+            Err(e) => return pre_submit(e),
+        };
+
+        // 3) 先登记提交阶段，再点下去
+        if !retried && let Err(e) = before_submit() {
+            return RunStep::Done(CheckinOutcome::Retryable {
+                detail: format!("登记提交阶段失败: {e}"),
             });
         }
-        Err(e) => return pre_submit(e),
-    };
+        if retried
+            && (flow.popups_opened() != 0
+                || flow.hit(&method.callback_api).is_some()
+                || flow.hit_failed(&method.callback_api)
+                || flow.login_pending(&method.callback_api)
+                || flow.obs().blocked.is_some()
+                || flow.obs().interactive.is_some())
+        {
+            return RunStep::Unknown {
+                detail: "检测到上一次授权仍有活动，已停止重试".into(),
+            };
+        }
+        // 点击之后「有没有事情发生」的基准：开过几个窗口、主页面提交过几次。
+        // 必须在点下去**之前**取：发点击的那几条命令在等响应时就会把途中到达的
+        // 事件交给流程处理，窗口和跳转的计数在 `click_at` 返回前可能已经变了。
+        // 事后再取，基准里就混进了这次点击自己的效果，下面「什么都没发生」的判断
+        // 会把「窗口开出来了但没回调」也判成可以重来 —— 等于再登录一次。
+        let mark = (flow.popups_opened(), flow.commits(&main));
+        // 登记已经落盘：点击没有完整发出时不能当成「没提交过」
+        if let Err(e) = flow.click_at(&main, point) {
+            return RunStep::Unknown {
+                detail: format!("点击没有完整发出: {e}"),
+            };
+        }
+        let clicked_at = Instant::now();
 
-    // 3) 先登记提交阶段，再点下去
-    if let Err(e) = before_submit() {
-        return RunStep::Done(CheckinOutcome::Retryable {
-            detail: format!("登记提交阶段失败: {e}"),
-        });
-    }
-    // 点击之后「有没有事情发生」的基准：开过几个窗口、主页面提交过几次。
-    // 必须在点下去**之前**取：发点击的那几条命令在等响应时就会把途中到达的
-    // 事件交给流程处理，窗口和跳转的计数在 `click_at` 返回前可能已经变了。
-    // 事后再取，基准里就混进了这次点击自己的效果，下面「什么都没发生」的判断
-    // 会把「窗口开出来了但没回调」也判成可以重来 —— 等于再登录一次。
-    let mark = (flow.popups_opened(), flow.commits(&main));
-    // 登记已经落盘：点击没有完整发出时不能当成「没提交过」
-    if let Err(e) = flow.click_at(&main, point) {
-        return RunStep::Unknown {
-            detail: format!("点击没有完整发出: {e}"),
-        };
-    }
-    let clicked_at = Instant::now();
-
-    // 4) 等站点回执
-    let grace = Duration::from_secs(Action::CONSENT_GRACE_SECS);
-    flow.wait_until(Instant::now() + LOGIN_TIMEOUT, |f| {
-        f.hit(&method.callback_api).is_some()
+        // 4) 等站点回执
+        let grace = Duration::from_secs(Action::CONSENT_GRACE_SECS);
+        flow.wait_until(Instant::now() + LOGIN_TIMEOUT, |f| {
+            f.hit(&method.callback_api).is_some()
             || f.hit_failed(&method.callback_api)
             || f.obs().interactive.is_some()
             || f.obs().blocked.is_some()
@@ -110,11 +177,38 @@ pub(super) fn relogin(
             // 照旧等满 LOGIN_TIMEOUT，免得把「慢」误判成「被拦」。
             || (clicked_at.elapsed() >= LOGIN_NO_ACTIVITY_GRACE
                 && f.popups_opened() == mark.0
-                && f.commits(&main) == mark.1)
-    });
-    let step = settle_after_login(&mut flow, input, method, &main, mark, obs);
-    log::info!("重登流程结束: {}", flow.diagnostics());
-    step
+                && f.commits(&main) == mark.1
+                && !f.login_pending(&method.callback_api))
+        });
+        // 只有没有任何登录提交迹象时才刷新一次。授权回调在途或失败都不得再次点击。
+        let idle = flow.popups_opened() == mark.0
+            && flow.commits(&main) == mark.1
+            && flow.hit(&method.callback_api).is_none()
+            && !flow.hit_failed(&method.callback_api)
+            && !flow.login_pending(&method.callback_api)
+            && flow.obs().interactive.is_none()
+            && flow.obs().blocked.is_none()
+            && !flow.obs().gone
+            && flow.consent_age().is_none();
+        if agent
+            && idle
+            && !retried
+            && !flow.hit_failed("/api/oauth/state")
+            && flow.hit("/api/oauth/state").is_none_or(|h| h.status == 200)
+        {
+            retried = true;
+            if let Err(e) = reload(&mut flow, &main, input) {
+                return pre_submit(e);
+            }
+            continue;
+        }
+        let mut step = settle_after_login(&mut flow, input, method, &main, mark, obs);
+        if agent {
+            step = audit::after_login(&mut flow, &main, input, obs, started, step);
+        }
+        log::info!("重登流程结束: {}", flow.diagnostics());
+        return step;
+    }
 }
 
 pub(super) fn settle_after_login(
@@ -148,8 +242,15 @@ pub(super) fn settle_after_login(
         };
         flow.close_popups();
         // 回执里带着用户对象就有余额；没有的话再读一次登录态接口
-        obs.balance.after =
-            balance_of(input.tpl, &body["data"]).or_else(|| read_balance(&mut *flow, main, input));
+        if !input.tpl.agentrouter()
+            && body["success"] == true
+            && account_id_of(&body["data"], &input.tpl.identity_id) == input.conn.account_id
+        {
+            obs.balance.record_after(
+                balance_of(input.tpl, &body["data"])
+                    .or_else(|| read_balance(&mut *flow, main, input)),
+            );
+        }
         return RunStep::Done(receipt_to_outcome(classify_login_receipt(
             input.tpl,
             &body,
@@ -180,7 +281,7 @@ pub(super) fn settle_after_login(
             reason: format!("{} 停在授权确认页，需要人工同意", method.label),
         });
     }
-    if flow.hit_failed(&method.callback_api) {
+    if flow.hit_failed(&method.callback_api) || flow.login_pending(&method.callback_api) {
         // 请求发出去了但没拿到响应：站点那边可能已经处理，结果不明
         return RunStep::Unknown {
             detail: "站点的登录回执请求失败（没有收到响应）".into(),
@@ -199,7 +300,7 @@ pub(super) fn settle_after_login(
     if flow.popups_opened() == mark.0 && flow.commits(main) == mark.1 {
         return RunStep::Done(CheckinOutcome::Retryable {
             detail: format!(
-                "点击「{}」之后没有打开登录窗口（可能被浏览器拦截），站点没有收到登录请求",
+                "「{}」登录窗口未打开，未检测到登录回调。请检查网络，或在任务详情点「重新登录并核对」",
                 method.label
             ),
         });

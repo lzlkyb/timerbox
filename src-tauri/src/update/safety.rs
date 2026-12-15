@@ -20,8 +20,8 @@
 //! ## 判定和「占位」必须一步完成
 //!
 //! `try_lock` 之后立刻放手的话，从判定通过到安装器启动之间，定时任务仍能插进来。
-//! 窗口不到一秒，但后果是那一轮执行停在半截。所以 [`arm`] 在拿到执行锁的同一刻
-//! 立起 `installing` 标记：执行入口看到标记就不开始，安装失败返回时再放倒。
+//! 所以 [`arm`] 在执行锁或活动登记锁内核对本轮标识并立起 `installing` 标记，
+//! 执行入口看到标记就不开始，安装失败返回时再放倒。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, TryLockError};
@@ -61,7 +61,11 @@ pub enum InstallDecision {
     /// 空闲，可以立即安装
     Proceed,
     /// 有任务在跑或有账号绑定在进行，安装会打断它
-    Busy { kind: BusyKind, task: String },
+    Busy {
+        kind: BusyKind,
+        task: String,
+        id: Option<String>,
+    },
 }
 
 impl InstallDecision {
@@ -72,7 +76,7 @@ impl InstallDecision {
     pub fn busy_message(&self) -> String {
         match self {
             Self::Proceed => String::new(),
-            Self::Busy { kind, task } => format!("BUSY:{}:{task}", kind.code()),
+            Self::Busy { kind, task, .. } => format!("BUSY:{}:{task}", kind.code()),
         }
     }
 }
@@ -87,6 +91,9 @@ pub struct UpdateActivity {
     /// idle / zepp / checkin / bind / other
     pub state: String,
     pub task: String,
+    /// 只有能确定唯一一次活动时，才允许用户确认中断。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 impl From<InstallDecision> for UpdateActivity {
@@ -95,10 +102,12 @@ impl From<InstallDecision> for UpdateActivity {
             InstallDecision::Proceed => Self {
                 state: "idle".into(),
                 task: String::new(),
+                id: None,
             },
-            InstallDecision::Busy { kind, task } => Self {
+            InstallDecision::Busy { kind, task, id } => Self {
                 state: kind.code().into(),
                 task,
+                id,
             },
         }
     }
@@ -128,101 +137,61 @@ impl Drop for InstallArmed {
     }
 }
 
-/// 只判定、不占位。拿不到锁说明有人在跑；拿到锁说明空闲，且**立刻释放**。
-///
-/// 只给排查与测试用：安装路径走 [`arm`]，判定之后不放锁。
+/// 预检只取快照，不把锁带出函数。
 pub fn probe(state: &AppState) -> InstallDecision {
-    match state.run_lock.try_lock() {
-        Ok(guard) => {
-            // 探测到空闲就立刻放手，不把锁带出这个函数
-            drop(guard);
-            binding_or_proceed(state)
+    with_activity(state, |decision| decision)
+}
+
+/// 空闲时直接安装。忙碌时只允许中断预检时确认的那一次活动。
+pub fn arm(state: &AppState, confirmed: Option<&str>) -> Result<InstallArmed, InstallDecision> {
+    let result = with_activity(state, |decision| {
+        match &decision {
+            InstallDecision::Proceed => {}
+            InstallDecision::Busy { id: Some(id), .. } if confirmed == Some(id.as_str()) => {}
+            _ => return Err(decision),
         }
-        Err(TryLockError::WouldBlock) => running(state),
-        // 锁被毒化 = 之前有执行过程 panic 过。此时没有线程持有它，
-        // 当成空闲处理（否则一次 panic 会让更新按钮永久失效）。
-        Err(TryLockError::Poisoned(_)) => binding_or_proceed(state),
-    }
+        state.installing.store(true, Ordering::SeqCst);
+        Ok(InstallArmed(Arc::clone(&state.installing)))
+    });
+    log::info!("更新安装探测：放行={}", result.is_ok());
+    result
 }
 
-/// 判定并立起「安装中」标记。忙碌且没有强制时返回 `Err`，标记不立。
-///
-/// `Ok` 或 `force` 压过忙碌时标记已经立起，调用方必须把 [`InstallArmed`] 带到
-/// 安装线程里去。
-pub fn arm(state: &AppState, force: bool) -> Result<InstallArmed, InstallDecision> {
-    let decision = check_and_arm(state);
-    log::info!("更新安装探测：{decision:?}（force={force}）");
-    match decision {
-        InstallDecision::Proceed => {}
-        busy if !force => return Err(busy),
-        // 用户明确选择「仍要更新」：压过忙碌，照常立标记 ——
-        // 此后到进程退出之前，不再放新的任务进来
-        InstallDecision::Busy { .. } => state.installing.store(true, Ordering::SeqCst),
-    }
-    Ok(InstallArmed(Arc::clone(&state.installing)))
-}
-
-/// 判定与立标记在同一组锁底下完成。
-fn check_and_arm(state: &AppState) -> InstallDecision {
-    // 拿到执行锁才说明没有任务在跑；拿着它的这段时间里立标记，定时任务插不进来
-    let held = match state.run_lock.try_lock() {
+/// 空闲时持有执行锁，执行中则持有登记锁，阻止 RunningMark 在确认与立标记之间
+/// 清掉 A 并让 B 接手。绑定可以和执行并行，所以两条路径都要同时锁住绑定登记。
+fn with_activity<T>(state: &AppState, decide: impl FnOnce(InstallDecision) -> T) -> T {
+    let run = match state.run_lock.try_lock() {
         Ok(guard) => Some(guard),
         Err(TryLockError::WouldBlock) => None,
-        // 锁被毒化：没有线程持有它，拿回来照常用（lock 不会阻塞）
-        Err(TryLockError::Poisoned(_)) => {
-            Some(state.run_lock.lock().unwrap_or_else(|e| e.into_inner()))
-        }
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
     };
-    let Some(_guard) = held else {
-        return running(state);
-    };
-    // 绑定的开始（检查 `installing` → 写入 `state.bind`）在同一把 `bind` 锁底下做
-    // （`start_site_bind`），所以「没有绑定」和「立起标记」是互斥的：谁先拿到谁定。
+    let running = state.running.lock().unwrap_or_else(|e| e.into_inner());
     let binding = state.bind.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(progress) = binding.as_ref() {
-        return InstallDecision::Busy {
-            kind: BusyKind::Bind,
-            task: format!("{} 账号绑定", progress.site),
-        };
-    }
-    state.installing.store(true, Ordering::SeqCst);
-    InstallDecision::Proceed
-}
-
-fn binding_or_proceed(state: &AppState) -> InstallDecision {
-    // 毒化的锁里可能还留着「绑定中」：跳过不看就会在用户正登录时开始安装
-    match state.bind.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        Some(progress) => InstallDecision::Busy {
-            kind: BusyKind::Bind,
-            task: format!("{} 账号绑定", progress.site),
-        },
-        None => InstallDecision::Proceed,
-    }
-}
-
-/// 执行锁被持有：按此刻在跑的任务报。`last` 是上一轮的结果，任务跑着的时候
-/// 它还是旧的，不能拿它当名字。
-fn running(state: &AppState) -> InstallDecision {
-    let current = state
-        .running
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    match current {
-        Some(task) => InstallDecision::Busy {
+    let decision = match (run.as_ref(), running.as_ref(), binding.as_ref()) {
+        (None, Some(task), _) => InstallDecision::Busy {
             kind: match task.kind.as_str() {
                 crate::config::ZEPP_STEP_ID => BusyKind::Zepp,
                 crate::config::SITE_CHECKIN_ID => BusyKind::Checkin,
                 _ => BusyKind::Other,
             },
-            task: task.task_name,
+            task: task.task_name.clone(),
+            // 一次确认不能同时中断任务和账号绑定。
+            id: binding.is_none().then(|| task.activity_id.clone()),
         },
-        None => InstallDecision::Busy {
-            // 锁被持有但没有登记：调度线程正处在「拿到锁」与「登记」之间
+        (None, None, _) => InstallDecision::Busy {
+            // 刚拿到执行锁、尚未登记时，无法确认是哪一轮。
             kind: BusyKind::Other,
             task: "定时任务".into(),
+            id: None,
         },
-    }
+        (Some(_), _, Some(progress)) => InstallDecision::Busy {
+            kind: BusyKind::Bind,
+            task: format!("{} 账号绑定", progress.site),
+            id: Some(progress.activity_id.clone()),
+        },
+        (Some(_), _, None) => InstallDecision::Proceed,
+    };
+    decide(decision)
 }
 
 #[cfg(test)]

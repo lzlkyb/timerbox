@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 
 #[path = "人工签到核对.rs"]
 mod assisted;
+#[path = "到账核验.rs"]
+mod audit;
+pub(crate) use audit::binding_evidence;
 mod click;
 mod login;
 mod probe;
@@ -168,7 +171,7 @@ pub fn run(
 
 /// 只读试跑与回执恢复共用账号核对和状态解析，不经过签到动作或提交登记。
 pub fn preview(input: &RunInput) -> Result<String, String> {
-    if input.tpl.action.status_query().is_none() {
+    if !input.tpl.agentrouter() && input.tpl.action.status_query().is_none() {
         return Err("登录触发型站点不支持只读查询".into());
     }
     let mut browser =
@@ -176,6 +179,7 @@ pub fn preview(input: &RunInput) -> Result<String, String> {
     let verdict = verify_status(&mut browser, input);
     browser.close();
     match verdict {
+        StatusVerdict::CheckedIn { evidence } if input.tpl.agentrouter() => Ok(evidence),
         StatusVerdict::CheckedIn { .. } => Ok("今日已签到，未提交".into()),
         StatusVerdict::NotCheckedIn => Ok("今日尚未签到，未提交".into()),
         StatusVerdict::Unavailable { detail, .. } => Err(detail),
@@ -184,6 +188,9 @@ pub fn preview(input: &RunInput) -> Result<String, String> {
 
 /// 只读回查：当前登录态下今天的签到是否已经完成。
 pub fn verify_status(browser: &mut Browser, input: &RunInput) -> StatusVerdict {
+    if input.tpl.agentrouter() {
+        return audit::preview(browser, input);
+    }
     let Action::Click { status, .. } = &input.tpl.action else {
         return StatusVerdict::Unavailable {
             detail: "该站点没有状态回查能力".into(),

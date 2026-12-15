@@ -370,6 +370,45 @@ describe("从任务卡片绑定账号", () => {
   });
 });
 
+describe("AgentRouter 到账核验", () => {
+  it("自动领取单独授权，密码只交给绑定命令", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { select.value = "agentrouter-claim"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await type(input('input[name="alias"]'), "主账号");
+    await type(input('input[name="accountId"]'), "42");
+    await type(input('input[name="access"]'), "test-access");
+    await type(input('input[name="password"]'), " test-password ");
+    await click("验证并创建任务");
+    expect(argsOf("bind_daily")).toMatchObject({ site: "agentrouter-claim", accountId: "42", password: " test-password ", token: "test-access" });
+    expect(JSON.stringify(backend.config)).not.toMatch(/test-password|test-access/);
+    expect(backend.config.tasks[0]).toMatchObject({ site: "agentrouter-claim", cloud: false });
+  });
+  it("两个账号分别创建只读任务，不把令牌写进任务配置", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    for (const [index, id] of ["42", "43"].entries()) {
+      await click("新建任务");
+      await click("后台自动签到");
+      const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+      await act(async () => { select.value = "agentrouter"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+      expect(host.textContent).toContain("不登录、不领取");
+      expect(host.textContent).not.toContain("切换云端时才会上传");
+      await type(input('input[name="alias"]'), "账号" + id);
+      await type(input('input[name="accountId"]'), id);
+      await type(input('input[name="access"]'), "test-access-" + id);
+      await click("验证并创建任务");
+      expect(argsOf("bind_daily", index)).toMatchObject({ site: "agentrouter", alias: "账号" + id, accountId: id, token: "test-access-" + id });
+    }
+    expect(backend.config.tasks.map(t => t.kind === "daily-checkin" && t.site)).toEqual(["agentrouter", "agentrouter"]);
+    expect(JSON.stringify(backend.config)).not.toContain("test-access");
+    expect(calls("bind_checkin")).toHaveLength(0);
+  });
+});
+
 describe("WorkBuddy 后台签到", () => {
   it("单独验证授权并提供云端执行，不把令牌写入配置", async () => {
     backend.config = config({ tasks: [] });

@@ -69,6 +69,19 @@ impl<'a> Flow<'a> {
         last_hit(&self.st.obs.hits, api, None)
     }
 
+    pub fn pending_api(&self, api: &str) -> bool {
+        self.st
+            .sessions
+            .values()
+            .any(|s| s.pending.values().any(|p| p.api == api))
+    }
+
+    pub fn login_pending(&self, callback: &str) -> bool {
+        self.pending_api(callback)
+            || self.pending_api("/api/oauth/state")
+            || self.st.sessions.values().any(|s| !s.docs.is_empty())
+    }
+
     /// 命中指定前缀的请求是否在网络层失败过（连接被重置、被拦截等）。
     /// 回执请求已经发出并且失败了，就不必再等到超时。
     pub fn hit_failed(&self, api: &str) -> bool {

@@ -39,7 +39,7 @@ pub const MAX_JITTER_MINS: u32 = 30;
 /// 刷步任务的固定 id：旧版配置迁移后用它，marker 的旧格式也归到它名下。
 pub const ZEPP_STEP_ID: &str = "zepp-step";
 
-/// 站点签到任务的类型 id。任务 id 默认从它派生（`site-checkin`、`site-checkin-2`…）。
+/// 站点签到任务的类型 ID。新任务追加 UUID，旧任务沿用已有标识。
 pub const SITE_CHECKIN_ID: &str = "site-checkin";
 
 pub const MANUAL_CHECKIN_ID: &str = "manual-checkin";
@@ -297,12 +297,17 @@ pub struct Handoff {
     pub cloud: bool,
     pub pending: bool,
     pub last: crate::marker::Marker,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim_day: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub handoffs: std::collections::BTreeMap<String, Handoff>,
+    /// 本地绑定代号只用于区分历史回执，改任务名不会换代，更新绑定时换代。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub daily_bindings: std::collections::BTreeMap<String, String>,
     /// 配置格式版本；写入时总是当前版本
     #[serde(default)]
     pub schema: u32,
@@ -344,6 +349,7 @@ impl Default for AppConfig {
         Self {
             schema: SCHEMA_VERSION,
             handoffs: Default::default(),
+            daily_bindings: Default::default(),
             accounts: Vec::new(),
             tasks: vec![TaskConfig::default_zepp_step()],
             site_connections: Vec::new(),

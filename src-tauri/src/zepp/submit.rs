@@ -17,7 +17,7 @@ fn client() -> Result<FallbackClient> {
 }
 
 /// 北京时间当天日期 YYYY-MM-DD。
-fn beijing_today() -> String {
+pub(crate) fn beijing_today() -> String {
     // 机器在国内，Local 即北京时间；若部署海外需改用带时区的 chrono_tz
     Local::now().format("%Y-%m-%d").to_string()
 }

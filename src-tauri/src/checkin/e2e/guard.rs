@@ -97,7 +97,8 @@ pub(super) fn real_site_login_entry_is_reachable() {
         profile_dir: &profile,
         headless: true,
         user_agent: None,
-        no_proxy: true,
+        // 真实站点预检应与桌面端使用相同的系统网络设置。
+        no_proxy: false,
     })
     .expect("浏览器应能启动");
     let mut flow = Flow::new(&mut browser.cdp, tpl, vec![tpl.self_api.clone()], None);
@@ -123,11 +124,11 @@ pub(super) fn real_site_login_entry_is_reachable() {
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
     eprintln!("已打开 {} · 标题「{title}」", flow.session_url(&session));
-    for m in &tpl.methods {
+    for m in tpl.methods.iter().filter(|m| m.id != "site") {
         let found = flow
             .locate(
                 &session,
-                &js_find_clickable(&m.button_text),
+                &browser::flow::agent_login_button(&m.id, &m.button_text),
                 std::time::Duration::from_secs(15),
             )
             .unwrap();

@@ -14,6 +14,20 @@ async function action(scope: string, text: string) {
   await press([...buttons].find(button => button.textContent?.trim() === text), text);
 }
 
+it("同站点两个账号分别展示，按昵称搜索后能定位正确的计划", async () => {
+  const daily = { ...zepp, kind: "daily-checkin" as const, site: "workbuddy" as const };
+  backend.config = config({ tasks: [{ ...daily, id: "home", name: "个人账号" }, { ...daily, id: "work", name: "工作账号", cloud: true }] });
+  await mount();
+  await click("账号");
+  expect(host.querySelectorAll("#view-accounts article")).toHaveLength(2);
+  await type(input('#view-accounts input[type="search"]'), "工作");
+  expect(host.querySelectorAll("#view-accounts article")).toHaveLength(1);
+  expect(host.querySelector("#view-accounts article")?.textContent).toContain("WorkBuddy · 云端");
+  await action("#view-accounts", "查看计划");
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  expect(document.activeElement?.closest(".task")?.getAttribute("data-task-id")).toBe("work");
+});
+
 it("相同掩码按授权分开，异常筛选保留受影响任务，重新授权使用原连接", async () => {
   backend.config = config({
     site_connections: [{ ...connection, auth_state: "needs-auth" }, { ...connection, id: "c2" }],
@@ -57,6 +71,12 @@ it("日志按时间排序，待核实与失败分开，账号和设备必须命�
   await click("执行日志");
   const ids = () => [...host.querySelectorAll("#view-logs article")].map(article => article.id);
   expect(ids()).toEqual(["run-second", "run-first"]);
+  const search = input('#view-logs input[type="search"]');
+  await type(search, "AC***1");
+  expect(ids()).toEqual(["run-first"]);
+  await action("#view-logs", "失败 1");
+  expect(ids()).toEqual([]);
+  await type(search, "");
   await action("#view-logs", "待核实 1");
   expect(ids()).toEqual(["run-second"]);
   await action("#view-logs", "失败 1");
@@ -89,6 +109,8 @@ it("外观偏好生效，通知测试和诊断仅响应主动点击", async () =
   await mount();
   await click("设置");
   await action("#view-settings", "深色");
+  expect(host.querySelectorAll(".theme-preview")).toHaveLength(3);
+  expect(host.querySelector('.theme-choices [aria-pressed="true"]')?.textContent).toBe("深色");
   expect(document.documentElement.dataset.theme).toBe("dark");
   await act(async () => input("#motion").click());
   expect(localStorage.getItem("timerbox.reducedMotion")).toBe("true");
@@ -97,6 +119,9 @@ it("外观偏好生效，通知测试和诊断仅响应主动点击", async () =
   expect(calls("plugin:notification|notify")).toHaveLength(1);
   await action("#view-settings", "打开日志文件");
   expect(calls("open_log_file")).toHaveLength(1);
+  expect(calls("export_diagnostics")).toHaveLength(0);
+  await action("#view-settings", "导出诊断");
+  expect(calls("export_diagnostics")).toHaveLength(1);
 });
 
 it("异机同 ID 的异常只关联来源设备，旧记录不猜，普通账号可回到云端计划", async () => {

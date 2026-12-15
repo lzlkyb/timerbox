@@ -1,5 +1,68 @@
 use super::*;
 
+#[test]
+fn agentrouter_recovers_one_idle_click_and_requires_matching_rewards() {
+    if !guard() {
+        return;
+    }
+    let sb = sandbox_with(Kind::Relogin, vec![], |t| {
+        t.id = "mock.agentrouter".into();
+        t.methods.push(
+            template::find("agentrouter.daily-login")
+                .unwrap()
+                .method("site")
+                .unwrap()
+                .clone(),
+        );
+    });
+    let mut conn = bound(&sb, "github");
+    next_day(&sb, &conn);
+    st(&sb.site).ignore_first_click = true;
+    let first = run(&sb, &conn, "定时");
+    assert!(
+        matches!(first.outcome, CheckinOutcome::CheckedIn { .. }),
+        "{}",
+        first.outcome.message()
+    );
+    assert_eq!(first.balance.today_usd.unwrap().as_f64(), Some(8.0));
+    assert_eq!(st(&sb.site).logins, 2);
+    reopen_today(&sb, &conn);
+    let again = run(&sb, &conn, "手动");
+    assert!(
+        matches!(again.outcome, CheckinOutcome::AlreadyCheckedIn { .. }),
+        "{}",
+        again.outcome.message()
+    );
+    assert_eq!(st(&sb.site).logouts, 1);
+
+    next_day(&sb, &conn);
+    conn.login_method = "site".into();
+    let audit = run(&sb, &conn, "定时");
+    assert!(
+        matches!(audit.outcome, CheckinOutcome::UserActionRequired { .. }),
+        "{}",
+        audit.outcome.message()
+    );
+    assert_eq!(st(&sb.site).logouts, 1);
+
+    next_day(&sb, &conn);
+    conn.login_method = "linuxdo".into();
+    {
+        let mut s = st(&sb.site);
+        s.auto_login_provider = true;
+        s.ignore_first_click = false;
+        s.hide_reward = true;
+    }
+    let missing = run(&sb, &conn, "定时");
+    assert!(
+        matches!(missing.outcome, CheckinOutcome::Unconfirmed { .. }),
+        "{}",
+        missing.outcome.message()
+    );
+    assert!(missing.balance.today_usd.is_none());
+    assert_eq!(st(&sb.site).logins, 3);
+}
+
 /// 主链路：绑定当天不再自动重登；第二天先退出再登录并拿到回执；
 /// 浏览器关掉再打开之后，站点与提供方的会话都还在；用完的浏览器进程已退出。
 #[test]

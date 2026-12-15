@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { whileVisible } from "../panelActivity";
 import { api, type AppConfig, type LastRun, type RunRecord, type SiteTemplate, type Status } from "../api";
 import { mergeRemote, type PendingEdits } from "../remoteMerge";
 import { DEFAULT_CFG } from "./meta";
@@ -37,7 +38,20 @@ export function useAppData(notify: Notify): AppData {
   const [logs, setLogs] = useState<RunRecord[]>([]);
   const [status, setStatus] = useState<Status | null>(null);
   const [last, setLast] = useState<LastRun | null>(null);
-  const [pendingRun, setPendingRun] = useState<string | null>(null);
+  const [pendingRun, setPendingRunState] = useState<string | null>(null);
+  // setPendingRun 的同步镜像：轮询回来「没在跑」时先看这里，已经是 null 就不去
+  // 调 setState（同一值调用 setState 仍会让组件多走一遍渲染）。
+  const pendingRunRef = useRef<string | null>(null);
+  pendingRunRef.current = pendingRun;
+  const setPendingRun = useCallback<React.Dispatch<React.SetStateAction<string | null>>>(
+    (next) => {
+      const value = typeof next === "function" ? next(pendingRunRef.current) : next;
+      if (value === pendingRunRef.current) return;
+      pendingRunRef.current = value;
+      setPendingRunState(value);
+    },
+    [],
+  );
   const [ready, setReady] = useState(false);
   const [templates, setTemplates] = useState<SiteTemplate[]>([]);
   const unsaved = useRef<PendingEdits>(new Set());
@@ -52,21 +66,33 @@ export function useAppData(notify: Notify): AppData {
   // 后端 `get_status` 是 async 的（磁盘 IO 与锁都在阻塞线程池里等），两次请求
   // 可以同时在飞：30 秒的轮询撞上 `run-complete` 的立即刷新时，先发的那次可能
   // 后回来，把「正在执行」这类状态覆盖成旧的。只认最后一次请求的结果。
+  // 轮询回来的内容没变就不 setState：`get_status` 每 30 秒给的是新对象，
+  // 照单收下会让整棵应用树重渲一遍，而 next_run、last 这些大半时候是一样的。
   const statusSeq = useRef(0);
+  const seenStatus = useRef<string | null>(null);
+  const seenLast = useRef<string | null>(null);
   const refreshStatus = useCallback(async () => {
     const seq = ++statusSeq.current;
     try {
       const s = await api.getStatus();
       if (seq !== statusSeq.current) return;
-      setStatus(s);
-      setLast(s.last);
+      const statusJson = JSON.stringify(s);
+      if (statusJson !== seenStatus.current) {
+        seenStatus.current = statusJson;
+        setStatus(s);
+      }
+      const lastJson = JSON.stringify(s.last ?? null);
+      if (lastJson !== seenLast.current) {
+        seenLast.current = lastJson;
+        setLast(s.last);
+      }
       // 没有任务在跑，点「执行」时立的那块占位才可以撤
-      if (!s.running) setPendingRun(null);
+      if (!s.running && pendingRunRef.current !== null) setPendingRun(null);
     } catch (e) {
       if (seq !== statusSeq.current) return;
       notify(`读取状态失败: ${e}`, "error");
     }
-  }, [notify]);
+  }, [notify, setPendingRun]);
 
   const refreshLogs = useCallback(async () => {
     try {
@@ -95,9 +121,8 @@ export function useAppData(notify: Notify): AppData {
 
   const loadAll = useCallback(async () => {
     try {
-      await refreshConfig();
-      await refreshStatus();
-      await refreshLogs();
+      // 三个 IPC 互不依赖，各自在后端阻塞线程池里读盘，一起发比排队等快
+      await Promise.all([refreshConfig(), refreshStatus(), refreshLogs()]);
     } finally {
       setReady(true);
     }
@@ -106,11 +131,9 @@ export function useAppData(notify: Notify): AppData {
   // 30 秒一次的轮询只刷后端状态。时间显示由需要按分钟走时的组件自己维护
   // （见 useNow / useLocalDay）：原先在这里 setNow(new Date()) 会让整棵应用树
   // 每 30 秒重渲一遍，日志、任务卡这些跟时间无关的部分也一起陪跑。
+  // 窗口收起/最小化时不发请求（反正看不到），重新显示时立刻补一次。
   useEffect(() => {
-    const id = window.setInterval(() => {
-      refreshStatus();
-    }, 30_000);
-    return () => window.clearInterval(id);
+    return whileVisible(refreshStatus, 30_000);
   }, [refreshStatus]);
 
   return {

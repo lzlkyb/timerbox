@@ -29,6 +29,8 @@ export function updateErrorHint(kind: string | null): string {
       return "更新清单格式异常，可能是发布侧配置问题";
     case "up-to-date":
       return "那个版本已经不再提供，当前安装的就是最新版本";
+    case "stale":
+      return "更新包或最低版本要求已变化，请重新检查并确认。";
     case "signature":
       return "更新包签名校验失败，已阻止安装";
     case "config":

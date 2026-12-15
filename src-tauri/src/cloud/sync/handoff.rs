@@ -65,6 +65,18 @@ pub(super) fn send_snapshot(
             .iter()
             .find(|t| t.id == *id && !t.cloud)
             .map(creds::CredentialKey::of);
+        if key
+            .as_ref()
+            .is_some_and(|k| k.kind == crate::daily::Site::AgentrouterClaim.credential())
+            && let Some(day) = &next.handoffs[id].claim_day
+            && day == &crate::daily::today()
+        {
+            crate::atomic::write(
+                &crate::commands::daily_marker(&state.data_dir, id),
+                day.as_bytes(),
+            )
+            .map_err(|_| "领取登记保存失败")?;
+        }
         if key.is_some() && !last.date.is_empty() {
             marker::mark(&state.data_dir, id, &last.date, &last.slot);
             if marker::load(&state.data_dir).get(id) != last {
@@ -73,7 +85,10 @@ pub(super) fn send_snapshot(
         }
         config::save(&state.data_dir, &next).map_err(|e| e.to_string())?;
         *cfg = next;
-        state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+        state.sched.replace_tracks(
+            crate::app_state::tracks_of(&cfg),
+            cfg.handoffs.get(id).map(|ack| (id.as_str(), ack)),
+        );
         drop(cfg);
         crate::commands::refresh_tray_title(app);
         let _ = app.emit("cloud-handoff", ());
@@ -100,6 +115,7 @@ fn handoff_survives_restart_and_requires_matching_receipt() {
             pending: true,
             cloud: false,
             last: Default::default(),
+            claim_day: None,
         },
     );
     let mut cfg: AppConfig = serde_json::from_value(json!(cfg)).unwrap();
@@ -137,6 +153,7 @@ fn removed_connection_cannot_restore_old_handoff() {
             pending: true,
             cloud: false,
             last: Default::default(),
+            claim_day: None,
         },
     );
     let mut ack = json!(cfg.handoffs[&id]);

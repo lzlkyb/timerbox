@@ -106,6 +106,7 @@ pub fn eligible(cfg: &AppConfig, task: &TaskConfig, manual: bool) -> bool {
         && tpl.entry_for(&conn.origin).is_some()
         && (manual
             || tpl.assisted()
+            || (tpl.agentrouter() && conn.login_method == "site")
             || (conn.verification.verified_day.is_some()
                 && conn.verification.scope == scope(conn, &tpl)))
 }

@@ -50,6 +50,29 @@ pub fn js_find_clickable(text: &str) -> String {
     )
 }
 
+/// AgentRouter 的登录按钮可能先于站点配置渲染。只判断公开登录选项是否就绪。
+pub fn agent_login_button(provider: &str, label: &str) -> String {
+    let key = match provider {
+        "github" => "github_client_id",
+        "linuxdo" => "linuxdo_client_id",
+        _ => return "null".into(),
+    };
+    let finder = js_find_clickable(label);
+    format!(
+        r#"(() => {{
+      let id;
+      try {{ id = JSON.parse(localStorage.getItem('status'))?.{key}; }} catch {{ return null; }}
+      if (!id || id === 'undefined' || id === 'null') return null;
+      const point = {finder};
+      if (!point) return null;
+      const button = document.elementFromPoint(point.x, point.y)?.closest('button, [role="button"], input[type="submit"]');
+      return button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' &&
+        (button.textContent || button.value || '').toLowerCase().includes({label}) ? point : null;
+    }})()"#,
+        label = serde_json::to_string(&label.to_lowercase()).unwrap()
+    )
+}
+
 /// 构造一段页面脚本：读 `navigator.userAgent` 与 Client Hints。
 pub fn js_user_agent() -> &'static str {
     "(() => ({ ua: navigator.userAgent, ch: navigator.userAgentData ? navigator.userAgentData.toJSON() : null }))()"

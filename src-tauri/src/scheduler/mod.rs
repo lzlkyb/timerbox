@@ -138,6 +138,14 @@ impl SchedulerState {
     /// 执行点 —— 表现为「定时任务没跑」，而且只发生在那几分钟里，极难复现。
     /// 时间表真的变了才作废。
     pub fn update_tracks(&self, seeds: Vec<TrackSeed>) {
+        self.replace_tracks(seeds, None);
+    }
+
+    pub(crate) fn replace_tracks(
+        &self,
+        seeds: Vec<TrackSeed>,
+        returned: Option<(&str, &crate::config::Handoff)>,
+    ) {
         {
             let mut c = lock(self);
             let old: HashMap<String, Track> = c
@@ -162,6 +170,14 @@ impl SchedulerState {
                     t
                 })
                 .collect();
+            // 切回本机时，在唤醒调度线程前一次性装入补跑计划，避免普通配置变更触发补跑。
+            if let Some((id, ack)) = returned
+                && !ack.cloud
+                && !ack.pending
+                && let Some(track) = c.tracks.iter_mut().find(|t| t.seed.task_id == id)
+            {
+                resume_track(track, &ack.last, ack.version, Local::now());
+            }
             c.wake = true;
         }
         self.cv.notify_all();

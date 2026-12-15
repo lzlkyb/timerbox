@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpCircle, X } from "lucide-react";
-import { busyWarning, progressPercent, updateErrorHint } from "./api";
+import { ArrowUpCircle, ArrowUpRight, Download, X } from "lucide-react";
+import { progressPercent, updateErrorHint, type UpdateState } from "./api";
+import pkg from "../package.json";
 import ReleaseNotes from "./ReleaseNotes";
+import { noteCount } from "./UpdateNotes";
 import type { UpdateController } from "./useUpdate";
 import { useUpdateRestartSafety } from "./useUpdateRestartSafety";
 import ActivityHint, { needsForce } from "./update/ActivityHint";
@@ -11,282 +13,205 @@ import { formatCheckedAt, humanSize } from "./update/progress";
 import { useModalFocus } from "./useModalFocus";
 
 const RELEASES_URL = "https://github.com/lzlkyb/timerbox/releases/latest";
+const versionText = (value: string) => "v" + value.replace(/^v/i, "");
 
-interface Props {
-  update: UpdateController;
+function VersionCover({ current, target }: { current: string; target?: string }) {
+  const version = versionText(target || current);
+  return (
+    <aside className="update-brand" aria-label="版本信息">
+      <b>TimerBox</b>
+      <div className="update-dial" aria-hidden="true">
+        <svg viewBox="0 0 266 266" fill="none" stroke="currentColor">
+          <circle cx="133" cy="133" r="125" />
+          <circle cx="133" cy="133" r="100" />
+          <circle cx="133" cy="133" r="77" strokeWidth="7" strokeDasharray="1.1 6.963" />
+          <path d="M133 33A100 100 0 0 1 233 133" strokeWidth="3" />
+          <circle cx="133" cy="33" r="4" fill="currentColor" />
+          <circle cx="233" cy="133" r="5" fill="var(--accent-ink)" />
+          <circle cx="53" cy="193" r="5" fill="currentColor" />
+        </svg>
+        <img src={import.meta.env.BASE_URL + "timerbox.svg"} alt="" />
+      </div>
+      <div className="update-version">
+        <span>{target ? "从 " + versionText(current) + " 升级至" : "当前版本"}</span>
+        <strong data-long={version.length > 8 || undefined}>{version}</strong>
+        <p>个人自动化工具</p>
+      </div>
+    </aside>
+  );
 }
 
-/**
- * 更新徽章 + 弹窗 + 强制更新遮罩。
- *
- * 三种形态由 `phase` 驱动，不额外维护本地 UI 状态：
- * - available / downloading / staged / error → 弹窗
- * - installing → 全屏遮罩（此时不该允许任何操作）
- * - 强制更新 → 不可关闭的遮罩
- */
-export default function UpdatePanel({ update }: Props) {
-  const {
-    state,
-    busy,
-    busyLabel,
-    busyTask,
-    speed,
-    sourceIndex,
-    policy,
-    lastCheckedAt,
-    openSignal,
-    check,
-    download,
-    install,
-    cancel,
-    dismiss,
-    refreshPolicy,
-    quitApp,
-  } = update;
-  const [open, setOpen] = useState(false);
+function statusTitle(state: UpdateState, forced: boolean) {
+  if (state.phase === "ready") return state.error ? "更新已安装，请重启" : "正在重启软件";
+  if (state.phase === "verifying") return "正在校验安装包";
+  if (state.phase === "installing") return "正在安装更新";
+  if (state.phase === "downloading") {
+    return state.total > 0 && state.downloaded >= state.total ? "正在校验安装包" : "正在下载更新";
+  }
+  if (state.phase === "staged") return "更新已就绪";
+  if (forced && state.phase !== "error") return "需要更新后才能继续使用";
+  if (state.phase === "checking") return "正在检查更新";
+  if (state.phase === "available") return "发现新版本";
+  if (state.phase === "error" && state.errorKind !== "up-to-date") {
+    if (state.errorKind === "install") return "安装未完成";
+    if (state.errorKind === "signature") return "安装包校验失败";
+    if (state.errorSource === "check" || state.errorKind === "stale") return "更新检查失败";
+    return state.info || state.errorSource === "download" ? "下载未完成" : "更新检查失败";
+  }
+  return "当前已是最新版本";
+}
 
-  // 设置页的状态胶囊点一下要能回到弹框。用递增信号而不是布尔：
-  // 用户关掉之后又点一次，布尔还是 true，弹不出来。
+export default function UpdatePanel({ update }: { update: UpdateController }) {
+  const { state, busy, busyLabel, busyTask, speed, sourceIndex, policy, lastCheckedAt,
+    openSignal, check, download, install, cancel, dismiss, refreshPolicy, quitApp } = update;
+  const { phase, info } = state;
+  const [open, setOpen] = useState(false);
   useEffect(() => {
-    if (!openSignal) return;
-    setOpen(true);
+    if (openSignal) setOpen(true);
   }, [openSignal]);
 
-  // 只在弹窗打开时轮询。关着的时候问「有没有任务在跑」没有意义，白耗 IPC。
-  // 结论用于**点之前**就告诉用户：现在更新会打断什么。
-  const { safety } = useUpdateRestartSafety(open);
-
-  const percent = progressPercent(state);
   const forced = policy !== null;
-  // 版本在「看到更新」和「点下载」之间被撤回：不是故障，标题别说成「更新失败」
-  const upToDate = state.phase === "error" && state.errorKind === "up-to-date";
-  // 强制遮罩下没有「稍后」可选，只认后端当场拒绝的那条
-  const warn = busyTask ? busyWarning(busyTask) : null;
-  const mustForce = needsForce(safety, busyTask);
-
+  const ready = phase === "ready";
+  const installing = phase === "installing" || (ready && !state.error);
+  const downloading = phase === "downloading" || phase === "verifying";
+  const retryInstall = phase === "error" && state.errorKind === "install";
+  const staged = phase === "staged" || retryInstall || (ready && !installing);
+  const visible = open || forced || installing || ready;
+  const blocked = forced || installing || ready;
+  const current = policy?.currentVersion || info?.currentVersion || pkg.version;
+  const upToDate = phase === "error" && state.errorKind === "up-to-date";
+  const failed = phase === "error" && !upToDate;
+  const compact = !forced && (phase === "idle" || phase === "checking" || upToDate);
+  const { prompted, markPrompted } = update;
+  const [waiting, setWaiting] = useState(false);
+  const [linkFailed, setLinkFailed] = useState(false);
+  const version = info?.version;
+  const remind = !forced && !!version && (waiting || (!update.isDismissed(version) && prompted !== version)) &&
+    (phase === "staged" || (!update.autoPreload && phase === "available") || (waiting && retryInstall));
+  const { safety, refresh } = useUpdateRestartSafety((visible && staged) || remind);
+  const conflict = staged && needsForce(safety, busyTask);
+  const confirmed = !busyTask && safety.state === "known" ? safety.activity.id : undefined;
+  const rejectedAt = useRef(safety);
+  useEffect(() => {
+    // 被拒绝后必须重新读取任务标识，不能把旧任务的确认套在刚开始的任务上。
+    if (busyTask) {
+      rejectedAt.current = safety;
+      void refresh();
+    }
+  }, [busyTask, refresh]);
+  useEffect(() => {
+    if (busyTask && rejectedAt.current !== safety && safety.state === "known") dismiss();
+  }, [safety, busyTask, dismiss]);
+  useEffect(() => {
+    if (!remind || visible || !version || safety.state !== "known" || safety.activity.state !== "idle") return;
+    if (document.hidden || document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+    markPrompted(version);
+    setWaiting(false);
+    setOpen(true);
+  }, [remind, visible, version, safety, markPrompted]);
+  const card = useRef<HTMLDivElement>(null);
+  const wait = useRef<HTMLButtonElement>(null);
   const close = () => {
+    if (version) markPrompted(version);
+    setWaiting(false);
     dismiss();
     setOpen(false);
   };
+  useModalFocus(card, close, blocked, visible);
+  useEffect(() => {
+    if (visible && conflict) wait.current?.focus();
+  }, [visible, conflict]);
 
-  // 弹窗打开期间：Escape 关闭（忙碌时不行），Tab 在弹窗内循环，
-  // 焦点落在弹窗上而不是留在背后的页面上；关闭后把焦点还回原处。
-  const cardRef = useRef<HTMLDivElement>(null);
-  useModalFocus(cardRef, close, busy, open);
+  const count = useMemo(() => noteCount(info?.body), [info?.body]);
+  const date = info?.date?.slice(0, 10);
+  const metadata = [date && date + " 发布", count > 0 && count + " 条更新"].filter(Boolean).join("　·　");
+  const openReleasePage = () => { void openUrl(RELEASES_URL).catch(() => setLinkFailed(true)); };
+  const retryDownload = state.errorKind !== "stale" && state.errorSource === "download";
+  const percent = progressPercent(state);
+  const title = phase === "idle" && !forced && !lastCheckedAt ? "软件更新" : statusTitle(state, forced);
 
-  const openReleasePage = () => {
-    void openUrl(RELEASES_URL).catch(() => {
-      /* 浏览器打不开时用户仍可从设置里看到版本号 */
-    });
-  };
-
-  // 安装阶段优先于强制遮罩。但**不能只给一句话**：安装器可能卡在 UAC、
-  // 杀软拦截或文件替换上，几十秒没有反应时用户必须能判断「是在装」还是
-  // 「已经死了」，并且要有退出通道 —— 否则只能强杀进程。
-  if (state.phase === "installing") return (
-    <div className="update-gate"><div className="update-gate-card" role="dialog" aria-modal="true" aria-label="正在安装更新">
-      <h2>正在安装更新</h2>
-      <p>安装完成后软件会自动重启。如果长时间没有反应，可能是系统在等你确认权限。</p>
-      <div className="update-progress">
-        <div className="update-bar indeterminate" />
-        <span className="update-size">安装中，请稍候</span>
-      </div>
-      <div className="update-actions">
-        <button className="btn btn-ghost" onClick={quitApp}>
-          退出软件
-        </button>
-      </div>
-    </div></div>
-  );
-
-  // ---- 强制更新遮罩：提供策略刷新、手动下载与退出 ----
-  if (forced) {
-    const current = policy.currentVersion ?? state.info?.currentVersion ?? "未知";
-    return (
-      <div className="update-gate">
-        <div className="update-gate-card" role="dialog" aria-modal="true" aria-label="需要更新后才能继续使用">
-          <h2>需要更新后才能继续使用</h2>
-          <p>{policy.message}</p>
-          <p className="muted">
-            最低支持版本 <code>{policy.min}</code>，当前版本 <code>{current}</code>
-          </p>
-          <UpdateProgress state={state} percent={percent} speed={speed} sourceIndex={sourceIndex} />
-          <div className="update-actions">
-            {state.phase === "staged" ? (
-              <button className="btn btn-primary" onClick={() => install(false)}>
-                安装并重启
-              </button>
-            ) : state.phase === "downloading" ? (
-              <button className="btn btn-ghost" onClick={cancel}>
-                取消下载
-              </button>
-            ) : (
-              <button className="btn btn-primary" onClick={download} disabled={busy}>
-                {busy ? busyLabel : "下载更新"}
-              </button>
-            )}
-            <button className="btn btn-ghost" onClick={refreshPolicy}>
-              重新检查策略
-            </button>
-            <button className="btn btn-ghost" onClick={openReleasePage}>打开发布页</button>
-            <button className="btn btn-ghost" onClick={quitApp}>
-              退出软件
-            </button>
-          </div>
-          {warn && (
-            <div className="update-warn">
-              <strong>{warn.title}</strong>
-              <p>{warn.consequence}</p>
-              <button className="btn btn-danger" onClick={() => install(true)}>确认中断并更新</button>
-            </div>
-          )}
-          {state.error && (
-            <p className="update-error">
-              {state.error}　
-              <button className="link-btn" onClick={check}>
-                重试
-              </button>
-            </p>
-          )}
-        </div>
-      </div>
-    );
-  }
-
+  const badge = phase === "available" ? "有新版本 " + version : phase === "staged" ? "已就绪 v" + version
+    : phase === "downloading" && percent !== null ? "下载中 " + percent + "%" : busy ? busyLabel
+    : upToDate ? "已是最新" : failed || ready ? title : "软件更新";
   return (
     <>
-      {!open && (
-        <button className="update-badge" data-phase={state.phase} title={formatCheckedAt(lastCheckedAt)} onClick={() => {
-          setOpen(true);
-          if (state.phase === "idle") check();
-        }}>
-          <ArrowUpCircle size={14} aria-hidden="true" />
-          {state.phase === "available" || state.phase === "staged"
-            ? `有新版本 ${state.info?.version ?? ""}`
-            : busy
-              ? busyLabel
-              : state.phase === "error"
-                ? "更新检查失败"
-                : "软件更新"}
-        </button>
-      )}
-
-      {open && (
-        <div className="update-overlay" onClick={() => !busy && close()}>
-          <div
-            className="update-card"
-            ref={cardRef}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="update-title"
-            tabIndex={-1}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="update-head">
-              <h3 id="update-title">
-                {state.phase === "staged"
-                  ? "更新已就绪"
-                  : upToDate
-                    ? "当前已是最新版本"
-                    : state.phase === "error"
-                      ? "更新失败"
-                      : state.phase === "idle" ? "当前已是最新版本" : state.phase === "checking" ? "正在检查更新" : `发现新版本 ${state.info?.version ?? ""}`}
-              </h3>
-              {!busy && (
-                <button className="icon-btn" onClick={close} title="关闭" aria-label="关闭">
-                  <X size={18} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-
-            {state.info && (
-              <p className="update-versions muted">
-                当前 {state.info.currentVersion} → 最新 {state.info.version}
-                {state.info.date ? ` · ${state.info.date.slice(0, 10)}` : ""}
-              </p>
-            )}
-
-            <div className="update-body" tabIndex={0} role="region" aria-label="更新内容">
-              {state.info && state.phase !== "error" && <ReleaseNotes info={state.info} />}
+      {/* 保留触发按钮的 DOM，关闭弹框后焦点才能回到原处。 */}
+      <button className="update-badge" data-phase={phase} title={formatCheckedAt(lastCheckedAt)}
+        aria-haspopup="dialog" aria-expanded={visible} tabIndex={visible ? -1 : 0}
+        onClick={() => { setOpen(true); if (phase === "idle") check(); }}>
+        <ArrowUpCircle size={14} aria-hidden="true" />
+        {badge}
+      </button>
+      {visible && (
+        <div className={blocked ? "update-gate" : "update-overlay"}
+          onClick={e => { if (!blocked && e.target === e.currentTarget) close(); }}>
+          <div className="update-card" ref={card} data-compact={compact || undefined}
+            role="dialog" aria-modal="true" aria-labelledby="update-title" tabIndex={-1}>
+            {!compact && <VersionCover current={current} target={info?.version} />}
+            <div className="update-main">
+              <header className="update-head">
+                <div>
+                  <h2 id="update-title" aria-live="polite">{title}</h2>
+                  {compact ? <p>TimerBox {versionText(current)}{lastCheckedAt && " · " + formatCheckedAt(lastCheckedAt)}</p>
+                    : metadata && !installing && <p>{metadata}</p>}
+                </div>
+                {!blocked && <button className="icon-btn" onClick={close} aria-label="关闭"><X size={18} /></button>}
+              </header>
               <UpdateProgress state={state} percent={percent} speed={speed} sourceIndex={sourceIndex} />
-
-              {state.phase === "downloading" && (
-                <div className="update-actions">
-                  <button className="btn btn-ghost" onClick={cancel}>
-                    取消下载
-                  </button>
+              {installing && <div className="update-progress"><div className="update-track"><div className="update-bar indeterminate" role="progressbar" aria-label={title} /></div></div>}
+              {(!compact || upToDate) && (
+                <div className="update-body" tabIndex={0} role="region" aria-label="更新内容" key={phase}>
+                  {installing ? <p>{ready ? "更新已安装，正在重新打开 TimerBox。" : "安装完成后软件会自动重启。如果长时间没有反应，请检查系统是否在等待确认权限。"}</p> : (
+                    <>
+                      {policy && <section className="update-policy"><strong>最低支持版本 {versionText(policy.min)}</strong><p>{policy.message}</p></section>}
+                      {linkFailed && <p className="update-error">无法打开发布页，请复制地址到浏览器中打开。<br />{RELEASES_URL}</p>}
+                      {ready && <p role="alert">{state.error}</p>}
+                      {failed && <div className="update-error" role="alert">
+                        <strong>{updateErrorHint(state.errorKind)}</strong>
+                        {state.error && <details><summary>查看错误详情</summary><p>{state.error}</p></details>}
+                      </div>}
+                      {upToDate && !forced && <p>{updateErrorHint(state.errorKind)}</p>}
+                      {phase === "staged" && <p className="update-cached">{state.offline ? "当前离线，将使用已通过签名校验的本地安装包。" : state.cached
+                        ? "安装包已在本地（" + humanSize(state.total) + "），无需重新下载。"
+                        : "安装包已准备好，安装完成后将自动重启。"}</p>}
+                      {info && !failed && !upToDate && <ReleaseNotes info={info} expanded={phase === "available"} />}
+                    </>
+                  )}
                 </div>
               )}
-
-              {/* 重启后从磁盘恢复「已下载」，用户会疑惑「我什么时候下的」——说明白 */}
-              {state.phase === "staged" && state.cached && (
-                <p className="muted update-cached">
-                  安装包已在本地（{humanSize(state.total)}），无需重新下载。
-                </p>
-              )}
-
-              {state.phase === "error" && !upToDate && (
-                <p className="update-error">
-                  {state.error ?? "未知错误"}
-                  <br />
-                  <span className="muted">{updateErrorHint(state.errorKind)}</span>
-                </p>
-              )}
-              {upToDate && <p className="muted">{updateErrorHint(state.errorKind)}</p>}
-            </div>
-
-            {/* 固定区，不随内容滚动：代价说明必须挨着按钮，否则用户滚下去只看到
-                「安装并重启」，点完才发现任务被打断。 */}
-            <ActivityHint safety={safety} rejected={busyTask} />
-
-            {/* 下载中不显示这组按钮：取消下载在滚动区里，避免与「稍后更新」并排混淆 */}
-            {state.phase !== "downloading" && (
-              <div className="update-actions">
-                {state.phase === "staged" ? (
-                  mustForce && busyTask ? (
-                    // 后端当场拒过：两条路各给一个按钮，比让主按钮改个名字清楚
-                    <>
-                      <button className="btn btn-ghost" onClick={close}>等它跑完</button>
-                      <button className="btn btn-danger" onClick={() => install(true)}>仍要更新</button>
-                    </>
-                  ) : (
-                    <button
-                      className={`btn ${mustForce ? "btn-danger" : "btn-primary"}`}
-                      onClick={() => install(mustForce)}
-                    >
-                      {mustForce ? "仍要更新" : "安装并重启"}
+              {staged && <ActivityHint safety={safety} rejected={busyTask} />}
+              {(!compact || phase !== "checking") && (
+                <div className="update-actions">
+                  {!installing && (!downloading || forced) && !compact && (
+                    <button className="update-release" onClick={openReleasePage}>查看发布页<ArrowUpRight size={14} /></button>
+                  )}
+                  {!installing && forced && <button className="btn btn-ghost" onClick={refreshPolicy}>重新检查策略</button>}
+                  {blocked && <button className="btn btn-ghost" onClick={quitApp}>退出软件</button>}
+                  {staged && (safety.state === "unknown" || (conflict && !confirmed)) && <button className="btn btn-ghost" onClick={() => void refresh()}>重新检查任务</button>}
+                  {!blocked && (staged || phase === "available") && <>
+                    {!conflict && !retryInstall && !update.isDismissed(version) && <button className="btn btn-ghost" onClick={() => { update.ignore(); close(); }}>忽略此版本</button>}
+                    <button className="btn btn-ghost" ref={wait} onClick={() => { close(); setWaiting(conflict); }}>{conflict ? "等它跑完" : "稍后更新"}</button>
+                  </>}
+                  {installing ? null : downloading ? (<>
+                    {!forced && <button className="btn btn-ghost" onClick={close}>后台继续</button>}
+                    {phase === "downloading" && <button className="btn btn-ghost" onClick={cancel}>取消下载</button>}
+                  </>) : staged ? (
+                    <button className={conflict ? "btn btn-danger" : "btn btn-primary"} disabled={conflict && !confirmed}
+                      onClick={() => install(conflict ? confirmed : undefined)}>
+                      {conflict ? forced ? "确认中断并更新" : "仍要更新" : ready ? "重试重启" : retryInstall ? "重试安装" : "安装并重启"}
                     </button>
-                  )
-                ) : state.phase === "error" ? (
-                  <button
-                    className="btn btn-primary"
-                    onClick={() => {
-                      dismiss();
-                      check();
-                    }}
-                  >
-                    {upToDate ? "重新检查" : "重试"}
-                  </button>
-                ) : state.phase === "available" ? (
-                  <button className="btn btn-primary" onClick={download} disabled={busy}>
-                    下载更新
-                  </button>
-                ) : null}
-                {/* 有忙碌警告时不再给「稍后更新」：它和「等它跑完」是同一件事，
-                    并排放两个会让人以为有区别 */}
-                {(state.phase === "available" || state.phase === "staged") && !busyTask && (
-                  <button className="btn btn-ghost" onClick={close}>稍后更新</button>
-                )}
-                <button className="btn btn-ghost" onClick={check} disabled={busy}>
-                  重新检查
-                </button>
-                <button className="btn btn-ghost" onClick={openReleasePage}>
-                  打开发布页
-                </button>
-              </div>
-            )}
-
-            <p className="update-checked muted">{formatCheckedAt(lastCheckedAt)}</p>
+                  ) : failed ? (
+                    <button className="btn btn-primary" onClick={retryDownload ? download : check}>
+                      {retryDownload ? state.errorKind === "signature" ? "重新下载" : "继续下载" : "重试"}
+                    </button>
+                  ) : forced || phase === "available" ? (
+                    <button className="btn btn-primary" onClick={download} disabled={busy}>
+                      <Download size={16} />{busy ? busyLabel : "下载更新"}
+                    </button>
+                  ) : <button className="btn btn-ghost" onClick={check}>重新检查</button>}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

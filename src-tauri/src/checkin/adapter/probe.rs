@@ -40,12 +40,7 @@ pub(super) fn judge_self(read: &Result<Value>) -> Result<Option<&Value>, String>
 /// 用户对象里的站点额度。模板没有声明怎么读、或这次没读到时为 `None`。
 pub(super) fn balance_of(tpl: &SiteTemplate, data: &Value) -> Option<Balance> {
     let spec = tpl.balance.as_ref()?;
-    let quota = match &data[spec.field.as_str()] {
-        Value::Number(n) => n
-            .as_u64()
-            .or_else(|| n.as_f64().map(|f| f.max(0.0) as u64))?,
-        _ => return None,
-    };
+    let quota = data[spec.field.as_str()].as_u64()?;
     (spec.per_unit > 0).then_some(Balance {
         quota,
         per_unit: spec.per_unit,
@@ -55,7 +50,11 @@ pub(super) fn balance_of(tpl: &SiteTemplate, data: &Value) -> Option<Balance> {
 /// 再读一次登录态接口取余额。读不到就算了：余额只是附带信息。
 pub(super) fn read_balance(flow: &mut Flow, session: &str, input: &RunInput) -> Option<Balance> {
     match probe_self(flow, session, input) {
-        SelfProbe::LoggedIn(data) => balance_of(input.tpl, &data),
+        SelfProbe::LoggedIn(data)
+            if account_id_of(&data, &input.tpl.identity_id) == input.conn.account_id =>
+        {
+            balance_of(input.tpl, &data)
+        }
         _ => None,
     }
 }

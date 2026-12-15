@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { whileVisible } from "./panelActivity";
 import { api, type UpdateActivity } from "./api";
 
 /**
@@ -46,11 +47,17 @@ export function useUpdateRestartSafety(active: boolean) {
   const refresh = useCallback(async (): Promise<RestartSafety> => {
     const request = ++generation.current;
     let result: RestartSafety;
+    let timer: number | undefined;
     try {
-      const activity = await api.getUpdateActivity();
+      const activity = await Promise.race([
+        api.getUpdateActivity(),
+        new Promise<null>(resolve => { timer = window.setTimeout(() => resolve(null), 3000); }),
+      ]);
       result = valid(activity) ? { state: "known", activity } : { state: "unknown" };
     } catch {
       result = { state: "unknown" };
+    } finally {
+      window.clearTimeout(timer);
     }
     if (request === generation.current) setSafety(result);
     return result;
@@ -60,18 +67,11 @@ export function useUpdateRestartSafety(active: boolean) {
     if (!active) return;
     // 每次打开都从「检查中」开始：关着的这段时间可能已经跑过一轮任务了
     setSafety({ state: "checking" });
-    const tick = () => {
-      // 窗口不可见时不查：后台挂着弹框不代表用户在看，白耗 IPC
-      if (!document.hidden) void refresh();
-    };
-    tick();
-    const timer = window.setInterval(tick, POLL_MS);
-    document.addEventListener("visibilitychange", tick);
+    const stop = whileVisible(refresh, POLL_MS, true);
     return () => {
       // 卸载时作废在途请求，防止它回来把已卸载组件的状态写脏
       generation.current += 1;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", tick);
+      stop();
     };
   }, [active, refresh]);
 

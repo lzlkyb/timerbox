@@ -45,37 +45,37 @@ export default function UpdateProgress({ state, percent, speed, sourceIndex }: P
     return () => window.clearInterval(timer);
   }, [active]);
 
-  if (!active) return null;
+  if (!active && state.phase !== "verifying") return null;
 
   // 字节收齐但还没进 staged：正在验签 + 落盘。minisign 要读完整包，大包会有
   // 一两秒。这段不显示出来的话，界面就是「100% 停在那里」。
-  // 不能靠后端加阶段来显示：验签发生在多源竞速的回调里（每个源下完立刻验，
-  // 不过就换下一个源），并没有一个独立的「验签中」阶段可以广播。
-  const verifying = state.total > 0 && state.downloaded >= state.total;
+  const verifying = state.phase === "verifying" || (state.total > 0 && state.downloaded >= state.total);
 
   const speedLabel = humanSpeed(speed);
   const eta = etaLabel(state.total, state.downloaded, speed);
 
   return (
     <div className="update-progress">
-      <div
-        className={`update-bar ${percent === null ? "indeterminate" : ""}`}
-        style={percent === null ? undefined : { width: `${percent}%` }}
-        role="progressbar"
-        aria-label={verifying ? "正在校验安装包" : "下载进度"}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={percent ?? undefined}
-      />
+      <div className="update-track">
+        <div
+          className={`update-bar ${percent === null ? "indeterminate" : ""}`}
+          style={percent === null ? undefined : { width: `${percent}%` }}
+          role="progressbar"
+          aria-label={verifying ? "正在校验安装包" : "下载进度"}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent ?? undefined}
+        />
+      </div>
       <span className="update-size">
         {/* 收齐之后不再有进度事件，此时的「静默」是正常的，不能判成卡死 */}
         {verifying ? (
           <>
-            {humanSize(state.total)} · 正在校验安装包…
+            {state.total > 0 && humanSize(state.total) + " · "}正在校验安装包…
           </>
         ) : (
           <>
-            {percent === null ? humanSize(state.downloaded) : `${percent}% · ${humanSize(state.downloaded)}`}
+            {percent === null ? humanSize(state.downloaded) : `${percent}% · ${humanSize(state.downloaded)} / ${humanSize(state.total)}`}
             {/* 卡住时速度是旧值，显示它等于骗人；换成一句状态说明 */}
             {stalled ? " · 等待响应…" : speedLabel && ` · ${speedLabel}`}
             {!stalled && eta && ` · ${eta}`}

@@ -8,20 +8,10 @@ use tauri_plugin_notification::NotificationExt;
 
 /// 签到结果通知。只在该让人知道的结论上调用（待核实、需重新授权、站点异常、失败）。
 ///
-/// 标题带站点与结论，正文带脱敏账号和原因：用户在通知里就要能分清
-/// 「哪个站点出了什么事」，不必打开应用再看一遍。
+/// 锁屏只展示状态，账号、站点回执和读数留在应用内。
 pub fn checkin(app: &AppHandle, result: &crate::checkin::CheckinResult, trigger: &str) {
     let title = format!("TimerBox · {} · {}", result.site, result.outcome.label());
-    let via = if result.login_method.is_empty() {
-        String::new()
-    } else {
-        format!("（{}）", result.login_method)
-    };
-    let body = format!(
-        "{}{via} · {} · {trigger}",
-        result.account,
-        result.outcome.detail()
-    );
+    let body = format!("{trigger} · 请在执行日志查看详情");
     match app
         .notification()
         .builder()
@@ -34,23 +24,12 @@ pub fn checkin(app: &AppHandle, result: &crate::checkin::CheckinResult, trigger:
     }
 }
 
-pub fn failure(
-    app: &AppHandle,
-    task_name: &str,
-    trigger: &str,
-    success: usize,
-    failed: usize,
-    first_error: &str,
-) {
+pub fn failure(app: &AppHandle, task_name: &str, trigger: &str, success: usize, failed: usize) {
     let title = format!("TimerBox · {} 失败", task_name);
-    let body = if first_error.is_empty() {
-        format!("{} · 成功 {} / 失败 {}", trigger, success, failed)
-    } else {
-        format!(
-            "{} · 成功 {} / 失败 {}｜{}",
-            trigger, success, failed, first_error
-        )
-    };
+    let body = format!(
+        "{} · 成功 {} / 失败 {}，请在执行日志查看详情",
+        trigger, success, failed
+    );
     // 通知失败不能影响主流程（系统关掉了通知权限时会直接报错）
     match app
         .notification()

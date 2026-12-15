@@ -73,6 +73,7 @@ fn save_config_core(state: &AppState, mut cfg: AppConfig) -> Result<AppConfig, S
     // 它手上的整份配置，可能落后于后端：照单全收会把刚开启的云端执行用旧快照关掉，
     // 而服务器上的凭据还在。新建的任务不可能已经上过云，一律从关着开始。
     cfg.handoffs = old.handoffs.clone();
+    cfg.daily_bindings = old.daily_bindings.clone();
     if old
         .tasks
         .iter()

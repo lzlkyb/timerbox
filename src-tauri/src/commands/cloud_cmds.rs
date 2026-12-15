@@ -362,14 +362,14 @@ pub async fn test_cloud(origin: String) -> Result<Meta, String> {
         let base = effective_origin(&origin)?;
         let client = CloudClient::new(&base, "")?;
         let meta = client.meta()?;
-        if meta.api_version != 1 {
-            return Err(format!(
-                "服务端接口版本 {} 与桌面端不兼容",
-                meta.api_version
-            ));
-        }
         if meta.service != "timerbox-cloud" {
             return Err("这个地址不是 TimerBox 云端".into());
+        }
+        if meta.api_version != 1 {
+            return Err(format!(
+                "云端版本 {} 的 API {} 与桌面端不兼容，当前需要 API 1",
+                meta.version, meta.api_version
+            ));
         }
         Ok(meta)
     })

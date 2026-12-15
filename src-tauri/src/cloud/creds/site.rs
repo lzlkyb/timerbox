@@ -100,6 +100,11 @@ pub(super) fn upload(
     origin: String,
     payload: Value,
 ) -> Result<(), String> {
+    if key.kind == crate::daily::Site::AgentrouterClaim.credential()
+        && !client.meta()?.agentrouter_claim
+    {
+        return Err("请升级云端服务后再切换 AgentRouter 自动领取".into());
+    }
     let meta = client.put_credential(json!({
         "kind": key.kind,
         "subject": key.subject,
@@ -155,6 +160,21 @@ pub(super) fn set_cloud(state: &AppState, task_id: &str, cloud: bool) -> Result<
         pending: true,
         cloud,
         last: crate::marker::load(&state.data_dir).get(task_id),
+        claim_day: if cloud
+            && matches!(
+                task.spec,
+                TaskSpec::DailyCheckin {
+                    site: crate::daily::Site::AgentrouterClaim
+                }
+            ) {
+            match std::fs::read_to_string(crate::commands::daily_marker(&state.data_dir, task_id)) {
+                Ok(day) => Some(day),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return Err("无法读取领取登记".into()),
+            }
+        } else {
+            None
+        },
     };
     next.handoffs.insert(task_id.into(), handoff);
     config::save(&state.data_dir, &next).map_err(|e| e.to_string())?;

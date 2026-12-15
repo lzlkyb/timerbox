@@ -39,7 +39,7 @@ pub(super) fn click_checkin(
             if !input.conn.account_id.is_empty()
                 && account_id_of(&data, &input.tpl.identity_id) == input.conn.account_id =>
         {
-            obs.balance.before = balance_of(input.tpl, &data)
+            obs.balance.record_before(balance_of(input.tpl, &data));
         }
         SelfProbe::LoggedOut | SelfProbe::LoggedIn(_) => {
             return RunStep::Done(CheckinOutcome::NeedsAuth {
@@ -165,8 +165,9 @@ pub(super) fn click_checkin(
             });
         }
         // 签到后的余额：动作接口的响应里带着就有，没有就再读一次登录态接口
-        obs.balance.after =
-            balance_of(input.tpl, &body["data"]).or_else(|| read_balance(&mut flow, &main, input));
+        obs.balance.record_after(
+            balance_of(input.tpl, &body["data"]).or_else(|| read_balance(&mut flow, &main, input)),
+        );
         let claimed = receipt_ok(&body["data"], receipt_field);
         // 接口返回成功不等于额度到账：再回查一次，以状态为准。
         let after = flow.eval(&main, &js_fetch("GET", &status.api), API_TIMEOUT);
@@ -174,6 +175,7 @@ pub(super) fn click_checkin(
             .as_ref()
             .is_ok_and(|v| today_state(status, v) == Some(true))
         {
+            obs.balance.reward = crate::readings::Reward::newapi(&body["data"], receipt_field);
             return RunStep::Done(CheckinOutcome::CheckedIn {
                 receipt: if claimed {
                     format!("接口回执 {receipt_field} 已返回，状态回查一致")

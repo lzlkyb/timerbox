@@ -22,6 +22,7 @@ fn update_commands_are_registered() {
         "check_update",
         "download_update",
         "install_update",
+        "restart_update",
         "cancel_download",
         "get_update_state",
         // 前端靠它「点之前」就知道有没有任务在跑；漏注册会静默退化成永远读不到状态
@@ -56,8 +57,8 @@ fn serializes_with_camel_case_for_frontend() {
         downloaded: 100,
         total: 200,
         cached: true,
-        error: None,
         error_kind: Some("x".into()),
+        ..Default::default()
     };
     let json = serde_json::to_value(&s).unwrap();
     assert!(json.get("errorKind").is_some(), "应为 camelCase");
@@ -91,4 +92,139 @@ fn single_flight_blocks_the_second_acquire() {
     assert!(SingleFlight::acquire(&FLAG).is_none(), "并发第二次必须被拦");
     drop(first);
     assert!(SingleFlight::acquire(&FLAG).is_some(), "释放后可再拿");
+}
+
+#[test]
+fn retry_step_is_independent_of_error_category() {
+    let install = serde_json::to_value(failed_state("安装失败", "install", None)).unwrap();
+    assert_eq!(install["errorSource"], "install");
+    let damaged = serde_json::to_value(failed_state("验签失败", "signature", None)).unwrap();
+    assert_eq!(damaged["errorSource"], "download");
+}
+
+fn candidate(version: &str, signature: &str) -> UpdateInfo {
+    UpdateInfo {
+        package_id: package_id(version, signature),
+        version: version.into(),
+        current_version: "0.2.4".into(),
+        body: None,
+        date: None,
+    }
+}
+
+#[test]
+fn a_refresh_cannot_replace_ready_or_hide_restart_failure() {
+    let ready = UpdateState {
+        phase: "ready".into(),
+        error: Some("重启超时".into()),
+        ..Default::default()
+    };
+    for phase in [
+        "checking",
+        "downloading",
+        "verifying",
+        "staged",
+        "idle",
+        "error",
+    ] {
+        assert!(!ready.accepts(&UpdateState {
+            phase: phase.into(),
+            ..Default::default()
+        }));
+    }
+    assert!(ready.accepts(&ready));
+}
+
+#[test]
+fn package_id_is_stable_and_the_download_requires_the_displayed_package() {
+    let old = candidate("0.2.5", "old");
+    let request = Request {
+        version: Some("0.2.5"),
+        expected: Some(&old),
+    };
+    assert!(request.matches(&candidate("0.2.5", "old")));
+    assert!(!request.matches(&candidate("0.2.5", "new")));
+    assert!(!request.matches(&candidate("0.2.6", "old")));
+    assert!(
+        !Request {
+            version: Some("0.2.4"),
+            expected: None
+        }
+        .matches(&old)
+    );
+    let state = verifying(old.clone(), 4123);
+    assert_eq!(state.phase, "verifying");
+    assert_eq!((state.downloaded, state.total), (4123, 4123));
+    assert_eq!(
+        serde_json::to_value(state).unwrap()["info"]["packageId"],
+        old.package_id
+    );
+}
+
+#[test]
+fn withdrawal_and_replacement_override_both_caches() {
+    let old = Some("old");
+    assert_eq!(target_of(Ok(None), old, old), Ok(None));
+    assert_eq!(target_of(Ok(Some("new")), old, old), Ok(Some("new")));
+    assert_eq!(target_of(Err("network"), old, None), Ok(old));
+    assert_eq!(target_of(Err("timeout"), None, old), Ok(old));
+    assert_eq!(
+        target_of(Err("network"), None::<&str>, None),
+        Err("network")
+    );
+    assert_eq!(target_of(Err("signature"), old, old), Err("signature"));
+    assert_eq!(target_of(Err("manifest"), old, old), Err("manifest"));
+}
+
+#[test]
+fn policy_invalidation_stops_only_ineligible_packages_in_each_phase() {
+    let dir = std::env::temp_dir().join(format!("timerbox-policy-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = cache::package_path(&dir);
+    let partial = cache::partial_path(&dir);
+    let allowed = |v: &str| policy::requirement_reachable("0.2.6", Some(v));
+    for phase in ["downloading", "verifying", "staged", "ready", "installing"] {
+        let cancel = AtomicBool::new(false);
+        let mut session = Session {
+            latest: Some(candidate("0.2.5", "sig")),
+            ..Default::default()
+        };
+        cache::persist_package(&path, "0.2.5", "sig", b"payload").unwrap();
+        std::fs::write(
+            dir.join("update-package.manifest.json"),
+            r#"{"version":"0.2.5"}"#,
+        )
+        .unwrap();
+        let result = invalidate(&mut session, &dir, phase, allowed, &cancel);
+        assert!(!path.exists());
+        assert!(!session.active(), "失效后不得接收迟到的进度与完成事件");
+        assert_eq!(
+            cancel.load(Ordering::SeqCst),
+            matches!(phase, "downloading" | "verifying")
+        );
+        if matches!(phase, "installing" | "ready") {
+            assert!(result.is_none());
+        } else {
+            assert_eq!(result.unwrap().error_source.as_deref(), Some("check"));
+        }
+    }
+    // 旧包在磁盘中，新包正在续传。淘汰旧包不允许破坏新包的进度。
+    let cancel = AtomicBool::new(false);
+    let mut session = Session {
+        latest: Some(candidate("0.2.6", "sig")),
+        ..Default::default()
+    };
+    std::fs::write(&partial, b"new bytes").unwrap();
+    cache::persist_package(&path, "0.2.5", "sig", b"payload").unwrap();
+    std::fs::write(
+        dir.join("update-package.manifest.json"),
+        r#"{"version":"0.2.5"}"#,
+    )
+    .unwrap();
+    assert!(invalidate(&mut session, &dir, "downloading", allowed, &cancel).is_none());
+    assert!(!cancel.load(Ordering::SeqCst));
+    assert!(!path.exists());
+    assert!(partial.exists());
+    assert_eq!(session.latest.unwrap().version, "0.2.6");
+    std::fs::remove_dir_all(dir).unwrap();
 }

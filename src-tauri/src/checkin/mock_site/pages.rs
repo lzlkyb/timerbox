@@ -58,6 +58,7 @@ async function login() {{
 
 /// 与官网一致的登录页：按钮先取 state，再 `window.open` 到提供方。
 pub(super) fn login_page(s: &MockState) -> String {
+    let ignore = s.ignore_first_click;
     let button = |provider: &str, label: &str| {
         format!(r#"<button onclick="start('{provider}')">使用 {label} 继续</button>"#)
     };
@@ -81,7 +82,9 @@ pub(super) fn login_page(s: &MockState) -> String {
 <h1>登录页</h1>
 <div id="buttons">{}</div><p id="msg"></p>
 <script>
+setTimeout(() => localStorage.setItem('status', JSON.stringify({{github_client_id:'mock',linuxdo_client_id:'mock'}})), 300);
 async function start(p) {{
+  if ({ignore} && !sessionStorage.getItem('clicked')) {{ sessionStorage.setItem('clicked','1'); return; }}
   const r = await fetch('/api/oauth/state?mode=login', {{ credentials: 'include' }});
   const j = await r.json();
   if (!j.success) return;

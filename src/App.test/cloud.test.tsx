@@ -1,6 +1,6 @@
 import { act } from "react";
 import { describe, expect, it } from "vitest";
-import type { CloudState } from "../api";
+import type { CloudMeta, CloudState } from "../api";
 import {
   answer,
   argsOf,
@@ -24,6 +24,11 @@ import {
 } from "./harness";
 
 setupAppTest();
+
+const meta: CloudMeta = {
+  service: "timerbox-cloud", version: "0.8.9", api_version: 1, snapshot_schema: 3,
+  registration: "open", revision: "abc1234", built_at: "2026-12-15T01:02:03Z",
+};
 
 describe("云端控制面", () => {
   it("连接设备后立即执行，等待云端回执期间不能重复提交", async () => {
@@ -213,11 +218,90 @@ describe("云端控制面", () => {
       "https://timerbox.example.com",
     );
     expect(host.textContent).toContain("未连接");
+    expect(calls("test_cloud")).toHaveLength(0);
 
     await click("测试连接");
     expect(argsOf("test_cloud")).toMatchObject({ origin: "" });
     expect(host.textContent).toContain("连接成功：timerbox-cloud 0.1.0");
     expect(host.querySelector(".cloud-msg-success[role='status']")?.textContent).toContain("连接成功");
+    expect(host.textContent).toContain("快照协议 2");
+    expect(host.textContent).toContain("协议兼容");
+    expect(host.textContent).not.toContain("构建时间");
+    await type(input("#cloud-origin"), "https://other.example");
+    expect(host.textContent).not.toContain("0.1.0");
+    expect(host.textContent).not.toContain("协议兼容");
+    expect(calls("test_cloud")).toHaveLength(1);
+  });
+
+  it("打开设置才读取当前设备的云端版本，断开后清除", async () => {
+    backend.cloud = cloudState({ paired: true, origin: "https://paired.example" });
+    mocks.invoke.mockImplementation((name, args) => name === "test_cloud" ? Promise.resolve(meta) : answer(name, args));
+    await mount();
+    expect(calls("test_cloud")).toHaveLength(0);
+    await click("设置");
+    expect(argsOf("test_cloud")).toEqual({ origin: backend.cloud.origin });
+    expect(host.textContent).toContain("云端版本 0.8.9");
+    expect(host.textContent).toContain("API 1");
+    expect(host.textContent).toContain("快照协议 3");
+    expect(host.textContent).toContain("协议兼容");
+    expect(host.textContent).toContain("abc1234");
+    expect(host.querySelector<HTMLTimeElement>(".cloud-panel time")?.dateTime).toBe(meta.built_at);
+    await click("断开");
+    await click("确认断开");
+    expect(host.textContent).not.toContain("0.8.9");
+    expect(calls("test_cloud")).toHaveLength(1);
+  });
+
+  it("自动读取期间切换已连接的服务器，旧响应不能覆盖新版本", async () => {
+    backend.cloud = cloudState({ paired: true, origin: "https://a.example" });
+    let finish!: (value: CloudMeta) => void;
+    const pending = new Promise<CloudMeta>(resolve => { finish = resolve; });
+    mocks.invoke.mockImplementation((name, args) => name === "test_cloud" && args.origin === "https://a.example" ? pending : answer(name, args));
+    await mount();
+    await click("设置");
+    expect(button("立即同步")?.disabled).toBe(false);
+    backend.cloud = cloudState({ paired: true, origin: "https://b.example" });
+    await emit("cloud-handoff", {});
+    expect(argsOf("test_cloud", 1)).toEqual({ origin: "https://b.example" });
+    await act(async () => { finish(meta); });
+    expect(host.textContent).toContain("云端版本 0.1.0");
+    expect(host.textContent).not.toContain(meta.revision);
+  });
+
+  it.each([
+    [{ snapshot_schema: 1 }, "快照协议 1"],
+    [{ snapshot_schema: 0 }, "缺少快照协议"],
+    [{ snapshot_schema: undefined }, "缺少快照协议"],
+    [{ api_version: 2 }, "API 2"],
+    [{ service: "other" }, "不是 TimerBox"],
+  ] as const)("测试发现协议不兼容时不报连接成功 %o", async (fields, reason) => {
+    backend.cloud = cloudState({ origin: "https://test.example" });
+    mocks.invoke.mockImplementation((name, args) => name === "test_cloud" ? Promise.resolve({ ...meta, ...fields }) : answer(name, args));
+    await mount();
+    await click("设置");
+    expect(calls("test_cloud")).toHaveLength(0);
+    await click("测试连接");
+    expect(host.querySelector(".cloud-panel [role='alert']")?.textContent).toContain(reason);
+    expect(host.textContent).not.toContain("连接成功");
+    expect(host.textContent).not.toContain("协议兼容");
+  });
+
+  it("编辑地址后不显示迟到的测试结果，恢复默认也清掉上次版本", async () => {
+    backend.cloud = cloudState({ default_is_placeholder: false, origin: "https://a.example" });
+    let finish!: (value: CloudMeta) => void;
+    const pending = new Promise<CloudMeta>(resolve => { finish = resolve; });
+    mocks.invoke.mockImplementation((name, args) => name === "test_cloud" && args.origin === "https://a.example" ? pending : answer(name, args));
+    await mount();
+    await click("设置");
+    await click("测试连接");
+    await type(input("#cloud-origin"), "https://b.example");
+    await act(async () => { finish(meta); });
+    expect(host.textContent).not.toContain(meta.version);
+    await click("测试连接");
+    expect(host.textContent).toContain("0.1.0");
+    await click("恢复默认");
+    expect(host.textContent).not.toContain("0.1.0");
+    expect(calls("test_cloud")).toHaveLength(2);
   });
 
   it("连接测试失败时以错误提示播报原因", async () => {

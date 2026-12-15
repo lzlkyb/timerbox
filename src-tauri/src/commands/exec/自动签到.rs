@@ -28,12 +28,14 @@ pub(crate) fn daily_payload(
     if !server.starts_with("https://") {
         return Err("授权仅可上传到 HTTPS 云端".into());
     }
-    let token = load_token(&task.id)?;
-    Ok((
-        task.name.clone(),
-        site.origin().into(),
-        json!({"token":token}),
-    ))
+    let saved = load_token(&task.id)?;
+    let payload = if site == Site::AgentrouterClaim {
+        let (token, password) = saved.split_once('\n').ok_or(daily::agent::AUTH)?;
+        json!({"token":token,"password":password})
+    } else {
+        json!({"token":saved})
+    };
+    Ok((task.name.clone(), site.origin().into(), payload))
 }
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
@@ -150,12 +152,15 @@ fn prepare(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn bind_daily(
     app: AppHandle,
     site: Site,
     alias: String,
     target: Option<String>,
     token: String,
+    account_id: Option<String>,
+    password: Option<String>,
     plan: Option<TaskCreatePlan>,
 ) -> Result<String, String> {
     if let Some(plan) = &plan {
@@ -164,12 +169,30 @@ pub async fn bind_daily(
         }
         plan.validate()?;
     }
-    let token = token.trim();
+    let raw = token.trim();
+    let packed;
+    let token = if site.is_agent() {
+        packed = format!("{}:{raw}", account_id.as_deref().unwrap_or_default().trim());
+        if daily::agent::parts(&packed).is_none() {
+            return Err("请填写站点数字用户 ID 和个人访问令牌，不能使用模型密钥".into());
+        }
+        packed.as_str()
+    } else {
+        raw
+    };
     let status = api(site, token)?.status().await;
     if !matches!(status, State::Ready | State::Signed) {
         return Err(status.detail().into());
     }
-    let token = token.to_owned();
+    // 只读任务永远不接收密码。两段都禁止换行，放在同一个凭据项里一起更新和撤销。
+    let token = if site == Site::AgentrouterClaim {
+        let password = password
+            .filter(|v| daily::agent::valid_password(v))
+            .ok_or("请填写站内登录密码")?;
+        format!("{token}\n{password}")
+    } else {
+        token.to_owned()
+    };
     tauri::async_runtime::spawn_blocking(move || {
         bind_daily_core(&app, site, &alias, target.as_deref(), &token, plan.as_ref())
     })
@@ -233,12 +256,24 @@ fn bind_daily_core(
 
     // 第二段：锁外读写凭据
     // 防止误把同一份授权分配给两个定时任务。
+    let uid = |value: &str| {
+        daily::agent::parts(value.lines().next().unwrap_or_default()).map(|p| p.0.to_owned())
+    };
     for other in &others {
-        if load_token(other).is_ok_and(|saved| saved == token) {
+        if load_token(other)
+            .is_ok_and(|saved| saved == token || (site.is_agent() && uid(&saved) == uid(token)))
+        {
             return Err("这个账号的授权已绑定，请选择对应任务更新".into());
         }
     }
     let previous = load_token(&id).ok();
+    if site.is_agent()
+        && previous
+            .as_deref()
+            .is_some_and(|old| uid(old) != uid(token))
+    {
+        return Err("用户 ID 与原任务不同，请添加新账号".into());
+    }
     if entry(&id)?.set_password(token).is_err() {
         return Err("无法保存到系统凭据管理器".into());
     }
@@ -264,7 +299,8 @@ fn bind_daily_core(
         restore_token(&id, previous.as_deref());
         return Err(e.to_string());
     }
-    // 更新已有任务时改名也要落盘，所以不再看「配置有没有变」。
+    next.daily_bindings
+        .insert(id.clone(), uuid::Uuid::new_v4().to_string());
     if let Err(e) = config::save(&state.data_dir, &next) {
         drop(cfg);
         restore_token(&id, previous.as_deref());
@@ -290,7 +326,12 @@ pub(crate) fn daily_result(
         template_id: site.kind().into(),
         template_version: 1,
         adapter_version: adapter.into(),
-        login_method: "访问令牌".into(),
+        login_method: if site == Site::AgentrouterClaim {
+            "站内登录"
+        } else {
+            "访问令牌"
+        }
+        .into(),
         account: account.into(),
         business_day: day,
         outcome,
@@ -303,40 +344,82 @@ pub(crate) fn daily_result(
 pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str) -> RunOutcome {
     let start = Instant::now();
     let day = daily::today();
+    let mut balance = crate::readings::BalanceReading::default();
     let outcome = match load_token(&task.id) {
         Err(reason) => CheckinOutcome::NeedsAuth { reason },
-        Ok(token) => match api(site, &token) {
-            Ok(api) => tauri::async_runtime::block_on(execute_daily(
-                &api,
-                &state.data_dir,
-                &task.id,
-                &day,
-            )),
-            Err(detail) => CheckinOutcome::Retryable { detail },
-        },
+        Ok(saved) => {
+            let (token, password) = saved.split_once('\n').unwrap_or((&saved, ""));
+            match api(site, token) {
+                Ok(api) => tauri::async_runtime::block_on(execute_daily(
+                    &api,
+                    password,
+                    &state.data_dir,
+                    &task.id,
+                    &day,
+                    &mut balance,
+                )),
+                Err(detail) => CheckinOutcome::Retryable { detail },
+            }
+        }
     };
-    to_outcome(
-        task,
-        trigger,
-        daily_result(
-            site,
-            &task.name,
-            day,
-            outcome,
-            start.elapsed().as_millis() as u64,
-            "daily-v1",
-        ),
-        None,
-    )
+    let mut result = daily_result(
+        site,
+        &task.name,
+        day,
+        outcome,
+        start.elapsed().as_millis() as u64,
+        "daily-v1",
+    );
+    result.balance = balance;
+    to_outcome(task, trigger, result, None)
 }
 
 async fn execute_daily(
     api: &Api<'_>,
+    password: &str,
     dir: &std::path::Path,
     id: &str,
     day: &str,
+    balance: &mut crate::readings::BalanceReading,
 ) -> CheckinOutcome {
-    let status = api.status().await;
+    if api.site == Site::Agentrouter {
+        return match api.audit(day, balance).await {
+            Ok(true) => CheckinOutcome::AlreadyCheckedIn {
+                evidence: daily::agent::CONFIRMED.into(),
+            },
+            Err(State::Auth) => CheckinOutcome::NeedsAuth {
+                reason: State::Auth.detail().into(),
+            },
+            Err(State::Retry) => CheckinOutcome::Retryable {
+                detail: State::Retry.detail().into(),
+            },
+            _ => CheckinOutcome::NeedsVerification {
+                detail: daily::agent::PENDING.into(),
+            },
+        };
+    }
+    let mut login = String::new();
+    let status = if api.site == Site::AgentrouterClaim {
+        match api.inspect_agent(day, balance).await {
+            Ok((Some(_), _)) => {
+                return CheckinOutcome::AlreadyCheckedIn {
+                    evidence: daily::agent::CONFIRMED.into(),
+                };
+            }
+            Ok((None, name)) => {
+                login = name;
+                State::Ready
+            }
+            Err(State::Auth) => {
+                return CheckinOutcome::NeedsAuth {
+                    reason: daily::agent::AUTH.into(),
+                };
+            }
+            Err(other) => other,
+        }
+    } else {
+        api.status().await
+    };
     let detail = status.detail().into();
     match status {
         State::Auth => return CheckinOutcome::NeedsAuth { reason: detail },
@@ -347,12 +430,7 @@ async fn execute_daily(
         State::Ready => {}
     }
     // 执行锁串行化，先持久化日期，进程在提交后退出也只能回查。
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(id.as_bytes());
-    let marker = dir.join(format!(
-        "签到记录-{}.txt",
-        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, digest)
-    ));
+    let marker = daily_marker(dir, id);
     match std::fs::read_to_string(&marker) {
         Ok(last) if last.as_str() >= day => return uncertain(),
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return uncertain(),
@@ -363,13 +441,39 @@ async fn execute_daily(
             detail: "无法写入签到登记，未提交".into(),
         };
     }
-    if api.submit_once(day).await {
+    if api.site == Site::AgentrouterClaim {
+        return match api.claim_agent(day, &login, password, balance).await {
+            Ok(true) => CheckinOutcome::CheckedIn {
+                receipt: daily::agent::RECEIVED.into(),
+            },
+            Ok(false) => CheckinOutcome::AlreadyCheckedIn {
+                evidence: daily::agent::CONFIRMED.into(),
+            },
+            Err(State::Auth) => {
+                *balance = Default::default();
+                CheckinOutcome::NeedsAuth {
+                    reason: daily::agent::AUTH.into(),
+                }
+            }
+            Err(_) => uncertain(),
+        };
+    }
+    if let Some(reading) = api.submit_once(day).await {
+        *balance = reading;
         CheckinOutcome::CheckedIn {
             receipt: State::Signed.detail().into(),
         }
     } else {
         uncertain()
     }
+}
+pub(crate) fn daily_marker(dir: &std::path::Path, id: &str) -> std::path::PathBuf {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(id.as_bytes());
+    dir.join(format!(
+        "签到记录-{}.txt",
+        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, digest)
+    ))
 }
 fn uncertain() -> CheckinOutcome {
     CheckinOutcome::NeedsVerification {
@@ -422,6 +526,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agentrouter_claim_only_once_after_switching() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", socket.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut writes = 0;
+            for _ in 0..9 {
+                let (mut stream, _) = socket.accept().unwrap();
+                let mut buf = [0; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let data = if request.starts_with("GET /api/user/self ") {
+                    json!({"id":42,"username":"owner"})
+                } else if request.starts_with("GET /api/log/self?") {
+                    json!({"items":[],"total":0})
+                } else {
+                    assert!(request.starts_with("POST /api/user/login "));
+                    writes += 1;
+                    json!({"id":42,"checked_in":true})
+                };
+                let body = json!({"success":true,"data":data}).to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+            writes
+        });
+        let day = daily::today();
+        std::fs::write(daily_marker(&dir, "back"), &day).unwrap();
+        let api = Api::mock(Site::AgentrouterClaim, "42:mock", &origin);
+        for id in ["back", "fresh", "fresh"] {
+            let result = execute_daily(
+                &api,
+                "mock-password",
+                &dir,
+                id,
+                &day,
+                &mut Default::default(),
+            )
+            .await;
+            assert!(matches!(result, CheckinOutcome::NeedsVerification { .. }));
+        }
+        assert_eq!(server.join().unwrap(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn local_accounts_recheck_after_restart() {
         use std::{
             io::{Read, Write},
@@ -448,7 +608,13 @@ mod tests {
                     let signed = first && writes.contains(&true);
                     let data = match site {
                         Site::Workbuddy => json!({"active":true,"today_checked_in":signed}),
+                        Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
                         Site::Xingchi => json!({"enabled":true,"claimed_today":signed}),
+                    };
+                    let data = if claim {
+                        json!({"credit":10,"amount":300})
+                    } else {
+                        data
                     };
                     let body = json!({"code":0,"data":data}).to_string();
                     write!(
@@ -469,7 +635,10 @@ mod tests {
             ] {
                 let api = Api::mock(site, token, &origin);
                 let id = format!("{}-{token}", site.id());
-                let outcome = execute_daily(&api, &dir, &id, &daily::today()).await;
+                let mut balance = Default::default();
+                let outcome =
+                    execute_daily(&api, "", &dir, &id, &daily::today(), &mut balance).await;
+                assert_eq!(balance.reward.is_some(), expected == "签到成功");
                 assert_eq!(outcome.label(), expected);
             }
             assert_eq!(server.join().unwrap(), [true, false]);

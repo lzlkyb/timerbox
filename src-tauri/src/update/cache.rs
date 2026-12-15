@@ -241,11 +241,16 @@ pub fn cleanup_orphans(data_dir: &Path) {
 
 /// 清掉包、清单与续传缓存。安装开始后或确认缓存无用（版本更旧）时调用。
 pub fn clear(path: &Path) {
-    let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_file(path.with_file_name(MANIFEST_FILE));
+    clear_package(path);
     let _ = std::fs::remove_file(partial_path(
         path.parent().unwrap_or_else(|| Path::new(".")),
     ));
+}
+
+/// 完整包和续传片可能属于不同版本。淘汰前者不能破坏合规下载的断点。
+pub(super) fn clear_package(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(path.with_file_name(MANIFEST_FILE));
 }
 
 #[cfg(test)]

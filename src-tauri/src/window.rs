@@ -37,6 +37,7 @@ const DEFAULT_H: u32 = 760;
 /// Some` 会静默什么都不做，表现为「点托盘没反应」，而且不报错。
 pub fn ensure(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
+        crate::ui_health::on_reopen(&window);
         // mac 走同一套显示流程，顺带把可能被 AppKit 重新摆出来的交通灯藏回去。
         #[cfg(target_os = "macos")]
         crate::mac_window::show(&window);
@@ -235,10 +236,7 @@ pub fn save_prefs(window: &tauri::Window) {
     // 持锁做 IO 是为了避免「窗口几何」与「同时进行的保存配置」互相覆盖。
     // 关窗是低频事件，阻塞可忽略；但写成释放锁后再存，就可能把用户刚改的
     // 任务配置用一份旧快照覆盖掉。
-    let snapshot = {
-        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        cfg.clone()
-    };
+    let snapshot = state.config.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(error) = crate::config::save(&state.data_dir, &snapshot) {
         log::warn!("保存窗口尺寸失败: {error}");
     }

@@ -38,6 +38,7 @@ pub(super) struct StagedUpdate {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub version: String,
+    pub package_id: String,
     pub current_version: String,
     pub body: Option<String>,
     pub date: Option<String>,
@@ -46,19 +47,49 @@ pub struct UpdateInfo {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateState {
-    /// idle | checking | available | downloading | staged | installing | error
+    /// idle | checking | available | downloading | verifying | staged | installing | ready | error
     pub phase: String,
     pub info: Option<UpdateInfo>,
     /// 已下载字节
     pub downloaded: u64,
     /// 总字节（未知时 0）
     pub total: u64,
-    /// 是否命中磁盘缓存（重启后恢复的「已下载待安装」）
+    /// 是否复用了已下载且重新验签的包
     pub cached: bool,
+    /// 下载来源由进程持有，窗口重建后仍能区分托盘预下载和手动下载。
+    pub automatic: bool,
+    /// 无法联网确认清单，仅凭已验签缓存恢复。
+    pub offline: bool,
     /// 错误信息
     pub error: Option<String>,
     /// 错误分类码，前端据此决定「重试」还是「提示配置问题」
     pub error_kind: Option<String>,
+    /// 对应下一次可重试的操作：check / download / install。
+    pub error_source: Option<String>,
+}
+
+impl UpdateState {
+    fn transferring(&self) -> bool {
+        matches!(self.phase.as_str(), "downloading" | "verifying")
+    }
+
+    fn inherit_source(&mut self, previous: &Self) {
+        // 复查清单、验签和换源都会重新发布状态，但仍属于同一次下载。
+        if self.transferring() && previous.transferring() {
+            self.automatic = previous.automatic;
+        }
+    }
+
+    fn cancel_preload(&self, cancelled: &AtomicBool) {
+        if self.automatic && self.transferring() {
+            cancelled.store(true, Ordering::SeqCst);
+        }
+    }
+
+    // 文件已被替换。重启超时仍允许 ready 更新错误提示，其他事件不得重置它。
+    pub(super) fn accepts(&self, next: &Self) -> bool {
+        self.phase != "ready" || next.phase == "ready"
+    }
 }
 
 impl Default for UpdateState {
@@ -69,8 +100,11 @@ impl Default for UpdateState {
             downloaded: 0,
             total: 0,
             cached: false,
+            automatic: false,
+            offline: false,
             error: None,
             error_kind: None,
+            error_source: None,
         }
     }
 }
@@ -82,9 +116,46 @@ pub(super) fn lock_session() -> std::sync::MutexGuard<'static, Session> {
 }
 
 /// 更新状态并广播。所有阶段变化都必须走这里，避免「事件发了但状态没存」。
-pub(super) fn publish(app: &AppHandle, state: UpdateState) {
-    *LAST_STATE.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
+pub(super) fn publish(app: &AppHandle, mut state: UpdateState) {
+    let mut last = LAST_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if !last.accepts(&state) {
+        return;
+    }
+    state.inherit_source(&last);
+    *last = state.clone();
+    drop(last);
     let _ = app.emit("update:state", state);
+}
+
+pub(crate) fn cancel_preload() {
+    LAST_STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .cancel_preload(&CANCELLED);
+}
+
+#[test]
+fn disabling_preload_only_cancels_automatic_transfers_across_phase_changes() {
+    for automatic in [true, false] {
+        let mut state = UpdateState {
+            phase: "downloading".into(),
+            automatic,
+            ..Default::default()
+        };
+        for phase in ["downloading", "verifying", "downloading", "available"] {
+            let mut next = UpdateState {
+                phase: phase.into(),
+                ..Default::default()
+            };
+            next.inherit_source(&state);
+            let cancelled = AtomicBool::new(false);
+            next.cancel_preload(&cancelled);
+            let expected = automatic && phase != "available";
+            assert_eq!(cancelled.load(Ordering::SeqCst), expected);
+            assert_eq!(serde_json::to_value(&next).unwrap()["automatic"], expected);
+            state = next;
+        }
+    }
 }
 
 #[tauri::command]
@@ -95,8 +166,14 @@ pub fn get_update_state() -> UpdateState {
 pub(super) fn info_of(update: &Update) -> UpdateInfo {
     UpdateInfo {
         version: update.version.clone(),
+        package_id: package_id(&update.version, &update.signature),
         current_version: update.current_version.clone(),
         body: update.body.clone(),
         date: update.date.map(|d| d.to_string()),
     }
+}
+
+pub(super) fn package_id(version: &str, signature: &str) -> String {
+    use base64::prelude::*;
+    BASE64_URL_SAFE_NO_PAD.encode(cache::package_id(version, signature))
 }

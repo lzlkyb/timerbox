@@ -129,7 +129,11 @@ pub(super) fn run_loop(
 
         let Some(due) = due else {
             // 没有任何任务或都没配时间点：短暂等待后在下一轮重新读取配置
-            let g = lock(sched);
+            let mut g = lock(sched);
+            // 选择到期任务与开始等待之间也可能收到交接通知。
+            if std::mem::take(&mut g.wake) {
+                continue;
+            }
             let (mut g, _) = sched
                 .cv
                 .wait_timeout(g, Duration::from_secs(60))
@@ -148,7 +152,11 @@ pub(super) fn run_loop(
         // 会在「到点」与「下一轮」之间每秒空转一次。
         let due_now = Local::now().timestamp() >= due.fire_ts;
         if !due_now {
-            let g = lock(sched);
+            let mut g = lock(sched);
+            // 选择到期任务与开始等待之间也可能收到交接通知。
+            if std::mem::take(&mut g.wake) {
+                continue;
+            }
             let (mut g, _) = sched
                 .cv
                 .wait_timeout(g, Duration::from_secs(wait_secs))

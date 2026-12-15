@@ -1,6 +1,7 @@
 //! 刷步执行器：把 zepp 核心链路（登录/查设备/提交/回读）串起来，
 //! 接上 token 缓存避免重复登录，产出结构化结果供 UI 展示。
 
+use crate::readings::StepReading;
 use chrono::Local;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,8 @@ pub struct AccountResult {
     pub success: bool,
     pub step: Option<u32>,
     pub cloud_step: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<StepReading>,
     pub device: String,
     pub message: String,
     pub elapsed_ms: u64,
@@ -29,18 +32,24 @@ pub struct AccountResult {
 /// 08:30 与 12:39 都被 0.6 下限拉到同一区间 [10800,15000]，
 /// 中午随机到偏小值时会把云端总量覆盖成更小的数（用户看到步数倒退）。
 /// 开启回读校验时先用云端当日值比较，保证只增不减。
-fn pick_step(lo: u32, hi: u32, verify: bool, app_token: &str, user_id: &str) -> u32 {
+fn pick_step(lo: u32, hi: u32, verify: bool, app_token: &str, user_id: &str) -> (u32, StepReading) {
+    let mut reading = StepReading {
+        business_day: submit::beijing_today(),
+        ..Default::default()
+    };
     let base = rand::thread_rng().gen_range(lo..=hi);
     if !verify {
-        return base;
+        return (base, reading);
     }
-    match submit::read_today_steps(app_token, user_id) {
-        Ok(Some(cur)) if cur.min(u32::MAX as u64) as u32 >= base => {
+    reading.capture(submit::read_today_steps(app_token, user_id), beijing_now());
+    let target = match reading.before {
+        Some(cur) if cur.min(u32::MAX as u64) as u32 >= base => {
             let bump = rand::thread_rng().gen_range(150..=800u32);
             (cur.min(u32::MAX as u64) as u32).saturating_add(bump)
         }
         _ => base,
-    }
+    };
+    (target, reading)
 }
 
 /// 单次刷步的参数。从全局配置里拆出来：任务化之后这些值属于任务，不属于应用。
@@ -107,7 +116,7 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
     let Some(dev) = dev else {
         return fail(&masked, started, "未取得绑定设备", from_cache);
     };
-    let step = pick_step(lo, hi, p.verify, &app_token, &user_id);
+    let (step, reading) = pick_step(lo, hi, p.verify, &app_token, &user_id);
 
     if let Err(e) = submit::post_step(step, &app_token, &user_id, &dev.device_id) {
         // 缓存 token 提交失败：清缓存、重新登录重试一次
@@ -116,12 +125,16 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
             tokens.remove(&account.user);
             return retry_fresh(account, p, tokens, started, &masked, lo, hi);
         }
-        return fail(
-            &masked,
-            started,
-            &format!("提交步数失败: {}", e),
-            from_cache,
-        );
+        return AccountResult {
+            step: Some(step),
+            reading: Some(reading),
+            ..fail(
+                &masked,
+                started,
+                &format!("提交步数失败: {}", e),
+                from_cache,
+            )
+        };
     }
 
     // 记缓存、回读校验：两路（缓存 token、重新登录重试）提交成功后的收尾是同一套
@@ -129,6 +142,7 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
         Written {
             account,
             step,
+            reading,
             app_token: &app_token,
             user_id: &user_id,
             dev: &dev,
@@ -145,6 +159,7 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
 struct Written<'a> {
     account: &'a Account,
     step: u32,
+    reading: StepReading,
     app_token: &'a str,
     user_id: &'a str,
     dev: &'a device::Device,
@@ -219,7 +234,7 @@ fn submitted(
         })
     });
     let masked = config::mask_user(&w.account.user);
-    after_submit(
+    let mut result = after_submit(
         &masked,
         started,
         w.step,
@@ -227,7 +242,11 @@ fn submitted(
         w.from_cache,
         readback,
         w.note,
-    )
+    );
+    let mut reading = w.reading;
+    reading.after_at = p.verify.then(beijing_now);
+    result.reading = Some(reading);
+    result
 }
 
 /// 按回读结论定成败。`None` = 没开校验。
@@ -268,6 +287,7 @@ fn after_submit(
         success,
         step: Some(step),
         cloud_step: cloud,
+        reading: None,
         device: device.to_string(),
         message,
         elapsed_ms: started.elapsed().as_millis() as u64,
@@ -294,15 +314,20 @@ fn retry_fresh(
         Ok(None) => return fail(masked, started, "账号未绑定任何设备", false),
         Err(e) => return fail(masked, started, &format!("查询设备失败: {}", e), false),
     };
-    let step = pick_step(lo, hi, p.verify, &t.app_token, &t.user_id);
+    let (step, reading) = pick_step(lo, hi, p.verify, &t.app_token, &t.user_id);
     if let Err(e) = submit::post_step(step, &t.app_token, &t.user_id, &dev.device_id) {
-        return fail(masked, started, &format!("提交步数失败: {}", e), false);
+        return AccountResult {
+            step: Some(step),
+            reading: Some(reading),
+            ..fail(masked, started, &format!("提交步数失败: {}", e), false)
+        };
     }
     // 这一路同样要回读：换了 token 重新提交的写入，不会比第一路更可信
     submitted(
         Written {
             account,
             step,
+            reading,
             app_token: &t.app_token,
             user_id: &t.user_id,
             dev: &dev,
@@ -321,6 +346,7 @@ fn fail(masked: &str, started: Instant, message: &str, from_cache: bool) -> Acco
         success: false,
         step: None,
         cloud_step: None,
+        reading: None,
         device: String::new(),
         message: message.to_string(),
         elapsed_ms: started.elapsed().as_millis() as u64,

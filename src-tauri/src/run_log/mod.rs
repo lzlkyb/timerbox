@@ -33,6 +33,10 @@ pub struct RunRecord {
     /// 任务名（执行当时的快照，任务改名后旧日志仍显示当时的名字）
     #[serde(default)]
     pub task_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_id: Option<String>,
     pub results: Vec<AccountResult>,
     pub success: usize,
     pub failed: usize,
@@ -116,6 +120,8 @@ pub fn make_record(
         trigger: trigger.to_string(),
         task_id: task_id.to_string(),
         task_name: task_name.to_string(),
+        connection_id: None,
+        binding_id: None,
         results,
         success,
         failed,
@@ -136,6 +142,8 @@ pub fn make_checkin_record(
         trigger: trigger.to_string(),
         task_id: task_id.to_string(),
         task_name: task_name.to_string(),
+        connection_id: None,
+        binding_id: None,
         results: Vec::new(),
         success: result.success(),
         failed: result.failed(),
@@ -205,9 +213,7 @@ fn zepp_label(cfg: &AppConfig) -> String {
 
 /// 云端执行的一条结果，换成运行日志里的条目，结论用桌面端已有的说法。
 ///
-/// `run` 是服务器给的 `{id, task_local_id, outcome, created_at}`。服务器只给结论、
-/// 不给经过，所以条目里没有步数、余额这些。**只认这台电脑仍托付给云端（`cloud`）
-/// 的任务**：同一个账号下别的设备的、已经删掉或改回本地执行的任务，返回 `None`。
+/// 仅接收本设备仍托付给云端的任务。旧服务器没有读数时照常显示结论。
 pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<RunRecord> {
     let task = cfg
         .tasks
@@ -216,6 +222,22 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
     let outcome = run["outcome"].as_str().unwrap_or_default();
     let at = run["created_at"].as_i64().filter(|at| *at > 0)?;
     let when = chrono::Local.timestamp_opt(at, 0).single()?;
+    let values = &run["readings"];
+    let account = values["account"].as_str().filter(|s| !s.is_empty());
+    let day = run["business_day"]
+        .as_str()
+        .filter(|s| chrono::NaiveDate::parse_from_str(s, "%F").is_ok())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            // 旧服务未返回业务日。后台签到沿用站点的北京时间，其他任务按设备日期显示。
+            if matches!(task.spec, TaskSpec::DailyCheckin { .. }) {
+                when.with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
+                    .format("%F")
+                    .to_string()
+            } else {
+                when.format("%F").to_string()
+            }
+        });
     let mut record = RunRecord {
         // id 跟着服务器那边的运行 id 走：同一条记录重新读出来时认得出「已经记过」
         id: format!("cloud-{}", run["id"].as_str().filter(|id| !id.is_empty())?),
@@ -223,6 +245,9 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
         trigger: CLOUD_TRIGGER.into(),
         task_id: task.id.clone(),
         task_name: task.name.clone(),
+        // 补拉可能发生在换绑后，不能用当前绑定代号给历史云端回执补签。
+        connection_id: None,
+        binding_id: None,
         results: Vec::new(),
         success: 0,
         failed: 0,
@@ -232,12 +257,15 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
         TaskSpec::DailyCheckin { site } => {
             let result = crate::commands::daily_result(
                 *site,
-                &task.name,
-                when.with_timezone(&chrono::Utc)
-                    .checked_add_signed(chrono::Duration::hours(8))?
-                    .date_naive()
-                    .to_string(),
-                cloud_checkin_outcome(outcome),
+                account.unwrap_or(&task.name),
+                day,
+                if site.is_agent() && outcome == "uncertain" {
+                    CheckinOutcome::NeedsVerification {
+                        detail: crate::daily::agent::PENDING.into(),
+                    }
+                } else {
+                    cloud_checkin_outcome(outcome)
+                },
                 0,
                 "cloud",
             );
@@ -266,10 +294,17 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
                 }
             };
             record.results.push(AccountResult {
-                user: zepp_label(cfg),
+                user: account.map(str::to_owned).unwrap_or_else(|| {
+                    if values.is_object() {
+                        "Zepp 账号".into()
+                    } else {
+                        zepp_label(cfg)
+                    }
+                }),
                 success,
-                step: None,
-                cloud_step: None,
+                step: values["step"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                cloud_step: values["steps"].as_u64(),
+                reading: serde_json::from_value(values["reading"].clone()).ok(),
                 device: "云端".into(),
                 message,
                 elapsed_ms: 0,
@@ -293,8 +328,14 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
                 template_version: tpl.as_ref().map_or(0, |t| t.version),
                 adapter_version: "cloud".into(),
                 login_method: conn.map(|c| c.login_method.clone()).unwrap_or_default(),
-                account: conn.map(|c| c.account_label.clone()).unwrap_or_default(),
-                business_day: when.format("%Y-%m-%d").to_string(),
+                account: account.map(str::to_owned).unwrap_or_else(|| {
+                    if values.is_object() {
+                        "站点账号".into()
+                    } else {
+                        conn.map(|c| c.account_label.clone()).unwrap_or_default()
+                    }
+                }),
+                business_day: day,
                 outcome: cloud_checkin_outcome(outcome),
                 elapsed_ms: 0,
                 balance: Default::default(),
@@ -303,6 +344,19 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
             record.success = result.success();
             record.failed = result.failed();
             record.checkin = Some(result);
+        }
+    }
+    if let Some(checkin) = record.checkin.as_mut() {
+        // 旧云端仅保留执行后的 quota，不能把它当成奖励。
+        checkin.balance = serde_json::from_value(values["balance"].clone()).unwrap_or_else(|_| {
+            crate::readings::BalanceReading {
+                after: serde_json::from_value(values.clone()).ok(),
+                ..Default::default()
+            }
+        });
+        if outcome != "checked-in" {
+            checkin.balance.reward = None;
+            checkin.balance.delayed = false;
         }
     }
     Some(record)

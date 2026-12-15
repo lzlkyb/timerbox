@@ -38,9 +38,27 @@ pub(super) fn handle(state: &Arc<Mutex<MockState>>, req: &Request) -> Option<Res
         }
         ("GET", "/api/user/checkin") => checkin_status(&mut s, &req.cookies),
         ("POST", "/api/user/checkin") => newapi_checkin(&mut s, &req.cookies),
+        ("GET", "/api/log/self") => {
+            if !s.logged_in(&req.cookies) {
+                return json(401, r#"{"success":false}"#, Vec::new());
+            }
+            let mut items = Vec::new();
+            if s.checked_in_today() && !s.hide_reward {
+                items.push(serde_json::json!({"user_id":ACCOUNT_ID,"type":4,"created_at":chrono::Utc::now().timestamp(),"content":"每日签到成功，增加额度 $8.00 额度"}));
+            }
+            json(
+                200,
+                serde_json::json!({"success":true,"data":{"items":items}}).to_string(),
+                Vec::new(),
+            )
+        }
         ("GET", "/api/user/self") => {
             if s.logged_in(&req.cookies) {
-                json(200, self_json(), Vec::new())
+                json(
+                    200,
+                    self_json(if s.checked_in_today() { 2080 } else { 2000 }),
+                    Vec::new(),
+                )
             } else {
                 json(401, r#"{"message":"未登录","success":false}"#, Vec::new())
             }
@@ -75,9 +93,9 @@ pub(super) fn handle(state: &Arc<Mutex<MockState>>, req: &Request) -> Option<Res
 }
 
 /// `/api/user/self` 的响应：用户对象，不带签到字段（与官网一致，登录态探测是只读的）。
-pub(super) fn self_json() -> String {
+pub(super) fn self_json(quota: u64) -> String {
     format!(
-        r#"{{"success":true,"message":"","data":{{"id":{ACCOUNT_ID},"username":"{ACCOUNT_NAME}","display_name":"{ACCOUNT_NAME}"}}}}"#
+        r#"{{"success":true,"message":"","data":{{"id":{ACCOUNT_ID},"quota":{quota},"username":"{ACCOUNT_NAME}","display_name":"{ACCOUNT_NAME}"}}}}"#
     )
 }
 

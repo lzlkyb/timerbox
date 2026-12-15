@@ -52,6 +52,8 @@ pub struct MockState {
     /// 提供方在授权入口直接放行，模拟用户刚在授权窗口里登录完。
     /// 关掉它，授权入口就会转到提供方的登录页（会话已过期的情形）。
     pub auto_login_provider: bool,
+    pub ignore_first_click: bool,
+    pub hide_reward: bool,
     /// 已经签过当天时，回调接口用 message 明说「今日已签到」
     pub explicit_already: bool,
     /// 登录页不渲染登录按钮 —— 站点改版

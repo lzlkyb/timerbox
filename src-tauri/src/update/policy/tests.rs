@@ -162,3 +162,68 @@ fn requirement_must_actually_be_published() {
     assert!(!requirement_reachable("0.10.0", Some("0.9.9")));
     assert!(requirement_reachable("0.9.9", Some("0.10.0")));
 }
+
+#[test]
+fn minimum_uses_the_same_version_format_as_the_policy() {
+    assert!(!requirement_reachable("v1.0.0", Some("0.9.9")));
+    assert!(requirement_reachable("V1.0.0", Some("1.0.0")));
+    assert!(!requirement_reachable("0.2.6", Some("0.2.6-beta")));
+}
+
+#[test]
+fn expiry_releases_the_gate_at_the_deadline() {
+    let p = policy("0.2.6", "0.2.7", true);
+    let end = parse_rfc3339(p.expires_at.as_deref().unwrap()).unwrap();
+    assert_eq!(judge_at(&p, "0.2.4", end), Verdict::NotRequired);
+}
+
+fn resolution(enforced: bool) -> Resolution {
+    Resolution {
+        current: "0.2.4".into(),
+        source: "network",
+        policy: policy("0.2.6", "0.2.7", enforced),
+        fetched_at: parse_rfc3339("2026-01-01T00:00:00Z").unwrap(),
+    }
+}
+
+#[test]
+fn ordinary_policy_exposes_latest_and_grace_changes_without_a_refresh() {
+    let mut r = resolution(false);
+    let now = r.fetched_at;
+    let response = r.response_at(true, now).unwrap();
+    assert_eq!(response["mandatory"], false);
+    assert_eq!(response["latestVersion"], "0.2.7");
+    assert_eq!(response["currentVersion"], "0.2.4");
+    assert_eq!(response["source"], "network");
+    assert_eq!(r.minimum_at(now), None);
+    r.policy.enforced = true;
+    r.policy.grace_until = Some("2026-01-01T00:00:01Z".into());
+    r.policy.expires_at = Some("2026-01-01T00:00:02Z".into());
+    assert_eq!(r.minimum_at(now), None);
+    assert_eq!(r.minimum_at(now + 1).as_deref(), Some("0.2.6"));
+    let response = r.response_at(true, now + 1).unwrap();
+    assert_eq!(response["mandatory"], true);
+    assert_eq!(response["graceUntil"], "2026-01-01T00:00:01Z");
+    assert_eq!(response["expiresAt"], "2026-01-01T00:00:02Z");
+    assert_eq!(r.response_at(false, now + 1).unwrap()["mandatory"], false);
+    assert_eq!(r.minimum_at(now + 2), None);
+    assert!(r.response_at(true, now + 2).is_none());
+}
+
+#[test]
+fn offline_memory_survives_write_failure_but_never_renews_its_lease() {
+    let mut enforced = resolution(true);
+    let now = enforced.fetched_at;
+    enforced.policy.updated_at = Some("2026-01-01T00:00:01Z".into());
+    let older = resolution(false);
+    let cached = newest_local(Some(enforced), Some(older), now + 1).unwrap();
+    assert_eq!(cached.source, "memory");
+    assert!(cached.minimum_at(now + 1).is_some());
+    let expired = now + CACHE_TTL_DAYS * 86_400 + 1;
+    assert!(cached.minimum_at(expired).is_none());
+    assert!(newest_local(Some(cached.clone()), None, expired).is_none());
+    let mut revoked = resolution(false);
+    revoked.policy.updated_at = Some("2026-01-01T00:00:02Z".into());
+    let newest = newest_local(Some(cached), Some(revoked), now + 2).unwrap();
+    assert_eq!(newest.minimum_at(now + 2), None);
+}

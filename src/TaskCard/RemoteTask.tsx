@@ -2,8 +2,10 @@ import { Cloud, Ellipsis, Play } from "lucide-react";
 import { useState } from "react";
 import { cloudProgress, displayTime, nextCloudTime, type CloudSnapshot, type CloudTask } from "../planState";
 import PlanDrawer from "./PlanDrawer";
+import Receipt, { type ReceiptControl } from "./任务回执";
 
-export default function RemoteTask({ task, snapshot, onRun }: {
+export default function RemoteTask({ task, snapshot, onRun, receipt }: {
+  receipt: ReceiptControl;
   task: CloudTask;
   snapshot?: CloudSnapshot;
   onRun: (device: number, id: string) => Promise<void>;
@@ -33,7 +35,7 @@ export default function RemoteTask({ task, snapshot, onRun }: {
         <strong>{task.enabled ? nextCloudTime(task.next_run_at) : "已暂停"}</strong>
         <span>{times.length > 1 ? times.length + " 个时点" : times[0] ? "计划 " + times[0] : "暂无计划"}</span>
       </button>
-      <button className="task-result" onClick={() => setOpen(true)}>
+      <button className="task-result" aria-expanded={receipt.selected} onClick={receipt.toggle} title="查看执行回执">
         <strong className={info.attention ? "warn" : ""}>{info.label || "待同步结果"}</strong>
         <span>{info.retry || displayTime(info.at) || "来自其他设备"}</span>
       </button>
@@ -43,6 +45,14 @@ export default function RemoteTask({ task, snapshot, onRun }: {
         <button className="icon-btn" aria-label="查看云端任务详情" onClick={() => setOpen(true)}><Ellipsis size={17} /></button>
       </div>
     </div>
+    {receipt.selected && !open && <Receipt control={receipt} title={task.name} onDetails={() => setOpen(true)}
+      subtitle={[device, "云端执行", task.enabled ? nextCloudTime(task.next_run_at) : "已暂停"].join(" · ")}>
+      <div className="drawer-result">
+        <strong className={info.attention ? "warn" : ""}>{info.label || "待同步结果"}</strong>
+        <p>{displayTime(info.at)} {info.retry}</p>
+        <p>{info.detail || "尚未收到详细回执"}</p>
+      </div>
+    </Receipt>}
     {open && <PlanDrawer title="云端任务详情" close={() => setOpen(false)}>
       <h3>{task.name}</h3>
       <p>来自{device}，请在来源设备修改计划和执行位置。</p>

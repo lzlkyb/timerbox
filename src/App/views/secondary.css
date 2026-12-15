@@ -107,9 +107,31 @@
 .secondary .log-item:focus { background: var(--surface-2); }
 
 .secondary .setting-row { min-height: 64px; padding-block: 12px; }
+.secondary .setting-row.theme-picker { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.theme-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.theme-choices button {
+  padding: 8px; display: grid; gap: 8px; background: var(--surface-1); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--r-md); font-size: var(--fs-sm);
+}
+.theme-choices button:hover { border-color: var(--border-strong); }
+.theme-choices button[aria-pressed="true"] { border-color: var(--accent-line); background: var(--stage); font-weight: 650; }
+.theme-choices button > span:last-child { display: flex; align-items: center; justify-content: space-between; }
+.theme-choices svg { color: var(--accent-ink); }
+.theme-preview {
+  color-scheme: light; --mini-surface: light-dark(#fff, #2a2824);
+  position: relative; height: 70px; border-radius: 6px; border: 1px solid var(--border);
+  background: linear-gradient(var(--mini-surface) 22%, light-dark(#f3f3f0, #191817) 22%);
+}
+.theme-preview[data-mode="dark"] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) { .theme-preview[data-mode="system"] { color-scheme: dark; } }
+.theme-preview::before, .theme-preview::after { content: ""; position: absolute; left: 7%; border-radius: 3px; }
+.theme-preview::before { top: 6%; height: 10%; width: 9%; background: var(--accent); }
+.theme-preview::after { top: 34%; width: 86%; height: 24%; background: light-dark(#ffe8be, #624928); box-shadow: 0 21px var(--mini-surface); }
 .secondary .settings-list + .settings-list { margin-top: 12px; }
 .secondary .cloud-input { max-width: min(47vw, 540px); }
 .secondary .cloud-input input { min-width: 0; flex: 1 1 180px; }
+.cloud-version { overflow-wrap: anywhere; }
+.cloud-version > span { display: inline-block; margin-top: 5px; padding: 2px 7px; border-radius: var(--r-sm); font-size: var(--fs-sm); }
 .secondary .cloud-list h2 { justify-content: space-between; }
 .secondary .cloud-list-row > div { flex: 1; grid-template-columns: minmax(0, 1fr); }
 .secondary .cloud-list-row > :is(.tag, .secondary-badge) { flex: none; max-width: 40%; white-space: normal; }

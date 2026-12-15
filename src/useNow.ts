@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { whileVisible } from "./panelActivity";
 
 /**
  * 每隔 `intervalMs` 刷新一次当前时间。
@@ -9,13 +10,19 @@ import { useEffect, useState } from "react";
 export function useNow(intervalMs = 30_000): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), intervalMs);
-    return () => window.clearInterval(id);
+    return whileVisible(() => setNow(new Date()), intervalMs);
   }, [intervalMs]);
   return now;
 }
 
-function localDay(now: Date): string {
+export function dayAt(now: Date, timezone?: string): string {
+  if (timezone) {
+    try {
+      return now.toLocaleDateString("sv-SE", { timeZone: timezone });
+    } catch {
+      // 旧服务返回的时区不受当前系统支持时，沿用本机日期。
+    }
+  }
   return [now.getFullYear(), now.getMonth() + 1, now.getDate()]
     .map((n) => String(n).padStart(2, "0"))
     .join("-");
@@ -27,14 +34,13 @@ function localDay(now: Date): string {
  * 任务卡只需要「今天是哪天」，不需要跟着分钟重渲；轮询每 30 秒看一眼，
  * 没跨日就返回同一个值，React 会跳过重渲。
  */
-export function useLocalDay(): string {
-  const [day, setDay] = useState(() => localDay(new Date()));
+export function useLocalDay(timezone?: string): string {
+  const [day, setDay] = useState(() => dayAt(new Date(), timezone));
   useEffect(() => {
-    const id = window.setInterval(() => {
-      const next = localDay(new Date());
+    return whileVisible(() => {
+      const next = dayAt(new Date(), timezone);
       setDay((prev) => (prev === next ? prev : next));
     }, 30_000);
-    return () => window.clearInterval(id);
-  }, []);
+  }, [timezone]);
   return day;
 }

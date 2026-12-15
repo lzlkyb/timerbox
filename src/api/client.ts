@@ -3,7 +3,13 @@ import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
 import type { AppCloudDashboard, AppConfig, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState } from "./types";
 
 export const api = {
-  getConfig: () => invoke<AppConfig>("get_config"),
+  getConfig: async () => {
+    const cfg = await invoke<AppConfig>("get_config");
+    for (const task of cfg.tasks) {
+      if (task.kind === "daily-checkin" && cfg.daily_bindings) task.binding_id = cfg.daily_bindings[task.id];
+    }
+    return cfg;
+  },
   saveConfig: (cfg: AppConfig) => invoke<void>("save_config", { cfg }),
   /** 执行全部启用任务 */
   previewRunNow: () => invoke<string[]>("preview_run_now"),
@@ -105,6 +111,7 @@ export const api = {
   logFrontendError: (message: string, stack: string) =>
     invoke<void>("log_frontend_error", { message, stack }),
   openLogFile: () => invoke<void>("open_log_file"),
+  exportDiagnostics: () => invoke<void>("export_diagnostics"),
   getLogPath: () => invoke<string>("get_log_path"),
   /**
    * 上报「窗口里有未提交的输入」。
@@ -114,9 +121,14 @@ export const api = {
    */
   setWindowDirty: (dirty: boolean) => invoke<void>("set_window_dirty", { dirty }),
   // ---------- 更新 ----------
-  checkUpdate: () => invoke<boolean>("check_update"),
-  downloadUpdate: () => invoke<void>("download_update"),
-  installUpdate: (force: boolean) => invoke<void>("install_update", { force }),
+  checkUpdate: (manual = false) => invoke<boolean>("check_update", { manual }),
+  updatePreferences: (enabled: boolean, ignored: string | null, paused: string | null, prompted: string | null, restore = false) =>
+    invoke<[string | null, string | null]>("update_preferences", { enabled, ignored, paused, prompted, restore }),
+  downloadUpdate: (version?: string, automatic = false) =>
+    invoke<void>("download_update", automatic ? { version, automatic } : { version }),
+  installUpdate: (version: string, packageId: string, confirmed: string | null) =>
+    invoke<void>("install_update", { version, packageId, confirmed }),
+  restartUpdate: (confirmed: string | null) => invoke<void>("restart_update", { confirmed }),
   cancelDownload: () => invoke<void>("cancel_download"),
   getUpdateState: () => invoke<UpdateState>("get_update_state"),
   getUpdateActivity: () => invoke<UpdateActivity>("update_activity"),

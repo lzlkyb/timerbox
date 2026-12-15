@@ -17,129 +17,138 @@ impl DownloadFailure {
 }
 
 /// 用可取消的 future 包住整轮下载；取消时 drop 请求，保留带身份前缀的 `.part`。
-async fn cancellable<T>(
+pub(super) async fn cancellable<T>(
     future: impl std::future::Future<Output = T>,
+    version: Option<&str>,
 ) -> Result<T, DownloadFailure> {
     tokio::select! {
         result = future => Ok(result),
         _ = async {
             loop {
-                if CANCELLED.load(Ordering::SeqCst) { break; }
+                // 即使策略轮询延后，跨过宽限期的下载也要停止。
+                if CANCELLED.load(Ordering::SeqCst) || version.is_some_and(|v| !eligible(v)) { break; }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         } => Err(DownloadFailure::new("下载已取消", "cancelled")),
     }
 }
 
-pub(super) async fn run(app: &AppHandle) -> Result<(), DownloadFailure> {
+pub(super) async fn run(
+    app: &AppHandle,
+    updates: Vec<Update>,
+    custom: bool,
+) -> Result<(), DownloadFailure> {
     let dir = data_dir(app);
-    // 用户看到 available 后可能过很久才下载，版本期间可能被撤回，必须重新查。
-    let (updates, custom) = cancellable(sources::check_all_with_origin(app))
-        .await?
-        .map_err(|(message, kind)| DownloadFailure::new(message, kind))?;
-    let Some(newest) = updates.first().map(|u| u.version.clone()) else {
-        // 不是清单有问题：是那个版本已经不再提供了。分类要如实，界面上才能给出
-        // 对得上的解释（「清单格式有误」会把人引去查发布配置）
-        return Err(DownloadFailure::new(
-            "这个版本已不再提供，当前已是最新版本",
-            "up-to-date",
-        ));
-    };
-    let same_version: Vec<_> = updates
-        .into_iter()
-        .filter(|u| u.version == newest)
-        .collect();
-    let info = info_of(&same_version[0]);
-    lock_session().latest = Some(info.clone());
-    publish(
-        app,
-        UpdateState {
-            phase: "downloading".into(),
-            info: Some(info.clone()),
-            ..Default::default()
-        },
-    );
-
-    let candidates = sources::download_candidates(same_version, custom);
+    let candidates = sources::download_candidates(updates, custom);
     let race_sources = build_sources(&candidates)?;
     let partial = cache::partial_path(&dir);
     let mut last_emit = std::time::Instant::now();
     let mut current_source = 0;
-    let outcome = cancellable(race::download(
-        &race_sources,
-        &partial,
-        None,
-        |index, downloaded, total, speed| {
-            if index != current_source {
-                current_source = index;
-                let _ = app.emit("update:switch-source", index + 1);
-            }
-            if last_emit.elapsed() >= Duration::from_millis(250) {
-                last_emit = std::time::Instant::now();
-                // 查询与事件共享真相，窗口重建时不能退回 0 字节。
-                {
-                    let mut state = LAST_STATE.lock().unwrap_or_else(|e| e.into_inner());
-                    state.downloaded = downloaded as u64;
-                    state.total = total.unwrap_or(0);
+    let outcome = cancellable(
+        race::download(
+            &race_sources,
+            &partial,
+            None,
+            |index, downloaded, total, speed| {
+                let session = lock_session();
+                if !session.active() || CANCELLED.load(Ordering::SeqCst) {
+                    return;
                 }
-                let _ = app.emit(
-                    "update:progress",
-                    serde_json::json!({
-                        "downloaded": downloaded, "total": total.unwrap_or(0),
-                        "bytesPerSec": if speed.is_finite() { speed } else { 0.0 },
-                    }),
-                );
-            }
-        },
-        |index, bytes| {
-            let update = candidates[index].clone();
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    update
-                        .verify(&bytes)
-                        .map_err(|e| PackageDownloadError::Verify(e.to_string()))?;
-                    Ok(bytes)
-                })
-                .await
-                .map_err(|e| PackageDownloadError::Network {
-                    message: e.to_string(),
-                    retryable: false,
-                })?
-            }
-        },
-    ))
+                if index != current_source {
+                    current_source = index;
+                    let _ = app.emit("update:switch-source", index + 1);
+                }
+                if last_emit.elapsed() >= Duration::from_millis(250) {
+                    last_emit = std::time::Instant::now();
+                    // 查询与事件共享真相，窗口重建时不能退回 0 字节。
+                    {
+                        let mut state = LAST_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                        state.downloaded = downloaded as u64;
+                        state.total = total.unwrap_or(0);
+                    }
+                    let _ = app.emit(
+                        "update:progress",
+                        serde_json::json!({
+                            "downloaded": downloaded, "total": total.unwrap_or(0),
+                            "bytesPerSec": if speed.is_finite() { speed } else { 0.0 },
+                        }),
+                    );
+                }
+            },
+            |index, bytes| {
+                let update = candidates[index].clone();
+                async move {
+                    if !begin_verify(app, &update, bytes.len()) {
+                        return Err(PackageDownloadError::Verify("版本已失效".into()));
+                    }
+                    let result = tokio::task::spawn_blocking(move || {
+                        update
+                            .verify(&bytes)
+                            .map_err(|e| PackageDownloadError::Verify(e.to_string()))?;
+                        Ok(bytes)
+                    })
+                    .await
+                    .map_err(|e| PackageDownloadError::Network {
+                        message: e.to_string(),
+                        retryable: false,
+                    })?;
+                    // 主源验签失败后可能要等下一条连接，不能在等待期间继续显示验签中。
+                    if result.is_err() {
+                        let session = lock_session();
+                        if session.active() && !CANCELLED.load(Ordering::SeqCst) {
+                            publish(
+                                app,
+                                UpdateState {
+                                    phase: "downloading".into(),
+                                    info: session.latest.clone(),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                    result
+                }
+            },
+        ),
+        Some(&candidates[0].version),
+    )
     .await?;
     let (index, bytes) = outcome.map_err(|error| {
-        DownloadFailure::new(format!("下载或校验更新失败: {error}"), error.kind())
+        let message = match error.kind() {
+            "signature" => "更新包签名校验失败，请重新下载",
+            "package_size" => "更新包超过大小上限",
+            "timeout" => "下载超时，请继续下载",
+            _ => "下载中断，请重试",
+        };
+        DownloadFailure::new(message, error.kind())
     })?;
 
     let update = candidates[index].clone();
-    let save_path = cache::package_path(&dir);
-    let meta = update.clone();
-    let to_persist = bytes.clone();
-    // 包已验证。缓存线程失败也不能丢掉本次可安装的内存包。
-    let persisted = tokio::task::spawn_blocking(move || {
-        cache::persist_package(&save_path, &meta.version, &meta.signature, &to_persist)
-            .and_then(|()| cache::save_metadata(&save_path, &meta))
-    })
-    .await;
-    if !matches!(persisted, Ok(Ok(()))) {
-        log::warn!("[Update] 更新包缓存失败（不影响安装）: {persisted:?}");
+    if CANCELLED.load(Ordering::SeqCst) || !lock_session().active() {
+        return Err(DownloadFailure::new("下载已取消", "cancelled"));
     }
-    let _ = tokio::fs::remove_file(&partial).await;
-    let total = bytes.len() as u64;
-    log::info!("更新包下载完成，{} 字节（源 {}）", total, index + 1);
-    lock_session().staged = Some(StagedUpdate { update, bytes });
-    publish(
-        app,
-        UpdateState {
-            phase: "staged".into(),
-            info: Some(info),
-            downloaded: total,
-            total,
-            ..Default::default()
-        },
-    );
+    let path = cache::package_path(&dir);
+    let save_path = path.clone();
+    // 等待写盘完成后再判定一次，避免取消 future 之后阻塞线程把旧包写回来。
+    let staged = tokio::task::spawn_blocking(move || {
+        if cache::persist_package(&save_path, &update.version, &update.signature, &bytes)
+            .and_then(|()| cache::save_metadata(&save_path, &update))
+            .is_err()
+        {
+            cache::clear_package(&save_path);
+            log::warn!("[Update] 更新包缓存失败，仍可从内存安装");
+        }
+        StagedUpdate { update, bytes }
+    })
+    .await
+    .map_err(|_| DownloadFailure::new("保存更新包失败", "cache"))?;
+    let mut session = lock_session();
+    if !session.active() || CANCELLED.load(Ordering::SeqCst) {
+        cache::clear_package(&path);
+        return Err(DownloadFailure::new("下载已取消", "cancelled"));
+    }
+    let _ = std::fs::remove_file(&partial);
+    stage(app, &mut session, staged, false, false);
     Ok(())
 }
 
@@ -167,12 +176,12 @@ fn build_sources(candidates: &[Update]) -> Result<Vec<transfer::Source>, Downloa
             } else if let Some(proxy) = &update.proxy {
                 client = client.proxy(
                     reqwest::Proxy::all(proxy.as_str())
-                        .map_err(|e| DownloadFailure::new(e.to_string(), "config"))?,
+                        .map_err(|_| DownloadFailure::new("更新下载配置有误", "config"))?,
                 );
             }
             let request = client
                 .build()
-                .map_err(|e| DownloadFailure::new(e.to_string(), "config"))?
+                .map_err(|_| DownloadFailure::new("更新下载配置有误", "config"))?
                 .get(update.download_url.clone())
                 .headers(headers);
             Ok(transfer::Source {
@@ -192,7 +201,7 @@ mod tests {
         CANCELLED.store(true, Ordering::SeqCst);
         let outcome = tokio::time::timeout(
             Duration::from_secs(1),
-            cancellable(std::future::pending::<()>()),
+            cancellable(std::future::pending::<()>(), None),
         )
         .await;
         CANCELLED.store(false, Ordering::SeqCst);
@@ -200,7 +209,7 @@ mod tests {
             outcome.expect("取消必须及时返回").unwrap_err().kind,
             "cancelled"
         );
-        assert_eq!(cancellable(async { 42 }).await.unwrap(), 42);
+        assert_eq!(cancellable(async { 42 }, None).await.unwrap(), 42);
     }
 
     /// 守卫：读超时是竞速的兜底 —— 单源、或候选也挂了的时候，靠它在 30 秒内失败换源。

@@ -108,7 +108,7 @@ pub fn recover_checkins(app: &AppHandle) {
                 log::info!("正在安装更新，剩下的签到核实留到下次启动");
                 break;
             }
-            let _running = mark_running(&state, &rec.instance, "签到结果核实", "recover");
+            let _running = mark_running(&app, &state, &rec.instance, "签到结果核实", "recover");
             // 等不到会话锁就不动浏览器：没有锁的回查会和绑定/执行抢同一个配置目录。
             // 这条登记留待下次运行该任务时由 `verify_unresolved` 了结。
             let Some(_lease) = try_acquire(&lock, Duration::from_secs(5)) else {
@@ -129,8 +129,9 @@ pub fn recover_checkins(app: &AppHandle) {
                 .find(|t| t.id == res.task_id)
                 .map(|t| t.name.clone())
                 .unwrap_or_else(|| res.result.site.clone());
-            let record =
+            let mut record =
                 run_log::make_checkin_record(&res.task_id, &task_name, "重启核实", &res.result);
+            record.connection_id = Some(conn_id);
             let _ = run_log::append(&state.data_dir, record);
             // 重启核实本来就说明上一次没拿到回执，无论结论如何都该让用户知道
             if !res.result.outcome.is_success() {

@@ -265,7 +265,7 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       return "今日尚未签到，未提交";
     case "bind_daily": {
       const id = "daily-" + backend.config.tasks.length;
-      backend.config.tasks.push({ id, kind: "daily-checkin", site: args.site === "xingchi" ? "xingchi" : "workbuddy", name: String(args.alias), enabled: true, cloud: false, schedule: checkin.schedule });
+      backend.config.tasks.push({ id, kind: "daily-checkin", site: args.site === "agentrouter" || args.site === "agentrouter-claim" || args.site === "xingchi" ? args.site : "workbuddy", name: String(args.alias), enabled: true, cloud: false, schedule: checkin.schedule });
       return id;
     }
     case "open_workbuddy":
@@ -328,6 +328,7 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         service: "timerbox-cloud",
         version: "0.1.0",
         api_version: 1,
+        snapshot_schema: 2,
         registration: "invite",
       };
     case "pair_device":

@@ -8,7 +8,7 @@
       "protocol": "newapi.v1",
       "origin": "https://agentrouter.org",
       "alt_origins": ["https://ps.air-outer.com"],
-      "methods": ["github", "linuxdo"],
+      "methods": ["github", "linuxdo", "site"],
       "action": {
         "relogin": {
           "receipt_field": "checked_in",
@@ -17,7 +17,7 @@
         }
       },
       "balance": { "field": "quota", "per_unit": 500000 },
-      "version": 2,
+      "version": 3,
       "status": "pending",
       "verified_at": null,
       "//": "2026-12-12 实测（经本机系统代理）：/api/status 返回 200，system_name=Agent Router，quota_per_unit=500000，与 new-api 形状一致；备用域名 ps.air-outer.com 同源同内容。/api/user/checkin 与 /api/user/self 都回 401「未登录且未提供 access token」——这是全站登录守卫，不能当成「有独立签到接口」的证据，所以仍按登录触发处理。签到链路要登录态才能验证，状态保持 pending。"

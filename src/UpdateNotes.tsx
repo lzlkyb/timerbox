@@ -1,31 +1,13 @@
-import type { ComponentType, ReactNode } from "react";
-import { Bug, PlusCircle, RefreshCw, ShieldCheck, Tag, TrendingUp, Zap } from "lucide-react";
+import type { ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
 
 type NoteBlock =
   | { type: "summary"; text: string }
   | { type: "cat"; label: string; items: string[] };
 
-/**
- * 分类的视觉元数据。
- *
- * 只分几档色调，不给每个分类各配一种高饱和色：这套界面只有一个琥珀 accent，
- * 六种颜色并排放会把暖米色体系冲掉，而分类的辨识度靠图标和标题已经够了。
- * 安全单独用危险色，是因为它确实该让人多看一眼。
- */
-const CATEGORY_META: Record<string, { icon: ComponentType<{ size?: number }>; tone: string }> = {
-  新增: { icon: PlusCircle, tone: "add" },
-  修复: { icon: Bug, tone: "fix" },
-  变更: { icon: RefreshCw, tone: "change" },
-  优化: { icon: Zap, tone: "tune" },
-  改进: { icon: TrendingUp, tone: "tune" },
-  安全: { icon: ShieldCheck, tone: "safe" },
+const tones: Record<string, string> = {
+  新增: "add", 修复: "fix", 变更: "change", 优化: "tune", 改进: "tune", 安全: "safe",
 };
-
-const FALLBACK_META = { icon: Tag, tone: "other" };
-
-function metaOf(category: string) {
-  return CATEGORY_META[category] ?? FALLBACK_META;
-}
 
 /** `**粗体**` → strong；其余保持纯文本。 */
 function renderBold(text: string): ReactNode {
@@ -89,42 +71,32 @@ export function parseReleaseNotes(body: string): NoteBlock[] {
   return blocks;
 }
 
-export default function UpdateNotes({ body }: { body: string | null | undefined }) {
-  if (!body || !body.trim()) {
-    return <p className="muted update-notes-empty">本次更新暂无说明。</p>;
-  }
+export function noteCount(body?: string | null) {
+  return parseReleaseNotes(body ?? "").reduce((n, b) => n + (b.type === "cat" ? b.items.length : 0), 0);
+}
+
+export default function UpdateNotes({ body, expanded = true }: { body: string; expanded?: boolean }) {
   const blocks = parseReleaseNotes(body);
-  if (blocks.length === 0) {
-    return <pre className="update-notes">{body}</pre>;
-  }
+  const rows = blocks.flatMap(block => block.type === "cat"
+    ? block.items.map(text => ({ label: block.label, text })) : []);
+  const summaries = blocks.filter(block => block.type === "summary");
+  if (!rows.length && !summaries.length) return <pre className="update-notes">{body}</pre>;
   return (
     <div className="update-notes-view">
-      {blocks.map((block, i) => {
-        if (block.type === "summary") {
-          return (
-            <div className="notes-summary" key={`s-${i}`}>
-              <span className="notes-summary-label">本次更新</span>
-              <p>{renderBold(block.text)}</p>
-            </div>
-          );
-        }
-        const meta = metaOf(block.label);
-        const Icon = meta.icon;
-        return (
-          <section className={`notes-cat tone-${meta.tone}`} key={`c-${i}`}>
-            <div className="notes-cat-head">
-              <Icon size={14} />
-              <span className="notes-cat-title">{block.label}</span>
-              <span className="notes-cat-count">{block.items.length}</span>
-            </div>
-            <ul>
-              {block.items.map((item, j) => (
-                <li key={j}>{renderBold(item)}</li>
-              ))}
-            </ul>
-          </section>
-        );
-      })}
+      {summaries.map(({ text }, i) => <p key={i}>{renderBold(text)}</p>)}
+      {rows.length > 0 && (
+        <details key={String(expanded)} open={expanded}>
+          <summary>本次更新<span><ChevronDown size={13} aria-hidden="true" /></span></summary>
+          <ul className="notes-list">
+            {rows.map(({ label, text }, i) => (
+              <li key={i}>
+                <span className={"notes-label tone-" + (tones[label] ?? "other")}>{label}</span>
+                <span>{renderBold(text)}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }

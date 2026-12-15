@@ -28,7 +28,10 @@ impl TaskCreatePlan {
             || schedule.times.iter().any(|time| {
                 time.len() != 5
                     || time.as_bytes()[2] != b':'
-                    || !time.bytes().enumerate().all(|(i, c)| i == 2 || c.is_ascii_digit())
+                    || !time
+                        .bytes()
+                        .enumerate()
+                        .all(|(i, c)| i == 2 || c.is_ascii_digit())
                     || crate::scheduler::parse_hhmm(time).is_none()
             })
         {
@@ -49,28 +52,21 @@ impl TaskCreatePlan {
     }
 
     pub(super) fn apply(&self, task: &mut TaskConfig) {
-        if let Some(name) = self.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        if let Some(name) = self
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
             task.name = name.into();
         }
         task.schedule = self.schedule.clone();
     }
 }
 
-/// 「类型-序号」的任务 id：第一个沿用类型 id，再加的用 `-2`、`-3`。
-///
-/// 与 marker 的 v1 兼容路径（zepp-step）不冲突，也保证同类型的任务不会共用一个 id。
-pub(super) fn next_task_id(cfg: &crate::config::AppConfig, base: &str) -> String {
-    if !cfg.tasks.iter().any(|t| t.id == base) {
-        return base.to_string();
-    }
-    let mut n = 2;
-    loop {
-        let cand = format!("{base}-{n}");
-        if !cfg.tasks.iter().any(|t| t.id == cand) {
-            return cand;
-        }
-        n += 1;
-    }
+/// 云端保留已删除任务的交接回执，本机也保留日志和补跑标记。新任务不能复用旧 ID。
+pub(super) fn new_task_id(base: &str) -> String {
+    format!("{base}-{}", uuid::Uuid::new_v4().simple())
 }
 
 /// 新增任务。目前只有「刷步」一种类型，id 由后端生成，避免前端塞重名 id。
@@ -105,7 +101,7 @@ pub fn add_task_core(
     };
     let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = current.clone();
-    let id = next_task_id(&cfg, spec.kind_id());
+    let id = new_task_id(spec.kind_id());
     let shown = if name.trim().is_empty() {
         format!("{} {}", spec.label(), cfg.tasks.len() + 1)
     } else {
@@ -127,7 +123,9 @@ pub fn add_task_core(
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
     *current = cfg;
-    state.sched.update_tracks(crate::app_state::tracks_of(&current));
+    state
+        .sched
+        .update_tracks(crate::app_state::tracks_of(&current));
     Ok(id)
 }
 
@@ -154,7 +152,7 @@ pub fn add_checkin_task_core(
         template: tpl.id.clone(),
         connection: connection_id.to_string(),
     };
-    let id = next_task_id(&cfg, SITE_CHECKIN_ID);
+    let id = new_task_id(SITE_CHECKIN_ID);
     let shown = if name.trim().is_empty() {
         format!("{} 签到", tpl.label)
     } else {
@@ -206,6 +204,7 @@ pub fn remove_task_core(state: &AppState, task_id: &str) -> Result<(), String> {
         .any(|t| t.id == task_id && matches!(t.spec, TaskSpec::DailyCheckin { .. }));
     cfg.tasks.retain(|t| t.id != task_id);
     cfg.handoffs.remove(task_id);
+    cfg.daily_bindings.remove(task_id);
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
     state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
@@ -222,8 +221,6 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    /// 每次跑测试用独立目录：`process::id()` 在同一进程内是常量，多轮运行会残留
-    /// 上一轮的 config.dat（里面已有 zepp-step），导致 id 变成 zepp-step-2。
     fn fresh_dir(tag: &str) -> std::path::PathBuf {
         use std::time::{SystemTime, UNIX_EPOCH};
         let nanos = SystemTime::now()
@@ -243,7 +240,8 @@ mod tests {
         let mut plan: TaskCreatePlan = serde_json::from_value(serde_json::json!({
             "name": "  晚间  ",
             "schedule": {"times": ["22:49", "08:30", "22:49"], "weekdays": [5, 1], "jitter_mins": 4}
-        })).unwrap();
+        }))
+        .unwrap();
         let id = add_task_core(&state, "", "zepp-step", Some(&plan)).unwrap();
         let saved = config::load(&dir);
         let task = saved.tasks.iter().find(|t| t.id == id).unwrap();
@@ -277,13 +275,40 @@ mod tests {
         let got = rx
             .recv_timeout(Duration::from_secs(5))
             .expect("add_task 5 秒没返回：config 锁被自己二次加锁，界面会整窗卡死");
-        // AppConfig::default() 自带一个 zepp-step，所以新加的是 zepp-step-2。
-        // 这里只断言「真的加进去了」，不断言序号 —— 序号是默认配置的副产物，
-        // 拿它当断言点会让测试在默认值变动时假失败。
         let id = got.expect("新增任务应当成功");
         assert!(id.starts_with("zepp-step"), "任务 id 应以类型名开头: {id}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recreated_tasks_never_inherit_a_deleted_cloud_identity() {
+        let dir = fresh_dir("recreate");
+        let mut cfg = config::AppConfig::default();
+        cfg.tasks[0].cloud = true;
+        let legacy = cfg.tasks[0].id.clone();
+        cfg.handoffs.insert(
+            legacy.clone(),
+            config::Handoff {
+                id: "old".into(),
+                version: 1,
+                cloud: true,
+                pending: false,
+                last: Default::default(),
+                claim_day: None,
+            },
+        );
+        let state = AppState::new(dir.clone(), cfg);
+        remove_task_core(&state, &legacy).unwrap();
+        let first = add_task_core(&state, "同名", "zepp-step", None).unwrap();
+        remove_task_core(&state, &first).unwrap();
+        let second = add_task_core(&state, "同名", "zepp-step", None).unwrap();
+        assert_ne!(legacy, first);
+        assert_ne!(legacy, second);
+        assert_ne!(first, second);
+        assert_eq!(config::load(&dir).tasks[0].id, second);
+        assert_ne!(new_task_id(SITE_CHECKIN_ID), new_task_id(SITE_CHECKIN_ID));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// 删除任务同样不能自锁，且删完要真的从配置里消失。

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import "./secondary.css";
-import { CircleAlert, ShieldCheck, Info, Plus, Trash2, UserRound, UsersRound } from "lucide-react";
+import { CircleAlert, ShieldCheck, Info, Plus, Trash2, UserRound, UsersRound, Search, Gift } from "lucide-react";
 import { maskUser, type Account, type BindProgress, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
 import AccountAddModal from "./AccountAddModal";
 
@@ -53,6 +53,11 @@ export default function AccountsView({
   confirmRemove,
 }: Props) {
   const [issuesOnly, setIssuesOnly] = useState(false);
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLowerCase();
+  const matches = (...values: string[]) => values.some(value => value.toLowerCase().includes(term));
+  const daily = tasks?.filter(t => t.kind === "daily-checkin") ?? [];
+  const dailySite = { workbuddy: "WorkBuddy", xingchi: "星驰 API", agentrouter: "AgentRouter", "agentrouter-claim": "AgentRouter" };
   const zepp = tasks?.filter(t => t.kind === "zepp-step");
   // 脱敏标签可能相同，只按授权 ID 合并同一个站点账号的任务。
   const sites = connections.map(connection => {
@@ -63,6 +68,10 @@ export default function AccountsView({
   const expiredSites = sites.filter(site => site.expired);
   const affected = expiredSites.reduce((sum, site) => sum + site.linked.length, 0);
   const onlyExpired = issuesOnly && expiredSites.length > 0;
+  const visibleDaily = onlyExpired ? [] : daily.filter(t => matches(dailySite[t.site], t.name));
+  const visibleSites = (onlyExpired ? expiredSites : sites).filter(({ connection, linked }) =>
+    matches(templates.find(t => t.id === connection.template)?.label ?? connection.template, connection.account_label, ...linked.map(t => t.name)));
+  const visibleAccounts = accounts.filter(a => matches("Zepp Life", maskUser(a.user), ...(zepp ?? []).map(t => t.name)));
 
   function related(list: TaskConfig[]) {
     return list.length ? list.map(task => (
@@ -84,6 +93,12 @@ export default function AccountsView({
           </button>
         </div>
 
+        {(query || daily.length + sites.length + accounts.length > 0) && <div className="task-list-toolbar">
+          <label className="task-search"><Search size={15} aria-hidden="true" />
+            <input type="search" aria-label="搜索账号或关联任务" placeholder="搜索账号或关联任务" value={query} onChange={e => setQuery(e.target.value)} />
+          </label>
+          {term && !visibleDaily.length && !visibleSites.length && (onlyExpired || !visibleAccounts.length) && <small role="status">没有匹配的账号</small>}
+        </div>}
         {expiredSites.length > 0 && (
           <div className="secondary-alert">
             <CircleAlert size={16} aria-hidden="true" />
@@ -97,13 +112,24 @@ export default function AccountsView({
           正在等待 {binding.site} 授权
           {onCancelBind && <button className="btn btn-ghost btn-sm" onClick={onCancelBind}>取消授权</button>}
         </div>}
-        {sites.length > 0 && <>
-          <h2 className="secondary-heading">站点授权 · {sites.length}</h2>
+        {visibleDaily.length > 0 && <>
+          <h2 className="secondary-heading">按任务绑定的账号 · {visibleDaily.length}</h2>
+          <div className="panel">{visibleDaily.map(task => <article className="site-account" key={task.id}>
+            <div className="account-identity">
+              <span className="task-tile tile-daily-checkin"><Gift size={18} aria-hidden="true" /></span>
+              <div><strong>{task.name}</strong><p>{dailySite[task.site]} · {task.cloud ? "云端" : "本机"} · {task.enabled ? task.schedule.times.join(" / ") || "未设时间" : "已暂停"}</p></div>
+            </div>
+            {onViewTask && <button className="btn btn-ghost btn-sm" onClick={() => onViewTask(task.id)}>查看计划</button>}
+          </article>)}</div>
+        </>}
+        {visibleSites.length > 0 && <>
+          <h2 className="secondary-heading">站点授权 · {visibleSites.length}</h2>
           <div className="panel">
-            {(onlyExpired ? expiredSites : sites).map(({ connection, linked, expired }) => {
+            {visibleSites.map(({ connection, linked, expired }) => {
               const confirming = confirmRemoveConnection === connection.id;
               const template = templates.find(t => t.id === connection.template);
-              const pending = connection.verification && !connection.verification.verified_day;
+              const auditOnly = connection.template === "agentrouter.daily-login" && connection.login_method === "site";
+              const pending = !auditOnly && connection.verification && !connection.verification.verified_day;
               return (
                 <article className="site-account" key={connection.id}>
                   <div>
@@ -130,7 +156,7 @@ export default function AccountsView({
             })}
           </div>
         </>}
-        {!onlyExpired && <>
+        {!onlyExpired && (!term || visibleAccounts.length > 0) && <>
         <h2 className="secondary-heading">Zepp Life · {accounts.filter(a => a.enabled).length} / {accounts.length} 已启用</h2>
         <div className="panel account-list">
           {accounts.length === 0 && !showAdd && (
@@ -143,7 +169,7 @@ export default function AccountsView({
               </button>
             </div>
           )}
-          {accounts.map((account) => {
+          {visibleAccounts.map((account) => {
             const name = maskUser(account.user);
             return (
               <div className="account" key={account.user}>

@@ -1,13 +1,16 @@
 import { useState } from "react";
+import { CircleCheck } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { MODE_LABEL, THEME_MODES, type ThemeMode } from "../../theme";
 import "./secondary.css";
 import { GAP_LIMIT } from "../../normalize";
 import CloudInsecureNotice from "../CloudInsecureNotice";
+import CloudVersion from "./CloudVersion";
 import type { CloudCtl } from "../useCloud";
 import type { UpdateController } from "../../useUpdate";
 import ConfirmDialog from "../../ConfirmDialog";
 import SettingsAbout from "./SettingsAbout";
+import { isMacRuntime } from "../macWindow";
 
 interface Props {
   active: boolean;
@@ -38,6 +41,7 @@ export default function SettingsView({
   update,
 }: Props) {
   const state = cloud.cloud;
+  const mac = isMacRuntime();
   const [reduced, setReduced] = useState(() => {
     try { return localStorage.getItem("timerbox.reducedMotion") === "true"; }
     catch { return false; }
@@ -51,7 +55,7 @@ export default function SettingsView({
     try {
       // 桌面插件的权限查询固定返回允许，只有实测能确认系统是否展示通知。
       await invoke("plugin:notification|notify", { options: { title: "TimerBox", body: "这是一条测试通知。" } });
-      setNotice("已请求发送。若未收到，请检查 Windows 设置中的系统通知和勿扰模式。");
+      setNotice(mac ? "已请求发送。若未收到，请检查系统设置中的通知和专注模式。" : "已请求发送。若未收到，请检查 Windows 设置中的系统通知和勿扰模式。");
     } catch (error) {
       setNotice("发送失败，" + String(error));
     } finally {
@@ -79,7 +83,7 @@ export default function SettingsView({
         <div className="setting-row">
           <div>
             <label htmlFor="autostart">启动与托盘</label>
-            <p id="autostart-hint">登录 Windows 后自动启动。关闭窗口后仍在托盘运行，可从托盘菜单退出。</p>
+            <p id="autostart-hint">{mac ? "登录 Mac 后自动启动。关闭窗口后仍在后台运行，按 ⌘Q 退出。" : "登录 Windows 后自动启动。关闭窗口后仍在托盘运行，可从托盘菜单退出。"}</p>
           </div>
           <label className="secondary-line">
             开机自启动
@@ -93,7 +97,7 @@ export default function SettingsView({
         <div className="setting-row">
           <div>
             <strong>通知</strong>
-            <p>任务失败、需要核实或重新授权时提醒。通知权限由 Windows 管理。</p>
+            <p>任务失败、需要核实或重新授权时提醒。通知权限由 {mac ? "macOS" : "Windows"} 管理。</p>
             {notice && <p role="status">{notice}</p>}
           </div>
           <button className="btn btn-ghost btn-sm" disabled={sending} onClick={() => void testNotification()}>发送测试通知</button>
@@ -101,11 +105,14 @@ export default function SettingsView({
       </div>
       <h2 className="secondary-heading">外观</h2>
       <div className="panel settings-list">
-        {mode && onModeChange && <div className="setting-row">
+        {mode && onModeChange && <div className="setting-row theme-picker">
           <strong>界面主题</strong>
-          <div className="secondary-options" role="group" aria-label="外观主题">
+          <div className="theme-choices" role="group" aria-label="外观主题">
             {THEME_MODES.map(value => <button key={value} aria-pressed={mode === value} onClick={() => onModeChange(value)}>
-              {value === "system" ? "跟随系统" : MODE_LABEL[value]}
+              <span className="theme-preview" data-mode={value} aria-hidden="true" />
+              <span>{value === "system" ? "跟随系统" : MODE_LABEL[value]}
+                {mode === value && <CircleCheck size={15} aria-hidden="true" />}
+              </span>
             </button>)}
           </div>
         </div>}
@@ -200,9 +207,6 @@ export default function SettingsView({
                     恢复默认
                   </button>
                 )}
-                <button className="btn" onClick={cloud.test} disabled={cloud.busy}>
-                  测试连接
-                </button>
               </div>
             </div>
             <div className="setting-row">
@@ -258,6 +262,8 @@ export default function SettingsView({
             </div>
           </div>
         )}
+
+        {active && state && <CloudVersion cloud={cloud} state={state} />}
 
         {state?.revoked_notice ? (
           <p className="cloud-notice" role="status">

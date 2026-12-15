@@ -162,7 +162,10 @@ mod tests {
     #[test]
     fn new_data_uses_authenticated_format() {
         let enc = encrypt(b"payload").unwrap();
-        assert!(enc.starts_with(V2_PREFIX), "新数据应使用 AES-GCM 格式: {enc}");
+        assert!(
+            enc.starts_with(V2_PREFIX),
+            "新数据应使用 AES-GCM 格式: {enc}"
+        );
         // 认证加密：改一个字节就必须拒绝，不能解出垃圾明文
         let mut raw = base64::engine::general_purpose::STANDARD
             .decode(enc.trim_start_matches(V2_PREFIX))

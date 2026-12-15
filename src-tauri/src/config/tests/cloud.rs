@@ -111,7 +111,10 @@ pub(super) fn api_checkin_sites_can_run_in_the_cloud() {
 pub(super) fn builtin_sites_are_cloud_capable_only_when_they_have_a_checkin_api() {
     let anyrouter =
         crate::checkin::registry::find("anyrouter.daily-checkin").expect("内置 AnyRouter 模板");
-    assert!(template_cloud_capable(anyrouter), "AnyRouter 有独立签到接口，应该能上云");
+    assert!(
+        template_cloud_capable(anyrouter),
+        "AnyRouter 有独立签到接口，应该能上云"
+    );
     assert!(
         anyrouter
             .action

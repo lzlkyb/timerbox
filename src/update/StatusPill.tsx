@@ -32,6 +32,10 @@ export default function StatusPill({ update }: Props) {
     label = "需要更新";
     tone = "danger";
     openable = true;
+  } else if (state.phase === "ready" || state.phase === "verifying") {
+    label = state.phase === "ready" ? "已安装，待重启" : "正在校验";
+    tone = "progress";
+    openable = true;
   } else if (state.phase === "installing") {
     label = "正在安装";
     tone = "progress";
@@ -52,7 +56,8 @@ export default function StatusPill({ update }: Props) {
     tone = "muted";
   } else if (state.phase === "error") {
     const upToDate = state.errorKind === "up-to-date";
-    label = upToDate ? "已是最新" : "更新失败";
+    label = upToDate ? "已是最新" : state.errorKind === "install" ? "安装未完成"
+      : state.errorKind === "signature" ? "校验失败" : state.errorSource === "download" ? "下载未完成" : "更新失败";
     tone = upToDate ? "ok" : "danger";
     // 原始错误串放进 title：用户反馈时这是唯一能复制到的技术细节
     detail = state.error ?? undefined;

@@ -32,7 +32,8 @@ pub(super) fn read_cache(
     data_dir: &Path,
     app: &tauri::AppHandle,
     now: i64,
-) -> Option<UpdatePolicy> {
+    current: &str,
+) -> Option<Resolution> {
     let text = std::fs::read_to_string(cache_path(data_dir)).ok()?;
     let cached: CachedPolicy = serde_json::from_str(&text).ok()?;
     if !cache_is_fresh(&cached.fetched_at, now) {
@@ -41,7 +42,12 @@ pub(super) fn read_cache(
     verify_signature(app, cached.body.as_bytes(), &cached.signature).ok()?;
     let policy: UpdatePolicy = serde_json::from_str(&cached.body).ok()?;
     validate_at(&policy, now).ok()?;
-    Some(policy)
+    Some(Resolution {
+        policy,
+        current: current.into(),
+        source: "cache",
+        fetched_at: parse_rfc3339(&cached.fetched_at)?,
+    })
 }
 
 pub(super) fn write_cache(data_dir: &Path, body: &str, signature: &str) -> Result<(), String> {
@@ -224,55 +230,64 @@ async fn fetch_remote(app: &tauri::AppHandle) -> Option<(UpdatePolicy, String, S
                     .as_ref()
                     .is_none_or(|(current, _, _)| prefer_policy(&candidate.0, current))
                 {
-                    log::info!("[UpdatePolicy] 采用源 {}: {}", index + 1, endpoints[index]);
+                    log::info!("[UpdatePolicy] 采用源 {}", index + 1);
                     best = Some(candidate);
                 }
             }
-            Err(error) => log::warn!("[UpdatePolicy] 源 {} 不可用: {}", index + 1, error),
+            Err(_) => log::warn!("[UpdatePolicy] 源 {} 不可用", index + 1),
         }
     }
     best
 }
 
-/// 计算当前生效的策略判定。
-///
-/// 顺序：远端 → 缓存 → 不强制。远端成功就刷新缓存；远端失败才读缓存
-/// （已下发的强制策略在断网期间继续生效）。缓存也失效时明确放行。
-pub async fn resolve(app: &tauri::AppHandle, data_dir: &Path, current: &str) -> Resolution {
-    let now = now_ts();
-    let cached = read_cache(data_dir, app, now);
+/// 缓存写入可能失败。内存里较新的签名策略不能被旧镜像覆盖，离线也不能续期。
+pub(super) fn newest_local(
+    memory: Option<Resolution>,
+    disk: Option<Resolution>,
+    now: i64,
+) -> Option<Resolution> {
+    let disk = disk.filter(|r| r.fresh(now));
+    let Some(mut memory) = memory.filter(|r| r.fresh(now)) else {
+        return disk;
+    };
+    if disk.as_ref().is_some_and(|d| {
+        prefer_policy(&d.policy, &memory.policy)
+            || (!prefer_policy(&memory.policy, &d.policy) && d.fetched_at >= memory.fetched_at)
+    }) {
+        return disk;
+    }
+    memory.source = "memory";
+    Some(memory)
+}
+
+pub(in crate::update) async fn resolve(
+    app: &tauri::AppHandle,
+    data_dir: &Path,
+    current: &str,
+    memory: Option<Resolution>,
+) -> Option<Resolution> {
     let fetched = tokio::time::timeout(FETCH_DEADLINE, fetch_remote(app)).await;
-    if let Ok(Some((policy, body, signature))) = fetched {
-        if let Some(cached) = cached
-            .as_ref()
-            .filter(|cached| prefer_policy(cached, &policy))
-        {
-            return Resolution {
-                verdict: judge_at(cached, current, now),
-                source: "cache-newer",
-                current: current.into(),
-                latest: Some(cached.latest_version.clone()),
-            };
+    let now = now_ts();
+    let disk = read_cache(data_dir, app, now, current);
+    let mut local = newest_local(memory, disk, now);
+    let Ok(Some((policy, body, signature))) = fetched else {
+        return local;
+    };
+    if let Some(previous) = &mut local
+        && prefer_policy(&previous.policy, &policy)
+    {
+        if previous.source == "cache" {
+            previous.source = "cache-newer";
         }
-        if let Err(e) = write_cache(data_dir, &body, &signature) {
-            log::warn!("[UpdatePolicy] 缓存写入失败（不影响本次判定）: {e}");
-        }
-        let latest = Some(policy.latest_version.clone());
-        return Resolution {
-            verdict: judge_at(&policy, current, now),
-            source: "network",
-            current: current.into(),
-            latest,
-        };
+        return local;
     }
-    if let Some(policy) = cached {
-        let latest = Some(policy.latest_version.clone());
-        return Resolution {
-            verdict: judge_at(&policy, current, now),
-            source: "cache",
-            current: current.into(),
-            latest,
-        };
+    if write_cache(data_dir, &body, &signature).is_err() {
+        log::warn!("[UpdatePolicy] 缓存写入失败，继续使用已验签的内存策略");
     }
-    Resolution::not_required("network-miss", current, None)
+    Some(Resolution {
+        policy,
+        current: current.into(),
+        source: "network",
+        fetched_at: now,
+    })
 }

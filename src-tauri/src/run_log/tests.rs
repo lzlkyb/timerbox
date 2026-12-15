@@ -79,6 +79,7 @@ fn checkin_and_step_records_coexist() {
             success: true,
             step: Some(100),
             cloud_step: Some(100),
+            reading: None,
             device: "d".into(),
             message: "ok".into(),
             elapsed_ms: 1,
@@ -315,4 +316,69 @@ fn a_batch_lands_newest_first() {
         "最新的一次（第三条）排在最上面"
     );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cloud_readings_keep_original_account_and_survive_restarts() {
+    let cfg = cloud_cfg();
+    let mut run = cloud_run("a", "site-checkin", "checked-in", 1765491605);
+    run["readings"] = serde_json::json!({"account":"旧***号", "balance":{
+        "before":{"quota":2000,"per_unit":1},"after":{"quota":2400,"per_unit":1},
+        "reward":{"amount":500,"unit":"额度"}}});
+    let r = make_cloud_record(&cfg, &run).unwrap();
+    let dir = tmp();
+    assert_eq!(append_new(&dir, [r.clone(), r]).unwrap(), 1);
+    let log = load(&dir).pop().unwrap().checkin.unwrap();
+    assert_eq!(log.account, "旧***号");
+    assert_eq!(log.balance.reward.unwrap().amount.as_u64(), Some(500));
+    assert_eq!(log.balance.after.unwrap().quota, 2400);
+    run["outcome"] = serde_json::json!("already-checked-in");
+    assert!(
+        make_cloud_record(&cfg, &run)
+            .unwrap()
+            .checkin
+            .unwrap()
+            .balance
+            .reward
+            .is_none()
+    );
+    run["task_local_id"] = serde_json::json!("zepp-step");
+    run["readings"] = serde_json::json!({"step":12000,"steps":11500,"reading":{"before":8400}});
+    run["outcome"] = serde_json::json!("failed");
+    let row = make_cloud_record(&cfg, &run)
+        .unwrap()
+        .results
+        .pop()
+        .unwrap();
+    assert!(!row.success);
+    assert_eq!(
+        (row.step, row.cloud_step, row.reading.unwrap().before),
+        (Some(12000), Some(11500), Some(8400))
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn legacy_daily_receipt_uses_beijing_midnight_but_explicit_day_wins() {
+    let mut cfg = cloud_cfg();
+    cfg.tasks[0].spec = TaskSpec::DailyCheckin {
+        site: crate::daily::Site::Workbuddy,
+    };
+    let at = chrono::Utc
+        .with_ymd_and_hms(2026, 12, 13, 16, 0, 0)
+        .unwrap()
+        .timestamp();
+    let mut run = cloud_run("old", &cfg.tasks[0].id, "checked-in", at);
+    let day = |row: &serde_json::Value| {
+        make_cloud_record(&cfg, row)
+            .unwrap()
+            .checkin
+            .unwrap()
+            .business_day
+    };
+    assert_eq!(day(&run), "2026-12-14");
+    run["created_at"] = (at - 1).into();
+    assert_eq!(day(&run), "2026-12-13");
+    run["business_day"] = "2026-12-12".into();
+    assert_eq!(day(&run), "2026-12-12");
 }

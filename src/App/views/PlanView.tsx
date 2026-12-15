@@ -14,7 +14,7 @@ import {
   type TaskKind,
   type TaskPatch,
 } from "../../api";
-import { taskCanRun, checkinAuth, checkinTone } from "../../checkin";
+import { taskCanRun, checkinAuth, siteVerification } from "../../checkin";
 import ScheduleOverview from "../../ScheduleOverview";
 import { latestRuns } from "../../执行明细";
 import TaskCard from "../../TaskCard";
@@ -22,7 +22,7 @@ import type { CloudCtl } from "../useCloud";
 import type { NewCheckin } from "../meta";
 import type { Notify } from "../useToast";
 import { useLocalDay } from "../../useNow";
-import { snapshots, cloudProgress, taskKey } from "../../planState";
+import { snapshots, cloudProgress, taskKey, taskResult } from "../../planState";
 import BatchPreview from "../../TaskCard/BatchPreview";
 import RemoteTask from "../../TaskCard/RemoteTask";
 import TaskCreateModal, { type TaskCreatePlan } from "./TaskCreateModal";
@@ -121,7 +121,10 @@ export default function PlanView({
   const [query, setQuery] = useState("");
   const [batch, setBatch] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const day = useLocalDay();
+  const dailyDay = useLocalDay("Asia/Shanghai");
   const { byTask } = useMemo(() => latestRuns(logs), [logs]);
   const statusOf = new Map(status?.tasks.map(t => [t.task_id, t]));
   const dashboard = useMemo(() => {
@@ -135,22 +138,24 @@ export default function PlanView({
   const cloudData = useMemo(() => snapshots(dashboard), [dashboard]);
   const orphans = connections.filter(c => !tasks.some(t => t.kind === "site-checkin" && t.connection === c.id));
   const remote = (dashboard?.tasks ?? []).filter(t => t.executor === "cloud" && t.device_id !== device);
-  const anyRunnable = tasks.some(t => !handoffs?.[t.id]?.pending && taskCanRun(t, accountCount, connections)
-    && (t.kind !== "site-checkin" || t.template === "jianzhile.assisted" || connections.some(c => c.id === t.connection && c.verification?.verified_day)));
   const search = query.trim().toLowerCase();
   const match = (text: string) => text.toLowerCase().includes(search);
   const localRows = tasks.map(task => {
     const snapshot = task.cloud ? cloudData.get(taskKey(device, task.id)) : undefined;
     const site = task.kind === "site-checkin" ? checkinAuth(task, connections) : null;
     const account = site && site.state !== "unbound" ? site.connection.account_label : task.kind === "zepp-step" ? accountLabel : "";
-    const record = byTask.get(task.id);
+    const { pending } = siteVerification(task, site);
+    const runnable = !handoffs?.[task.id]?.pending && !pending && taskCanRun(task, accountCount, connections);
+    const result = taskResult(task, byTask.get(task.id), snapshot,
+      task.kind === "daily-checkin" ? task.name : task.kind === "zepp-step" && accountCount !== 1 ? undefined : account,
+      task.kind === "daily-checkin" ? dailyDay : day);
     const problem = !!handoffs?.[task.id]?.pending || (site && site.state !== "bound") || (task.enabled && (
-      (site?.state === "bound" && task.kind === "site-checkin" && task.template !== "jianzhile.assisted" && !site.connection.verification?.verified_day) ||
+      pending ||
       (task.kind === "manual-checkin" && task.confirmed_day !== day) || (task.kind === "zepp-step" && !accountCount) ||
-      statusOf.get(task.id)?.has_retry || cloudProgress(snapshot).attention || (record?.checkin ?
-        checkinTone(record.checkin.outcome) === "warn" || record.checkin.outcome.code === "unconfirmed" : !!record?.failed)));
-    return { task, snapshot, cloud: task.cloud, enabled: task.enabled, problem, matches: match(task.name + " " + account) };
+      statusOf.get(task.id)?.has_retry || result.attention));
+    return { task, snapshot, result, runnable, cloud: task.cloud, enabled: task.enabled, problem, matches: match(task.name + " " + account) };
   });
+  const anyRunnable = localRows.some(row => row.runnable);
   const remoteRows = remote.map(task => {
     const snapshot = cloudData.get(taskKey(task.device_id, task.local_id));
     return { task, snapshot, cloud: true, enabled: task.enabled, problem: cloudProgress(snapshot).attention,
@@ -162,8 +167,22 @@ export default function PlanView({
   const localVisible = localRows.filter(row => row.task.id === editing || visible(row));
   const remoteVisible = remoteRows.filter(visible);
   function reset() { setQuery(""); setFilter("all"); }
+  function receipt(key: string) {
+    return { selected: key === selected, dock, toggle: () => setSelected(current => current === key ? null : key) };
+  }
+  function locate(key: string) {
+    reset();
+    setSelected(key);
+    requestAnimationFrame(() => {
+      const result = document.querySelector<HTMLButtonElement>('.task-result[aria-expanded="true"]');
+      result?.focus({ preventScroll: true });
+      const inline = document.querySelector<HTMLElement>(".task > .task-receipt");
+      (inline ?? result)?.scrollIntoView?.({ block: "center" });
+    });
+  }
   useEffect(() => {
     if (!focusTask) return;
+    setSelected(null);
     setFilter(focusTask.cloud ? "cloud" : "all");
     setQuery("");
     if (!focusTask.id) return;
@@ -178,7 +197,9 @@ export default function PlanView({
   return (
     <section id="view-plan" hidden={!active} aria-labelledby="plan-heading">
       <div className="page-head">
-        <h1 id="plan-heading">任务计划</h1>
+        <div className="plan-title"><h1 id="plan-heading">任务计划</h1>
+          <time dateTime={day}>{new Date(day + "T12:00:00").toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" })}</time>
+        </div>
         <div className="page-actions">
           <button className="btn btn-primary" aria-haspopup="dialog" onClick={onOpenAddTask}>
             <Plus size={16} aria-hidden="true" />
@@ -196,7 +217,7 @@ export default function PlanView({
         </div>
       </div>
 
-      <ScheduleOverview status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} />
+      <ScheduleOverview status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} onLocate={locate} />
       {cloud.dashboardError && <div className="secondary-alert" role="status">
         <span>云端刷新失败{cloud.dashboardAt ? " · 上次更新 " + new Date(cloud.dashboardAt).toLocaleString() : ""}</span>
         <button className="btn btn-ghost btn-sm" disabled={cloud.refreshing} onClick={() => void cloud.refreshDashboard()}>
@@ -210,11 +231,12 @@ export default function PlanView({
             {filters.map(([value, label]) => {
               const count = [...localRows, ...remoteRows].filter(row => include(row, value)).length;
               return <button key={value} type="button" aria-pressed={filter === value} data-count={count}
-                aria-label={label + " " + count + " 项"} onClick={() => setFilter(value)}>{label}</button>;
+                aria-label={label + " " + count + " 项"} onClick={() => { setFilter(value); setSelected(null); }}>{label}</button>;
             })}
           </div>
-          <label className="task-search"><Search size={15} /><input type="search" value={query} placeholder="搜索任务或账号" aria-label="搜索任务或账号" onChange={e => setQuery(e.target.value)} /></label>
+          <label className="task-search"><Search size={15} /><input type="search" value={query} placeholder="搜索任务或账号" aria-label="搜索任务或账号" onChange={e => { setQuery(e.target.value); setSelected(null); }} /></label>
         </div>
+        <div className="plan-workspace">
         <div className="panel task-list">
           {/* 绑定进行中：用户此刻要做的是去那个浏览器窗口里登录 */}
           {status?.binding && (
@@ -252,13 +274,15 @@ export default function PlanView({
               )}
             </div>
           )}
-          {localVisible.map(({ task, snapshot }) => (
+          {localVisible.map(({ task, snapshot, result }) => (
             <TaskCard
               key={task.id}
+              receipt={receipt(taskKey(null, task.id))}
               task={task}
               onDrawerChange={open => setEditing(open ? task.id : null)}
               accountLabel={accountLabel}
               snapshot={snapshot}
+              resultState={result}
               record={byTask.get(task.id)}
               onViewLog={onViewLog}
               handingOff={handoffs?.[task.id]?.pending}
@@ -288,7 +312,7 @@ export default function PlanView({
             />
           ))}
           {remoteVisible.map(({ task, snapshot }) => (
-            <RemoteTask key={taskKey(task.device_id, task.local_id)} task={task} snapshot={snapshot} onRun={onRunRemote} />
+            <RemoteTask key={taskKey(task.device_id, task.local_id)} receipt={receipt("remote:" + taskKey(task.device_id, task.local_id))} task={task} snapshot={snapshot} onRun={onRunRemote} />
           ))}
 
           {orphans.length > 0 && (
@@ -339,6 +363,8 @@ export default function PlanView({
               </p>
             </div>
           )}
+        </div>
+          <div className="receipt-dock" ref={setDock} />
         </div>
       </section>
 

@@ -93,6 +93,8 @@ export default function TaskCreateModal({
   const [advanced, setAdvanced] = useState(false);
   const [manualSite, setManualSite] = useState(candidates[0].id);
   const [dailySite, setDailySite] = useState<DailySite>("workbuddy");
+  const claim = dailySite === "agentrouter-claim";
+  const agent = claim || dailySite === "agentrouter";
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -159,8 +161,12 @@ export default function TaskCreateModal({
         const fields = new FormData(form);
         const token = String(fields.get("access") ?? "").trim();
         (form.elements.namedItem("access") as HTMLInputElement).value = "";
+        const passwordField = form.elements.namedItem("password") as HTMLInputElement | null;
+        if (passwordField) passwordField.value = "";
         if (!token) return onNotify("请填写访问令牌", "error");
-        const auth = { site: dailySite, alias: String(fields.get("alias") ?? "").trim(), target: current?.id, token };
+        const auth = { site: dailySite, alias: String(fields.get("alias") ?? "").trim(), target: current?.id, token,
+          ...(claim && { password: String(fields.get("password") ?? "") }),
+          ...(agent && { accountId: String(fields.get("accountId") ?? "").trim() }) };
         if (current) await onAddTask(kind, undefined, auth);
         else await onAddTask(kind, undefined, auth, plan);
       } else {
@@ -213,6 +219,8 @@ export default function TaskCreateModal({
                 <label className="field"><span>签到平台</span>
                   <select value={dailySite} onChange={(e) => { setDailySite(e.target.value as DailySite); setTarget(""); }}>
                     <option value="workbuddy">WorkBuddy</option><option value="xingchi">星驰 API</option>
+                    <option value="agentrouter-claim">AgentRouter · 自动领取</option>
+                    <option value="agentrouter">AgentRouter · 只核验到账</option>
                   </select>
                 </label>
                 <label className="field"><span>账号任务</span>
@@ -221,14 +229,22 @@ export default function TaskCreateModal({
                     {accounts.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.kind === "manual-checkin" ? "升级提醒" : "更新授权"}</option>)}
                   </select>
                 </label>
-                {current?.cloud ? <p className="hint">请先将此账号切回本机，更新授权后再切回云端。</p> : <>
+                {current?.cloud ? <p className="hint">{agent ? "请先将此账号切回本机再更新授权。切回后当前版本无法再次开启云端执行。" : "请先将此账号切回本机，更新授权后再切回云端。"}</p> : <>
                   {current?.kind !== "daily-checkin" && <label className="field"><span>账号昵称</span>
                     <input key={dailySite + target} name="alias" placeholder="例如 主号" required maxLength={24} />
                   </label>}
-                  <label className="field"><span>{dailySite === "workbuddy" ? "WorkBuddy 访问令牌" : "星驰面板访问令牌"}</span>
+                  {agent && <label className="field"><span>AgentRouter 用户 ID</span>
+                    <input key={target} name="accountId" inputMode="numeric" pattern="[1-9][0-9]*" required maxLength={20} />
+                  </label>}
+                  <label className="field"><span>{agent ? "个人访问令牌" : dailySite === "workbuddy" ? "WorkBuddy 访问令牌" : "星驰面板访问令牌"}</span>
                     <input key={dailySite + target} name="access" type="password" required autoComplete="off" maxLength={4096} />
                   </label>
-                  <p className="hint">仅使用本人获准用于签到的令牌。先只读验证，保存到系统凭据库。切换云端时才会上传，过期需重新授权。</p>
+                  {claim ? <>
+                    <label className="field"><span>AgentRouter 站内密码</span>
+                      <input key={target} name="password" type="password" required autoComplete="off" maxLength={512} />
+                    </label>
+                    <p className="hint">先核对流水，未到账时自动登录领取。凭据保存在本机。</p>
+                  </> : <p className="hint">{dailySite === "agentrouter" ? "仅查询本人账号的余额与今日签到流水，不登录、不领取。需要站点允许查询个人流水的访问令牌，不能使用模型密钥。" : "仅使用本人获准用于签到的令牌。"}先只读验证，保存到系统凭据库。{agent ? "新任务仅在本机执行。" : "切换云端时才会上传，"}过期需重新授权。</p>}
                 </>}
               </div>}
               {kind === "manual-checkin" && <div className="checkin-form">
