@@ -36,6 +36,7 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
             let done = token.ends_with("good") && reads.lock().unwrap().iter().any(|s| s == token);
             let data = match site {
                 Site::Workbuddy => json!({"active":true,"today_checked_in":done}),
+                Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
                 Site::Xingchi => json!({"enabled":true,"claimed_today":done}),
             };
             (StatusCode::OK, Json(json!({"code":0,"data":data})))
@@ -45,12 +46,13 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
             let token = headers["authorization"].to_str().unwrap();
             assert!(token.contains(site.id()));
             count.lock().unwrap().push(token.into());
-            Json(json!({"code":0}))
+            Json(json!({"code":0,"data":{"credit":10,"amount":300.5}}))
         };
         app = match site {
             Site::Workbuddy => app
                 .route("/v2/billing/meter/checkin-activity-status", post(status))
                 .route("/v2/billing/meter/daily-checkin", post(claim)),
+            Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
             Site::Xingchi => app.route("/api/v1/user/checkin", get(status).post(claim)),
         };
         for alias in ["good", "expired", "pending"] {
@@ -80,30 +82,287 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
             });
         }
     }
+    let site = Site::Agentrouter;
+    for uid in 1..=4 {
+        let id = format!("audit-{uid}");
+        let input = CredentialInput {
+            kind: site.credential().into(),
+            subject: id.clone(),
+            label: id.clone(),
+            origin: site.origin().into(),
+            payload: json!({"token":format!("{uid}:mock-{uid}")}),
+        };
+        credentials::upsert(&pool, &keys, tenant, dev.device_id, "test", &input)
+            .await
+            .unwrap();
+        tasks.push(device::SnapshotTask {
+            local_id: id.clone(),
+            kind: site.kind().into(),
+            name: id,
+            executor: "cloud".into(),
+            enabled: true,
+            schedule: json!({"times":["00:00"]}),
+            template_id: None,
+            connection_local_id: None,
+            cloud_capable: true,
+            updated_at: 0,
+            timezone: "Asia/Shanghai".into(),
+        });
+    }
+    // 临近日切时不安排跨日复查，第二个账号改为首次即到账。
+    let delay_second = (Utc::now() + chrono::Duration::hours(8) + chrono::Duration::minutes(12))
+        .date_naive()
+        .to_string()
+        == crate::daily::today();
+    let second_read = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    app = app.route("/api/user/self",get(|headers:HeaderMap| async move {
+        let uid = headers["new-api-user"].to_str().unwrap().parse::<u64>().unwrap();
+        assert_eq!(headers["authorization"],format!("Bearer mock-{uid}"));
+        Json(json!({"success":true,"data":{"id":if uid==4 { 1 } else { uid },"quota":uid*500000}}))
+    })).route("/api/log/self",get(move |headers:HeaderMap| {
+        let second_read = second_read.clone();
+        async move {
+        let uid = headers["new-api-user"].to_str().unwrap().parse::<u64>().unwrap();
+        assert!(uid <= 3);
+        let delayed = uid == 2 && delay_second && !second_read.swap(true, std::sync::atomic::Ordering::SeqCst);
+        let items = if uid==3 || delayed {vec![]} else {vec![json!({"created_at":Utc::now().timestamp(),"type":4,"user_id":uid,"content":format!("每日签到成功，增加额度 ${uid} 额度")})]};
+        Json(json!({"success":true,"data":{"total":items.len(),"items":items}}))
+        }
+    }));
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     cfg.daily_mock = Some(format!("http://{}", socket.local_addr().unwrap()));
     tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
     device::replace_snapshot(&pool, &dev, &tasks).await.unwrap();
-    assert_eq!(tick(&pool, &keys, &cfg).await.unwrap(), 6);
+    assert_eq!(tick(&pool, &keys, &cfg).await.unwrap(), 8);
+    assert_eq!(tick(&pool, &keys, &cfg).await.unwrap(), 2);
     assert_eq!(tick(&pool, &keys, &cfg).await.unwrap(), 0);
+    let pending = recent_jobs(&pool, tenant, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|j| j.task_local_id == "audit-3")
+        .unwrap();
+    if pending.status == "queued" {
+        assert_eq!(pending.attempts, 1);
+        assert_eq!(pending.run_at - pending.updated_at, 600);
+        assert_eq!(
+            device::runs_since(&pool, tenant, dev.device_id, 0, 20)
+                .await
+                .unwrap()
+                .len(),
+            9 - usize::from(delay_second)
+        );
+        sqlx::query("UPDATE cloud_jobs SET run_at=0 WHERE status='queued' AND task_local_id IN ('audit-2','audit-3')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            tick(&pool, &keys, &cfg).await.unwrap(),
+            1 + usize::from(delay_second)
+        );
+        assert_eq!(tick(&pool, &keys, &cfg).await.unwrap(), 0);
+    } else {
+        assert!(!job::can_recheck(
+            &pending,
+            chrono::DateTime::from_timestamp(pending.updated_at, 0).unwrap()
+        ));
+    }
+    let mut scheduled = pending.clone();
+    scheduled.business_day = "2026-12-14".into();
+    let before_cutoff = "2026-12-14T15:49:59Z".parse().unwrap();
+    assert!(job::can_recheck(&scheduled, before_cutoff));
+    assert!(!job::can_recheck(
+        &scheduled,
+        before_cutoff + chrono::Duration::seconds(1)
+    ));
+    scheduled.attempts = 2;
+    assert!(!job::can_recheck(&scheduled, before_cutoff));
+    scheduled.attempts = 1;
+    scheduled.trigger = "manual".into();
+    assert!(!job::can_recheck(&scheduled, before_cutoff));
     for job in recent_jobs(&pool, tenant, 10).await.unwrap() {
         assert!(!job.detail.contains("mock-"));
-        let expected = if job.task_local_id.ends_with("good") {
+        let expected = if job.task_local_id.ends_with("good")
+            || matches!(job.task_local_id.as_str(), "audit-1" | "audit-2")
+        {
             "done"
-        } else if job.task_local_id.ends_with("expired") {
+        } else if job.task_local_id.ends_with("expired") || job.task_local_id == "audit-4" {
             "needs_auth"
         } else {
             "uncertain"
         };
         assert_eq!(job.status, expected, "{} {}", job.task_local_id, job.detail);
     }
+    let rows = device::runs_since(&pool, tenant, dev.device_id, 0, 20)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 10);
+    for row in rows {
+        if matches!(row.task_local_id.as_str(), "audit-1" | "audit-2") {
+            let uid = if row.task_local_id == "audit-1" { 1 } else { 2 };
+            let v = row.readings.unwrap();
+            assert_eq!(v["balance"]["today_usd"], json!(uid as f64));
+            assert_eq!(v["balance"]["month_usd"], json!(uid as f64));
+            assert_eq!(v["balance"]["ledger_usd"], json!(uid as f64));
+            let text = balance_text(Some(&v.to_string())).unwrap();
+            assert!(text.contains("本月签到 USD") && text.contains("可查流水累计 USD"));
+            assert_eq!(v["balance"]["after"]["quota"], uid * 500000);
+            assert_eq!(v["claimed"], false);
+            assert_eq!(v["account"], row.task_local_id);
+            assert!(!v.to_string().contains("mock-"));
+        } else if row.task_local_id == "audit-3" {
+            let v = row.readings.unwrap();
+            assert_eq!(v["balance"]["after"]["quota"], 1500000);
+            assert!(v["balance"]["today_usd"].is_null());
+            assert_eq!(v["claimed"], false);
+            assert!(
+                balance_text(Some(&v.to_string()))
+                    .unwrap()
+                    .starts_with("剩余 USD 3")
+            );
+        } else if row.task_local_id.ends_with("good") {
+            let values = row.readings.unwrap();
+            let expected = if row.task_local_id.starts_with("workbuddy") {
+                json!({"amount":10,"unit":"积分"})
+            } else {
+                json!({"amount":300.5,"unit":"额度"})
+            };
+            assert_eq!(values["balance"]["reward"], expected);
+            assert!(!values.to_string().contains("mock-"));
+        } else {
+            assert!(row.readings.is_none());
+        }
+    }
     assert_eq!(writes.lock().unwrap().len(), 4);
     sqlx::query("DELETE FROM cloud_jobs")
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(tick(&pool, &keys, &cfg).await.unwrap(), 6);
+    assert_eq!(tick(&pool, &keys, &cfg).await.unwrap(), 8);
+    assert_eq!(tick(&pool, &keys, &cfg).await.unwrap(), 2);
     assert_eq!(writes.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn agentrouter_claim_handoff_and_readback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut cfg = crate::config::for_tests(dir.path().join("db"), dir.path().join("key"));
+    let pool = crate::db::connect(&cfg.db).await?;
+    let tenant = auth::create_tenant(&pool, "agent@example.org", "password-123", false).await?;
+    let keys = Keyring::new([5; 32]);
+    let dev = device::register(&pool, tenant, "pc").await?.auth;
+    let site = Site::AgentrouterClaim;
+    let writes = Arc::new(Mutex::new(Vec::<String>::new()));
+    let submitted = writes.clone();
+    let seen = writes.clone();
+    let app=Router::new()
+        .route("/api/user/self",get(|headers:HeaderMap|async move {
+            let id=headers["new-api-user"].to_str().unwrap().parse::<u64>().unwrap();
+            Json(json!({"success":true,"data":{"id":if id==4 {1} else {id},"email":format!("{id}@test"),"quota":500000}}))
+        }))
+        .route("/api/log/self",get(move |headers:HeaderMap|async move {
+            let id=headers["new-api-user"].to_str().unwrap().parse::<u64>().unwrap();
+            let paid=id==2 || (id==1 && seen.lock().unwrap().contains(&"1@test".to_string()));
+            let rows=if paid {vec![json!({"type":4,"user_id":id,"created_at":Utc::now().timestamp(),"content":"每日签到成功，增加额度 $25 额度"})]} else {vec![]};
+            Json(json!({"success":true,"data":{"total":rows.len(),"items":rows}}))
+        }))
+        .route("/api/user/login",post(move |headers:HeaderMap,Json(body):Json<Value>|async move {
+            assert!(!headers.contains_key("authorization"));
+            assert_eq!(body["password"]," test-password ");
+            let login=body["username"].as_str().unwrap();
+            submitted.lock().unwrap().push(login.into());
+            let id=login.split_once('@').unwrap().0.parse::<u64>().unwrap();
+            Json(json!({"success":id!=5,"data":{"id":id,"checked_in":true}}))
+        }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    cfg.daily_mock = Some(format!("http://{}", socket.local_addr()?));
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let mut tasks = Vec::new();
+    for id in 1..=7 {
+        let subject = format!("claim-{id}");
+        let mut input = CredentialInput {
+            kind: site.credential().into(),
+            subject: subject.clone(),
+            label: subject.clone(),
+            origin: site.origin().into(),
+            payload: json!({"token":format!("{id}:test-access"),"password":" test-password "}),
+        };
+        credentials::upsert(&pool, &keys, tenant, dev.device_id, "pc", &input).await?;
+        input.kind = Site::Agentrouter.credential().into();
+        assert!(credentials::validate(&input).is_err());
+        tasks.push(serde_json::from_value::<device::SnapshotTask>(json!({"local_id":subject,"name":subject,"kind":site.kind(),"executor":"cloud","cloud_capable":true,"schedule":{"times":["00:00"]}}))?);
+    }
+    credentials::revoke(
+        &pool,
+        tenant,
+        Some(dev.device_id),
+        "pc",
+        site.credential(),
+        "claim-7",
+    )
+    .await?;
+    let up = serde_json::from_value(
+        json!({"claim-6":{"id":"up","version":1,"cloud":true,"pending":true,"last":{"date":"","slot":""},"claim_day":crate::daily::today()}}),
+    )?;
+    device::snapshot_with_handoffs(&pool, &dev, &tasks, up).await?;
+    assert_eq!(tick(&pool, &keys, &cfg).await?, 7);
+    // 模拟服务重启和到期复查，登录无流水的账号不能再次提交。
+    pool.close().await;
+    let pool = crate::db::connect(&cfg.db).await?;
+    sqlx::query("UPDATE cloud_jobs SET run_at=0 WHERE status='queued'")
+        .execute(&pool)
+        .await?;
+    tick(&pool, &keys, &cfg).await?;
+    let rows = device::runs_since(&pool, tenant, dev.device_id, 0, 20).await?;
+    assert_eq!(rows.len(), 7);
+    for row in rows {
+        let expected = match row.task_local_id.as_str() {
+            "claim-1" => "checked-in",
+            "claim-2" => "already-checked-in",
+            "claim-3" | "claim-6" => "uncertain",
+            _ => "needs-auth",
+        };
+        assert_eq!(row.outcome, expected, "{}", row.task_local_id);
+        if expected == "needs-auth" {
+            assert!(row.readings.is_none());
+        }
+        if expected == "checked-in" {
+            let readings = row.readings.unwrap();
+            assert_eq!(readings["balance"]["today_usd"], 25.0);
+            assert_eq!(readings["claimed"], true);
+            assert!(!readings.to_string().contains("test-"));
+        }
+    }
+    let other = device::register(&pool, tenant, "pc2").await?.auth;
+    let mut duplicate = tasks[2].clone();
+    duplicate.local_id = "another".into();
+    credentials::upsert(
+        &pool,
+        &keys,
+        tenant,
+        other.device_id,
+        "pc2",
+        &CredentialInput {
+            kind: site.credential().into(),
+            subject: duplicate.local_id.clone(),
+            label: "other".into(),
+            origin: site.origin().into(),
+            payload: json!({"token":"3:rotated","password":" test-password "}),
+        },
+    )
+    .await?;
+    device::replace_snapshot(&pool, &other, &[duplicate]).await?;
+    tick(&pool, &keys, &cfg).await?;
+    let mut actual = writes.lock().unwrap().clone();
+    actual.sort();
+    assert_eq!(actual, ["1@test", "3@test", "5@test"]);
+    tasks[2].executor = "local".into();
+    let back = serde_json::from_value(
+        json!({"claim-3":{"id":"back","version":1,"cloud":false,"pending":true,"last":{"date":"","slot":""}},"claim-6":{"id":"up","version":1,"cloud":true,"pending":false,"last":{"date":"","slot":""}}}),
+    )?;
+    let ack = device::snapshot_with_handoffs(&pool, &dev, &tasks, back).await?;
+    assert_eq!(json!(ack)["claim-3"]["claim_day"], crate::daily::today());
+    Ok(())
 }
 
 /// 长作业执行期间靠心跳续期：即使原定僵死阈值已过，`reclaim_stale` 也不能把它

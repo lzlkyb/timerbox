@@ -26,13 +26,19 @@ const RULES: &[(&str, &str, i64)] = &[
 ];
 
 const PRUNE_BATCH: i64 = 1000;
-const CLEANUP_INTERVAL_SECS: u64 = 6 * 3600;
+pub(crate) const CLEANUP_INTERVAL_SECS: u64 = 6 * 3600;
 
 /// 每批最多删 `PRUNE_BATCH` 行，删完一批让出执行权再续，避免长时间占住写锁。
 ///
 /// 游标按 rowid 前进：cutoff 列大多没有索引，若每批都从表头重新扫，扫描量会随
 /// 过期行数平方增长；按 `rowid > 上一批最大 rowid` 推进，整张表一轮只扫一遍。
-async fn prune_table(pool: &SqlitePool, table: &str, column: &str, cutoff: i64) -> Result<u64> {
+async fn prune_table(
+    pool: &SqlitePool,
+    table: &str,
+    column: &str,
+    cutoff: i64,
+    workers: Option<&crate::workers::Workers>,
+) -> Result<u64> {
     // 表名与列名只来自上方常量表，不接受外部输入
     let sql = format!(
         "DELETE FROM {table} WHERE rowid IN \
@@ -49,6 +55,9 @@ async fn prune_table(pool: &SqlitePool, table: &str, column: &str, cutoff: i64) 
             .fetch_all(pool)
             .await?;
         let n = deleted.len() as u64;
+        if let Some(workers) = workers {
+            workers.progress(crate::workers::Worker::Retention);
+        }
         total += n;
         let Some(next) = deleted.into_iter().max() else {
             break;
@@ -64,9 +73,17 @@ async fn prune_table(pool: &SqlitePool, table: &str, column: &str, cutoff: i64) 
 
 /// 执行一轮清理，返回删除的总行数。
 pub async fn prune(pool: &SqlitePool, now: i64) -> Result<u64> {
+    prune_all(pool, now, None).await
+}
+
+async fn prune_all(
+    pool: &SqlitePool,
+    now: i64,
+    workers: Option<&crate::workers::Workers>,
+) -> Result<u64> {
     let mut removed = 0;
     for (table, column, keep_secs) in RULES {
-        removed += prune_table(pool, table, column, now - keep_secs).await?;
+        removed += prune_table(pool, table, column, now - keep_secs, workers).await?;
     }
     // 大量删除后让 SQLite 重新统计索引，查询计划不至于变差
     let _ = sqlx::query("PRAGMA optimize").execute(pool).await;
@@ -76,15 +93,25 @@ pub async fn prune(pool: &SqlitePool, now: i64) -> Result<u64> {
 /// 后台循环：启动先跑一轮，之后每 6 小时一次。
 pub async fn run_forever(state: Arc<AppState>) {
     let pool = state.pool.clone();
-    let mut ticker = tokio::time::interval(Duration::from_secs(CLEANUP_INTERVAL_SECS));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        ticker.tick().await;
+    while !state.workers.stopping() {
         let now = chrono::Utc::now().timestamp();
-        match prune(&pool, now).await {
+        let result = prune_all(&pool, now, Some(&state.workers)).await;
+        let delay = if result.is_ok() {
+            CLEANUP_INTERVAL_SECS
+        } else {
+            30
+        };
+        state
+            .workers
+            .record(crate::workers::Worker::Retention, result.is_ok());
+        match result {
             Ok(0) => {}
             Ok(n) => tracing::info!("数据保留清理了 {n} 行过期数据"),
             Err(e) => tracing::warn!("数据保留清理失败: {e:#}"),
+        }
+        tokio::select! {
+            _ = state.workers.shutdown() => break,
+            _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
         }
     }
 }

@@ -57,11 +57,8 @@ pub(super) async fn api_runs(
 // ---------- 设备：配对、快照、心跳、命令 ----------
 
 pub(super) async fn api_meta() -> impl IntoResponse {
-    axum::Json(json!({
-        "service": "timerbox-cloud",
-        "version": env!("CARGO_PKG_VERSION"),
-        "api_version": 1,
-        "snapshot_schema": 2,
-        "registration": "invite",
-    }))
+    let mut meta = crate::version::metadata();
+    meta["agentrouter_claim"] = json!(true);
+    meta["registration"] = json!("invite");
+    axum::Json(meta)
 }

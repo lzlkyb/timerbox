@@ -187,21 +187,36 @@ async fn dashboard(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Res
         Ok(rows) => rows,
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取设备失败"),
     };
-    let runs = match repo.runs(100).await {
+    let mut runs = match repo.runs(100).await {
         Ok(rows) => rows,
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取执行记录失败"),
     };
+    for run in &mut runs {
+        if let Some(summary) = crate::executor::balance_text(run.balance_json.as_deref()) {
+            run.detail.push_str(" · ");
+            run.detail.push_str(&summary);
+        }
+    }
     let jobs = match crate::executor::recent_jobs(&state.pool, auth.tenant, 100).await {
         Ok(rows) => rows,
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取云端作业失败"),
     };
     // 任务跨时区时统一展示北京时间的用量。配额仍由调度器按各任务业务日核算。
-    let mut zones = tasks.iter().filter(|t| t["executor"] == "cloud")
+    let mut zones = tasks
+        .iter()
+        .filter(|t| t["executor"] == "cloud")
         .filter_map(|t| t["timezone"].as_str());
-    let zone = zones.next().filter(|z| zones.all(|other| other == *z)).unwrap_or("Asia/Shanghai");
+    let zone = zones
+        .next()
+        .filter(|z| zones.all(|other| other == *z))
+        .unwrap_or("Asia/Shanghai");
     let quota = match crate::quota::for_tenant(&state.pool, auth.tenant).await {
-        Ok(limits) => crate::quota::cloud_runs_used(&state.pool, auth.tenant, zone, Utc::now().timestamp())
-            .await.ok().map(|used| json!({"used": used, "limit": limits.cloud_runs, "timezone": zone})),
+        Ok(limits) => {
+            crate::quota::cloud_runs_used(&state.pool, auth.tenant, zone, Utc::now().timestamp())
+                .await
+                .ok()
+                .map(|used| json!({"used": used, "limit": limits.cloud_runs, "timezone": zone}))
+        }
         Err(_) => None,
     };
     axum::Json(json!({

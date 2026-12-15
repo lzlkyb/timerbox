@@ -158,43 +158,161 @@ pub(super) async fn run_task(
             return Ok(verdict);
         }
         let token = opened.payload["token"].as_str().unwrap_or_default();
+        let account = if site == crate::daily::Site::AgentrouterClaim {
+            let Some((uid, _)) = crate::daily::agent::parts(token) else {
+                return Ok(Verdict::NeedsAuth {
+                    detail: crate::daily::agent::AUTH.into(),
+                });
+            };
+            keys.account_digest(tenant, uid.as_bytes())?
+        } else {
+            format!("{device_id}:{subject}")
+        };
+        let password = opened.payload["password"].as_str().unwrap_or_default();
         #[cfg(test)]
         if let Some(origin) = &cfg.daily_mock {
-            return run_daily(
-                pool,
-                tenant,
-                &crate::daily::Api::mock(site, token, origin),
-                &format!("{device_id}:{subject}"),
-                &job.business_day,
-            )
-            .await;
+            let api = crate::daily::Api::mock(site, token, origin);
+            return run_daily(pool, tenant, &api, &account, password, job)
+                .await
+                .map(|v| with_account(v, &opened.label));
         }
         let (client, _) = http::client_for(site.origin(), false).await?;
-        return run_daily(
-            pool,
-            tenant,
-            &crate::daily::Api::new(site, client, token),
-            &format!("{device_id}:{subject}"),
-            &job.business_day,
-        )
-        .await;
+        let api = crate::daily::Api::new(site, client, token);
+        let verdict = run_daily(pool, tenant, &api, &account, password, job).await?;
+        return Ok(with_account(verdict, &opened.label));
     }
-    if kind == "site-checkin" {
+    let verdict = if kind == "site-checkin" {
         if let Some(verdict) = site_guard(pool, &opened.origin).await? {
             return Ok(verdict);
         }
         let cred = newapi::Cred::parse(&opened.origin, &opened.payload)?;
-        return newapi::checkin(
+        newapi::checkin(
             pool,
             cfg.allow_private_sites,
             tenant,
             &cred,
             &job.business_day,
         )
-        .await;
-    }
+        .await?
+    } else {
+        zepp::run(pool, cfg, tenant, &opened.payload, &job.business_day).await?
+    };
+    Ok(with_account(verdict, &opened.label))
+}
 
-    zepp::run(pool, cfg, tenant, &opened.payload, &job.business_day).await
+fn with_account(mut verdict: Verdict, label: &str) -> Verdict {
+    let claimed = matches!(&verdict, Verdict::Done { .. });
+    match &mut verdict {
+        Verdict::Done {
+            balance: Some(v), ..
+        }
+        | Verdict::Already {
+            balance: Some(v), ..
+        }
+        | Verdict::AuditPending { balance: v, .. }
+        | Verdict::ReadbackFailed { balance: v, .. } => {
+            if v.get("balance").is_some() {
+                v["claimed"] = Value::Bool(claimed);
+            }
+            v["account"] = Value::String(label.to_owned())
+        }
+        _ => {}
+    }
+    verdict
+}
+
+const RECHECK_SECONDS: i64 = 600;
+
+pub(super) fn can_recheck(job: &Job, now: chrono::DateTime<Utc>) -> bool {
+    let next = now + chrono::Duration::seconds(RECHECK_SECONDS) + chrono::Duration::hours(8);
+    job.trigger == "schedule"
+        && job.attempts == 1
+        && next.date_naive().to_string() == job.business_day
+}
+
+async fn run_agent(
+    pool: &SqlitePool,
+    tenant: TenantId,
+    api: &crate::daily::Api<'_>,
+    account: &str,
+    password: &str,
+    job: &Job,
+) -> Result<Verdict> {
+    use crate::{
+        daily::{State, agent},
+        ledger::{self, ClaimKey, Slot},
+    };
+    let day = job.business_day.as_str();
+    let key = ClaimKey {
+        site: api.site.origin(),
+        account,
+        item: "daily",
+        day,
+    };
+    let mut balance = crate::readings::BalanceReading::default();
+    let auth = || Verdict::NeedsAuth {
+        detail: agent::AUTH.into(),
+    };
+    let (paid, login) = match api.inspect_agent(day, &mut balance).await {
+        Ok(info) => info,
+        Err(State::Auth) => return Ok(auth()),
+        Err(State::Retry) => {
+            return Ok(Verdict::Retry {
+                after: 600,
+                detail: State::Retry.detail().into(),
+            });
+        }
+        Err(_) => {
+            return Ok(Verdict::Uncertain {
+                detail: agent::PENDING.into(),
+            });
+        }
+    };
+    let slot = ledger::begin(pool, tenant, &key).await?;
+    let result = if paid.is_some() {
+        Ok(false)
+    } else if slot == Slot::Fresh {
+        // 查询期间用户可能已撤销授权或切回本机。最后一次核对后才允许登录。
+        let active:bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN credentials c ON c.tenant_id=t.tenant_id AND c.device_id=t.device_id AND c.subject=t.local_id WHERE t.tenant_id=? AND t.device_id=? AND t.local_id=? AND t.kind=? AND t.enabled AND t.executor='cloud' AND c.kind=? AND c.account_key=?)")
+            .bind(tenant.0).bind(job.device_id).bind(&job.task_local_id).bind(api.site.kind()).bind(api.site.credential()).bind(account).fetch_one(pool).await?;
+        if !active {
+            ledger::abort(pool, tenant, &key).await?;
+            return Ok(auth());
+        }
+        let result = api.claim_agent(day, &login, password, &mut balance).await;
+        if result.is_err() {
+            ledger::mark_uncertain(pool, tenant, &key).await?;
+        }
+        result
+    } else {
+        Err(State::Unknown)
+    };
+    let reading = serde_json::json!({"balance":balance,"audit":true});
+    Ok(match result {
+        Ok(claimed) => {
+            ledger::settle(pool, tenant, &key).await?;
+            if claimed {
+                Verdict::Done {
+                    detail: agent::RECEIVED.into(),
+                    balance: Some(reading),
+                }
+            } else {
+                Verdict::Already {
+                    detail: agent::CONFIRMED.into(),
+                    balance: Some(reading),
+                }
+            }
+        }
+        Err(State::Auth) => auth(),
+        Err(_) if can_recheck(job, Utc::now()) => Verdict::Retry {
+            after: RECHECK_SECONDS,
+            detail: "领取待核实，10 分钟后只查流水".into(),
+        },
+        Err(_) => Verdict::AuditPending {
+            detail: agent::PENDING.into(),
+            balance: reading,
+        },
+    })
 }
 
 async fn run_daily(
@@ -202,15 +320,48 @@ async fn run_daily(
     tenant: TenantId,
     api: &crate::daily::Api<'_>,
     account: &str,
-    day: &str,
+    password: &str,
+    job: &Job,
 ) -> Result<Verdict> {
     use crate::{
         daily::{self, State},
         ledger::{self, ClaimKey, Slot},
     };
+    let day = job.business_day.as_str();
     if day != daily::today() {
         return Ok(Verdict::Failed {
             detail: "签到日已过，跳过旧作业".into(),
+        });
+    }
+    if api.site == daily::Site::AgentrouterClaim {
+        return run_agent(pool, tenant, api, account, password, job).await;
+    }
+    if api.site == daily::Site::Agentrouter {
+        let mut balance = crate::readings::BalanceReading::default();
+        return Ok(match api.audit(day, &mut balance).await {
+            // 站点流水可能延迟。只重排首次定时查询，手动核验立即给出结论。
+            Ok(false) if can_recheck(job, Utc::now()) => Verdict::Retry {
+                after: RECHECK_SECONDS,
+                detail: "暂未查到今日签到流水，10 分钟后自动复查一次".into(),
+            },
+            Ok(true) => Verdict::Already {
+                detail: daily::agent::CONFIRMED.into(),
+                balance: Some(serde_json::json!({"balance":balance})),
+            },
+            Err(State::Auth) => Verdict::NeedsAuth {
+                detail: State::Auth.detail().into(),
+            },
+            Err(State::Retry) => Verdict::Retry {
+                after: 600,
+                detail: State::Retry.detail().into(),
+            },
+            _ if balance.after.is_some() || balance.month_usd.is_some() => Verdict::AuditPending {
+                detail: daily::agent::PENDING.into(),
+                balance: serde_json::json!({"balance":balance, "audit":true}),
+            },
+            _ => Verdict::Uncertain {
+                detail: daily::agent::PENDING.into(),
+            },
         });
     }
     let status = api.status().await;
@@ -229,7 +380,10 @@ async fn run_daily(
         State::Signed => {
             ledger::begin(pool, tenant, &key).await?;
             ledger::settle(pool, tenant, &key).await?;
-            return Ok(Verdict::Already { detail });
+            return Ok(Verdict::Already {
+                detail,
+                balance: None,
+            });
         }
         State::Ready => {}
     }
@@ -237,11 +391,11 @@ async fn run_daily(
     // 「今天已签」「上一笔还在飞」都说成结果不明。
     match ledger::begin(pool, tenant, &key).await? {
         Slot::Fresh => {
-            if api.submit_once(day).await {
+            if let Some(reading) = api.submit_once(day).await {
                 ledger::settle(pool, tenant, &key).await?;
                 return Ok(Verdict::Done {
                     detail: State::Signed.detail().into(),
-                    balance: None,
+                    balance: Some(serde_json::json!({"balance":reading})),
                 });
             }
             ledger::mark_uncertain(pool, tenant, &key).await?;
@@ -250,6 +404,7 @@ async fn run_daily(
             })
         }
         Slot::Done => Ok(Verdict::Already {
+            balance: None,
             detail: "今天已经签过".into(),
         }),
         Slot::InFlight => Ok(Verdict::Retry {

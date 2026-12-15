@@ -15,8 +15,8 @@ use reqwest::header::{HeaderMap, HeaderValue, SET_COOKIE};
 
 /// 位置表：1-based，表示取 arg1 的第几个字符放到当前位置。
 const UNSBOX: [usize; 40] = [
-    15, 35, 29, 24, 33, 16, 1, 38, 10, 9, 19, 31, 40, 27, 22, 23, 25, 13, 6, 11, 39, 18, 20, 8,
-    14, 21, 32, 26, 2, 30, 7, 4, 17, 5, 3, 28, 34, 37, 12, 36,
+    15, 35, 29, 24, 33, 16, 1, 38, 10, 9, 19, 31, 40, 27, 22, 23, 25, 13, 6, 11, 39, 18, 20, 8, 14,
+    21, 32, 26, 2, 30, 7, 4, 17, 5, 3, 28, 34, 37, 12, 36,
 ];
 
 /// 异或定值（20 字节的 hex 写法）。
@@ -67,7 +67,11 @@ pub fn arg1_of(html: &str) -> Option<&str> {
         let rest = html[after..].trim_start();
         if let Some(rest) = rest.strip_prefix('=') {
             let rest = rest.trim_start();
-            if let Some(quote) = rest.as_bytes().first().copied().filter(|q| *q == b'\'' || *q == b'"')
+            if let Some(quote) = rest
+                .as_bytes()
+                .first()
+                .copied()
+                .filter(|q| *q == b'\'' || *q == b'"')
             {
                 let body = &rest[1..];
                 if let Some(end) = body.as_bytes().iter().position(|b| *b == quote) {
@@ -213,10 +217,10 @@ mod tests {
     fn malformed_arg1_is_rejected_not_panicked() {
         for bad in [
             "",
-            "274E1264",                          // 太短
+            "274E1264",                                  // 太短
             "274E1264B626E35EEB058EECE01149F3496502CE0", // 41 位
             "274E1264B626E35EEB058EECE01149F3496502CX",  // 非 hex
-            "中文中文中文中文中文中文中文中文中文中文",   // 多字节
+            "中文中文中文中文中文中文中文中文中文中文",  // 多字节
         ] {
             assert!(solve(bad).is_none(), "{bad:?} 不该算出结果");
         }
@@ -242,7 +246,9 @@ mod tests {
         assert!(arg1_of("var args='123'; var arg1x='123';").is_none());
         // 值为空或长度不对时不认
         assert!(arg1_of("var arg1='';").is_none());
-        assert!(arg1_of("var arg1='274E1264B626E35EEB058EECE01149F3496502CE').reload();").is_some());
+        assert!(
+            arg1_of("var arg1='274E1264B626E35EEB058EECE01149F3496502CE').reload();").is_some()
+        );
     }
 
     #[test]
@@ -271,8 +277,14 @@ mod tests {
         assert_eq!(jar.value("acw_tc"), Some("a1"));
 
         let mut headers = HeaderMap::new();
-        headers.append(SET_COOKIE, HeaderValue::from_static("acw_tc=a2; Path=/; HttpOnly"));
-        headers.append(SET_COOKIE, HeaderValue::from_static("acw_sc__v2=v2; Path=/"));
+        headers.append(
+            SET_COOKIE,
+            HeaderValue::from_static("acw_tc=a2; Path=/; HttpOnly"),
+        );
+        headers.append(
+            SET_COOKIE,
+            HeaderValue::from_static("acw_sc__v2=v2; Path=/"),
+        );
         headers.append(SET_COOKIE, HeaderValue::from_static("cdn_sec_tc=c1"));
         jar.absorb(&headers);
         assert_eq!(jar.value("acw_tc"), Some("a2"), "同名 cookie 应被覆盖");

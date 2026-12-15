@@ -120,9 +120,10 @@ async fn deadline(pool: &SqlitePool, now: i64) -> Result<Duration> {
 }
 
 pub async fn run_forever(state: Arc<crate::state::AppState>) {
+    use crate::workers::Worker::Scheduler;
     let mut running = tokio::task::JoinSet::new();
     let mut reclaim_at = Instant::now();
-    loop {
+    while !state.workers.stopping() {
         let wait: Result<Duration> = async {
             let now = Utc::now().timestamp();
             if Instant::now() >= reclaim_at {
@@ -140,7 +141,7 @@ pub async fn run_forever(state: Arc<crate::state::AppState>) {
             if due {
                 seed_batch(&state.pool).await?;
             }
-            if running.len() < MAX_CONCURRENCY {
+            if !state.workers.stopping() && running.len() < MAX_CONCURRENCY {
                 for job in claim_due(&state.pool, MAX_CONCURRENCY - running.len()).await? {
                     let state = state.clone();
                     running.spawn(async move {
@@ -152,16 +153,24 @@ pub async fn run_forever(state: Arc<crate::state::AppState>) {
             deadline(&state.pool, now).await
         }
         .await;
+        state.workers.record(Scheduler, wait.is_ok());
         let delay = wait.unwrap_or_else(|e| {
             tracing::error!("云端调度失败: {e:#}");
             Duration::from_secs(2)
         });
         tokio::select! {
+            _ = state.workers.shutdown() => break,
             Some(result) = running.join_next(), if !running.is_empty() => {
                 if let Err(e)=result { tracing::error!("执行任务异常退出: {e}"); }
             }
             _ = state.scheduler_wake.notified() => (),
             _ = tokio::time::sleep(delay) => (),
+        }
+    }
+    // 停止领取后给已经发出的请求留出落库时间，避免重启后等待失联回收。
+    while let Some(result) = running.join_next().await {
+        if let Err(e) = result {
+            tracing::error!("执行任务异常退出: {e}");
         }
     }
 }

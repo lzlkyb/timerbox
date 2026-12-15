@@ -2,6 +2,18 @@ use super::*;
 
 /// 心跳时取走待执行命令。10 分钟没取走的按过期处理，不无限积压。
 pub async fn take_commands(pool: &SqlitePool, auth: &DeviceAuth) -> Result<Vec<Command>> {
+    // 绝大多数心跳没有待执行命令：先只读看一眼，没有就一条写都不做。
+    // SQLite 单写者，设备多了这种空心跳每 30 秒两条 UPDATE 就是写锁排队的来源。
+    let any: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM commands WHERE tenant_id = ? AND device_id = ? AND status = 'pending' LIMIT 1",
+    )
+    .bind(auth.tenant.0)
+    .bind(auth.device_id)
+    .fetch_optional(pool)
+    .await?;
+    if any.is_none() {
+        return Ok(Vec::new());
+    }
     let now = Utc::now().timestamp();
     sqlx::query(
         "UPDATE commands SET status = 'expired' \

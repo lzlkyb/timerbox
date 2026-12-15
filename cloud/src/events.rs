@@ -34,6 +34,11 @@ pub(crate) async fn after_run_on(
 ) -> anyhow::Result<()> {
     let task = &job.task_local_id;
     let (level, title, body) = match outcome {
+        "checked-in" if job.kind == "zepp-step" => (
+            "info",
+            format!("刷步完成：{task}"),
+            "云端已按计划完成刷步。".into(),
+        ),
         "checked-in" => (
             "info",
             format!("签到成功：{task}"),

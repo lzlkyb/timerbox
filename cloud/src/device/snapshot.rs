@@ -53,6 +53,8 @@ pub struct Handoff {
     cloud: bool,
     pending: bool,
     last: Marker,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claim_day: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -205,6 +207,25 @@ async fn settle(
         }
         h.pending = true;
         return Ok(());
+    }
+    // 时点标记不能覆盖手动执行和发出后断线。交接时还要同步同一账号的领取登记。
+    let site = crate::daily::Site::AgentrouterClaim;
+    if t.kind == site.kind() {
+        let account:Option<String> = sqlx::query_scalar("SELECT account_key FROM credentials WHERE tenant_id=? AND device_id=? AND kind=? AND subject=?")
+            .bind(auth.tenant.0).bind(auth.device_id).bind(site.credential()).bind(&t.local_id).fetch_optional(&mut *db).await?;
+        let day = crate::daily::today();
+        if h.cloud && h.claim_day.as_ref() == Some(&day) {
+            let account = account
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("领取授权已撤销"))?;
+            sqlx::query("INSERT OR IGNORE INTO claims (tenant_id,site,account,item,day,state,updated_at) VALUES(?,?,?,'daily',?,'uncertain',?)")
+                .bind(auth.tenant.0).bind(site.origin()).bind(account).bind(&day).bind(now).execute(&mut *db).await?;
+        } else if !h.cloud {
+            // 已撤权时无法定位原账号，保守地让本机当天只复查。
+            let attempted = account.is_none() || sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM claims WHERE tenant_id=? AND site=? AND account=? AND item='daily' AND day=?)")
+                .bind(auth.tenant.0).bind(site.origin()).bind(account).bind(&day).fetch_one(&mut *db).await?;
+            h.claim_day = attempted.then_some(day);
+        }
     }
     // 未发出的排队作业不占时点，已尝试过的重试保留为待核实。
     sqlx::query("DELETE FROM cloud_jobs WHERE tenant_id=? AND device_id=? AND task_local_id=? AND status='queued' AND attempts=0 AND started_at IS NULL")

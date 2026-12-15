@@ -76,7 +76,12 @@ pub enum Verdict {
         detail: String,
         balance: Option<Value>,
     },
+    ReadbackFailed {
+        detail: String,
+        balance: Value,
+    },
     Already {
+        balance: Option<Value>,
         detail: String,
     },
     Retry {
@@ -88,6 +93,10 @@ pub enum Verdict {
     },
     Failed {
         detail: String,
+    },
+    AuditPending {
+        detail: String,
+        balance: Value,
     },
     Uncertain {
         detail: String,
@@ -187,15 +196,109 @@ pub async fn check_origin(origin: &str, allow_private: bool) -> Result<()> {
     Ok(())
 }
 
-/// 看板用的 JSON 片段：余额格式化交给前端/模板，这里只透传。
+/// 运行记录保留站点原始单位。老版本只有扁平的 quota 或 steps。
 pub fn balance_text(balance_json: Option<&str>) -> Option<String> {
+    use crate::readings::{BalanceReading, StepReading, Unit};
     let v: Value = serde_json::from_str(balance_json?).ok()?;
-    let quota = v["quota"].as_f64()?;
-    let per_unit = v["per_unit"]
-        .as_f64()
-        .filter(|p| *p > 0.0)
-        .unwrap_or(500_000.0);
-    Some(format!("{:.2}", quota / per_unit))
+    let mut parts = Vec::new();
+    if let Ok(r) = serde_json::from_value::<StepReading>(v["reading"].clone()) {
+        if let Some(before) = r.before {
+            parts.push(format!(
+                "执行前 {before} 步{}",
+                stamp(r.before_at.as_deref())
+            ));
+        } else if r.before_at.is_some() {
+            parts.push(
+                if r.before_error {
+                    "前值读取失败"
+                } else {
+                    "当日无前值"
+                }
+                .to_owned(),
+            );
+        }
+        if let Some(steps) = v["steps"].as_u64() {
+            parts.push(format!("回读 {steps} 步{}", stamp(r.after_at.as_deref())));
+            if let Some(before) = r.before {
+                if same_day(&r) {
+                    parts.push(change("本次", before, steps, "步"));
+                } else {
+                    parts.push("跨日或日期不明，未计算变化".into());
+                }
+            }
+        }
+    } else if let Some(steps) = v["steps"].as_u64() {
+        parts.push(format!("回读 {steps} 步"));
+    } else if let Ok(b) = serde_json::from_value::<BalanceReading>(v["balance"].clone()) {
+        let claimed = v["claimed"] == true;
+        if let Some(amount) = &b.today_usd {
+            parts.push(format!("今日签到到账 USD {amount}"));
+        }
+        if let Some(amount) = &b.month_usd {
+            parts.push(format!("本月签到 USD {amount}"));
+        }
+        if let Some(amount) = &b.ledger_usd {
+            parts.push(format!("可查流水累计 USD {amount}"));
+        }
+        if claimed && b.today_usd.is_none() && b.reward.is_none() && !b.delayed {
+            parts.push("奖励数额未知".into());
+        }
+        if b.delayed {
+            parts.push("积分延迟到账".into());
+        }
+        if let Some(reward) = b.reward {
+            let unit = match reward.unit {
+                Unit::Credit => "积分",
+                Unit::Quota => "额度",
+            };
+            parts.push(format!("获得 {} {unit}", reward.amount));
+        }
+        if let Some(before) = b.before {
+            parts.push(format!(
+                "执行前余额 {} 额度{}",
+                before.quota,
+                stamp(b.before_at.as_deref())
+            ));
+        }
+        if let Some(after) = b.after {
+            if let Some(before) = b.before.filter(|before| before.per_unit == after.per_unit) {
+                parts.push(change("余额", before.quota, after.quota, "额度"));
+            }
+            if (b.today_usd.is_some() || v["audit"] == true)
+                && let Some(usd) = after.dollars()
+            {
+                parts.push(format!("剩余 USD {usd}{}", stamp(b.after_at.as_deref())));
+            } else {
+                parts.push(format!(
+                    "剩余 {} 额度{}",
+                    after.quota,
+                    stamp(b.after_at.as_deref())
+                ));
+            }
+        }
+        if claimed && b.after.is_none() {
+            parts.push("执行后余额未获取".into());
+        }
+    } else if let Some(quota) = v["quota"].as_u64() {
+        parts.push(format!("剩余 {quota} 额度"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn stamp(at: Option<&str>) -> String {
+    at.map(|t| format!("（{t}）")).unwrap_or_default()
+}
+
+fn same_day(r: &crate::readings::StepReading) -> bool {
+    r.business_day.len() == 10
+        && [&r.before_at, &r.after_at]
+            .iter()
+            .all(|t| t.as_deref().is_some_and(|s| s.starts_with(&r.business_day)))
+}
+
+fn change(label: &str, before: u64, after: u64, unit: &str) -> String {
+    let sign = if after < before { "净减" } else { "净增" };
+    format!("{label}{sign} {} {unit}", after.abs_diff(before))
 }
 
 #[cfg(test)]
@@ -203,8 +306,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn readings_keep_zero_and_suppress_cross_day_changes() {
+        let mut v = serde_json::json!({"steps":12000,"reading":{"before":8400,"business_day":"2026-12-12","before_at":"2026-12-12 08:55:00","after_at":"2026-12-12 08:56:00"}});
+        assert!(
+            balance_text(Some(&v.to_string()))
+                .unwrap()
+                .contains("净增 3600 步")
+        );
+        v["reading"]["after_at"] = serde_json::json!("2026-12-13 00:00:00");
+        assert!(!balance_text(Some(&v.to_string())).unwrap().contains("净增"));
+        assert_eq!(
+            balance_text(Some(r#"{"quota":0}"#)).as_deref(),
+            Some("剩余 0 额度")
+        );
+        assert_eq!(balance_text(Some("bad")), None);
+    }
+
+    #[test]
     fn malformed_times_are_dropped() {
-        let schedule = serde_json::json!({ "times": ["7:5", "25:00", "4294967295:00", "09:70", "", "08:30"] });
+        let schedule =
+            serde_json::json!({ "times": ["7:5", "25:00", "4294967295:00", "09:70", "", "08:30"] });
         assert_eq!(time_minutes(&schedule), vec![425, 510]);
         assert!(time_minutes(&serde_json::json!({"times":"09:00"})).is_empty());
     }

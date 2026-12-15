@@ -15,6 +15,7 @@ use crate::http;
 use crate::ledger::{self, ClaimKey, Slot};
 use crate::models::TenantId;
 use crate::outbound::{self, PageKind, Probe, Reply};
+use crate::readings::{Balance, BalanceReading, Reward};
 use crate::waf::CookieJar;
 
 const DEFAULT_DONE: &str = "stats.checked_in_today";
@@ -183,7 +184,8 @@ enum AuthOrTransient {
 }
 
 enum Submitted {
-    Done(String),
+    Done(Option<Reward>),
+    Already,
     RateLimited(i64),
     Auth(String),
     Rejected(String),
@@ -208,12 +210,7 @@ async fn submit(probe: &mut Probe<'_>, base: &url::Url, cred: &Cred) -> Submitte
         Reply::Other(status) => return Submitted::Rejected(format!("站点返回 {status}")),
     };
     if body["success"] == Value::Bool(true) {
-        let award = dig(&body["data"], &cred.receipt_field);
-        let detail = match award.as_i64() {
-            Some(n) => format!("签到成功，获得 {n}"),
-            None => "签到成功".to_string(),
-        };
-        return Submitted::Done(detail);
+        return Submitted::Done(Reward::newapi(&body["data"], &cred.receipt_field));
     }
     if body["success"] != false {
         return Submitted::Unknown;
@@ -224,13 +221,13 @@ async fn submit(probe: &mut Probe<'_>, base: &url::Url, cred: &Cred) -> Submitte
         .to_string();
     if msg.contains("已签到") || msg.contains("已经签到") || msg.to_lowercase().contains("already")
     {
-        return Submitted::Done("今天已经签过".into());
+        return Submitted::Already;
     }
     Submitted::Rejected(msg.chars().take(120).collect())
 }
 
 /// 余额：尽力而为，读不到不影响签到结论。
-async fn read_balance(probe: &mut Probe<'_>, base: &url::Url, cred: &Cred) -> Option<Value> {
+async fn read_balance(probe: &mut Probe<'_>, base: &url::Url, cred: &Cred) -> Option<Balance> {
     if cred.self_path.is_empty() {
         return None;
     }
@@ -238,9 +235,17 @@ async fn read_balance(probe: &mut Probe<'_>, base: &url::Url, cred: &Cred) -> Op
     let Reply::Json(body) = probe.get(url, Some(&cred.auth_headers())).await else {
         return None;
     };
-    let quota = body["data"]["quota"].as_i64()?;
-    let per_unit = body["data"]["quota_per_unit"].as_i64().unwrap_or(500_000);
-    Some(json!({ "quota": quota, "per_unit": per_unit }))
+    if body["success"] != true {
+        return None;
+    }
+    let data = &body["data"];
+    if data.get("id").is_some() && data["id"].as_i64() != Some(cred.user_id) {
+        return None;
+    }
+    Some(Balance {
+        quota: data["quota"].as_u64()?,
+        per_unit: data["quota_per_unit"].as_u64().unwrap_or(0),
+    })
 }
 
 /// 执行一次签到。调用方已经算好业务日，并保证同一任务同一业务日只有一个作业。
@@ -279,6 +284,7 @@ pub async fn checkin(
     match ledger::begin(pool, tenant, &key).await? {
         Slot::Done => {
             return Ok(Verdict::Already {
+                balance: None,
                 detail: "今天已经签过".into(),
             });
         }
@@ -295,7 +301,10 @@ pub async fn checkin(
     match read_status(&mut probe, &base, cred).await {
         Ok(Some(true)) => {
             ledger::settle(pool, tenant, &key).await?;
+            let mut reading = BalanceReading::default();
+            reading.record_before(read_balance(&mut probe, &base, cred).await);
             return Ok(Verdict::Already {
+                balance: Some(json!({"balance":reading})),
                 detail: "今天已经签过".into(),
             });
         }
@@ -330,21 +339,31 @@ pub async fn checkin(
         }
     }
 
+    let mut reading = BalanceReading::default();
+    reading.record_before(read_balance(&mut probe, &base, cred).await);
     match submit(&mut probe, &base, cred).await {
-        Submitted::Done(detail) => {
+        reply @ (Submitted::Done(_) | Submitted::Already) => {
             // 上游返回成功后可能仍在处理，确认到账前只允许只读复核。
-            if !matches!(
-                read_status(&mut probe, &base, cred).await,
-                Ok(Some(true))
-            ) {
+            if !matches!(read_status(&mut probe, &base, cred).await, Ok(Some(true))) {
                 ledger::mark_uncertain(pool, tenant, &key).await?;
                 return Ok(Verdict::Uncertain {
                     detail: "收到签到回执，今日状态仍未确认，请到站点核对".into(),
                 });
             }
             ledger::settle(pool, tenant, &key).await?;
-            let balance = read_balance(&mut probe, &base, cred).await;
-            Ok(Verdict::Done { detail, balance })
+            reading.record_after(read_balance(&mut probe, &base, cred).await);
+            let Submitted::Done(reward) = reply else {
+                return Ok(Verdict::Already {
+                    detail: "今天已经签过".into(),
+                    balance: Some(json!({"balance":reading})),
+                });
+            };
+            let detail = "签到成功".into();
+            reading.reward = reward;
+            Ok(Verdict::Done {
+                detail,
+                balance: Some(json!({"balance":reading})),
+            })
         }
         Submitted::RateLimited(after) => {
             ledger::abort(pool, tenant, &key).await?;
@@ -386,6 +405,7 @@ async fn recheck(
         Ok(Some(true)) => {
             ledger::settle(pool, tenant, key).await?;
             Ok(Verdict::Already {
+                balance: None,
                 detail: "回查确认今天已签到".into(),
             })
         }
@@ -452,7 +472,13 @@ mod tests {
         let h = c.auth_headers();
         assert!(h.get(reqwest::header::COOKIE).is_none());
         assert_eq!(h.get(USER_HEADER).unwrap(), "7");
-        assert!(h.get(AUTHORIZATION).unwrap().to_str().unwrap().starts_with("Bearer "));
+        assert!(
+            h.get(AUTHORIZATION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("Bearer ")
+        );
     }
 
     #[test]

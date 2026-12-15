@@ -27,6 +27,8 @@
 
 ## 部署（Linux + Docker）
 
+云端和客户端独立发版。按[云端版本管理](../docs/云端版本管理.md)准备版本镜像，首次部署用 `docker load -i timerbox-cloud.tar.gz` 导入。自行用 [Dockerfile](Dockerfile) 两段构建时，国内部署机加 `--build-arg APT_MIRROR=mirrors.tencentyun.com` 走内网 apt 源，否则 `apt-get update` 可能卡在 `deb.debian.org` 下载（CI 不传该参数，保持官方源）。下列初始化命令仅用于空目录，已有服务按下文升级，保留原主密钥和数据库。
+
 前置：一个域名 A 记录指向服务器；80/443 可入；装了 Docker 与 Compose。服务器在大陆的话，
 对外开放前域名要先完成 ICP 备案。
 
@@ -39,10 +41,11 @@ mkdir -p data secrets
 openssl rand -out secrets/master.key 32
 chmod 400 secrets/master.key
 openssl rand -hex 24             # 复制到 .env 的 TIMERBOX_METRICS_TOKEN
-sudo chown -R 10001:10001 data   # 容器里的应用以 uid 10001 运行
+sudo chown -R 10001:10001 data secrets/master.key   # 应用以 uid 10001 运行
 
-docker compose up -d --build
+docker compose up -d --no-build --pull never app
 docker compose logs -f app       # 看到 "监听 0.0.0.0:3000" 与管理员创建日志
+python3 -I ops/release.py verify # 服务就绪后复核运行版本
 ```
 
 打开 `https://你的域名`，用 `.env` 里的管理员账号登录，然后：
@@ -56,7 +59,7 @@ docker compose logs -f app       # 看到 "监听 0.0.0.0:3000" 与管理员创�
 > 桌面端的默认云端地址是编译期常量：发布构建时设 `TIMERBOX_CLOUD_ORIGIN=https://你的域名`
 > 再打包。自托管用户可以在设置页改掉，不需要重新编译。
 
-> 管理员创建成功后，建议从 `.env` 删掉 `TIMERBOX_ADMIN_PASSWORD` 并 `docker compose up -d`。
+> 管理员创建成功后，建议从 `.env` 同时移除 `TIMERBOX_ADMIN_EMAIL` 和 `TIMERBOX_ADMIN_PASSWORD`，再执行 `docker compose up -d --no-build --pull never`。
 > 已有租户时启动不会改密码。
 
 ## 日常运维
@@ -64,25 +67,25 @@ docker compose logs -f app       # 看到 "监听 0.0.0.0:3000" 与管理员创�
 ```sh
 docker compose ps
 docker compose logs -f app
-./backup.sh                       # 建议宿主 cron 每天跑一次
+sh backup.sh                      # 宿主机在线备份并隔离还原校验
 curl -s -H "Authorization: Bearer $TIMERBOX_METRICS_TOKEN" \
   https://你的域名/metrics | head   # Prometheus 文本格式
 ```
 
-备份是 `sqlite3 .backup` 出来的完整库（gzip，保留 14 天），恢复：
+备份压缩保留 14 天，每次发布前检查数据库完整性并隔离还原。部署时请同步复制 `ops/` 目录。参见[备份与恢复演练](ops/备份恢复.md)、[后台监督和告警](ops/运行监测.md)及[长期稳定性验收](ops/稳定性测试.md)。
+
+**升级与回滚**
+
+管理页的「云端服务」显示版本、构建时间、提交、运行时长、协议、迁移及更新记录。桌面端设置也可以测试连接，查看版本和兼容状态。
+
+旧服务若不支持 `--version-json`，首次接管需要安排维护窗口。先备份并验收，记录原容器的完整镜像 ID 并保留镜像及原 Compose 配置。导入新镜像并同步 Compose 和 ops 目录，在 `.env` 里设置实际的 `TIMERBOX_CLOUD_IMAGE=timerbox-cloud:0.2.0`。执行上面启动和复核命令。确认数据库迁移兼容后才能恢复旧镜像。此首次升级没有自动回滚点。
+
+后续先导入目标镜像，再按[版本切换与回滚](ops/版本切换.md)操作。将示例版本替换为目标版本。
 
 ```sh
-docker compose stop app
-gunzip -c backups/timerbox-YYYYmmdd-HHMMSS.db.gz > data/timerbox.db
-sudo chown 10001:10001 data/timerbox.db
-docker compose start app
-```
-
-升级：
-
-```sh
-git pull
-docker compose up -d --build
+python3 -I ops/release.py switch timerbox-cloud:0.2.0
+python3 -I ops/release.py list
+python3 -I ops/release.py verify
 ```
 
 **密钥轮换**：「管理 → 运维 → 立即轮换」把所有凭据与通知渠道的密文重新封装到下一版密钥，
@@ -138,8 +141,7 @@ docker compose up -d --build
 
 - **要过人机验证的站点签不了**：New API 若给签到接口开了 Turnstile，浏览器里能过，
   纯接口调用过不去。这类任务会失败并显示站点的原话，只能留在本机执行。
-- **靠重新登录签到的模板不能上云**：例如 AgentRouter 那种「退出再点登录」的动作必须在浏览器里做，
-  桌面端不会给出「由云端执行」的开关。
+- **AgentRouter** 当前桌面端暂停新增云端执行，已有托管任务可切回本机。浏览器重登模板仅在本机执行。参见[领取与交接说明](../docs/云端自动领取方案.md)。
 - **云端刷步只支持单个启用的 Zepp 账号**。
 - **本仓库只做过 mock 上游的自动化测试**，真实站点与 Zepp 接口没有在云端实测过；
   第一次上线请先用一个自己的账号观察几天。

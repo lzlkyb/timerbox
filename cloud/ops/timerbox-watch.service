@@ -1,0 +1,17 @@
+[Unit]
+Description=TimerBox health, queue and backup monitor
+After=docker.service
+
+[Service]
+User=10001
+Group=10001
+WorkingDirectory=/opt/timerbox
+EnvironmentFile=-/etc/timerbox/watch.env
+ExecStart=/usr/bin/python3 -EBs /opt/timerbox/ops/watch.py
+Restart=always
+RestartSec=5s
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

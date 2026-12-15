@@ -95,8 +95,22 @@ pub fn validate(input: &CredentialInput) -> Result<(String, String)> {
     let obj = input.payload.as_object().context("凭据内容必须是对象")?;
     match input.kind.as_str() {
         kind if daily::Site::from_credential(kind).is_some() => {
-            if input.origin != daily::Site::from_credential(&input.kind).unwrap().origin()
-                || obj.len() != 1
+            let site = daily::Site::from_credential(kind).unwrap();
+            if input.origin != site.origin()
+                || (site.is_agent()
+                    && input.payload["token"]
+                        .as_str()
+                        .and_then(daily::agent::parts)
+                        .is_none())
+                || if site == daily::Site::AgentrouterClaim {
+                    obj.len() != 2
+                        || !obj
+                            .get("password")
+                            .and_then(Value::as_str)
+                            .is_some_and(daily::agent::valid_password)
+                } else {
+                    obj.len() != 1
+                }
                 || !obj
                     .get("token")
                     .and_then(Value::as_str)
@@ -173,6 +187,12 @@ pub async fn upsert(
     let fp = keys.fingerprint(tenant, payload.as_bytes())?;
     // 同一租户跨设备绑定时共用账号槽，换令牌不改变 New API 的账号键。
     let account = match input.kind.as_str() {
+        kind if kind == daily::Site::AgentrouterClaim.credential() => input.payload["token"]
+            .as_str()
+            .and_then(daily::agent::parts)
+            .context("领取授权无效")?
+            .0
+            .to_owned(),
         KIND_NEWAPI => input.payload["user_id"].to_string(),
         KIND_ZEPP => input.payload["username"]
             .as_str()
@@ -181,7 +201,11 @@ pub async fn upsert(
             .to_lowercase(),
         _ => fp.clone(),
     };
-    let account_key = keys.fingerprint(tenant, account.as_bytes())?;
+    let account_key = if input.kind == daily::Site::AgentrouterClaim.credential() {
+        keys.account_digest(tenant, account.as_bytes())?
+    } else {
+        keys.fingerprint(tenant, account.as_bytes())?
+    };
     let version = crate::settings::current_key_version(pool).await?;
     // aad 只绑用途与主体，不绑设备：密文从一行挪到另一行就解不开的本事已经由这两样保证，
     // 而把设备塞进去会让旧的密文在迁移后全部失效。

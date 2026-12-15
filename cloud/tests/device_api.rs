@@ -286,3 +286,101 @@ async fn revoked_device_is_rejected_immediately() {
         json!({"error": "设备令牌无效或已吊销"})
     );
 }
+
+/// 设备鉴权的 `last_seen_at` 写节流：60 秒内的重复心跳只读，超过阈值才刷新。
+#[tokio::test]
+async fn last_seen_at_is_throttled_but_refreshed_after_a_minute() {
+    let t = setup().await;
+    let (paired, token) = pair(&t, "节流机").await;
+    let device_id = paired["device_id"].as_i64().unwrap();
+
+    let before: Option<i64> = sqlx::query_scalar("SELECT last_seen_at FROM devices WHERE id = ?")
+        .bind(device_id)
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(before, None);
+
+    assert!(
+        device::authenticate(&t.pool, &token)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let first: Option<i64> = sqlx::query_scalar("SELECT last_seen_at FROM devices WHERE id = ?")
+        .bind(device_id)
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    let first = first.expect("首次鉴权应写入 last_seen_at");
+
+    // 立刻再来一次：60 秒内不该重复写
+    assert!(
+        device::authenticate(&t.pool, &token)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let again: Option<i64> = sqlx::query_scalar("SELECT last_seen_at FROM devices WHERE id = ?")
+        .bind(device_id)
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(again, Some(first), "60 秒内不该重复写 last_seen_at");
+
+    // 把时间拨旧超过阈值：下一次鉴权要刷新
+    sqlx::query("UPDATE devices SET last_seen_at = ? WHERE id = ?")
+        .bind(first - 61)
+        .bind(device_id)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+    assert!(
+        device::authenticate(&t.pool, &token)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let refreshed: Option<i64> =
+        sqlx::query_scalar("SELECT last_seen_at FROM devices WHERE id = ?")
+            .bind(device_id)
+            .fetch_one(&t.pool)
+            .await
+            .unwrap();
+    assert!(refreshed.unwrap() > first - 61, "超过 60 秒应刷新");
+}
+
+/// 心跳遇到只有过期命令时：仍要把它标成 expired，且不投给设备。
+#[tokio::test]
+async fn heartbeat_expires_stale_commands_and_delivers_nothing() {
+    let t = setup().await;
+    let (paired, token) = pair(&t, "过期命令机").await;
+    let device_id = paired["device_id"].as_i64().unwrap();
+    let old = chrono::Utc::now().timestamp() - 700;
+    sqlx::query(
+        "INSERT INTO commands (id, tenant_id, device_id, task_local_id, created_at) \
+         VALUES ('c-expired', ?, ?, 't', ?)",
+    )
+    .bind(t.tenant.0)
+    .bind(device_id)
+    .bind(old)
+    .execute(&t.pool)
+    .await
+    .unwrap();
+
+    let auth = device::authenticate(&t.pool, &token)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        device::take_commands(&t.pool, &auth)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let status: String = sqlx::query_scalar("SELECT status FROM commands WHERE id = 'c-expired'")
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "expired");
+}

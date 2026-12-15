@@ -1,6 +1,7 @@
 //! 设备：配对、令牌认证、任务快照、命令队列。
 //!
-//! 设备令牌只以哈希入库；每次请求更新 `last_seen_at`。所有查询都带 `tenant_id`，
+//! 设备令牌只以哈希入库；`last_seen_at` 最多每 60 秒更新一次（见 [`authenticate`]）。
+//! 所有查询都带 `tenant_id`，
 //! 令牌只能读自己租户的数据 —— 与 [`crate::repo::TenantRepo`] 同一口径。
 
 use crate::auth::{normalize_code, random_token, token_hash};
@@ -86,19 +87,33 @@ pub async fn pair(pool: &SqlitePool, code: &str, device_name: &str) -> Result<Op
     }))
 }
 
-/// 认设备令牌。顺带更新 `last_seen_at`（吊销后这里查不到，令牌立刻失效）。
+/// `last_seen_at` 最多每 60 秒写一次：桌面端每 30 秒心跳一次，SQLite 只有一个写者，
+/// 少一次写入就少一次全库写锁排队。
+const LAST_SEEN_WRITE_SECS: i64 = 60;
+
+/// 认设备令牌。顺带节流更新 `last_seen_at`（吊销后这里查不到，令牌立刻失效）。
 pub async fn authenticate(pool: &SqlitePool, token: &str) -> Result<Option<DeviceAuth>> {
     let now = Utc::now().timestamp();
-    let row: Option<(i64, i64, String)> = sqlx::query_as(
-        "UPDATE devices SET last_seen_at = ? WHERE token_hash = ? \
-           AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active') \
-         RETURNING tenant_id, id, name",
+    let row: Option<(i64, i64, String, Option<i64>)> = sqlx::query_as(
+        "SELECT d.tenant_id, d.id, d.name, d.last_seen_at FROM devices d \
+         JOIN tenants t ON t.id = d.tenant_id \
+         WHERE d.token_hash = ? AND t.status = 'active'",
     )
-    .bind(now)
     .bind(token_hash(token))
     .fetch_optional(pool)
     .await?;
-    Ok(row.map(|(tenant_id, device_id, name)| DeviceAuth {
+    let Some((tenant_id, device_id, name, last_seen)) = row else {
+        return Ok(None);
+    };
+    if last_seen.is_none_or(|t| now - t >= LAST_SEEN_WRITE_SECS) {
+        sqlx::query("UPDATE devices SET last_seen_at = ? WHERE id = ? AND tenant_id = ?")
+            .bind(now)
+            .bind(device_id)
+            .bind(tenant_id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(Some(DeviceAuth {
         tenant: TenantId(tenant_id),
         device_id,
         name,
@@ -131,6 +146,8 @@ pub struct RunItem {
     pub task_local_id: String,
     pub outcome: String,
     pub created_at: i64,
+    pub business_day: String,
+    pub readings: Option<serde_json::Value>,
 }
 
 /// 桌面端拉云端执行结果用。按发生先后从旧到新给，条数上限内先给旧的：
@@ -144,8 +161,8 @@ pub async fn runs_since(
     limit: i64,
 ) -> Result<Vec<RunItem>> {
     // 按设备取：同一账号下两台电脑可能有同名任务，桌面端只该看到自己那台的记录。
-    let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
-        "SELECT id, task_local_id, outcome, created_at FROM runs \
+    let rows: Vec<(String, String, String, i64, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, task_local_id, outcome, created_at, business_day, balance_json FROM runs \
          WHERE tenant_id = ? AND device_id = ? AND created_at > ? \
          ORDER BY created_at, rowid LIMIT ?",
     )
@@ -157,12 +174,16 @@ pub async fn runs_since(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, task_local_id, outcome, created_at)| RunItem {
-            id,
-            task_local_id,
-            outcome,
-            created_at,
-        })
+        .map(
+            |(id, task_local_id, outcome, created_at, business_day, json)| RunItem {
+                business_day,
+                readings: json.and_then(|s| serde_json::from_str(&s).ok()),
+                id,
+                task_local_id,
+                outcome,
+                created_at,
+            },
+        )
         .collect())
 }
 

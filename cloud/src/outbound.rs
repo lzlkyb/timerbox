@@ -156,7 +156,9 @@ pub fn browser_accept() -> HeaderMap {
     let mut h = HeaderMap::new();
     h.insert(
         ACCEPT,
-        HeaderValue::from_static("text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8"),
+        HeaderValue::from_static(
+            "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+        ),
     );
     h
 }
@@ -201,7 +203,9 @@ pub async fn probe_site(probe: &mut Probe<'_>, base: &Url) -> Option<SiteStatus>
         checkin_enabled: data["checkin_enabled"].as_bool(),
         turnstile_check: data["turnstile_check"].as_bool(),
         quota_per_unit: data["quota_per_unit"].as_i64(),
-        version: data["version"].as_str().map(|s| s.chars().take(32).collect()),
+        version: data["version"]
+            .as_str()
+            .map(|s| s.chars().take(32).collect()),
     })
 }
 

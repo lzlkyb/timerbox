@@ -74,7 +74,12 @@ async fn main() {
     // 诊断：先看一趟原始响应。WAF 没反应时，光看「拿不到」分不清是 TLS 被拦、
     // 站点换页还是解码出错。
     match outbound::site_url(&base, outbound::SITE_STATUS_PATH) {
-        Ok(url) => match client.get(url).headers(outbound::browser_accept()).send().await {
+        Ok(url) => match client
+            .get(url)
+            .headers(outbound::browser_accept())
+            .send()
+            .await
+        {
             Ok(res) => {
                 let ct = res
                     .headers()
@@ -93,10 +98,15 @@ async fn main() {
                 let body = res.text().await.unwrap_or_default();
                 println!("原始响应  {status}  {ct}  {} 字节", body.len());
                 println!("  set-cookie {:?}", cookies);
-                println!("  body       {:?}", body.chars().take(160).collect::<String>());
+                println!(
+                    "  body       {:?}",
+                    body.chars().take(160).collect::<String>()
+                );
             }
-            Err(e) => println!("原始请求失败: {e}
-详情: {e:?}"),
+            Err(e) => println!(
+                "原始请求失败: {e}
+详情: {e:?}"
+            ),
         },
         Err(e) => println!("地址不合法: {e}"),
     }

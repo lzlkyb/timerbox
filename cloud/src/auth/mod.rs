@@ -13,6 +13,8 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
+use std::sync::OnceLock;
+use tokio::sync::Semaphore;
 
 use crate::models::{SessionRow, TenantId};
 
@@ -63,7 +65,13 @@ pub fn valid_password(s: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn hash_password(pw: &str) -> Result<String> {
+/// Argon2 一次占约 19 MiB、耗几十到两百毫秒，是 CPU 密集操作：
+/// 必须放进 `spawn_blocking`，否则会占住 tokio worker 让全站请求一起卡。
+/// 容器只有 1 vCPU / 256 MB，信号量把并发压在 2 个以内，超出的在队列里等。
+const ARGON2_CONCURRENCY: usize = 2;
+static ARGON2_SLOTS: Semaphore = Semaphore::const_new(ARGON2_CONCURRENCY);
+
+fn hash_password_sync(pw: &str) -> Result<String> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
         .hash_password(pw.as_bytes(), &salt)
@@ -71,12 +79,66 @@ pub fn hash_password(pw: &str) -> Result<String> {
         .map_err(|e| anyhow::anyhow!("哈希密码失败: {e}"))
 }
 
-pub fn verify_password(hash: &str, pw: &str) -> bool {
+fn verify_password_sync(hash: &str, pw: &str) -> bool {
     PasswordHash::new(hash).is_ok_and(|parsed| {
         Argon2::default()
             .verify_password(pw.as_bytes(), &parsed)
             .is_ok()
     })
+}
+
+async fn in_slot<T, F>(work: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let permit = ARGON2_SLOTS
+        .acquire()
+        .await
+        .map_err(|_| anyhow::anyhow!("密码哈希队列不可用"))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("密码哈希任务异常: {e}"))
+}
+
+pub async fn hash_password(pw: &str) -> Result<String> {
+    let pw = pw.to_string();
+    in_slot(move || hash_password_sync(&pw)).await?
+}
+
+/// 校验密码。在阻塞线程池里跑，不占 async worker；并发受信号量限制。
+pub async fn verify_password(hash: &str, pw: &str) -> bool {
+    let hash = hash.to_string();
+    let pw = pw.to_string();
+    in_slot(move || verify_password_sync(&hash, &pw))
+        .await
+        .unwrap_or(false)
+}
+
+/// 不存在的邮箱也跑一次同样代价的校验，避免用响应耗时区分「邮箱没注册」。
+/// 首次现算一次占位哈希，之后复用；也在阻塞线程里，不影响 worker。
+fn dummy_hash_sync() -> &'static str {
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY.get_or_init(|| {
+        hash_password_sync("timerbox-dummy-password-for-timing").unwrap_or_default()
+    })
+}
+
+async fn verify_login(hash: Option<&str>, pw: &str) -> bool {
+    let hash = hash.map(str::to_string);
+    let pw = pw.to_string();
+    in_slot(move || match hash.as_deref() {
+        Some(h) => verify_password_sync(h, &pw),
+        None => {
+            let _ = verify_password_sync(dummy_hash_sync(), &pw);
+            false
+        }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 pub fn random_token(bytes: usize) -> String {
@@ -108,7 +170,7 @@ pub async fn create_tenant_with_plan(
     plan: &str,
 ) -> Result<TenantId> {
     let email = normalize_email(email);
-    let hash = hash_password(password)?;
+    let hash = hash_password(password).await?;
     let res = sqlx::query(
         "INSERT INTO tenants (email, password_hash, is_admin, plan, created_at) VALUES (?, ?, ?, ?, ?)",
     )
@@ -139,7 +201,11 @@ pub async fn login_tenant(
     .bind(&email)
     .fetch_optional(pool)
     .await?;
-    Ok(row.and_then(|(id, hash)| verify_password(&hash, password).then_some(TenantId(id))))
+    let ok = verify_login(row.as_ref().map(|(_, hash)| hash.as_str()), password).await;
+    Ok(match (ok, row) {
+        (true, Some((id, _))) => Some(TenantId(id)),
+        _ => None,
+    })
 }
 
 /// 首次启动创建管理员；已存在则什么都不做（不会偷偷改密码）。
@@ -248,7 +314,7 @@ pub async fn join_with_invite(
         bail!("邀请码格式不对");
     }
     let email = normalize_email(email);
-    let hash = hash_password(password)?;
+    let hash = hash_password(password).await?;
     let now = Utc::now().timestamp();
 
     let mut tx = pool.begin().await?;

@@ -1,42 +1,60 @@
-//! 两端共用同一个协议。只接受用户主动授权的访问令牌，不接触客户端文件。
+//! 两端共用同一个协议。只接受用户主动授权的站点凭据，不接触客户端文件。
+use crate::readings::{BalanceReading, Reward, Unit};
 use reqwest::Client;
 use serde_json::Value;
+#[path = "签到流水.rs"]
+pub mod agent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Site {
     Workbuddy,
     Xingchi,
+    Agentrouter,
+    #[serde(rename = "agentrouter-claim")]
+    AgentrouterClaim,
 }
 impl Site {
+    pub fn is_agent(self) -> bool {
+        matches!(self, Self::Agentrouter | Self::AgentrouterClaim)
+    }
     pub fn id(self) -> &'static str {
         match self {
             Self::Workbuddy => "workbuddy",
             Self::Xingchi => "xingchi",
+            Self::Agentrouter => "agentrouter",
+            Self::AgentrouterClaim => "agentrouter-claim",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Self::Workbuddy => "WorkBuddy",
             Self::Xingchi => "星驰 API",
+            Self::Agentrouter => "AgentRouter 到账核验",
+            Self::AgentrouterClaim => "AgentRouter 自动领取",
         }
     }
     pub fn kind(self) -> &'static str {
         match self {
             Self::Workbuddy => "workbuddy-checkin",
             Self::Xingchi => "xingchi-checkin",
+            Self::Agentrouter => "agentrouter-audit-checkin",
+            Self::AgentrouterClaim => "agentrouter-claim-checkin",
         }
     }
     pub fn credential(self) -> &'static str {
         match self {
             Self::Workbuddy => "workbuddy-access",
             Self::Xingchi => "xingchi-access",
+            Self::Agentrouter => "agentrouter-audit-access",
+            Self::AgentrouterClaim => "agentrouter-claim-access",
         }
     }
     pub fn origin(self) -> &'static str {
         match self {
             Self::Workbuddy => "https://copilot.tencent.com",
             Self::Xingchi => "https://api.xingchiapi.com",
+            Self::Agentrouter | Self::AgentrouterClaim => "https://agentrouter.org",
         }
     }
 }
@@ -85,6 +103,7 @@ fn parse(site: Site, v: &Value) -> State {
     }
     let data = &v["data"];
     let (active, signed) = match site {
+        Site::Agentrouter | Site::AgentrouterClaim => return State::Unknown,
         Site::Workbuddy => ("active", "today_checked_in"),
         Site::Xingchi => {
             if data
@@ -151,6 +170,9 @@ impl<'a> Api<'a> {
     fn request_to(&self, client: &Client, claim: bool) -> reqwest::RequestBuilder {
         use reqwest::Method;
         let (method, path) = match (self.site, claim) {
+            (Site::Agentrouter | Site::AgentrouterClaim, _) => {
+                unreachable!("核验任务只允许只读查询")
+            }
             (Site::Workbuddy, false) => (Method::POST, STATUS),
             (Site::Workbuddy, true) => (Method::POST, CLAIM),
             (Site::Xingchi, false) => (Method::GET, XINGCHI),
@@ -172,6 +194,13 @@ impl<'a> Api<'a> {
         }
     }
     pub async fn status(&self) -> State {
+        if self.site.is_agent() {
+            return match self.audit(&today(), &mut BalanceReading::default()).await {
+                Ok(true) => State::Signed,
+                Ok(false) => State::Ready,
+                Err(state) => state,
+            };
+        }
         if !valid(self.token) {
             return State::Auth;
         }
@@ -190,19 +219,62 @@ impl<'a> Api<'a> {
         }
     }
     // 调用方必须先持久登记。即使写请求断线，也只回查，不重新发一次。
-    pub async fn submit_once(&self, day: &str) -> bool {
-        if today() != day {
-            return false;
+    pub async fn submit_once(&self, day: &str) -> Option<BalanceReading> {
+        if self.site.is_agent() || today() != day {
+            return None;
         }
-        let _ = self.send(true).await;
-        self.status().await == State::Signed && today() == day
+        let mut reading = BalanceReading::default();
+        if let Ok(response) = self.send(true).await
+            && response.status().is_success()
+            && let Ok(body) = response.json::<Value>().await
+        {
+            reading = receipt(self.site, &body);
+        }
+        (self.status().await == State::Signed && today() == day).then_some(reading)
     }
+}
+
+// 状态接口中的 amount 是活动配置，不能据此判定本次领取数额。
+fn receipt(site: Site, body: &Value) -> BalanceReading {
+    let mut result = BalanceReading::default();
+    let data = &body["data"];
+    if body["code"] != 0 || flag(&data["already_claimed"]) == Some(true) {
+        return result;
+    }
+    match site {
+        Site::Workbuddy => {
+            result.delayed = flag(&data["credit_delayed"]) == Some(true);
+            if !result.delayed {
+                result.reward = Reward::from_value(&data["credit"], Unit::Credit);
+            }
+        }
+        Site::Agentrouter | Site::AgentrouterClaim => return result,
+        Site::Xingchi => result.reward = Reward::from_value(&data["amount"], Unit::Quota),
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn only_confirmed_claim_fields_count() {
+        let delayed = receipt(
+            Site::Workbuddy,
+            &json!({"code":0,"data":{"credit_delayed":true,"credit":10}}),
+        );
+        assert!(delayed.delayed && delayed.reward.is_none());
+        for body in [
+            json!({"code":409,"data":{"amount":100}}),
+            json!({"code":0,"data":{"total_amount":45}}),
+            json!({"code":0,"data":{"amount":-1}}),
+        ] {
+            assert!(receipt(Site::Xingchi, &body).reward.is_none());
+        }
+        let zero = receipt(Site::Workbuddy, &json!({"code":0,"data":{"credit":0}}));
+        assert_eq!(zero.reward.unwrap().amount.as_u64(), Some(0));
+    }
     #[test]
     fn requires_explicit_status() {
         for value in [

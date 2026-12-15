@@ -221,6 +221,11 @@ async fn meta_reports_invite_registration() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = body_json(res).await;
     assert_eq!(body["api_version"], json!(1));
+    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["revision"], timerbox_cloud::version::REVISION);
+    assert_eq!(body["built_at"], timerbox_cloud::version::BUILT_AT);
+    assert_eq!(body["agentrouter_claim"], true);
+    assert!(body.get("migrations").is_none());
     assert_eq!(body["snapshot_schema"], json!(2));
     assert_eq!(body["registration"], json!("invite"));
     assert_eq!(body["service"], json!("timerbox-cloud"));

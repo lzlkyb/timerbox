@@ -25,28 +25,42 @@ pub mod newapi;
 pub mod notify;
 pub mod outbound;
 pub mod quota;
+#[path = "执行读数.rs"]
+pub mod readings;
 pub mod repo;
 pub mod retention;
 pub mod rotation;
 pub mod settings;
 pub mod state;
+pub mod version;
+pub mod waf;
 pub mod web;
 pub mod web_account;
 pub mod web_admin;
 pub mod web_exec;
 pub mod web_notify;
 pub mod web_register;
-pub mod waf;
+pub mod workers;
 impl daily::Site {
     pub fn from_kind(kind: &str) -> Option<Self> {
-        [Self::Workbuddy, Self::Xingchi]
-            .into_iter()
-            .find(|s| s.kind() == kind)
+        [
+            Self::Workbuddy,
+            Self::Xingchi,
+            Self::Agentrouter,
+            Self::AgentrouterClaim,
+        ]
+        .into_iter()
+        .find(|s| s.kind() == kind)
     }
     pub fn from_credential(kind: &str) -> Option<Self> {
-        [Self::Workbuddy, Self::Xingchi]
-            .into_iter()
-            .find(|s| s.credential() == kind)
+        [
+            Self::Workbuddy,
+            Self::Xingchi,
+            Self::Agentrouter,
+            Self::AgentrouterClaim,
+        ]
+        .into_iter()
+        .find(|s| s.credential() == kind)
     }
 }
 pub mod zepp;

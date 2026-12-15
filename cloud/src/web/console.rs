@@ -33,11 +33,16 @@ pub(super) async fn dashboard(
             .iter()
             .map(|r| RunRow {
                 time: fmt_ts(r.created_at),
-                task: r.task_local_id.clone(),
+                task: r
+                    .account
+                    .as_ref()
+                    .filter(|s| !s.is_empty())
+                    .map(|label| format!("{} · {label}", r.task_local_id))
+                    .unwrap_or_else(|| r.task_local_id.clone()),
                 site: r.site.clone().unwrap_or_default(),
                 outcome: r.outcome.clone(),
                 detail: match crate::executor::balance_text(r.balance_json.as_deref()) {
-                    Some(b) => format!("{} · 余额 {b}", r.detail),
+                    Some(b) => format!("{} · {b}", r.detail),
                     None => r.detail.clone(),
                 },
             })
@@ -122,7 +127,20 @@ pub(super) async fn render_admin(
     } else {
         state.config.join_url(&new_code)
     };
+    let seconds = state.started_at.elapsed().as_secs();
     let view = AdminView {
+        uptime: format!(
+            "{} 天 {:02}:{:02}:{:02}",
+            seconds / 86400,
+            seconds / 3600 % 24,
+            seconds / 60 % 60,
+            seconds % 60
+        ),
+        migration: sqlx::query_scalar("SELECT MAX(version) FROM _sqlx_migrations WHERE success")
+            .fetch_one(&state.pool)
+            .await?,
+        version: env!("CARGO_PKG_VERSION"),
+        changelog: include_str!("../../CHANGELOG.md"),
         csrf,
         email: auth.email.clone(),
         tenants: tenants

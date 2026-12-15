@@ -9,8 +9,10 @@ use crate::crypto::Keyring;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub started_at: std::time::Instant,
     pub pool: SqlitePool,
     pub scheduler_wake: Arc<tokio::sync::Notify>,
+    pub workers: Arc<crate::workers::Workers>,
     pub keys: Arc<Keyring>,
     pub config: Arc<Config>,
     pub login_failures: Arc<LoginFailures>,
@@ -23,8 +25,10 @@ pub struct AppState {
 impl AppState {
     pub fn new(pool: SqlitePool, keys: Keyring, config: Config) -> Self {
         Self {
+            started_at: std::time::Instant::now(),
             pool,
             scheduler_wake: Arc::default(),
+            workers: Arc::default(),
             keys: Arc::new(keys),
             config: Arc::new(config),
             login_failures: Arc::new(LoginFailures::default()),

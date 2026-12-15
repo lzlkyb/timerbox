@@ -79,10 +79,49 @@ async fn a_configured_token_is_required() {
 /// 健康检查不能跟着一起被挡：编排器的健康探针不带任何凭据。
 #[tokio::test]
 async fn healthz_stays_public() {
-    let (app, _pool, _dir) = app_with_token(Some("metrics-secret")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = timerbox_cloud::config::for_tests(dir.path().join("db"), dir.path().join("key"));
+    cfg.metrics_token = Some("metrics-secret".into());
+    let pool = db::connect(&cfg.db).await.unwrap();
+    let state = std::sync::Arc::new(AppState::new(pool, Keyring::new([7; 32]), cfg));
+    let app = web::router(AppState::clone(&state));
+    // 数据库已连接但没有执行器时必须报警。
+    assert_eq!(
+        status_of(&app, get("/healthz", None)).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let metrics = || status_of(&app, get("/metrics", Some("metrics-secret")));
+    assert!(
+        metrics()
+            .await
+            .1
+            .contains(r#"timerbox_worker_up{worker="scheduler"} 0"#)
+    );
+    let service = tokio::spawn(timerbox_cloud::workers::run(state.clone()));
+    let limit = std::time::Duration::from_secs(5);
+    tokio::time::timeout(limit, async {
+        while status_of(&app, get("/healthz", None)).await.0 != StatusCode::OK {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     let (status, body) = status_of(&app, get("/healthz", None)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("timerbox-cloud"));
+    assert!(!body.contains("scheduler"));
+    assert!(
+        metrics()
+            .await
+            .1
+            .contains(r#"timerbox_worker_up{worker="scheduler"} 1"#)
+    );
+    state.workers.stop();
+    tokio::time::timeout(limit, service).await.unwrap().unwrap();
+    assert_eq!(
+        status_of(&app, get("/healthz", None)).await.0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
 }
 
 #[tokio::test]

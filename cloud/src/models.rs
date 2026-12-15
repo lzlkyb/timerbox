@@ -71,7 +71,7 @@ pub struct Run {
     pub elapsed_ms: i64,
     pub retry_after: Option<i64>,
     pub created_at: i64,
-    /// 余额快照（JSON：quota / per_unit），只有签到成功后有
+    /// 可选执行读数。兼容旧版仅保存 quota 或 steps 的记录。
     pub balance_json: Option<String>,
 }
 

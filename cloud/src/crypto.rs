@@ -125,13 +125,18 @@ impl Keyring {
     /// （站点密码之类）是现成的离线比对面；HMAC 的密钥不在库里。
     /// 同一个明文在不同租户下指纹不同，也挡住了跨租户的「这份是不是同一个密码」。
     pub fn fingerprint(&self, tenant: TenantId, plaintext: &[u8]) -> Result<String> {
+        Ok(self.account_digest(tenant, plaintext)?[..8].to_owned())
+    }
+
+    // 领取登记要区分不同账号，不能用界面展示的 32 位短指纹去重。
+    pub(crate) fn account_digest(&self, tenant: TenantId, plaintext: &[u8]) -> Result<String> {
         use hmac::{Hmac, Mac};
         let key = self.fingerprint_key(tenant)?;
         // 模块里还导入了 aes_gcm 的 KeyInit，同名方法会撞车，这里写全限定名
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&key)
             .map_err(|_| anyhow::anyhow!("指纹密钥长度不对"))?;
         mac.update(plaintext);
-        Ok(hex::encode(&mac.finalize().into_bytes()[..4]))
+        Ok(hex::encode(mac.finalize().into_bytes()))
     }
 }
 

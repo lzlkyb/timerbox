@@ -63,9 +63,9 @@ pub(super) async fn apply(
             Some(("checked-in", detail.clone(), balance.clone(), None)),
             None,
         ),
-        Verdict::Already { detail } => (
+        Verdict::Already { detail, balance } => (
             "done",
-            Some(("already-checked-in", detail.clone(), None, None)),
+            Some(("already-checked-in", detail.clone(), balance.clone(), None)),
             None,
         ),
         Verdict::NeedsAuth { detail } => (
@@ -73,9 +73,19 @@ pub(super) async fn apply(
             Some(("needs-auth", detail.clone(), None, None)),
             None,
         ),
+        Verdict::ReadbackFailed { detail, balance } => (
+            "failed",
+            Some(("failed", detail.clone(), Some(balance.clone()), None)),
+            None,
+        ),
         Verdict::Failed { detail } => {
             ("failed", Some(("failed", detail.clone(), None, None)), None)
         }
+        Verdict::AuditPending { detail, balance } => (
+            "uncertain",
+            Some(("uncertain", detail.clone(), Some(balance.clone()), None)),
+            None,
+        ),
         Verdict::Uncertain { detail } => (
             "uncertain",
             Some(("uncertain", detail.clone(), None, None)),
@@ -125,14 +135,20 @@ pub(super) async fn apply(
             job,
             outcome,
             &detail,
-            balance.as_ref().map(|b| b.to_string()),
+            balance.as_ref(),
             retry_after,
             elapsed_ms,
         )
         .await?;
         // 通知里的原因要用**这一次**的结论：作业是执行前取出的那行，`job.detail`
         // 还是上一次留下的
-        crate::events::after_run_on(&mut tx, keys, job, outcome, &detail).await?;
+        // 回读失败的诊断包含用户步数，外部通知只提示用户查看日志。
+        let notification = if matches!(verdict, Verdict::ReadbackFailed { .. }) {
+            "回读校验未通过，请在执行日志查看详情"
+        } else {
+            &detail
+        };
+        crate::events::after_run_on(&mut tx, keys, job, outcome, notification).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -144,11 +160,11 @@ async fn write_run(
     job: &Job,
     outcome: &str,
     detail: &str,
-    balance_json: Option<String>,
+    readings: Option<&Value>,
     retry_after: Option<i64>,
     elapsed_ms: i64,
 ) -> Result<()> {
-    let (site, account) = match job.kind.as_str() {
+    let (site, mut account) = match job.kind.as_str() {
         kind if crate::daily::Site::from_kind(kind).is_some() => (
             crate::daily::Site::from_kind(kind)
                 .map(|s| s.origin().trim_start_matches("https://").to_string()),
@@ -177,6 +193,10 @@ async fn write_run(
         }
         _ => (Some("zepp".to_string()), None),
     };
+    // 账号别名跟随执行时的授权快照，避免把重新绑定后的标签写进旧记录。
+    if let Some(label) = readings.and_then(|v| v["account"].as_str()) {
+        account = Some(label.to_owned());
+    }
     sqlx::query(
         "INSERT INTO runs (id, tenant_id, device_id, task_local_id, site, account, business_day, \
          outcome, detail, balance_json, retry_after, trigger, elapsed_ms, created_at) \
@@ -191,7 +211,7 @@ async fn write_run(
     .bind(&job.business_day)
     .bind(outcome)
     .bind(detail)
-    .bind(balance_json)
+    .bind(readings.map(Value::to_string))
     .bind(retry_after)
     .bind(&job.trigger)
     .bind(elapsed_ms)

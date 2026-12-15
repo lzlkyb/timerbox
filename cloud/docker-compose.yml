@@ -11,7 +11,7 @@
 #   mkdir -p data secrets
 #   openssl rand -out secrets/master.key 32 && chmod 400 secrets/master.key
 #   sudo chown -R 10001:10001 data
-#   docker compose up -d --build
+#   先导入版本镜像，再按 README 的首次部署步骤启动。
 #
 # ⚠️ build.context 指向 /home/ubuntu/tb-runtime：这是一个**只放二进制**的目录。
 #    之所以不在 cloud/ 里直接 build，一是这台 1.9G 内存的机器跑不动
@@ -20,7 +20,7 @@
 #      1. 把 cloud/ 源码传到 ~/tb-build
 #      2. 用 rust:1.96.0-bookworm 容器 cargo build --release（产物落在 ~/tb-build/target）
 #      3. 产物复制到 ~/tb-runtime/，用 Dockerfile.runtime 只打包
-#    在有 CI 产镜像的环境里，把 build 段删掉、image 换成 ghcr.io/lzlkyb/timerbox-cloud:latest 即可。
+#    日常切换用 ops/release.py，避免 --build 覆盖保留镜像。
 
 services:
   app:
@@ -31,8 +31,9 @@ services:
       # 所以必须用一个只放二进制的独立目录。
       context: /home/ubuntu/tb-runtime
       dockerfile: Dockerfile
-    image: timerbox-cloud:local
+    image: ${TIMERBOX_CLOUD_IMAGE:-timerbox-cloud:0.2.0}
     restart: unless-stopped
+    stop_grace_period: 35s
     ports:
       # 🔴 必须绑 127.0.0.1。写成 "3000:3000" 会经 iptables 直接暴露到公网，
       #    绕过 ufw 和 Caddy。

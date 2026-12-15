@@ -297,8 +297,16 @@ pub async fn run_forever(state: std::sync::Arc<crate::state::AppState>) {
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        ticker.tick().await;
-        if let Err(e) = deliver_pending(&pool, &keys, &cfg).await {
+        tokio::select! {
+            biased;
+            _ = state.workers.shutdown() => break,
+            _ = ticker.tick() => {}
+        }
+        let result = deliver::deliver_batch(&pool, &keys, &cfg, Some(&state.workers)).await;
+        state
+            .workers
+            .record(crate::workers::Worker::Notify, result.is_ok());
+        if let Err(e) = result {
             tracing::warn!("通知投递失败: {e:#}");
         }
     }

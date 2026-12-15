@@ -88,6 +88,10 @@ pub(super) struct TenantRow {
 #[derive(Template)]
 #[template(path = "admin.html")]
 pub(super) struct AdminView {
+    pub(super) uptime: String,
+    pub(super) migration: i64,
+    pub(super) version: &'static str,
+    pub(super) changelog: &'static str,
     pub(super) csrf: String,
     pub(super) email: String,
     pub(super) tenants: Vec<TenantRow>,

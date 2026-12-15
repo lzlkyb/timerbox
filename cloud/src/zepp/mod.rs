@@ -11,6 +11,7 @@
 use crate::config::{Config, ZeppEndpoints};
 use crate::executor::{MAX_STEP_LIMIT, Verdict};
 use crate::models::TenantId;
+use crate::readings::{StepReading, sample_time};
 use anyhow::{Context, Result, anyhow};
 use chrono::{Timelike, Utc};
 use rand::Rng;
@@ -171,11 +172,16 @@ pub async fn run(
     let mut rng = rand::rngs::OsRng;
     let base = rng.gen_range(lo..=hi);
     // 回读模式下如果云端当天已经有步数，在它的基础上加一点，而不是覆盖
+    let mut reading = StepReading {
+        business_day: business_day.to_owned(),
+        ..Default::default()
+    };
     let step = if spec.verify {
-        let cloud = read_today_steps(ep, &tokens, business_day)
-            .await
-            .unwrap_or(None);
-        match cloud.filter(|c| *c >= u64::from(base)) {
+        reading.capture(
+            read_today_steps(ep, &tokens, business_day).await,
+            sample_time(),
+        );
+        match reading.before.filter(|c| *c >= u64::from(base)) {
             Some(c) => u32::try_from(c + rng.gen_range(150u64..=800)).unwrap_or(base),
             None => base,
         }
@@ -187,20 +193,24 @@ pub async fn run(
 
     if !spec.verify {
         return Ok(Verdict::Done {
-            detail: format!("写入 {step} 步{note}"),
-            balance: None,
+            detail: format!("已提交 {step} 步{note} · 未校验"),
+            balance: Some(json!({"step":step,"reading":reading})),
         });
     }
     let mut cloud_step = None;
+    let mut actual = None;
     for attempt in 0..3 {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        match read_today_steps(ep, &tokens, business_day).await {
+        let read = read_today_steps(ep, &tokens, business_day).await;
+        actual = read.as_ref().ok().copied().flatten();
+        reading.after_at = Some(sample_time());
+        match read {
             Ok(Some(c)) if c == u64::from(step) => {
                 return Ok(Verdict::Done {
                     detail: format!("写入 {step} 步{note} · 回读校验通过"),
-                    balance: Some(json!({ "steps": c })),
+                    balance: Some(json!({ "steps": c, "step":step,"reading":reading })),
                 });
             }
             Ok(Some(c)) => cloud_step = Some(c.to_string()),
@@ -208,7 +218,8 @@ pub async fn run(
             Err(e) => cloud_step = Some(e.to_string()),
         }
     }
-    Ok(Verdict::Failed {
+    Ok(Verdict::ReadbackFailed {
+        balance: json!({"step":step,"steps":actual,"reading":reading}),
         detail: match cloud_step {
             Some(c) if c.chars().all(|ch| ch.is_ascii_digit()) => {
                 format!("写入 {step} 步{note}，回读为 {c} 步：对不上，可能被其它数据源覆盖")

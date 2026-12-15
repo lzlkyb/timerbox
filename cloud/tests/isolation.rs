@@ -273,6 +273,10 @@ async fn admin_invites_and_single_use_join() {
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
     let admin_session = login(&t.app, "admin@example.com", "password-123").await;
+    let html = body_text(get_with_session(&t.app, "/admin", &admin_session).await).await;
+    assert!(html.contains(concat!("云端服务 v", env!("CARGO_PKG_VERSION"))));
+    assert!(html.contains("数据库迁移"));
+    assert!(html.contains("云端更新记录"));
     // CSRF 是双提交：GET 拿 Cookie + 页面里的隐藏字段，POST 两样都要带上
     let (csrf, csrf_cookie) = csrf_from_dashboard(&t.app, &admin_session).await;
     let res = send(

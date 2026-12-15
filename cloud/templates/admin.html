@@ -76,5 +76,14 @@
       </tbody>
     </table>
   </section>
+  <section class="panel">
+    <h2>云端服务 v{{ version }}</h2>
+    <p>已运行 {{ uptime }} · API {{ crate::version::API_VERSION }} · 快照协议 {{ crate::version::SNAPSHOT_SCHEMA }} · 数据库迁移 {{ migration }}</p>
+    <p class="muted small">构建于 {{ crate::version::BUILT_AT }} · 提交 <code>{{ crate::version::REVISION }}</code></p>
+    <details class="confirm-action confirm-action-neutral">
+      <summary>云端更新记录</summary>
+      <pre class="release-notes">{{ changelog }}</pre>
+    </details>
+  </section>
 </main>
 {% endblock %}

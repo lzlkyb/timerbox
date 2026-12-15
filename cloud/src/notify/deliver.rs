@@ -273,6 +273,15 @@ async fn deliver_one(
 /// 至多 [`DELIVER_CONCURRENCY`] 条同时投递；同一租户的启用渠道在一轮里只查一次、
 /// 只解一次密，不用每条通知都重新走一遍数据库与解密。
 pub async fn deliver_pending(pool: &SqlitePool, keys: &Keyring, cfg: &Config) -> Result<usize> {
+    deliver_batch(pool, keys, cfg, None).await
+}
+
+pub(super) async fn deliver_batch(
+    pool: &SqlitePool,
+    keys: &Keyring,
+    cfg: &Config,
+    workers: Option<&crate::workers::Workers>,
+) -> Result<usize> {
     let now = Utc::now().timestamp();
     let due: Vec<Notification> = sqlx::query_as(
         "SELECT id, tenant_id, level, dedup, title, body, status, attempts, next_at, created_at, \
@@ -309,14 +318,23 @@ pub async fn deliver_pending(pool: &SqlitePool, keys: &Keyring, cfg: &Config) ->
     }
 
     let mut sent_count = 0;
+    let mut first_error = None;
     while let Some(joined) = tasks.join_next().await {
+        // 等其他投递落库再退出，避免一条失败取消了同批已发送的通知。
+        if let Some(workers) = workers {
+            workers.progress(crate::workers::Worker::Notify);
+        }
         match joined {
             Ok(Ok(sent)) => sent_count += usize::from(sent),
-            Ok(Err(e)) => return Err(e),
-            Err(e) => return Err(anyhow!("通知投递任务异常: {e}")),
+            Ok(Err(e)) => {
+                first_error.get_or_insert(e);
+            }
+            Err(e) => {
+                first_error.get_or_insert_with(|| anyhow!("通知投递任务异常: {e}"));
+            }
         }
     }
-    Ok(sent_count)
+    first_error.map_or(Ok(sent_count), Err)
 }
 
 pub(super) async fn finish(pool: &SqlitePool, id: &str, status: &str, reason: &str) -> Result<()> {

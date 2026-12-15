@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 /// 每次抓取要跑多条整表 COUNT/GROUP BY：20 秒内的重复抓取直接复用上一份文本。
 const CACHE_TTL: Duration = Duration::from_secs(20);
 
-fn text_ok(body: String) -> Response {
+fn text_ok(state: &AppState, mut body: String) -> Response {
+    // 聚合查询仍走缓存，循环退出与恢复必须能立即观察到。
+    state.workers.append_metrics(&mut body);
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -56,7 +58,7 @@ pub async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Respo
         if let Some((at, text)) = cached.as_ref()
             && now.duration_since(*at) < CACHE_TTL
         {
-            return text_ok(text.clone());
+            return text_ok(&state, text.clone());
         }
     }
 
@@ -70,10 +72,10 @@ pub async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Respo
         }
         Err(e) => {
             tracing::error!("读取指标失败: {e:#}");
-            "metrics unavailable\n".to_string()
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
     };
-    text_ok(text)
+    text_ok(&state, text)
 }
 
 /// 定长比较：长度不同直接 false，否则把差异按位或到同一个字节上再判断。
@@ -106,9 +108,8 @@ async fn collect(pool: &sqlx::SqlitePool) -> anyhow::Result<String> {
            WHERE started_at>=unixepoch()-900 AND scheduled_at>0 AND attempts=1 ORDER BY delay)
            SELECT coalesce((SELECT delay FROM delays LIMIT 1 OFFSET (SELECT max(0,(count(*)*95-1)/100) FROM delays)),0)"),
     ] {
-        if let Ok(n) = single(sql).await {
-            let _ = writeln!(out, "{name} {n}");
-        }
+        let n = single(sql).await?;
+        let _ = writeln!(out, "{name} {n}");
     }
     for (metric, table) in [("timerbox_runs", "runs")] {
         let rows: Vec<(String, i64)> = sqlx::query_as(&format!(

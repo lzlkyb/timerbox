@@ -271,9 +271,16 @@ pub(crate) fn redirect_with_cookie(location: &str, cookie: String) -> Response {
 // ---------- 健康检查 ----------
 
 async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
-    // 探活要能反映数据库：库打不开时让编排器重启，而不是继续返回 ok
-    let db_ok = sqlx::query("SELECT 1").execute(&state.pool).await.is_ok();
-    let status = if db_ok {
+    let ok = state.workers.healthy()
+        && matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                sqlx::query("SELECT 1").execute(&state.pool)
+            )
+            .await,
+            Ok(Ok(_))
+        );
+    let status = if ok {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
@@ -281,7 +288,7 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
     (
         status,
         axum::Json(json!({
-            "ok": db_ok,
+            "ok": ok,
             "service": "timerbox-cloud",
             "version": env!("CARGO_PKG_VERSION"),
         })),

@@ -13,14 +13,17 @@ async fn newapi_checks_in_once_and_never_resubmits() {
     assert_eq!(job(&t, "site-checkin-1").await.0, "done");
     assert_eq!(claim_state(&t).await.as_deref(), Some("done"));
     assert!(shared.lock().unwrap().posts == 1);
-    let detail: String = sqlx::query_scalar(
-        "SELECT detail FROM runs WHERE tenant_id = ? AND outcome = 'checked-in'",
-    )
-    .bind(t.tenant.0)
-    .fetch_one(&t.pool)
-    .await
-    .unwrap();
-    assert!(detail.contains("获得 42"), "实际：{detail}");
+    let results = device::runs_since(&t.pool, t.tenant, device_id_of(&t).await, 0, 20)
+        .await
+        .unwrap();
+    let values = results[0].readings.as_ref().unwrap();
+    assert_eq!(values["balance"]["reward"]["amount"], 42);
+    assert_eq!(values["balance"]["before"]["quota"], 1_000_000);
+    let detail = executor::balance_text(Some(&values.to_string())).unwrap();
+    assert!(
+        detail.contains("获得 42 额度") && detail.contains("余额净增 0 额度"),
+        "实际：{detail}"
+    );
 
     // 同一天再来一个作业：账本说已经完成，直接判「已签过」，不再发 POST
     drop_job(&t, "site-checkin-1").await;
@@ -151,6 +154,12 @@ async fn zepp_writes_steps_and_reads_back() {
         .await
         .unwrap();
     assert!(detail.contains("回读校验通过"), "实际：{detail}");
+    let results = device::runs_since(&t.pool, t.tenant, device_id_of(&t).await, 0, 20)
+        .await
+        .unwrap();
+    let values = results[0].readings.as_ref().unwrap();
+    assert_eq!(values["reading"]["before"], 0);
+    assert_eq!(values["steps"], values["step"]);
     let steps = shared.lock().unwrap().steps.unwrap_or(0);
     assert!((2500..=6000).contains(&steps), "步数 {steps} 不在预期区间");
 }

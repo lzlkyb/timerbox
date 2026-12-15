@@ -6,11 +6,81 @@
 
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use url::Url;
 
+/// 每个作业都新建 Client 会重新解析 DNS、重建连接池与 TLS 配置（rustls 纯软件实现，
+/// 在 1 vCPU 上是重操作），复用它能把连接留给下一次请求。
+///
+/// 缓存 60 秒后到期重建：既保留「DNS 解析结果钉进客户端防重绑定」的防护
+/// （解析结果不会被长期信任），也限制内存里客户端/连接的数量。
+const CLIENT_TTL: Duration = Duration::from_secs(60);
+const CLIENT_CACHE_MAX: usize = 128;
+
+struct CachedClient {
+    expires_at: Instant,
+    client: Client,
+    url: Url,
+}
+
+type CacheKey = (String, bool);
+
+fn cache() -> &'static Mutex<HashMap<CacheKey, CachedClient>> {
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, CachedClient>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_get(key: &CacheKey, now: Instant) -> Option<(Client, Url)> {
+    let mut map = cache().lock().unwrap_or_else(|e| e.into_inner());
+    match map.get(key) {
+        Some(entry) if entry.expires_at > now => Some((entry.client.clone(), entry.url.clone())),
+        Some(_) => {
+            map.remove(key);
+            None
+        }
+        None => None,
+    }
+}
+
+fn cache_put(key: CacheKey, client: Client, url: Url, now: Instant) {
+    let mut map = cache().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, entry| entry.expires_at > now);
+    // 到期清理后仍超过上限：踢掉一个最老的，避免被大量不同站点撑爆内存
+    while map.len() >= CLIENT_CACHE_MAX {
+        let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, entry)| entry.expires_at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        map.remove(&oldest);
+    }
+    map.insert(
+        key,
+        CachedClient {
+            expires_at: now + CLIENT_TTL,
+            client,
+            url,
+        },
+    );
+}
+
 pub async fn client_for(origin: &str, allow_private: bool) -> Result<(Client, Url)> {
+    let key = (origin.to_string(), allow_private);
+    let now = Instant::now();
+    if let Some(hit) = cache_get(&key, now) {
+        return Ok(hit);
+    }
+    let (client, url) = build_client(origin, allow_private).await?;
+    cache_put(key, client.clone(), url.clone(), now);
+    Ok((client, url))
+}
+
+async fn build_client(origin: &str, allow_private: bool) -> Result<(Client, Url)> {
     let url = Url::parse(origin).map_err(|_| anyhow::anyhow!("站点地址不是合法 URL"))?;
     match url.scheme() {
         "https" => {}
@@ -138,5 +208,29 @@ mod tests {
         // 不允许内网时，回环地址直接拒绝，不会真的发请求
         assert!(client_for("http://127.0.0.1:1", false).await.is_err());
         assert!(client_for("http://127.0.0.1:1", true).await.is_ok());
+    }
+
+    /// 缓存命中复用同一个客户端，但超过 TTL 必须失效重新解析 DNS。
+    #[tokio::test]
+    async fn cached_clients_expire_after_ttl() {
+        // 用独立端口，避免和上面用例共享全局缓存键
+        let origin = "http://127.0.0.1:39999";
+        let key = (origin.to_string(), true);
+        let (client, url) = client_for(origin, true).await.unwrap();
+        let t0 = Instant::now();
+        cache_put(key.clone(), client, url.clone(), t0);
+
+        let (hit, hit_url) = cache_get(&key, t0 + Duration::from_secs(30)).expect("TTL 内应命中");
+        assert_eq!(hit_url, url);
+        drop(hit);
+        assert!(
+            cache_get(&key, t0 + Duration::from_secs(61)).is_none(),
+            "超过 60 秒必须重新解析，不能长期信任旧的 DNS 结果"
+        );
+        // 再次请求会重建并重新入缓存
+        let (again, again_url) = client_for(origin, true).await.unwrap();
+        assert_eq!(again_url, url);
+        drop(again);
+        assert!(cache_get(&key, Instant::now()).is_some());
     }
 }

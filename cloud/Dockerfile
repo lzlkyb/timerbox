@@ -9,7 +9,9 @@ WORKDIR /app
 # 部署机到 crates.io 不可达（2026-12-14 实测卡在 `Updating crates.io index`），
 # 只有 rsproxy 镜像通。写进 $CARGO_HOME 而不是仓库里的 .cargo/config.toml —— 
 # 后者会让本地 `cd cloud && cargo test` 也被换成镜像源。
-RUN printf '[source.crates-io]\nreplace-with = "rsproxy-sparse"\n\n[source.rsproxy-sparse]\nregistry = "sparse+https://rsproxy.cn/index/"\n' > "$CARGO_HOME/config.toml"
+ARG USE_RSPROXY=1
+RUN if [ "$USE_RSPROXY" = 1 ]; then \
+    printf '[source.crates-io]\nreplace-with = "rsproxy-sparse"\n\n[source.rsproxy-sparse]\nregistry = "sparse+https://rsproxy.cn/index/"\n' > "$CARGO_HOME/config.toml"; fi
 # 1.9G 内存 + 2G swap 的部署机：293 个包按默认并行编会 OOM，钉到 2 路。
 ENV CARGO_BUILD_JOBS=2
 COPY Cargo.toml Cargo.lock ./
@@ -19,10 +21,26 @@ RUN mkdir -p src \
     && printf '' > src/lib.rs \
     && cargo build --release --locked
 COPY . .
+ARG TIMERBOX_REVISION
+ARG TIMERBOX_BUILT_AT
 RUN touch src/main.rs src/lib.rs && cargo build --release --locked
 
 FROM debian:bookworm-slim
-RUN apt-get update \
+ARG TIMERBOX_VERSION
+ARG TIMERBOX_REVISION
+ARG TIMERBOX_BUILT_AT
+# 部署机（国内）到 deb.debian.org 下载 8.8MB 的 Packages 会挂住十分钟以上（2026-12-15 实测，
+# BuildKit 构建容器内必现；apt 默认无超时）。CI 不传该参数保持官方源；部署机构建时传
+# --build-arg APT_MIRROR=mirrors.tencentyun.com 改用内网源。Acquire 超时与重试兜底，
+# 即使源短暂卡住也能快速失败重试，不会无限挂起。
+ARG APT_MIRROR=
+LABEL org.opencontainers.image.version="$TIMERBOX_VERSION" \
+      org.opencontainers.image.revision="$TIMERBOX_REVISION" \
+      org.opencontainers.image.created="$TIMERBOX_BUILT_AT"
+RUN if [ -n "$APT_MIRROR" ]; then \
+        sed -i "s|http://deb.debian.org|http://$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources; \
+    fi \
+    && apt-get -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3 update \
     && apt-get install -y --no-install-recommends ca-certificates curl sqlite3 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 app \

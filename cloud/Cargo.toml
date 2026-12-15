@@ -1,6 +1,6 @@
 [package]
 name = "timerbox-cloud"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "TimerBox 云端控制面（多租户，自托管）"
@@ -48,7 +48,17 @@ block-padding = { version = "0.3", features = ["std"] }
 uuid = { version = "1", features = ["v4"] }
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls-tls"] }
 
+[build-dependencies]
+chrono = "0.4"
+
 [dev-dependencies]
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+
+# 部署机 1.9 GB 内存 + 2 路并行：只开 thin LTO（构建内存和耗时可控），
+# 产物去掉调试符号，镜像里只有二进制，体积小一截。别开 codegen-units=1，
+# 那会让构建内存翻倍、在部署机上 OOM。
+[profile.release]
+lto = "thin"
+strip = "symbols"
