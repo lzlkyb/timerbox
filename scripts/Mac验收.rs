@@ -119,14 +119,9 @@ pub async fn relaunch(app: &AppHandle) -> Result<bool, String> {
     }
     relaunch_note(&case, "menu-sent");
     unsafe extern "C" {
-        fn p3_command_q() -> i32;
+        fn p3_command_q();
     }
-    let name = case.clone();
-    app.run_on_main_thread(move || unsafe {
-        if p3_command_q() == 0 {
-            let _ = fs::write(root().join(format!("relaunch-{name}.txt")), "menu-not-handled");
-        }
-    })
-    .map_err(|_| relaunch_note(&case, "menu-dispatch"))?;
+    app.run_on_main_thread(|| unsafe { p3_command_q() })
+        .map_err(|_| relaunch_note(&case, "menu-dispatch"))?;
     Ok(true)
 }
