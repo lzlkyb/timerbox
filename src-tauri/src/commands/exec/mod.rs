@@ -152,7 +152,22 @@ pub fn trigger_task_with(
             manual_result(&task, trigger, target, day, outcome)
         }
     };
-    finish(app, &state, &task, trigger, outcome)
+    let summary = finish(app, &state, &task, trigger, outcome);
+    // 交接也持有 run_lock，避免请求结束后读到旧标记。
+    if let Some(plan) = plan
+        && summary.total > 0
+        && trigger != "重试"
+        && let Some(at) = chrono::DateTime::from_timestamp(plan.slot_ts, 0)
+    {
+        let at = at.with_timezone(&chrono::Local);
+        crate::marker::mark(
+            &state.data_dir,
+            task_id,
+            &at.format("%F").to_string(),
+            &at.format("%H:%M").to_string(),
+        );
+    }
+    summary
 }
 
 /// 触发了但没有真的执行：不写日志，只通知前端这一轮结束了。

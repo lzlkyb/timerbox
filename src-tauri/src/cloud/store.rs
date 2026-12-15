@@ -7,7 +7,16 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
+
+/// 进程内每次成功写盘就自增一次：同步线程据此判断手里的缓存还新不新。
+static SAVE_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// 当前写盘代号。配合 [`load`] 的调用方做缓存：代号没变就没必要再读盘解密。
+pub fn generation() -> u64 {
+    SAVE_GEN.load(Ordering::SeqCst)
+}
 
 /// 官方云端地址。发布构建用 `TIMERBOX_CLOUD_ORIGIN` 覆盖；没设时用占位常量。
 ///
@@ -161,6 +170,7 @@ pub fn save(data_dir: &Path, st: &CloudState) -> Result<()> {
     let json = serde_json::to_vec(st)?;
     let enc = crate::store::encrypt(&json)?;
     crate::atomic::write(&file(data_dir), enc.as_bytes())?;
+    SAVE_GEN.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
 

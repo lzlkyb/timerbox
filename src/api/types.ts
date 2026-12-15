@@ -69,6 +69,7 @@ export function specOf(t: TaskConfig): TaskSpec {
 
 export interface AppConfig {
   schema: number;
+  handoffs?: Record<string, { pending: boolean; cloud: boolean }>;
   accounts: Account[];
   tasks: TaskConfig[];
   sleep_gap_secs: number;

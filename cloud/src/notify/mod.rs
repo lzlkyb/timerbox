@@ -218,8 +218,8 @@ pub async fn remove(pool: &SqlitePool, tenant: TenantId, kind: &str) -> Result<(
     Ok(())
 }
 
-async fn enabled_channels(
-    pool: &SqlitePool,
+async fn enabled_channels<'e>(
+    db: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     keys: &Keyring,
     tenant: TenantId,
 ) -> Result<Vec<(String, ChannelConfig)>> {
@@ -227,7 +227,7 @@ async fn enabled_channels(
         "SELECT kind, config_enc, key_version FROM channels WHERE tenant_id = ? AND enabled = 1",
     )
     .bind(tenant.0)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await?;
     let mut out = Vec::new();
     for (kind, sealed, version) in rows {
@@ -287,6 +287,21 @@ pub async fn list(pool: &SqlitePool, keys: &Keyring, tenant: TenantId) -> Result
         });
     }
     Ok(out)
+}
+
+/// 通知投递独立循环：与执行器分开，慢 SMTP 不拖调度，慢作业也不拖通知。
+pub async fn run_forever(state: std::sync::Arc<crate::state::AppState>) {
+    let pool = state.pool.clone();
+    let keys = state.keys.clone();
+    let cfg = state.config.clone();
+    let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        if let Err(e) = deliver_pending(&pool, &keys, &cfg).await {
+            tracing::warn!("通知投递失败: {e:#}");
+        }
+    }
 }
 
 #[cfg(test)]

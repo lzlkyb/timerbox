@@ -9,73 +9,62 @@ pub async fn trigger(
     device: i64,
     task_local_id: &str,
 ) -> Result<Trigger> {
-    let task: Option<(String, String)> = sqlx::query_as(
-        "SELECT kind, timezone FROM tasks \
-         WHERE tenant_id = ? AND device_id = ? AND local_id = ? AND executor = 'cloud'",
-    )
-    .bind(tenant.0)
-    .bind(device)
-    .bind(task_local_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some((kind, timezone)) = task else {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let task: Option<(String, String, i64, String)> = sqlx::query_as(
+        "SELECT kind, timezone, schedule_version, plan FROM tasks JOIN tenants ON tenants.id=tasks.tenant_id
+         WHERE tenant_id=? AND device_id=? AND local_id=? AND executor='cloud' AND enabled=1 AND tenants.status='active'",
+    ).bind(tenant.0).bind(device).bind(task_local_id).fetch_optional(&mut *tx).await?;
+    let Some((kind, timezone, version, plan)) = task else {
         return Ok(Trigger::NotCloud);
     };
-    let day = today_in(&timezone);
     let now = Utc::now().timestamp();
-    if !crate::quota::cloud_runs_available(pool, tenant, &timezone, now).await? {
-        return Ok(Trigger::QuotaFull);
-    }
-    // 一天里可能有多条作业（每个时间点一条），手动触发只认最近那条：
-    // 已经有就复用，不再叠加一条。
-    let existing: Option<(String, String)> = sqlx::query_as(
-        "SELECT id, status FROM cloud_jobs \
-         WHERE tenant_id = ? AND device_id = ? AND task_local_id = ? AND business_day = ? \
-         ORDER BY slot DESC LIMIT 1",
-    )
-    .bind(tenant.0)
-    .bind(device)
-    .bind(task_local_id)
-    .bind(&day)
-    .fetch_optional(pool)
-    .await?;
-    match existing {
-        Some((id, status)) => match status.as_str() {
+    let day = today_in(&timezone);
+    let existing: Option<(String,String)>=sqlx::query_as(
+        "SELECT id,status FROM cloud_jobs WHERE tenant_id=? AND device_id=? AND task_local_id=? AND business_day=?
+         ORDER BY (status IN ('running','queued') AND schedule_version=?) DESC, slot DESC LIMIT 1",
+    ).bind(tenant.0).bind(device).bind(task_local_id).bind(&day).bind(version).fetch_optional(&mut *tx).await?;
+    if let Some((id, status)) = existing {
+        match status.as_str() {
             "done" => return Ok(Trigger::AlreadyDone),
-            "queued" | "running" => return Ok(Trigger::AlreadyQueued),
+            "running" => return Ok(Trigger::AlreadyQueued),
             _ => {
-                // 不清零 attempts：手动触发只是额外给一次机会，累计次数仍然生效，
-                // 否则每点一次又获得 MAX_ATTEMPTS 次后台自动重试（原来 attempts = 0）。
-                sqlx::query(
-                    "UPDATE cloud_jobs SET status = 'queued', run_at = ?, detail = '', \
-                     updated_at = ? WHERE id = ?",
-                )
-                .bind(now)
-                .bind(now)
-                .bind(&id)
-                .execute(pool)
-                .await?;
+                // 并发点击不能重置退避和尝试次数。旧版本已失效的排队作业可由用户重新发起。
+                let changed=sqlx::query("UPDATE cloud_jobs SET status='queued',run_at=?,detail='',updated_at=?,
+                    schedule_version=?, scheduled_at=?, kind=? WHERE id=? AND (status<>'queued' OR schedule_version<>?)")
+                    .bind(now).bind(now).bind(version).bind(now).bind(&kind).bind(id).bind(version)
+                    .execute(&mut *tx).await?.rows_affected();
+                if changed == 0 {
+                    return Ok(Trigger::AlreadyQueued);
+                }
             }
-        },
-        None => {
-            sqlx::query(
-                "INSERT INTO cloud_jobs (id, tenant_id, device_id, task_local_id, kind, \
-                 business_day, slot, status, attempts, run_at, trigger, detail, updated_at, created_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, -1, 'queued', 0, ?, 'web', '', ?, ?)",
-            )
-            .bind(new_id())
-            .bind(tenant.0)
-            .bind(device)
-            .bind(task_local_id)
-            .bind(&kind)
-            .bind(&day)
-            .bind(now)
-            .bind(now)
-            .bind(now)
-            .execute(pool)
-            .await?;
         }
+    } else {
+        let (start, end) = crate::quota::day_window(&timezone, now);
+        let used:i64=sqlx::query_scalar("SELECT count(*) FROM cloud_jobs WHERE tenant_id=? AND created_at>=? AND created_at<? AND trigger <> 'handoff'")
+            .bind(tenant.0).bind(start).bind(end).fetch_one(&mut *tx).await?;
+        if used >= crate::quota::limits(&plan).cloud_runs {
+            return Ok(Trigger::QuotaFull);
+        }
+        sqlx::query(
+            "INSERT INTO cloud_jobs (id,tenant_id,device_id,task_local_id,kind,business_day,slot,
+            run_at,trigger,updated_at,created_at,schedule_version,scheduled_at)
+            VALUES (?,?,?,?,?,?,-1,?,'web',?,?,?,?)",
+        )
+        .bind(new_id())
+        .bind(tenant.0)
+        .bind(device)
+        .bind(task_local_id)
+        .bind(kind)
+        .bind(day)
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .bind(version)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
     }
+    tx.commit().await?;
     Ok(Trigger::Queued)
 }
 
@@ -90,23 +79,4 @@ pub async fn recent_jobs(pool: &SqlitePool, tenant: TenantId, limit: i64) -> Res
     .fetch_all(pool)
     .await?;
     Ok(rows)
-}
-
-/// 后台循环。单进程、串行执行，够用且好推理；每轮失败只记日志，不影响下一轮。
-pub async fn run_forever(state: Arc<crate::state::AppState>) {
-    let pool = state.pool.clone();
-    let keys = state.keys.clone();
-    let cfg = state.config.clone();
-    loop {
-        match tick(&pool, &keys, &cfg).await {
-            Ok(0) => {}
-            Ok(n) => tracing::info!("云端执行器处理了 {n} 个作业"),
-            Err(e) => tracing::error!("云端执行器这一轮失败: {e:#}"),
-        }
-        // 通知也每轮看一眼：没有到期的通知时只是一条空查询
-        if let Err(e) = crate::notify::deliver_pending(&pool, &keys, &cfg).await {
-            tracing::warn!("通知投递失败: {e:#}");
-        }
-        tokio::time::sleep(Duration::from_secs(30)).await;
-    }
 }

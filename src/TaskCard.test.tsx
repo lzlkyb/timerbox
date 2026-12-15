@@ -77,6 +77,7 @@ async function mount(
   over: {
     accountCount?: number;
     templates?: SiteTemplate[];
+    handingOff?: boolean;
     onSetCloud?: (task: TaskConfig, enabled: boolean) => Promise<void>;
   } = {},
 ) {
@@ -96,6 +97,7 @@ async function mount(
         onRemove={vi.fn()}
         onBind={onBind}
         onUnbind={onUnbind}
+        handingOff={over.handingOff}
         onSetCloud={over.onSetCloud}
         onNotify={onNotify}
       />,
@@ -248,6 +250,12 @@ describe("刷步任务卡不受影响", () => {
 
 describe("由云端执行", () => {
   /** 「执行位置」里的开关。展开设置之后才有 */
+  it("交接回执到达前显示等待同步并锁住位置", async () => {
+    await mount({ ...zeppTask, cloud: true }, [], false, { handingOff: true, onSetCloud: vi.fn() });
+    expect(host.textContent).toContain("等待同步");
+    expect(host.querySelectorAll(".task-location button:disabled")).toHaveLength(2);
+  });
+
   function cloudSwitch(): HTMLInputElement | null {
     return host.querySelector<HTMLInputElement>('input[aria-label="由云端执行"]');
   }

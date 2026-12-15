@@ -204,7 +204,21 @@ fn unpairing_takes_every_delegated_task_back_and_collects_its_credentials() {
     // 刷步任务由云端执行；另一个站点任务本来就是本地的
     cfg.tasks = vec![zepp_task(true), a, b, site_task("c1"), c];
 
+    for id in [cfg.tasks[0].id.clone(), "removed".into()] {
+        cfg.handoffs.insert(
+            id,
+            config::Handoff {
+                id: "old".into(),
+                version: 1,
+                pending: true,
+                cloud: true,
+                last: Default::default(),
+            },
+        );
+    }
     let (keys, flipped) = take_back(&mut cfg);
+    assert!(cfg.handoffs.is_empty());
+    assert!(!cfg.tasks[0].enabled);
 
     assert_eq!(flipped, 4, "三个站点任务加一个刷步任务");
     assert_eq!(

@@ -20,12 +20,14 @@ use serde_json::{Value, json};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
+mod handoff;
 mod pull;
+use handoff::send_snapshot;
 
 pub use pull::*;
 
@@ -41,6 +43,34 @@ const FALLBACK_TIMEZONE: &str = "Asia/Shanghai";
 /// 手动同步与后台同步可能同时发生，串行化，免得来回覆盖 last_sync。
 static PUSH_LOCK: Mutex<()> = Mutex::new(());
 
+/// 复用的 HTTP 客户端：每次新建阻塞客户端都会另起一个运行时线程并重新加载 TLS，
+/// 30 秒一轮重建一次不划算。连接池只有地址或令牌变了才换（被 401 拒掉的那只也换）。
+struct CachedClient {
+    origin: String,
+    token: String,
+    client: Arc<CloudClient>,
+}
+
+static CLIENT_CACHE: Mutex<Option<CachedClient>> = Mutex::new(None);
+
+fn cached_client(origin: &str, token: &str) -> Result<Arc<CloudClient>, String> {
+    let mut cache = CLIENT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = cache.as_ref()
+        && cached.origin == origin
+        && cached.token == token
+        && !cached.client.revoked()
+    {
+        return Ok(Arc::clone(&cached.client));
+    }
+    let client = Arc::new(CloudClient::new(origin, token)?);
+    *cache = Some(CachedClient {
+        origin: origin.to_string(),
+        token: token.to_string(),
+        client: Arc::clone(&client),
+    });
+    Ok(client)
+}
+
 /// 这台电脑的时区（IANA 名）。云端按它算「到点」与业务日，所以必须跟着电脑走：
 /// 电脑在别的时区时，08:30 指的是那边的 08:30。读不出来退回北京时间。
 fn local_timezone() -> String {
@@ -55,7 +85,7 @@ fn local_timezone() -> String {
 /// 把整份快照连同其它任务一起拖垮。站点能不能上云只认
 /// [`config::template_cloud_capable`]，与开启云端执行时的检查是同一条判断。
 fn snapshot_json(cfg: &AppConfig, cloud_tasks_only: bool) -> Value {
-    let now = chrono::Utc::now().timestamp();
+    // 服务器会为缺省 updated_at 填写接收时间。快照只含业务字段，避免每次心跳都触发全量写入。
     let timezone = local_timezone();
     let tasks: Vec<Value> = cfg
         .tasks
@@ -85,18 +115,26 @@ fn snapshot_json(cfg: &AppConfig, cloud_tasks_only: bool) -> Value {
                 "local_id": t.id,
                 "kind": kind,
                 "name": t.name,
-                "executor": if t.cloud && cloud_capable { "cloud" } else { "local" },
+                "executor": if t.cloud && cfg.handoffs.get(&t.id).is_none_or(|h| h.cloud) && cloud_capable { "cloud" } else { "local" },
                 "enabled": t.enabled,
                 "schedule": t.schedule,
                 "template_id": template_id,
                 "connection_local_id": connection_local_id,
                 "cloud_capable": cloud_capable,
                 "timezone": if matches!(t.spec,TaskSpec::DailyCheckin{..}) { FALLBACK_TIMEZONE } else { &timezone },
-                "updated_at": now,
             }))
         })
         .collect();
-    json!({ "schema": 1, "tasks": tasks })
+    let handoffs: std::collections::BTreeMap<_, _> = cfg
+        .handoffs
+        .iter()
+        .filter(|(id, _)| {
+            tasks
+                .iter()
+                .any(|t| t["local_id"].as_str() == Some(id.as_str()))
+        })
+        .collect();
+    json!({ "schema": if handoffs.is_empty() {1} else {2}, "tasks": tasks, "handoffs": handoffs })
 }
 
 /// 立刻推一轮快照。失败时把原因记进 `last_error`，不弹窗、不阻塞执行。
@@ -113,9 +151,9 @@ pub fn push(app: &AppHandle) -> Result<usize, String> {
         .lock()
         .map(|c| c.clone())
         .unwrap_or_else(|e| e.into_inner().clone());
-    let tasks = snapshot_json(&cfg, st.cloud_tasks_only)["tasks"].clone();
-    let client = CloudClient::new(&st.server_origin(), &st.token)?;
-    let n = match client.snapshot(&tasks) {
+    let snapshot = snapshot_json(&cfg, st.cloud_tasks_only);
+    let client = cached_client(&st.server_origin(), &st.token)?;
+    let n = match send_snapshot(app, &client, &snapshot) {
         Ok(n) => n,
         Err(e) => {
             store::note_error(&data_dir, &e);
@@ -138,6 +176,11 @@ pub fn start(app: AppHandle) {
         let mut last_push: i64 = 0;
         // 上一次拉云端执行结果失败的原因。同一个失败每 30 秒重来一次，只记第一次
         let mut runs_error = String::new();
+        // 云端状态来自 cloud.dat：没有别处写过就不必每轮重新读盘解密
+        let mut cached_state: Option<(u64, CloudState)> = None;
+        // 本地最后还有没有任务在云端跑。最后一个云任务关掉后再补拉一轮，
+        // 以免错过它刚切回本机时还在跑的那一次；之后不再发空请求。
+        let mut had_cloud_tasks = true;
         loop {
             std::thread::sleep(TICK);
             if app.state::<AppState>().quitting.load(Ordering::SeqCst) {
@@ -145,12 +188,20 @@ pub fn start(app: AppHandle) {
             }
             let state = app.state::<AppState>();
             let data_dir = state.data_dir.clone();
-            let st = store::load(&data_dir);
+            let stamp = store::generation();
+            let st = match &cached_state {
+                Some((seen, cached)) if *seen == stamp => cached.clone(),
+                _ => {
+                    let fresh = store::load(&data_dir);
+                    cached_state = Some((stamp, fresh.clone()));
+                    fresh
+                }
+            };
             if !st.paired() {
                 last_hash.clear();
                 continue;
             }
-            let client = match CloudClient::new(&st.server_origin(), &st.token) {
+            let client = match cached_client(&st.server_origin(), &st.token) {
                 Ok(c) => c,
                 Err(e) => {
                     store::note_error(&data_dir, &e);
@@ -174,19 +225,32 @@ pub fn start(app: AppHandle) {
 
             // 整份替换会删除缺失的任务，后台旧快照不能越过用户刚完成的切换。
             let push_guard = PUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let tasks = {
+            if stamp != store::generation()
+                && !revocation_still_applies(&store::load(&data_dir), &st.token)
+            {
+                continue;
+            }
+            let (snapshot, has_cloud_tasks) = {
                 let state = app.state::<AppState>();
                 let cfg = state
                     .config
                     .lock()
                     .map(|c| c.clone())
                     .unwrap_or_else(|e| e.into_inner().clone());
-                snapshot_json(&cfg, st.cloud_tasks_only)["tasks"].clone()
+                let snapshot = snapshot_json(&cfg, st.cloud_tasks_only);
+                // 以快照里真正交给云端的任务为准（交接过渡期 executor 可能是 local）
+                let has = snapshot["tasks"]
+                    .as_array()
+                    .is_some_and(|tasks| tasks.iter().any(|t| t["executor"] == "cloud"));
+                (snapshot, has)
             };
-            let hash = hash_json(&tasks);
+            let hash = hash_json(&snapshot);
             let now = chrono::Utc::now().timestamp();
-            if hash != last_hash || now - last_push >= FULL_PUSH_SECS {
-                match client.snapshot(&tasks) {
+            if handoff::needs_retry(&snapshot)
+                || hash != last_hash
+                || now - last_push >= FULL_PUSH_SECS
+            {
+                match send_snapshot(&app, &client, &snapshot) {
                     Ok(_) => {
                         last_hash = hash;
                         last_push = now;
@@ -204,8 +268,12 @@ pub fn start(app: AppHandle) {
                 continue;
             }
 
-            // 放在最后：拉结果出任何岔子都不能让上面的心跳与快照受影响
-            pull_runs(&app, &client, &mut runs_error);
+            // 放在最后：拉结果出任何岔子都不能让上面的心跳与快照受影响。
+            // 本机没有云端任务时不发这个空请求（旧状态还要补一次游标初始化）。
+            if has_cloud_tasks || had_cloud_tasks || st.cloud_runs_since <= 0 {
+                pull_runs(&app, &client, &mut runs_error);
+            }
+            had_cloud_tasks = has_cloud_tasks;
             if client.revoked() {
                 on_revoked(&app, &st.token);
             }
@@ -252,7 +320,9 @@ fn revoked_notice(flipped: usize, unsaved: Option<&str>) -> String {
             "{HEAD}由云端执行的 {n} 个任务没能改回本地执行（配置保存失败：{e}），\
              重启后请在任务卡上手动关闭「由云端执行」"
         ),
-        (n, None) => format!("{HEAD}原来由云端执行的 {n} 个任务已改回在这台电脑上运行。"),
+        (n, None) => {
+            format!("{HEAD}{n} 个任务已切回本机，无法核实交接结果的任务已暂停，请核实后再启用。")
+        }
     }
 }
 

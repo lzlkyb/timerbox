@@ -209,6 +209,20 @@ pub fn cancel_site_bind(state: State<AppState>) {
 
 pub(super) fn unbind_core(app: &AppHandle, connection: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
+    // 先确认可以交接，再移除本地授权。
+    let needs_handoff = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .tasks
+        .iter()
+        .any(|t| {
+            t.cloud
+                && matches!(&t.spec, TaskSpec::SiteCheckin { connection: c, .. } if c == connection)
+        });
+    if needs_handoff {
+        crate::cloud::creds::require_handoff(&state)?;
+    }
     let lock = state.profile_lock(connection);
     // 先确认没有浏览器正在用这个配置目录
     let _lease =

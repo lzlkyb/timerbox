@@ -61,6 +61,7 @@ pub(super) async fn api_meta() -> impl IntoResponse {
         "service": "timerbox-cloud",
         "version": env!("CARGO_PKG_VERSION"),
         "api_version": 1,
+        "snapshot_schema": 2,
         "registration": "invite",
     }))
 }

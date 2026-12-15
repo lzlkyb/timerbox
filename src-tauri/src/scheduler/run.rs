@@ -4,8 +4,6 @@ use super::*;
 pub(super) struct Due {
     task_id: String,
     kind: Kind,
-    /// 配置里写的时间点（HH:MM），用于写 marker
-    slot_label: String,
     /// 本轮所属的计划实例；重试沿用排它时的那个实例
     slot_ts: Option<i64>,
     fire_ts: i64,
@@ -74,7 +72,6 @@ pub(super) fn run_loop(
                     let summary = crate::commands::trigger_task_with(app, &task_id, "补跑", plan);
                     // 只要真的跑了账号就记标记（含失败），否则失败后会反复补跑打云端
                     if summary.total > 0 {
-                        marker::mark(data_dir, &task_id, &today, &slot);
                         schedule_retry(
                             sched,
                             &task_id,
@@ -104,15 +101,9 @@ pub(super) fn run_loop(
                 let id = t.seed.task_id.clone();
                 // 定时点
                 if let Some(p) = t.plan {
-                    let label = Local
-                        .timestamp_opt(p.slot_ts, 0)
-                        .single()
-                        .map(|d| d.format("%H:%M").to_string())
-                        .unwrap_or_default();
                     let cand = Due {
                         task_id: id.clone(),
                         kind: Kind::Slot,
-                        slot_label: label,
                         slot_ts: Some(p.slot_ts),
                         fire_ts: p.fire_ts,
                     };
@@ -125,7 +116,6 @@ pub(super) fn run_loop(
                     let cand = Due {
                         task_id: id,
                         kind: Kind::Retry,
-                        slot_label: String::new(),
                         slot_ts: t.retry_slot,
                         fire_ts: r,
                     };
@@ -199,10 +189,6 @@ pub(super) fn run_loop(
         log::info!("触发任务 {}（{}）", due.task_id, trigger);
         let plan = due.slot_ts.map(|slot_ts| PlanInstance { slot_ts });
         let summary = crate::commands::trigger_task_with(app, &due.task_id, trigger, plan);
-        if due.kind == Kind::Slot && summary.total > 0 {
-            let fired = Local::now().format("%Y-%m-%d").to_string();
-            marker::mark(data_dir, &due.task_id, &fired, &due.slot_label);
-        }
         schedule_retry(
             sched,
             &due.task_id,

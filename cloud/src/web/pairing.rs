@@ -64,7 +64,10 @@ pub(super) async fn trigger_task(
         let msg = match crate::executor::trigger(&state.pool, auth.tenant, form.device, &form.task)
             .await?
         {
-            crate::executor::Trigger::Queued => "已排进云端队列，一分钟内执行",
+            crate::executor::Trigger::Queued => {
+                state.scheduler_wake.notify_one();
+                "已排进云端队列"
+            }
             crate::executor::Trigger::AlreadyQueued => "今天的作业已经在队列里了",
             crate::executor::Trigger::AlreadyDone => "今天已经执行过",
             crate::executor::Trigger::QuotaFull => "今天的云端执行次数已用完（套餐配额）",
@@ -172,15 +175,18 @@ pub(super) async fn api_snapshot(
     DeviceAuth(dev): DeviceAuth,
     axum::Json(req): axum::Json<SnapshotReq>,
 ) -> Response {
-    if req.schema > 1 {
+    if req.schema > 2 {
         return (
             StatusCode::BAD_REQUEST,
             axum::Json(json!({"error": "桌面端版本太新，服务端还不认识这份快照"})),
         )
             .into_response();
     }
-    match device::replace_snapshot(&state.pool, &dev, &req.tasks).await {
-        Ok(n) => axum::Json(json!({"accepted": n})).into_response(),
+    match device::snapshot_with_handoffs(&state.pool, &dev, &req.tasks, req.handoffs).await {
+        Ok(handoffs) => {
+            state.scheduler_wake.notify_one();
+            axum::Json(json!({"accepted": req.tasks.len(), "handoffs": handoffs})).into_response()
+        }
         Err(e) => {
             tracing::warn!("快照被拒绝: {e:#}");
             (
@@ -239,7 +245,7 @@ pub(super) async fn api_device_trigger(
     }
     match crate::executor::trigger(&state.pool, dev.tenant, dev.device_id, &task_id).await {
         Ok(status) => axum::Json(json!({"status": match status {
-            crate::executor::Trigger::Queued => "queued",
+            crate::executor::Trigger::Queued => { state.scheduler_wake.notify_one(); "queued" },
             crate::executor::Trigger::AlreadyQueued => "already_queued",
             crate::executor::Trigger::AlreadyDone => "already_done",
             crate::executor::Trigger::QuotaFull => "quota_full",

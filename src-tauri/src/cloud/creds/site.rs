@@ -132,13 +132,33 @@ pub(super) fn set_cloud(state: &AppState, task_id: &str, cloud: bool) -> Result<
             return Err("授权或验收已变更，请重新核对".into());
         }
     }
-    let task = cfg
+    let mut next = cfg.clone();
+    let task = next
         .tasks
         .iter_mut()
         .find(|t| t.id == task_id)
-        .ok_or("任务不存在（可能已删除）")?;
-    task.cloud = cloud;
-    config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
+        .ok_or("任务不存在")?;
+    let old = next.handoffs.get(task_id);
+    if old.is_some_and(|h| h.pending && (cloud || !h.cloud)) {
+        return Err("执行位置等待同步".into());
+    }
+    if task.cloud == cloud {
+        return Ok(());
+    }
+    // 两个方向在收到回执之前都不能在本机领取。
+    task.cloud = true;
+    let handoff = config::Handoff {
+        id: uuid::Uuid::new_v4().to_string(),
+        version: chrono::Utc::now()
+            .timestamp_millis()
+            .max(old.map_or(1, |h| h.version + 1)),
+        pending: true,
+        cloud,
+        last: crate::marker::load(&state.data_dir).get(task_id),
+    };
+    next.handoffs.insert(task_id.into(), handoff);
+    config::save(&state.data_dir, &next).map_err(|e| e.to_string())?;
+    *cfg = next;
     // guard 还在手上，直接读，不能再 lock 一次
     state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
     Ok(())
@@ -196,8 +216,12 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
     if !crate::checkin::acceptance::eligible(&cfg, task, false) {
         return Err("请先在本机完成两个签到日和重启验证".into());
     }
+    client.require_handoff()?;
     let _daily_guard = matches!(task.spec, TaskSpec::DailyCheckin { .. })
         .then(|| state.run_lock.lock().unwrap_or_else(|e| e.into_inner()));
+    if task.cloud {
+        return Err("已在云端或等待同步".into());
+    }
     let key = CredentialKey::of(task);
 
     let (label, origin, payload) = match &task.spec {
@@ -214,6 +238,8 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
     };
     upload(&client, &data_dir, &key, label, origin, payload)?;
 
+    let run =
+        _daily_guard.unwrap_or_else(|| state.run_lock.lock().unwrap_or_else(|e| e.into_inner()));
     if let Err(e) = set_cloud(&state, task_id, true) {
         // 凭据传上去了，任务却没能标成云端执行（配置只读、任务刚被删掉）。
         // 但同一份凭据可能还被别的任务用着 —— 凭据是按授权存的，一个站点授权下
@@ -231,61 +257,43 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
         }
         return Err(e);
     }
-    log::info!("任务 {task_id} 改由云端执行");
+    drop(run);
     refresh_tray_title(app);
-    if let Err(e) = sync::push(app) {
-        log::warn!("开启云端执行后同步失败，稍后会自动重试: {e}");
-        if matches!(task.spec, TaskSpec::DailyCheckin { .. }) {
-            return Err(
-                "授权已上传，计划尚未同步。请保持客户端运行，确认云端任务出现后再关机".into(),
-            );
-        }
-    }
-    Ok(())
+    sync::push(app)
+        .map(|_| ())
+        .map_err(|e| format!("等待同步，稍后自动重试。{e}"))
 }
 
-/// 关闭某个任务的云端执行：改回本地执行 → 推快照 → 删掉服务器上的凭据。
-///
-/// 顺序有讲究：快照先到，云端先知道「这个任务不再由我执行」，服务器上的会话才真正
-/// 没有用处。删凭据失败时本地照样是关闭的 —— 错误里说清楚，服务器上的那份可能还在。
+pub(crate) fn require_handoff(state: &AppState) -> Result<(), String> {
+    let st = store::load(&state.data_dir);
+    if !st.paired() {
+        return Err("还没有连接云端".into());
+    }
+    CloudClient::new(&st.server_origin(), &st.token)?.require_handoff()
+}
+
 pub fn disable(app: &AppHandle, task_id: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let (key, still_used) = {
-        // 拿一次 guard，原地改，改完存；改完绝不回头再 lock 一次
-        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        let task = cfg
-            .tasks
-            .iter()
-            .find(|t| t.id == task_id)
-            .ok_or("任务不存在（可能已删除）")?;
-        let key = CredentialKey::of(task);
-        // 一个任务、一把锁：改完存盘，再数还有谁在用同一份凭据
-        for t in cfg.tasks.iter_mut().filter(|t| t.id == task_id) {
-            t.cloud = false;
-        }
-        config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
-        state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
-        let still_used = key.tasks_using(&cfg).into_iter().any(|id| id != task_id);
-        (key, still_used)
-    };
-    log::info!("任务 {task_id} 改回在这台电脑上执行");
-    refresh_tray_title(app);
-    if let Err(e) = sync::push(app) {
-        log::warn!("关闭云端执行后同步失败，稍后会自动重试: {e}");
-    }
-    if still_used {
-        log::info!(
-            "还有别的任务在用这份云端凭据（{} {}），留着",
-            key.kind,
-            key.subject
-        );
+    require_handoff(&state)?;
+    set_cloud(&state, task_id, false)?;
+    sync::push(app)
+        .map(|_| ())
+        .map_err(|e| format!("等待同步，稍后自动重试。{e}"))
+}
+
+pub(crate) fn revoke_unused(app: &AppHandle, key: &CredentialKey) -> Result<(), String> {
+    if !key
+        .tasks_using(
+            &app.state::<AppState>()
+                .config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+        .is_empty()
+    {
         return Ok(());
     }
-    revoke(app, &key).map_err(|failure| {
-        format!(
-            "{failure}。已改为在这台电脑上执行；可以稍后重新开启再关闭一次，或到云端网页手动删除"
-        )
-    })
+    revoke(app, key)
 }
 
 /// 删掉服务器上的一份凭据。失败时返回的只是失败本身，怎么办由调用方按场景补上。

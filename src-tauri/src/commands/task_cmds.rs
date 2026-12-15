@@ -143,11 +143,15 @@ pub fn remove_task(app: AppHandle, state: State<AppState>, task_id: String) -> R
 /// `remove_task` 的内核，理由同上。
 pub fn remove_task_core(state: &AppState, task_id: &str) -> Result<(), String> {
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    if cfg.handoffs.get(task_id).is_some_and(|h| h.pending) {
+        return Err("执行位置等待同步，请稍后删除".into());
+    }
     let daily = cfg
         .tasks
         .iter()
         .any(|t| t.id == task_id && matches!(t.spec, TaskSpec::DailyCheckin { .. }));
     cfg.tasks.retain(|t| t.id != task_id);
+    cfg.handoffs.remove(task_id);
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
     state.sched.update_tracks(crate::app_state::tracks_of(&cfg));

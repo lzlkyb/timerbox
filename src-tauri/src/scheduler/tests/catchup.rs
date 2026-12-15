@@ -20,13 +20,17 @@ pub(super) fn catch_up_only_when_todays_slot_passed_and_unrun() {
         catch_up_slot(&times, &ALL_WEEK, &m_empty, at("2026-12-10 07:00:00")),
         None
     );
-    // 今天已经自动跑过 -> 不重复
+    // 早上的回执只覆盖早上的点，不能吞掉中午的补跑
     let done = Marker {
         date: "2026-12-10".into(),
         slot: "08:30".into(),
     };
     assert_eq!(
         catch_up_slot(&times, &ALL_WEEK, &done, at("2026-12-10 13:00:00")),
+        Some("12:39".into())
+    );
+    assert_eq!(
+        catch_up_slot(&times, &ALL_WEEK, &done, at("2026-12-10 09:00:00")),
         None
     );
     // 昨天跑过、今天没跑 -> 仍要补

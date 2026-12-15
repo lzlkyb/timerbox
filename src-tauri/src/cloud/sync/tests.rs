@@ -132,6 +132,7 @@ fn snapshot_has_no_secrets_and_marks_cloud_capability() {
     assert_eq!(tasks.len(), 2);
     let zepp = &tasks[0];
     assert_eq!(zepp["kind"], "zepp-step");
+    assert!(zepp.get("updated_at").is_none(), "心跳时间不能改变快照摘要");
     assert_eq!(zepp["cloud_capable"], true);
     assert_eq!(zepp["executor"], "local");
     let site = &tasks[1];
@@ -202,6 +203,36 @@ fn hash_changes_when_a_schedule_changes() {
 #[test]
 fn device_name_is_never_empty() {
     assert!(!default_device_name().trim().is_empty());
+}
+
+/// 同步用的 HTTP 客户端按 (地址, 令牌) 复用：每 30 秒重建一次会白白起线程、重连 TLS。
+#[test]
+fn sync_client_is_reused_until_origin_or_token_changes() {
+    let a = cached_client("http://127.0.0.1:9", "token-a").unwrap();
+    let b = cached_client("http://127.0.0.1:9", "token-a").unwrap();
+    assert!(Arc::ptr_eq(&a, &b), "地址与令牌都没变时必须复用");
+
+    let other_token = cached_client("http://127.0.0.1:9", "token-b").unwrap();
+    assert!(!Arc::ptr_eq(&a, &other_token), "换了令牌要重建");
+
+    let other_origin = cached_client("http://127.0.0.1:10", "token-a").unwrap();
+    assert!(!Arc::ptr_eq(&a, &other_origin), "换了地址要重建");
+}
+
+/// 同步线程靠写盘代号判断手里的 CloudState 还新不新：存过盘就该换代号。
+#[test]
+fn cloud_state_generation_moves_on_every_successful_save() {
+    let dir = tmp();
+    let before = store::generation();
+    store::save(&dir, &CloudState::default()).unwrap();
+    let saved = store::generation();
+    assert!(saved > before);
+    store::note_error(&dir, "连不上云端");
+    assert!(
+        store::generation() > saved,
+        "别的线程改过状态也要让缓存失效"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------- 云端执行的结果 ----------
@@ -366,7 +397,8 @@ fn the_notice_says_what_happened_to_the_tasks() {
     assert!(!none.contains("任务"), "没有任务由云端执行时不提任务");
 
     let back = revoked_notice(2, None);
-    assert!(back.contains("2 个任务已改回在这台电脑上运行"));
+    assert!(back.contains("2 个任务已切回本机"));
+    assert!(back.contains("交接结果"));
 
     let unsaved = revoked_notice(2, Some("只读"));
     assert!(unsaved.contains("2 个任务没能改回本地执行"));

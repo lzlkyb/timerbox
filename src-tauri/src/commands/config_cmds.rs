@@ -72,6 +72,14 @@ fn save_config_core(state: &AppState, mut cfg: AppConfig) -> Result<AppConfig, S
     // 「由云端执行」只经 `set_task_cloud` 变更（先上传凭据，成功才置位）。界面回传的是
     // 它手上的整份配置，可能落后于后端：照单全收会把刚开启的云端执行用旧快照关掉，
     // 而服务器上的凭据还在。新建的任务不可能已经上过云，一律从关着开始。
+    cfg.handoffs = old.handoffs.clone();
+    if old
+        .tasks
+        .iter()
+        .any(|t| t.cloud && !cfg.tasks.iter().any(|n| n.id == t.id))
+    {
+        return Err("请先完成云端任务交接".into());
+    }
     for task in &mut cfg.tasks {
         task.cloud = old.tasks.iter().any(|t| t.id == task.id && t.cloud);
     }
@@ -94,7 +102,6 @@ fn save_config_core(state: &AppState, mut cfg: AppConfig) -> Result<AppConfig, S
     config::merge_missing_passwords(&mut cfg, &old);
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
     *old = cfg.clone();
-    drop(old);
     state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
     Ok(cfg)
 }

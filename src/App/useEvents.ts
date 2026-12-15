@@ -83,8 +83,12 @@ export function useEvents(
     const offBind = listen("site-bind-complete", (event) => {
       void onBindComplete(event.payload as BindComplete);
     });
-    // 云端代为执行的结果记进了运行日志（开机后会一起到）。只刷新列表，不弹提示：
-    // 一条条弹出来只会刷屏。
+    const offHandoff = listen("cloud-handoff", () => {
+      void refreshConfig();
+      void refreshStatus();
+      cloudReload();
+    });
+    // 开机后云端结果会一起到，只刷新列表，避免重复弹提示。
     const offCloudRuns = listen("cloud-runs", () => {
       void refreshLogs();
       void refreshStatus();
@@ -102,6 +106,7 @@ export function useEvents(
       offStart.then((f) => f());
       offDone.then((f) => f());
       offBind.then((f) => f());
+      offHandoff.then((f) => f());
       offCloudRuns.then((f) => f());
       offCloudRevoked.then((f) => f());
     };

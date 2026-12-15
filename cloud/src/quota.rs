@@ -67,17 +67,21 @@ pub async fn check_credentials(pool: &SqlitePool, tenant: TenantId, adding: i64)
 
 /// 整份替换某台设备的快照后，租户的任务总数会不会超。
 pub async fn check_tasks(
-    pool: &SqlitePool,
+    db: &mut sqlx::SqliteConnection,
     tenant: TenantId,
     device_id: i64,
     incoming: i64,
 ) -> Result<()> {
-    let lim = for_tenant(pool, tenant).await?;
+    let plan: String = sqlx::query_scalar("SELECT plan FROM tenants WHERE id = ?")
+        .bind(tenant.0)
+        .fetch_one(&mut *db)
+        .await?;
+    let lim = limits(&plan);
     let (others,): (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE tenant_id = ? AND device_id != ?")
             .bind(tenant.0)
             .bind(device_id)
-            .fetch_one(pool)
+            .fetch_one(db)
             .await?;
     if others + incoming > lim.tasks {
         anyhow::bail!("任务数量超过当前套餐上限（{} 个）", lim.tasks);
@@ -123,7 +127,7 @@ pub async fn cloud_runs_used(
     let (day_start, day_end) = day_window(timezone, now);
     let (used,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM cloud_jobs \
-         WHERE tenant_id = ? AND created_at >= ? AND created_at < ?",
+         WHERE tenant_id = ? AND created_at >= ? AND created_at < ? AND trigger <> 'handoff'",
     )
     .bind(tenant.0)
     .bind(day_start)
@@ -158,7 +162,10 @@ mod tests {
     #[test]
     fn quota_day_follows_device_timezone() {
         // 2026-12-14 16:30 UTC = 北京 2026-12-15 00:30
-        let now = Utc.with_ymd_and_hms(2026, 12, 14, 16, 30, 0).unwrap().timestamp();
+        let now = Utc
+            .with_ymd_and_hms(2026, 12, 14, 16, 30, 0)
+            .unwrap()
+            .timestamp();
         let beijing_start = Utc
             .with_ymd_and_hms(2026, 12, 14, 16, 0, 0)
             .unwrap()
@@ -171,7 +178,9 @@ mod tests {
         let (ny_start, _) = day_window("America/New_York", now);
         assert_eq!(
             ny_start,
-            Utc.with_ymd_and_hms(2026, 12, 14, 5, 0, 0).unwrap().timestamp()
+            Utc.with_ymd_and_hms(2026, 12, 14, 5, 0, 0)
+                .unwrap()
+                .timestamp()
         );
 
         // 认不出的时区名按北京口径兜底，与 executor::today_in 一致

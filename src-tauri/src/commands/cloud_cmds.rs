@@ -314,6 +314,9 @@ pub async fn trigger_cloud_task(
         .tasks
         .iter()
         .any(|task| task.id == id && task.cloud);
+    if cfg_of(&state).handoffs.get(&id).is_some_and(|h| h.pending) {
+        return Err("执行位置等待同步".into());
+    }
     if !is_cloud {
         return Err("这项任务当前不由云端执行".into());
     }
@@ -447,25 +450,18 @@ pub async fn set_task_cloud(app: AppHandle, id: String, enabled: bool) -> Result
     .map_err(|e| format!("设置云端执行失败: {e}"))?
 }
 
-/// 断开：先收尾 —— 由云端执行的任务改回本地执行、传上去的凭据从服务器上删掉 ——
-/// 再清掉令牌与账号信息。用户填的地址保留，方便再连别的服务器。
-///
-/// 收尾要联网，所以放到阻塞线程池。没收干净也不拦着断开（服务器可能已经不在了）：
-/// 断开照常完成，没做完的部分作为错误报给界面，界面随即重读状态。
+/// 等待交接完成后才清掉设备令牌。
 #[tauri::command]
 pub async fn unpair_device(app: AppHandle) -> Result<CloudView, String> {
     tauri::async_runtime::spawn_blocking(move || {
         // 令牌还有用的最后机会：过了这一步，服务器上的凭据这台电脑就删不到了
-        let leftover = creds::before_unpair(&app).err();
+        creds::before_unpair(&app)?;
         let state = app.state::<AppState>();
         let st = store::load(&state.data_dir);
         let next = store::disconnected(&st);
         store::save(&state.data_dir, &next).map_err(|e| format!("断开失败: {e}"))?;
         log::info!("已断开云端连接");
-        match leftover {
-            Some(leftover) => Err(leftover),
-            None => Ok(view(&next, &cfg_of(&state))),
-        }
+        Ok(view(&next, &cfg_of(&state)))
     })
     .await
     .map_err(|e| format!("断开失败: {e}"))?

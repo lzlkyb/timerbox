@@ -1,41 +1,32 @@
 use super::*;
 
-/// 断开云端连接之前调用：由云端执行的任务全部改回本地执行，传上去的凭据全部收回。
-///
-/// 云端按**最后一版快照**执行，不管这台电脑还连不连着。断开时不下通知，它会一直
-/// 替这些账号签到、刷步；服务器上的登录会话与密码也只有拿着令牌的这台电脑删得掉。
-/// 所以顺序是：改回本地 → 推最后一版快照 → 逐份删除。
-///
-/// 删除失败不拦着断开（服务器可能已经不在了），但会把没删掉的那几份报上来。
+/// 断开前也必须拿到云端停跑回执，否则保留令牌供重试。
 pub fn before_unpair(app: &AppHandle) -> Result<(), String> {
-    let mut problems: Vec<String> = Vec::new();
-    let (keys, flipped, unsaved) = take_cloud_tasks_back(app);
-    // 落盘失败不往下拦：下面通知云端、删凭据更要紧，这里只把问题记下来一并报上去
-    if let Some(e) = unsaved {
-        problems.push(format!(
-            "任务没能改回本地执行（配置保存失败：{e}），重启后请在任务卡上手动关闭「由云端执行」"
-        ));
-    }
-    if !keys.is_empty() {
-        log::info!(
-            "断开云端连接：{flipped} 个任务改回在这台电脑上执行，收回 {} 份凭据",
-            keys.len()
-        );
-        // 快照先到：云端先知道这些任务不再由它执行。没推到也不拦 —— 凭据一删，云端照样做不了
-        if let Err(e) = sync::push(app) {
-            log::warn!("断开前的最后一次同步没有成功: {e}");
+    let state = app.state::<AppState>();
+    let cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if cfg.tasks.iter().any(|t| t.cloud) {
+        require_handoff(&state)?;
+        if cfg.handoffs.values().any(|h| h.pending) {
+            return Err("执行位置等待同步，请稍后再断开".into());
         }
-        let left = keys.iter().filter(|key| revoke(app, key).is_err()).count();
-        if left > 0 {
-            problems.push(format!(
-                "有 {left} 份凭据没有从服务器上删掉。请到云端网页手动删除，否则云端还会按原来的计划继续执行"
-            ));
+        for task in cfg.tasks.iter().filter(|t| t.cloud) {
+            set_cloud(&state, &task.id, false)?;
         }
+        sync::push(app)?;
     }
-    match problems.is_empty() {
-        true => Ok(()),
-        false => Err(format!("已断开，但{}", problems.join("；"))),
+    let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    if current.tasks.iter().any(|t| t.cloud) {
+        return Err("执行位置等待同步".into());
     }
+    let mut next = current.clone();
+    take_back(&mut next);
+    config::save(&state.data_dir, &next).map_err(|e| e.to_string())?;
+    *current = next;
+    Ok(())
 }
 
 /// 收尾的前半段，断开与「云端不再认这台电脑」共用：由云端执行的任务全部改回本地执行，
@@ -51,8 +42,9 @@ pub(super) fn take_cloud_tasks_back(
     let (keys, flipped, unsaved) = {
         // 拿一次 guard，原地改，改完存；改完绝不回头再 lock 一次
         let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        let had_handoffs = !cfg.handoffs.is_empty();
         let (keys, flipped) = take_back(&mut cfg);
-        if flipped == 0 {
+        if !had_handoffs && flipped == 0 {
             return (keys, 0, None);
         }
         // 内存里的配置已经改回本地，时间表跟着它走
@@ -90,9 +82,14 @@ pub(super) fn take_back(cfg: &mut AppConfig) -> (Vec<CredentialKey>, usize) {
         if !keys.contains(&key) {
             keys.push(key);
         }
+        // 被吊销后没有通道取回在途结果，禁止自动补跑。
+        if cfg.handoffs.remove(&t.id).is_some() {
+            t.enabled = false;
+        }
         t.cloud = false;
         flipped += 1;
     }
+    cfg.handoffs.clear();
     (keys, flipped)
 }
 
@@ -102,40 +99,50 @@ pub(super) fn take_back(cfg: &mut AppConfig) -> (Vec<CredentialKey>, usize) {
 /// 不一起收走，就成了「授权解除了，云端却还在替这个账号签到」。
 pub fn connection_removed(app: &AppHandle, connection: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let was_cloud = {
-        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        let mut was_cloud = false;
-        for t in cfg.tasks.iter_mut() {
-            if t.cloud
+    let cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let ids: Vec<_> = cfg
+        .tasks
+        .iter()
+        .filter(|t| {
+            t.cloud
                 && matches!(&t.spec, TaskSpec::SiteCheckin { connection: c, .. } if c == connection)
-            {
-                t.cloud = false;
-                was_cloud = true;
+        })
+        .map(|t| t.id.clone())
+        .collect();
+    if ids.is_empty() {
+        let _ = revoke(
+            app,
+            &CredentialKey {
+                kind: KIND_SITE,
+                subject: connection.into(),
+            },
+        );
+    } else {
+        for id in ids {
+            if !cfg.handoffs.get(&id).is_some_and(|h| h.pending && !h.cloud) {
+                set_cloud(&state, &id, false)?;
             }
         }
-        if was_cloud {
-            config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
-            state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+        sync::push(app)?;
+    }
+    let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let mut next = current.clone();
+    for task in &next.tasks {
+        if !task.cloud
+            && matches!(&task.spec, TaskSpec::SiteCheckin {connection:c,..} if c == connection)
+        {
+            next.handoffs.remove(&task.id);
         }
-        was_cloud
-    };
-    let key = CredentialKey {
-        kind: KIND_SITE,
-        subject: connection.to_string(),
-    };
-    if !was_cloud {
-        // 这个授权没有任务在云端执行：多半没传过。顺手删一次，万一上次没删干净
-        let _ = revoke(app, &key);
-        return Ok(());
     }
-    log::info!("站点授权 {connection} 已解除，用它由云端执行的任务改回本地");
-    refresh_tray_title(app);
-    if let Err(e) = sync::push(app) {
-        log::warn!("解除授权后同步失败，稍后会自动重试: {e}");
+    if next.handoffs != current.handoffs {
+        config::save(&state.data_dir, &next).map_err(|e| e.to_string())?;
+        *current = next;
     }
-    revoke(app, &key).map_err(|failure| {
-        format!("授权已解除，相关任务已改回在这台电脑上执行；但{failure}，请到云端网页手动删除")
-    })
+    Ok(())
 }
 
 /// 一次绑定（或重新授权）成功之后调用：这个授权下有任务由云端执行时，把**新的**会话

@@ -40,12 +40,59 @@ pub async fn replace_snapshot(
     auth: &DeviceAuth,
     tasks: &[SnapshotTask],
 ) -> Result<usize> {
+    snapshot_with_handoffs(pool, auth, tasks, Handoffs::new()).await?;
+    Ok(tasks.len())
+}
+
+pub type Handoffs = std::collections::BTreeMap<String, Handoff>;
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct Handoff {
+    id: String,
+    version: i64,
+    cloud: bool,
+    pending: bool,
+    last: Marker,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Marker {
+    date: String,
+    slot: String,
+}
+
+pub async fn snapshot_with_handoffs(
+    pool: &SqlitePool,
+    auth: &DeviceAuth,
+    tasks: &[SnapshotTask],
+    mut handoffs: Handoffs,
+) -> Result<Handoffs> {
     if tasks.len() > 100 {
         bail!("单台设备的任务最多 100 个");
     }
-    crate::quota::check_tasks(pool, auth.tenant, auth.device_id, tasks.len() as i64).await?;
     let now = Utc::now().timestamp();
-    let mut tx = pool.begin().await?;
+    // 与执行器领取使用同一个写事务边界，先停止新领取再检查在途作业。
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    // 两台设备同时上传时，后取得写锁的一方必须看见前一份快照占用的名额。
+    crate::quota::check_tasks(&mut tx, auth.tenant, auth.device_id, tasks.len() as i64).await?;
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT local_id, receipt FROM device_handoffs WHERE tenant_id=? AND device_id=?",
+    )
+    .bind(auth.tenant.0)
+    .bind(auth.device_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut saved = Handoffs::new();
+    for (id, receipt) in rows {
+        saved.insert(id, serde_json::from_str(&receipt)?);
+    }
+    if handoffs
+        .keys()
+        .any(|id| !tasks.iter().any(|t| t.local_id == *id))
+    {
+        bail!("交接任务缺失");
+    }
+    let mut seen = std::collections::HashSet::new();
 
     let existing: Vec<(String,)> =
         sqlx::query_as("SELECT local_id FROM tasks WHERE tenant_id = ? AND device_id = ?")
@@ -56,6 +103,31 @@ pub async fn replace_snapshot(
 
     for t in tasks {
         validate_task(t)?;
+        if !seen.insert(&t.local_id) {
+            bail!("任务标识重复");
+        }
+        let old = saved.get(&t.local_id);
+        let mut switching = false;
+        if let Some(h) = handoffs.get_mut(&t.local_id) {
+            if h.id.is_empty()
+                || h.id.len() > 64
+                || h.version < 1
+                || h.cloud != (t.executor == "cloud")
+            {
+                bail!("交接数据无效");
+            }
+            if let Some(prev) = old {
+                if h.version == prev.version && h.id == prev.id && h.cloud == prev.cloud {
+                    *h = prev.clone();
+                } else if !h.pending || prev.pending || h.version <= prev.version || h.id == prev.id
+                {
+                    bail!("交接版本冲突");
+                }
+            }
+            switching = h.pending;
+        } else if old.is_some_and(|h| h.cloud || h.pending || t.executor == "cloud") {
+            bail!("缺少执行位置版本");
+        }
         let schedule_json = serde_json::to_string(&t.schedule)?;
         let tz = parse_timezone(&t.timezone);
         let executor = if t.executor.is_empty() {
@@ -74,7 +146,7 @@ pub async fn replace_snapshot(
                template_id = excluded.template_id, connection_local_id = excluded.connection_local_id, \
                cloud_capable = excluded.cloud_capable, timezone = excluded.timezone, \
                updated_at = excluded.updated_at \
-             WHERE excluded.updated_at >= tasks.updated_at",
+             WHERE excluded.updated_at >= tasks.updated_at OR ?",
         )
         .bind(auth.tenant.0)
         .bind(auth.device_id)
@@ -90,8 +162,16 @@ pub async fn replace_snapshot(
         .bind(&tz)
         .bind(now)
         .bind(if t.updated_at == 0 { now } else { t.updated_at })
+        .bind(switching)
         .execute(&mut *tx)
         .await?;
+        if let Some(h) = handoffs.get_mut(&t.local_id)
+            && (switching || old.is_none())
+        {
+            settle(&mut tx, auth, t, h, now).await?;
+            sqlx::query("INSERT OR REPLACE INTO device_handoffs (tenant_id,device_id,local_id,receipt) VALUES(?,?,?,?)")
+                .bind(auth.tenant.0).bind(auth.device_id).bind(&t.local_id).bind(serde_json::to_string(h)?).execute(&mut *tx).await?;
+        }
     }
 
     let keep: std::collections::HashSet<&str> = tasks.iter().map(|t| t.local_id.as_str()).collect();
@@ -106,7 +186,57 @@ pub async fn replace_snapshot(
         }
     }
     tx.commit().await?;
-    Ok(tasks.len())
+    Ok(handoffs)
+}
+
+async fn settle(
+    db: &mut sqlx::SqliteConnection,
+    auth: &DeviceAuth,
+    t: &SnapshotTask,
+    h: &mut Handoff,
+    now: i64,
+) -> Result<()> {
+    use chrono::Timelike;
+    let running: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cloud_jobs WHERE tenant_id=? AND device_id=? AND task_local_id=? AND status='running')")
+        .bind(auth.tenant.0).bind(auth.device_id).bind(&t.local_id).fetch_one(&mut *db).await?;
+    if running {
+        if h.cloud {
+            bail!("旧云端作业尚未结束");
+        }
+        h.pending = true;
+        return Ok(());
+    }
+    // 未发出的排队作业不占时点，已尝试过的重试保留为待核实。
+    sqlx::query("DELETE FROM cloud_jobs WHERE tenant_id=? AND device_id=? AND task_local_id=? AND status='queued' AND attempts=0 AND started_at IS NULL")
+        .bind(auth.tenant.0).bind(auth.device_id).bind(&t.local_id).execute(&mut *db).await?;
+    sqlx::query("UPDATE cloud_jobs SET status='uncertain', updated_at=? WHERE tenant_id=? AND device_id=? AND task_local_id=? AND status='queued'")
+        .bind(now).bind(auth.tenant.0).bind(auth.device_id).bind(&t.local_id).execute(&mut *db).await?;
+    if h.cloud && !h.last.date.is_empty() {
+        chrono::NaiveDate::parse_from_str(&h.last.date, "%F")?;
+        let at = chrono::NaiveTime::parse_from_str(&h.last.slot, "%H:%M")?;
+        // 只占原始时点。按交接时间保留，配额按 trigger 排除。
+        sqlx::query("INSERT OR IGNORE INTO cloud_jobs
+            (id,tenant_id,device_id,task_local_id,kind,business_day,slot,status,run_at,trigger,updated_at,created_at)
+            VALUES(lower(hex(randomblob(16))),?,?,?,?,?,?,'done',?,'handoff',?,?)")
+            .bind(auth.tenant.0)
+            .bind(auth.device_id)
+            .bind(&t.local_id)
+            .bind(&t.kind)
+            .bind(&h.last.date)
+            .bind(i64::from(at.hour()*60+at.minute()))
+            .bind(now).bind(now).bind(now)
+            .execute(&mut *db).await?;
+    }
+    let last: Option<(String,i64)> = sqlx::query_as("SELECT business_day,slot FROM cloud_jobs WHERE tenant_id=? AND device_id=? AND task_local_id=? AND slot>=0 AND status IN ('done','failed','needs_auth','uncertain') ORDER BY business_day DESC, slot DESC LIMIT 1")
+        .bind(auth.tenant.0).bind(auth.device_id).bind(&t.local_id).fetch_optional(&mut *db).await?;
+    if let Some((date, m)) = last {
+        let slot = format!("{:02}:{:02}", m / 60, m % 60);
+        if (&date, &slot) > (&h.last.date, &h.last.slot) {
+            h.last = Marker { date, slot };
+        }
+    }
+    h.pending = false;
+    Ok(())
 }
 
 /// 只认 IANA 时区名；写错了退回北京时间，不让一个拼写错误把整份快照拒掉。
@@ -140,4 +270,72 @@ pub(super) fn validate_task(t: &SnapshotTask) -> Result<()> {
         bail!("时间表格式不对");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn handoff_drains_running_and_replays_exact_receipt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pool = crate::db::connect(&dir.path().join("handoff.db")).await?;
+        sqlx::query("INSERT INTO tenants(id,email,password_hash,created_at) VALUES(1,'a','x',1)")
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO devices(id,tenant_id,name,token_hash,created_at) VALUES(1,1,'pc','test',1)").execute(&pool).await?;
+        let auth = DeviceAuth {
+            tenant: TenantId(1),
+            device_id: 1,
+            name: "pc".into(),
+        };
+        let mut tasks: Vec<SnapshotTask> = serde_json::from_value(
+            json!([{"local_id":"a","kind":"zepp-step","name":"a","executor":"cloud","cloud_capable":true,"schedule":{}}]),
+        )?;
+        let up: Handoffs = serde_json::from_value(
+            json!({"a":{"id":"up","version":1,"pending":true,"cloud":true,"last":{"date":"2026-12-15","slot":"08:00"}}}),
+        )?;
+        snapshot_with_handoffs(&pool, &auth, &tasks, up.clone()).await?;
+        let slot: i64 = sqlx::query_scalar("SELECT slot FROM cloud_jobs WHERE trigger='handoff' AND created_at = updated_at AND created_at > 0")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(slot, 480);
+        assert_eq!(
+            crate::quota::cloud_runs_used(
+                &pool,
+                auth.tenant,
+                "Asia/Shanghai",
+                Utc::now().timestamp()
+            )
+            .await?,
+            0
+        );
+        sqlx::query("INSERT INTO cloud_jobs(id,tenant_id,device_id,task_local_id,kind,business_day,slot,status,run_at,updated_at) VALUES('job',1,1,'a','zepp-step','2026-12-15',600,'running',1,1)").execute(&pool).await?;
+        tasks[0].executor = "local".into();
+        let down: Handoffs = serde_json::from_value(
+            json!({"a":{"id":"down","version":2,"pending":true,"cloud":false,"last":{"date":"","slot":""}}}),
+        )?;
+        assert!(snapshot_with_handoffs(&pool, &auth, &tasks, down.clone()).await?["a"].pending);
+        let owner: String = sqlx::query_scalar("SELECT executor FROM tasks")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(owner, "local");
+        sqlx::query("UPDATE cloud_jobs SET status='done' WHERE id='job'")
+            .execute(&pool)
+            .await?;
+        for _ in 0..2 {
+            let ack = snapshot_with_handoffs(&pool, &auth, &tasks, down.clone()).await?;
+            assert!(!ack["a"].pending);
+            assert_eq!(ack["a"].last.slot, "10:00");
+        }
+        replace_snapshot(&pool, &auth, &[]).await?;
+        tasks[0].executor = "cloud".into();
+        assert!(
+            snapshot_with_handoffs(&pool, &auth, &tasks, up)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
 }

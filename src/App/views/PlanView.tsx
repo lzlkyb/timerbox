@@ -24,6 +24,7 @@ import TaskCreateModal from "./TaskCreateModal";
 interface Props {
   active: boolean;
   tasks: AppConfig["tasks"];
+  handoffs?: AppConfig["handoffs"];
   connections: SiteConnection[];
   status: Status | null;
   last: LastRun | null;
@@ -64,6 +65,7 @@ interface Props {
 export default function PlanView({
   active,
   tasks,
+  handoffs,
   connections,
   status,
   last,
@@ -209,6 +211,7 @@ export default function PlanView({
             <TaskCard
               key={task.id}
               task={task}
+              handingOff={handoffs?.[task.id]?.pending}
               status={statusOf.get(task.id)}
               running={running}
               runningTaskId={runningTaskId}

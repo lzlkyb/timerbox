@@ -304,8 +304,13 @@ async fn trigger(
     };
     if executor == "cloud" {
         match crate::executor::trigger(&state.pool, auth.tenant, device_id, &task_id).await {
-            Ok(status) => axum::Json(json!({"kind": "cloud", "status": trigger_status(status)}))
-                .into_response(),
+            Ok(status) => {
+                if matches!(status, crate::executor::Trigger::Queued) {
+                    state.scheduler_wake.notify_one();
+                }
+                axum::Json(json!({"kind": "cloud", "status": trigger_status(status)}))
+                    .into_response()
+            }
             Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "提交云端作业失败"),
         }
     } else {

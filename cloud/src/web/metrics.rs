@@ -14,6 +14,19 @@ use crate::state::AppState;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use std::time::{Duration, Instant};
+
+/// 每次抓取要跑多条整表 COUNT/GROUP BY：20 秒内的重复抓取直接复用上一份文本。
+const CACHE_TTL: Duration = Duration::from_secs(20);
+
+fn text_ok(body: String) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        body,
+    )
+        .into_response()
+}
 
 pub async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(expected) = state.config.metrics_token.as_deref() else {
@@ -34,19 +47,33 @@ pub async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Respo
             .into_response();
     }
 
+    let now = Instant::now();
+    {
+        let cached = state
+            .metrics_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((at, text)) = cached.as_ref()
+            && now.duration_since(*at) < CACHE_TTL
+        {
+            return text_ok(text.clone());
+        }
+    }
+
     let text = match collect(&state.pool).await {
-        Ok(t) => t,
+        Ok(t) => {
+            *state
+                .metrics_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some((now, t.clone()));
+            t
+        }
         Err(e) => {
             tracing::error!("读取指标失败: {e:#}");
             "metrics unavailable\n".to_string()
         }
     };
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        text,
-    )
-        .into_response()
+    text_ok(text)
 }
 
 /// 定长比较：长度不同直接 false，否则把差异按位或到同一个字节上再判断。
@@ -72,6 +99,12 @@ async fn collect(pool: &sqlx::SqlitePool) -> anyhow::Result<String> {
         ("timerbox_devices", "SELECT COUNT(*) FROM devices"),
         ("timerbox_credentials", "SELECT COUNT(*) FROM credentials"),
         ("timerbox_tasks", "SELECT COUNT(*) FROM tasks"),
+        ("timerbox_jobs_due", "SELECT count(*) FROM cloud_jobs WHERE status='queued' AND run_at<=unixepoch()"),
+        ("timerbox_oldest_due_seconds", "SELECT coalesce(unixepoch()-min(run_at),0) FROM cloud_jobs WHERE status='queued' AND run_at<=unixepoch()"),
+        ("timerbox_start_delay_p95_seconds", "WITH delays AS (
+           SELECT max(0, started_at-scheduled_at) AS delay FROM cloud_jobs
+           WHERE started_at>=unixepoch()-900 AND scheduled_at>0 AND attempts=1 ORDER BY delay)
+           SELECT coalesce((SELECT delay FROM delays LIMIT 1 OFFSET (SELECT max(0,(count(*)*95-1)/100) FROM delays)),0)"),
     ] {
         if let Ok(n) = single(sql).await {
             let _ = writeln!(out, "{name} {n}");

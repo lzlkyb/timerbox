@@ -7,6 +7,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use sqlx::SqlitePool;
 use tower::ServiceExt;
 
 mod common;
@@ -14,14 +15,14 @@ mod common;
 use timerbox_cloud::{crypto::Keyring, db, state::AppState, web};
 
 /// 造一个只改了 metrics 口令的应用：其余配置走测试默认。
-async fn app_with_token(token: Option<&str>) -> (axum::Router, tempfile::TempDir) {
+async fn app_with_token(token: Option<&str>) -> (axum::Router, SqlitePool, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("timerbox.db");
     let pool = db::connect(&db_path).await.unwrap();
     let mut cfg = timerbox_cloud::config::for_tests(db_path, dir.path().join("master.key"));
     cfg.metrics_token = token.map(str::to_string);
-    let app = web::router(AppState::new(pool, Keyring::new([7u8; 32]), cfg));
-    (app, dir)
+    let app = web::router(AppState::new(pool.clone(), Keyring::new([7u8; 32]), cfg));
+    (app, pool, dir)
 }
 
 fn get(uri: &str, bearer: Option<&str>) -> Request<Body> {
@@ -44,7 +45,7 @@ async fn status_of(app: &axum::Router, req: Request<Body>) -> (StatusCode, Strin
 /// 没配口令时不提供端点：回 404，而不是带着数据返回 200，也不是 401 暗示存在。
 #[tokio::test]
 async fn without_a_token_the_endpoint_does_not_exist() {
-    let (app, _dir) = app_with_token(None).await;
+    let (app, _pool, _dir) = app_with_token(None).await;
     let (status, _) = status_of(&app, get("/metrics", None)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     // 带上任何口令也一样：端点根本没有注册
@@ -55,7 +56,7 @@ async fn without_a_token_the_endpoint_does_not_exist() {
 /// 配了口令：不带 → 401；带错 → 401；带对 → 200 且是 Prometheus 文本。
 #[tokio::test]
 async fn a_configured_token_is_required() {
-    let (app, _dir) = app_with_token(Some("metrics-secret")).await;
+    let (app, _pool, _dir) = app_with_token(Some("metrics-secret")).await;
 
     let (status, _) = status_of(&app, get("/metrics", None)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -78,8 +79,55 @@ async fn a_configured_token_is_required() {
 /// 健康检查不能跟着一起被挡：编排器的健康探针不带任何凭据。
 #[tokio::test]
 async fn healthz_stays_public() {
-    let (app, _dir) = app_with_token(Some("metrics-secret")).await;
+    let (app, _pool, _dir) = app_with_token(Some("metrics-secret")).await;
     let (status, body) = status_of(&app, get("/healthz", None)).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("timerbox-cloud"));
+}
+
+#[tokio::test]
+async fn scheduler_metrics_count_due_jobs_and_first_attempt_delays() {
+    let (app, pool, _dir) = app_with_token(Some("metrics-secret")).await;
+    sqlx::raw_sql(
+        "INSERT INTO tenants(email,password_hash,created_at) VALUES('t','x',0);
+        INSERT INTO devices(tenant_id,name,token_hash,created_at) VALUES(1,'d','x',0);
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<21)
+        INSERT INTO cloud_jobs(id,tenant_id,device_id,task_local_id,kind,business_day,run_at,
+            updated_at,scheduled_at,started_at,attempts,status)
+        SELECT i,1,1,i,'zepp-step',date('now'),unixepoch()-i,unixepoch(),
+            unixepoch()-i,unixepoch(),CASE WHEN i=21 THEN 2 ELSE 1 END,
+            CASE WHEN i=21 THEN 'queued' ELSE 'done' END FROM seq;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (_, text) = status_of(&app, get("/metrics", Some("metrics-secret"))).await;
+    assert!(text.lines().any(|line| line == "timerbox_jobs_due 1"));
+    assert!(
+        text.lines()
+            .any(|line| line == "timerbox_start_delay_p95_seconds 19")
+    );
+    assert!(text.contains("timerbox_oldest_due_seconds "));
+}
+
+/// 抓取很频繁时不该每次都跑整表聚合：短 TTL 内复用上一份文本。
+#[tokio::test]
+async fn metrics_are_cached_within_the_ttl() {
+    let (app, pool, _dir) = app_with_token(Some("metrics-secret")).await;
+    let (status, first) = status_of(&app, get("/metrics", Some("metrics-secret"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(first.contains("timerbox_tenants 0"), "{first}");
+
+    sqlx::query(
+        "INSERT INTO tenants (email, password_hash, is_admin, plan, created_at) \
+         VALUES ('new@example.com', 'x', 0, 'invite', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let (status, second) = status_of(&app, get("/metrics", Some("metrics-secret"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(second, first, "TTL 内应返回缓存的同一份文本");
+    assert!(second.contains("timerbox_tenants 0"));
 }

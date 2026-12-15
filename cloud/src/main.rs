@@ -1,5 +1,7 @@
 use anyhow::{Context, Result};
-use timerbox_cloud::{auth, config::Config, crypto::Keyring, db, executor, state::AppState, web};
+use timerbox_cloud::{
+    auth, config::Config, crypto::Keyring, db, executor, notify, retention, state::AppState, web,
+};
 use tokio::net::TcpListener;
 
 #[tokio::main]
@@ -37,8 +39,11 @@ async fn main() -> Result<()> {
     let addr = cfg.bind.clone();
     let state = std::sync::Arc::new(AppState::new(pool, keys, cfg));
     let app = web::router(AppState::clone(&state));
-    // 云端执行器与通知投递在同一个循环里：每 30 秒一轮
-    tokio::spawn(executor::run_forever(state));
+    // 三条独立循环：执行器（慢站点不拖下一轮）、通知投递（慢 SMTP 不拖调度）、
+    // 数据保留清理（每 6 小时删过期行）
+    tokio::spawn(executor::run_forever(state.clone()));
+    tokio::spawn(notify::run_forever(state.clone()));
+    tokio::spawn(retention::run_forever(state.clone()));
     let listener = TcpListener::bind(&addr).await.context("监听端口失败")?;
     tracing::info!("timerbox-cloud 监听 {addr}");
     // with_connect_info：把 TCP 对端地址放进请求扩展，供 client_ip 判断

@@ -1,8 +1,8 @@
 //! 云端执行器：作业队列 + 按业务日去重 + 站点适配器。
 //!
-//! 一个任务在一个业务日只有一个作业（唯一索引兜底）。作业状态：
+//! 每个业务日的每个计划时间点只建一个作业（唯一索引兜底）。作业状态：
 //! `queued → running → done | failed | needs_auth | uncertain`，限流/临时故障退回 `queued`
-//! 并带上下次执行时间。执行器每 30 秒醒一次，宕机重启后到点的作业会自动补上。
+//! 并带上下次执行时间。执行器按到期时间唤醒，最长 30 秒兜底，宕机重启后到点的作业会自动补上。
 //!
 //! 调用链里的硬规矩：提交前先在账本登记（见 [`crate::ledger`]），
 //! 提交后结果不明只回查、不重发。
@@ -13,7 +13,7 @@ use crate::http;
 use crate::models::TenantId;
 use crate::{auth, credentials, newapi, zepp};
 use anyhow::Result;
-use chrono::{Datelike, Timelike, Utc};
+use chrono::Utc;
 use chrono_tz::Tz;
 pub use credentials::ZEPP_SUBJECT;
 use serde::Serialize;
@@ -21,14 +21,20 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
 
 mod api;
 mod apply;
 #[cfg(test)]
+mod burst_tests;
+#[cfg(test)]
 #[path = "多账号签到测试.rs"]
 mod daily_tests;
+mod dispatch;
 mod job;
+mod planner;
+use dispatch::claim_due;
+pub use dispatch::run_forever;
+use planner::*;
 
 pub use api::*;
 use apply::*;
@@ -142,18 +148,7 @@ fn minutes(s: &str) -> Option<u32> {
     let (h, m) = s.trim().split_once(':')?;
     let h = h.parse::<u32>().ok()?;
     let m = m.parse::<u32>().ok()?;
-    (h < 24 && m < 60).then_some(h * 60 + m)
-}
-
-/// 已经到点的时间点里最晚的那个（当天的分钟数）。
-///
-/// 服务重启时可能一次错过好几个时间点，只补最近一次 —— 历史时间点不重放，
-/// 否则会连跑几次、白耗套餐配额。
-fn due_slot(schedule: &Value, now_min: u32) -> Option<u32> {
-    time_minutes(schedule)
-        .into_iter()
-        .filter(|m| *m <= now_min)
-        .max()
+    (h < 24 && m < 60).then(|| h * 60 + m)
 }
 
 /// 一轮调度：补作业、回收僵死作业、执行到点的作业。返回本轮执行的作业数。
@@ -166,61 +161,22 @@ fn due_slot(schedule: &Value, now_min: u32) -> Option<u32> {
 pub async fn tick(pool: &SqlitePool, keys: &Keyring, cfg: &Config) -> Result<usize> {
     seed_due_jobs(pool).await?;
     reclaim_stale(pool).await?;
-    let now = Utc::now().timestamp();
-    let due: Vec<Job> = sqlx::query_as(
-        "SELECT tenant_id, device_id, id, task_local_id, kind, business_day, status, attempts, \
-                run_at, trigger, detail, updated_at \
-         FROM cloud_jobs WHERE status = 'queued' AND run_at <= ? AND device_id IS NOT NULL \
-           AND tenant_id IN (SELECT id FROM tenants WHERE status = 'active') \
-         ORDER BY run_at LIMIT 8",
-    )
-    .bind(now)
-    .fetch_all(pool)
-    .await?;
-
-    // 先把认领做完再并发执行：认领是 WHERE status = 'queued' 的条件更新，
-    // 逐条串行才看得见别人的结果，不会把同一个作业交给两个执行者。
-    let mut claimed = Vec::with_capacity(due.len());
-    for job in due {
-        let rows = sqlx::query(
-            "UPDATE cloud_jobs SET status = 'running', attempts = attempts + 1, updated_at = ? \
-             WHERE id = ? AND status = 'queued'",
-        )
-        .bind(Utc::now().timestamp())
-        .bind(&job.id)
-        .execute(pool)
-        .await?
-        .rows_affected();
-        if rows == 1 {
-            claimed.push(job);
+    let mut ran = 0;
+    while ran < 8 {
+        let batch = claim_due(pool, (8 - ran).min(MAX_CONCURRENCY)).await?;
+        if batch.is_empty() {
+            break;
         }
-    }
-    let ran = claimed.len();
-    if ran == 0 {
-        return Ok(0);
-    }
-
-    let permits = Arc::new(Semaphore::new(MAX_CONCURRENCY));
-    let mut running = tokio::task::JoinSet::new();
-    for job in claimed {
-        let permit = permits
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("信号量不会关闭");
-        let pool = pool.clone();
-        let keys = keys.clone();
-        let cfg = cfg.clone();
-        running.spawn(async move {
-            // 许可跟着任务走到这里才释放：在跑数永远不超过 MAX_CONCURRENCY
-            let _permit = permit;
-            execute(&pool, &keys, &cfg, job).await;
-        });
-    }
-    while let Some(finished) = running.join_next().await {
-        if let Err(e) = finished {
-            // execute 自己吞掉错误；走到这里说明任务 panic 或被取消
-            tracing::error!("作业执行任务异常退出: {e}");
+        ran += batch.len();
+        let mut running = tokio::task::JoinSet::new();
+        for job in batch {
+            let (pool, keys, cfg) = (pool.clone(), keys.clone(), cfg.clone());
+            running.spawn(async move {
+                execute(&pool, &keys, &cfg, job).await;
+            });
+        }
+        while let Some(result) = running.join_next().await {
+            result?;
         }
     }
     Ok(ran)
@@ -247,30 +203,10 @@ pub fn balance_text(balance_json: Option<&str>) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// 多个时间点：取「已到点里最晚的那个」，不是最早的那个（早的那个会一直
-    /// 占位，让后面的时间点永远轮不到）。
-    #[test]
-    fn due_slot_is_the_latest_passed_time() {
-        let schedule = serde_json::json!({ "times": ["21:00", "09:00"] });
-        assert_eq!(due_slot(&schedule, 8 * 60), None, "还没到第一个时间点");
-        assert_eq!(due_slot(&schedule, 9 * 60), Some(540));
-        assert_eq!(due_slot(&schedule, 15 * 60), Some(540), "下一个点还没到");
-        assert_eq!(due_slot(&schedule, 21 * 60), Some(1260));
-        assert_eq!(
-            due_slot(&schedule, 23 * 60),
-            Some(1260),
-            "错过多个点只补最近一个"
-        );
-    }
-
     #[test]
     fn malformed_times_are_dropped() {
-        let schedule = serde_json::json!({ "times": ["7:5", "25:00", "09:70", "", "08:30"] });
+        let schedule = serde_json::json!({ "times": ["7:5", "25:00", "4294967295:00", "09:70", "", "08:30"] });
         assert_eq!(time_minutes(&schedule), vec![425, 510]);
-        assert_eq!(due_slot(&serde_json::json!({}), 1440), None);
-        assert_eq!(
-            due_slot(&serde_json::json!({ "times": "09:00" }), 1440),
-            None
-        );
+        assert!(time_minutes(&serde_json::json!({"times":"09:00"})).is_empty());
     }
 }

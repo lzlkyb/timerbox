@@ -247,6 +247,7 @@ export default function App() {
           <PlanView
             active={view === "plan"}
             tasks={cfg.tasks}
+            handoffs={cfg.handoffs}
             connections={cfg.site_connections}
             status={data.status}
             last={data.last}

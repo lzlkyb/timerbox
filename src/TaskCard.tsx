@@ -56,6 +56,7 @@ interface Props {
    */
   onSetCloud?: (task: TaskConfig, enabled: boolean) => Promise<void>;
   cloud?: CloudCtl;
+  handingOff?: boolean;
   /** 删除已进入待确认态：按钮要显式变成「确认删除」，否则用户会重复误点 */
   removeArmed?: boolean;
   onNotify: Notify;
@@ -80,6 +81,7 @@ export default function TaskCard({
   onUnbind,
   onSetCloud,
   cloud,
+  handingOff = false,
   removeArmed = false,
   onNotify,
 }: Props) {
@@ -164,7 +166,7 @@ export default function TaskCard({
 
   const waiting = Boolean(cloud && !cloud.cloud);
   const switching = cloudBusy !== null;
-  const locked = switching || waiting || cloud?.busy || !onSetCloud;
+  const locked = handingOff || switching || waiting || cloud?.busy || !onSetCloud;
   const uploadHint = task.kind === "daily-checkin" ? "加密上传该账号的访问令牌" : checkin ? "加密上传站点登录会话" : "加密上传 Zepp 账号和密码";
 
   /** 开关「由云端执行」。后端给的原因原样留在卡片上：toast 一闪而过，来不及读 */
@@ -339,7 +341,7 @@ export default function TaskCard({
             <button
               className="btn btn-ghost btn-sm"
               onClick={assisted ? assistCheckin : run}
-              disabled={running || previewing || !canRun || switching || (task.cloud && waiting)}
+              disabled={handingOff || running || previewing || !canRun || switching || (task.cloud && waiting)}
               title={
                 isRunning
                   ? "正在执行这个任务"
@@ -393,7 +395,8 @@ export default function TaskCard({
           {cloudBusy === "on" ? "正在" + uploadHint + "…" : "正在切回本地…"}
         </p>
       )}
-      {cloudError && <p className="hint location-feedback task-cloud-error" role="alert">{cloudError}</p>}
+      {handingOff && <p className="hint location-feedback" role="status">执行位置等待同步，确认前本机暂停执行</p>}
+      {!handingOff && cloudError && !cloudError.includes("等待同步") && <p className="hint location-feedback task-cloud-error" role="alert">{cloudError}</p>}
       {open && (
         <div className="task-body">
           <div className="field">
@@ -443,7 +446,7 @@ export default function TaskCard({
             checkin={checkin !== null}
             offered={cloudOffered}
             on={cloudOn}
-            busy={cloudBusy}
+            busy={handingOff ? "off" : cloudBusy}
             reason={cloudReason}
             cred={cloud?.cloud?.creds.find((cred) => cred.task_id === task.id)}
             onToggle={requestLocation}

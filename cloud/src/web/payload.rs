@@ -83,6 +83,8 @@ pub(super) struct SnapshotReq {
     #[serde(default)]
     pub(super) schema: u32,
     pub(super) tasks: Vec<SnapshotTask>,
+    #[serde(default)]
+    pub(super) handoffs: crate::device::Handoffs,
 }
 
 #[derive(Deserialize)]

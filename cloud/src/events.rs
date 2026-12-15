@@ -1,6 +1,6 @@
 //! 运行结果 → 通知。把执行器的结论翻译成人话，交给通知队列。
 //!
-//! 去重键 = 任务 + 结论 + 业务日：同一个任务今天失败十次，用户只收到一条。
+//! 去重键 = 设备 + 任务 + 结论 + 业务日：同一个任务今天失败十次，用户只收到一条。
 //! 成功类是 info，只有勾了「成功也通知」的渠道才发；需要人工处理的永远是告警。
 
 use sqlx::SqlitePool;
@@ -15,6 +15,23 @@ use crate::notify;
 /// `detail` 必须是**这一次**的结论里的原因，由调用方从 `Verdict` 取 —— 不能读
 /// `job.detail`：作业是执行前取出的一行，那里躺着的是上一次的原因，甚至可能是空的。
 pub async fn after_run(pool: &SqlitePool, keys: &Keyring, job: &Job, outcome: &str, detail: &str) {
+    let result = async {
+        let mut conn = pool.acquire().await?;
+        after_run_on(&mut conn, keys, job, outcome, detail).await
+    }
+    .await;
+    if let Err(e) = result {
+        tracing::warn!("通知排队失败: {e:#}");
+    }
+}
+
+pub(crate) async fn after_run_on(
+    conn: &mut sqlx::SqliteConnection,
+    keys: &Keyring,
+    job: &Job,
+    outcome: &str,
+    detail: &str,
+) -> anyhow::Result<()> {
     let task = &job.task_local_id;
     let (level, title, body) = match outcome {
         "checked-in" => (
@@ -46,8 +63,12 @@ pub async fn after_run(pool: &SqlitePool, keys: &Keyring, job: &Job, outcome: &s
         ),
     };
     let dedup = format!("{task}:{outcome}:{}", job.business_day);
-    if let Err(e) = notify::enqueue(
-        pool,
+    let dedup = match job.device_id {
+        Some(device) => format!("{device}:{dedup}"),
+        None => dedup,
+    };
+    notify::enqueue_on(
+        conn,
         keys,
         TenantId(job.tenant_id),
         level,
@@ -55,10 +76,8 @@ pub async fn after_run(pool: &SqlitePool, keys: &Keyring, job: &Job, outcome: &s
         &title,
         &body,
     )
-    .await
-    {
-        tracing::warn!("通知排队失败: {e:#}");
-    }
+    .await?;
+    Ok(())
 }
 
 /// 「云端拿着的登录信息用不了」这条通知怎么措辞。

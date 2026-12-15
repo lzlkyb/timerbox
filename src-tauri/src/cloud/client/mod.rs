@@ -22,6 +22,8 @@ pub struct Meta {
     pub service: String,
     pub version: String,
     pub api_version: u32,
+    #[serde(default)]
+    pub snapshot_schema: u32,
     pub registration: String,
 }
 
@@ -100,6 +102,15 @@ impl CloudClient {
         serde_json::from_value(v).map_err(|e| format!("服务端返回的版本信息不对: {e}"))
     }
 
+    // 旧服务不能确认停跑。必须在上传和暂停本机任务前发现协议不兼容。
+    pub fn require_handoff(&self) -> Result<(), String> {
+        let meta = self.meta()?;
+        if meta.service != "timerbox-cloud" || meta.api_version != 1 || meta.snapshot_schema < 2 {
+            return Err("云端暂不支持任务交接，请先升级云端服务".into());
+        }
+        Ok(())
+    }
+
     /// 配对不需要令牌，所以用不带令牌的实例调用。
     pub fn pair(&self, code: &str, name: &str) -> Result<Paired, String> {
         let v = self.post("/api/device/pair", &json!({"code": code, "name": name}))?;
@@ -147,12 +158,8 @@ impl CloudClient {
         serde_json::from_value(v).map_err(|e| format!("云端执行响应不正确: {e}"))
     }
 
-    pub fn snapshot(&self, tasks: &Value) -> Result<usize, String> {
-        let v = self.post(
-            "/api/device/snapshot",
-            &json!({"schema": 1, "tasks": tasks}),
-        )?;
-        Ok(v["accepted"].as_u64().unwrap_or_default() as usize)
+    pub fn snapshot(&self, snapshot: &Value) -> Result<Value, String> {
+        self.post("/api/device/snapshot", snapshot)
     }
 
     pub fn heartbeat(&self) -> Result<Vec<Command>, String> {

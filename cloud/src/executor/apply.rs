@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(test)]
+#[path = "apply_tests.rs"]
+mod tests;
+
 /// 全局站点配额：同一站点一天最多被云端打多少次，管理员可以整体暂停。
 pub(super) async fn site_guard(pool: &SqlitePool, origin: &str) -> Result<Option<Verdict>> {
     let site = url::Url::parse(origin)
@@ -9,10 +13,12 @@ pub(super) async fn site_guard(pool: &SqlitePool, origin: &str) -> Result<Option
     if site.is_empty() {
         return Ok(None);
     }
+    // 先取得写锁，避免读完限额再升级锁时与其他预留冲突。
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let limit: Option<(i64, String)> =
         sqlx::query_as("SELECT daily_cap, status FROM site_limits WHERE site = ?")
             .bind(&site)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *tx)
             .await?;
     let (cap, status) = limit.unwrap_or((200, "open".to_string()));
     if status == "paused" {
@@ -20,20 +26,21 @@ pub(super) async fn site_guard(pool: &SqlitePool, origin: &str) -> Result<Option
             detail: "站点已被暂停云端访问".into(),
         }));
     }
-    // 站点配额是全局的（所有租户打在同一个站点上的次数），所以按 UTC 日切分：
-    // 统一窗口对跨时区的站点才公平，不要跟着某个租户的业务日漂。
-    let day_start = Utc::now()
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .map(|d| d.and_utc().timestamp())
-        .unwrap_or(0);
-    let (used,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM runs WHERE site = ? AND created_at >= ?")
-            .bind(&site)
-            .bind(day_start)
-            .fetch_one(pool)
-            .await?;
-    if used >= cap {
+    // 所有租户共享 UTC 日窗口。一次放行消耗一次额度，超时也可能已访问站点。
+    let reserved = sqlx::query(
+        "INSERT INTO site_daily_usage (site, day, used) SELECT ?, date('now'), 1 WHERE ? > 0 \
+         ON CONFLICT(site) DO UPDATE SET day = excluded.day, \
+           used = CASE WHEN day = excluded.day THEN used + 1 ELSE 1 END \
+         WHERE day <> excluded.day OR used < ?",
+    )
+    .bind(&site)
+    .bind(cap)
+    .bind(cap)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    if reserved == 0 {
         return Ok(Some(Verdict::Retry {
             after: 3600,
             detail: "站点今日云端配额已满，稍后再试".into(),
@@ -97,19 +104,24 @@ pub(super) async fn apply(
             _ => String::new(),
         },
     };
-    sqlx::query(
-        "UPDATE cloud_jobs SET status = ?, run_at = ?, detail = ?, updated_at = ? WHERE id = ?",
+    let mut tx = pool.begin().await?;
+    let updated = sqlx::query(
+        "UPDATE cloud_jobs SET status = ?, run_at = ?, detail = ?, updated_at = ? \
+         WHERE id = ? AND status = 'running' AND attempts = ?",
     )
     .bind(status)
     .bind(run_at)
     .bind(&detail_for_job)
     .bind(now)
     .bind(&job.id)
-    .execute(pool)
-    .await?;
+    .bind(job.attempts)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    anyhow::ensure!(updated == 1, "作业 {} 的认领已失效", job.id);
     if let Some((outcome, detail, balance, retry_after)) = run {
         write_run(
-            pool,
+            &mut tx,
             job,
             outcome,
             &detail,
@@ -120,14 +132,15 @@ pub(super) async fn apply(
         .await?;
         // 通知里的原因要用**这一次**的结论：作业是执行前取出的那行，`job.detail`
         // 还是上一次留下的
-        crate::events::after_run(pool, keys, job, outcome, &detail).await;
+        crate::events::after_run_on(&mut tx, keys, job, outcome, &detail).await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn write_run(
-    pool: &SqlitePool,
+async fn write_run(
+    conn: &mut sqlx::SqliteConnection,
     job: &Job,
     outcome: &str,
     detail: &str,
@@ -145,7 +158,7 @@ pub(super) async fn write_run(
             .bind(job.tenant_id)
             .bind(job.device_id)
             .bind(&job.task_local_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await?,
         ),
         "site-checkin" => {
@@ -158,7 +171,7 @@ pub(super) async fn write_run(
             .bind(job.tenant_id)
             .bind(job.device_id)
             .bind(&job.task_local_id)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await?;
             row.unwrap_or((None, None))
         }
@@ -183,7 +196,7 @@ pub(super) async fn write_run(
     .bind(&job.trigger)
     .bind(elapsed_ms)
     .bind(Utc::now().timestamp())
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(())
 }

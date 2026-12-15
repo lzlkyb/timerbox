@@ -26,6 +26,7 @@ pub mod notify;
 pub mod outbound;
 pub mod quota;
 pub mod repo;
+pub mod retention;
 pub mod rotation;
 pub mod settings;
 pub mod state;

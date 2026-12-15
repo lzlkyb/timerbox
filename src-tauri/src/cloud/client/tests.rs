@@ -94,6 +94,21 @@ fn read_request(stream: &mut TcpStream) -> Request {
     }
 }
 
+#[test]
+fn handoff_requires_explicit_server_support() {
+    for schema in [None, Some(1), Some(2)] {
+        let (client, requests) = fake_cloud(move |_| {
+            let mut body = json!({"service":"timerbox-cloud","version":"1","api_version":1,"registration":"invite"});
+            if let Some(v) = schema {
+                body["snapshot_schema"] = json!(v);
+            }
+            (200, body.to_string())
+        });
+        assert_eq!(client.require_handoff().is_ok(), schema == Some(2));
+        assert_eq!(requests.recv().unwrap().target, "/api/meta");
+    }
+}
+
 /// 上传凭据：POST 到凭据接口，带设备令牌，正文原样是调用方给的那份 JSON；
 /// 服务器回的元数据原样返回。
 #[test]

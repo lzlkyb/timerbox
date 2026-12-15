@@ -16,9 +16,13 @@ pub async fn connect(path: &Path) -> Result<SqlitePool> {
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Normal)
         .busy_timeout(Duration::from_secs(5))
-        .foreign_keys(true);
+        .foreign_keys(true)
+        // 负数是 KiB：页缓存 4 MB（默认 2 MB），临时表/排序留在内存里不落盘
+        .pragma("cache_size", "-4000")
+        .pragma("temp_store", "MEMORY");
     let pool = SqlitePoolOptions::new()
-        .max_connections(5)
+        // 4 个并发作业 + Web 请求 + 后台通知各有连接可拿，别让它们互相排队
+        .max_connections(8)
         .connect_with(opts)
         .await?;
     run_migrations(&pool).await?;

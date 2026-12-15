@@ -88,6 +88,8 @@ pub fn save(data_dir: &Path, book: &MarkerBook) {
 
 /// 记录某任务已执行。读改写是原子的（单进程内唯一写者，且落盘走原子替换）。
 pub fn mark(data_dir: &Path, task_id: &str, date: &str, slot: &str) {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut book = load(data_dir);
     book.set(task_id, date, slot);
     save(data_dir, &book);

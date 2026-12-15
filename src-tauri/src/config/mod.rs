@@ -290,8 +290,19 @@ pub fn template_cloud_capable(tpl: &crate::checkin::template::SiteTemplate) -> b
         && matches!(&tpl.action, Action::Click { status, .. } if !status.api.trim().is_empty())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Handoff {
+    pub id: String,
+    pub version: i64,
+    pub cloud: bool,
+    pub pending: bool,
+    pub last: crate::marker::Marker,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub handoffs: std::collections::BTreeMap<String, Handoff>,
     /// 配置格式版本；写入时总是当前版本
     #[serde(default)]
     pub schema: u32,
@@ -332,6 +343,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             schema: SCHEMA_VERSION,
+            handoffs: Default::default(),
             accounts: Vec::new(),
             tasks: vec![TaskConfig::default_zepp_step()],
             site_connections: Vec::new(),

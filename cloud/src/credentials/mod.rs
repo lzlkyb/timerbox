@@ -171,6 +171,17 @@ pub async fn upsert(
     // 指纹是租户密钥的 HMAC：库被拿走也猜不出明文，换个租户也对不上同一个密码。
     // 这次改动之前存下的指纹仍是旧算法算的，只用于显示，不影响解密与撤销
     let fp = keys.fingerprint(tenant, payload.as_bytes())?;
+    // 同一租户跨设备绑定时共用账号槽，换令牌不改变 New API 的账号键。
+    let account = match input.kind.as_str() {
+        KIND_NEWAPI => input.payload["user_id"].to_string(),
+        KIND_ZEPP => input.payload["username"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase(),
+        _ => fp.clone(),
+    };
+    let account_key = keys.fingerprint(tenant, account.as_bytes())?;
     let version = crate::settings::current_key_version(pool).await?;
     // aad 只绑用途与主体，不绑设备：密文从一行挪到另一行就解不开的本事已经由这两样保证，
     // 而把设备塞进去会让旧的密文在迁移后全部失效。
@@ -183,10 +194,10 @@ pub async fn upsert(
     let now = chrono::Utc::now().timestamp();
     sqlx::query(
         "INSERT INTO credentials (tenant_id, device_id, kind, subject, ciphertext, key_version, \
-         fingerprint, label, origin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         fingerprint, label, origin, created_at, account_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT(tenant_id, device_id, kind, subject) DO UPDATE SET \
            ciphertext = excluded.ciphertext, key_version = excluded.key_version, \
-           fingerprint = excluded.fingerprint, label = excluded.label, origin = excluded.origin",
+           fingerprint = excluded.fingerprint, label = excluded.label, origin = excluded.origin, account_key = excluded.account_key",
     )
     .bind(tenant.0)
     .bind(device)
@@ -198,6 +209,7 @@ pub async fn upsert(
     .bind(&label)
     .bind(&origin)
     .bind(now)
+    .bind(account_key)
     .execute(pool)
     .await?;
     audit::record(

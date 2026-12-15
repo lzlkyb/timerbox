@@ -221,6 +221,7 @@ async fn meta_reports_invite_registration() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = body_json(res).await;
     assert_eq!(body["api_version"], json!(1));
+    assert_eq!(body["snapshot_schema"], json!(2));
     assert_eq!(body["registration"], json!("invite"));
     assert_eq!(body["service"], json!("timerbox-cloud"));
 }

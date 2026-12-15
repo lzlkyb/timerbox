@@ -163,9 +163,8 @@ pub fn catch_up_slot(
     if !day_allowed(weekdays, now.weekday().num_days_from_sunday()) {
         return None;
     }
-    if marker.date == now.format("%Y-%m-%d").to_string() {
-        return None;
-    }
+    let done = (marker.date == now.format("%Y-%m-%d").to_string())
+        .then(|| parse_hhmm(&marker.slot).unwrap_or(1439));
     let now_min = now.hour() as i64 * 60 + now.minute() as i64;
     let mut best: Option<i64> = None;
     for t in times {
@@ -176,7 +175,8 @@ pub fn catch_up_slot(
             best = Some(m);
         }
     }
-    best.map(|m| format!("{:02}:{:02}", m / 60, m % 60))
+    best.filter(|m| done.is_none_or(|d| *m > d))
+        .map(|m| format!("{:02}:{:02}", m / 60, m % 60))
 }
 
 /// 下一轮重试延迟（秒）；达到上限返回 None 表示放弃本轮。
