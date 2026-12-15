@@ -8,6 +8,7 @@ import { useUpdateRestartSafety } from "./useUpdateRestartSafety";
 import ActivityHint, { needsForce } from "./update/ActivityHint";
 import UpdateProgress from "./update/UpdateProgress";
 import { formatCheckedAt, humanSize } from "./update/progress";
+import { useModalFocus } from "./useModalFocus";
 
 const RELEASES_URL = "https://github.com/lzlkyb/timerbox/releases/latest";
 
@@ -70,57 +71,8 @@ export default function UpdatePanel({ update }: Props) {
 
   // 弹窗打开期间：Escape 关闭（忙碌时不行），Tab 在弹窗内循环，
   // 焦点落在弹窗上而不是留在背后的页面上；关闭后把焦点还回原处。
-  // dismiss / busy 用 ref 拿最新值：effect 只在打开/关闭时挂卸，
-  // 免得 busy 一变就重新抢焦点。
   const cardRef = useRef<HTMLDivElement>(null);
-  const busyRef = useRef(busy);
-  busyRef.current = busy;
-  const dismissRef = useRef(dismiss);
-  dismissRef.current = dismiss;
-  useEffect(() => {
-    if (!open) return;
-    const previous = document.activeElement as HTMLElement | null;
-    const card = cardRef.current;
-    card?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (!busyRef.current) {
-          e.preventDefault();
-          dismissRef.current();
-          setOpen(false);
-        }
-        return;
-      }
-      if (e.key !== "Tab" || !card) return;
-      const focusable = Array.from(
-        card.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      ).filter((el) => el.getClientRects().length > 0);
-      if (focusable.length === 0) {
-        e.preventDefault();
-        card.focus();
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      const active = document.activeElement as HTMLElement | null;
-      if (e.shiftKey) {
-        if (active === first || !card.contains(active)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (active === last || !card.contains(active)) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      previous?.focus?.();
-    };
-  }, [open]);
+  useModalFocus(cardRef, close, busy, open);
 
   const openReleasePage = () => {
     void openUrl(RELEASES_URL).catch(() => {

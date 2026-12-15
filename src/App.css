@@ -5,3 +5,5 @@
 @import "./styles/pages.css";
 /* 更新弹框那段的类名和 pages.css 不重叠，排在后面只是为了让 pages 先落地 */
 @import "./styles/update.css";
+/* 新建任务弹窗：独立类名 .modal-*，依赖前面定义的颜色变量与任务表单样式 */
+@import "./styles/modal.css";

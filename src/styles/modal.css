@@ -1,0 +1,49 @@
+/* modal.css：新建任务弹窗的遮罩与卡片。
+   内容沿用了任务页的 task-create-flow / task-kind-picker / checkin-form 类名，
+   这里把内联卡片时那圈 padding / 分隔线收掉，由 .modal-head / .modal-body 统一控制。 */
+
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 860; /* 低于更新弹窗（900）：更新提示要能盖在它上面 */
+  display: grid;
+  place-items: center;
+  padding: 22px;
+  background: var(--overlay);
+}
+.modal-card {
+  display: flex;
+  flex-direction: column;
+  width: min(600px, 100%);
+  max-height: min(680px, calc(100vh - 44px));
+  overflow: hidden;
+  color: var(--text);
+  background: var(--surface-elevated);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-float);
+  outline: none;
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 18px 22px 10px;
+}
+.modal-head h2 { flex: 1; margin: 0; font-size: var(--fs-lg); font-weight: 650; }
+.modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0 22px 22px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.modal-card .task-create-flow { border-bottom: 0; background: transparent; }
+.modal-card .task-flow-head { padding: 0 0 10px; }
+.modal-card .task-kind-form { padding: 0; border-bottom: 0; background: transparent; }
+
+@media (max-width: 640px) {
+  .modal-overlay { padding: 12px; }
+  .modal-card { max-height: calc(100vh - 24px); }
+}

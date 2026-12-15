@@ -11,6 +11,8 @@ interface Props {
   /** 模板健康度提示：待验证的必须说清「还没实测」 */
   hint: (t: SiteTemplate) => string | null;
   formRef: React.RefObject<HTMLFormElement | null>;
+  /** 正在开始绑定：提交按钮不能重复点，弹窗里这时候也关不掉 */
+  busy?: boolean;
   onSubmit: () => void;
   notify: (msg: string) => void;
 }
@@ -26,6 +28,7 @@ export default function CheckinForm({
   onTemplates,
   hint,
   formRef,
+  busy = false,
   onSubmit,
   notify,
 }: Props) {
@@ -258,8 +261,8 @@ export default function CheckinForm({
           ))}
         </div>
       </div>
-      <button type="submit" className="btn btn-primary">
-        {value.task ? "绑定账号" : "绑定账号并创建"}
+      <button type="submit" className="btn btn-primary" disabled={busy}>
+        {busy ? "正在开始绑定…" : value.task ? "绑定账号" : "绑定账号并创建"}
       </button>
       <p className="hint">
         {value.task

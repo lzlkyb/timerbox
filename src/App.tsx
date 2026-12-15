@@ -248,10 +248,14 @@ export default function App() {
             templates={data.templates}
             onTemplates={data.setTemplates}
             showAddTask={showAddTask}
-            onToggleAddTask={() => {
-              // 收起表单时一并丢掉选到一半的签到选项
-              if (showAddTask) setNewCheckin(null);
-              setShowAddTask((value) => !value);
+            onOpenAddTask={() => {
+              setNewCheckin(null);
+              setShowAddTask(true);
+            }}
+            onCloseAddTask={() => {
+              // 关闭弹窗时一并丢掉选到一半的签到选项
+              setNewCheckin(null);
+              setShowAddTask(false);
             }}
             newCheckin={newCheckin}
             onNewCheckin={setNewCheckin}
@@ -260,7 +264,7 @@ export default function App() {
               await api.confirmManualCheckin(id, day);
               await data.refreshConfig();
             }}
-            onCreateCheckin={() => void site.createCheckin()}
+            onCreateCheckin={() => site.createCheckin()}
             checkinForm={checkinForm}
             onRunAll={() => void tasks.doRunAll()}
             onCancelBind={() => void site.cancelBind()}
