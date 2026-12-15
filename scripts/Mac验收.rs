@@ -90,6 +90,11 @@ pub async fn windows(app: &AppHandle) -> Result<(), String> {
     check("reopened", 10, || shown(&w)).await
 }
 
+fn relaunch_note(case: &str, value: &str) -> String {
+    let _ = fs::write(root().join(format!("relaunch-{case}.txt")), value);
+    value.to_string()
+}
+
 pub async fn relaunch(app: &AppHandle) -> Result<bool, String> {
     let Ok(case) = std::env::var("TIMERBOX_P3_CASE") else {
         return Ok(false);
@@ -107,13 +112,21 @@ pub async fn relaunch(app: &AppHandle) -> Result<bool, String> {
     if app.state::<AppState>().config.lock().unwrap().autostart != expected
         || commands::get_autostart(app.clone())? != expected
     {
-        return Err("autostart".into());
+        return Err(relaunch_note(&case, "autostart"));
     }
-    check(&case, 10, || shown(&w)).await?;
+    if let Err(err) = check(&case, 10, || shown(&w)).await {
+        return Err(relaunch_note(&case, &err));
+    }
+    relaunch_note(&case, "menu-sent");
     unsafe extern "C" {
-        fn p3_command_q();
+        fn p3_command_q() -> i32;
     }
-    app.run_on_main_thread(|| unsafe { p3_command_q() })
-        .map_err(|_| "menu")?;
+    let name = case.clone();
+    app.run_on_main_thread(move || unsafe {
+        if p3_command_q() == 0 {
+            let _ = fs::write(root().join(format!("relaunch-{name}.txt")), "menu-not-handled");
+        }
+    })
+    .map_err(|_| relaunch_note(&case, "menu-dispatch"))?;
     Ok(true)
 }

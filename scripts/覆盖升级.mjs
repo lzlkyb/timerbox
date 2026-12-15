@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, execSync, spawn } from 'node:child_process';
 import { loopback } from './回环更新源.mjs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
@@ -243,25 +243,52 @@ async function checkMac(dir, pid, plist, stage) {
     const data = execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8' });
     validateAgent(JSON.parse(data), fs.realpathSync(appBinaryPath(bundle)));
   };
+  async function waitExit(child, exit, ms) {
+    for (let i = 0; i < Math.ceil(ms / 150) && !exit.value; i++) await sleep(150);
+  }
   function launch(bundle, name) {
-    const child = spawnSync(appBinaryPath(bundle), [], { cwd: dir, stdio: 'ignore', timeout: 30000,
-      killSignal: 'SIGKILL', env: { ...process.env, TIMERBOX_P3_CASE: name } });
-    assert.equal(child.status, 0, '⌘Q 未正常退出');
-    assert.equal(read(join(base, name + '.ok')), String(child.pid));
-    assert.ok(!fs.existsSync(join(base, 'failed.json')));
+    const child = spawn(appBinaryPath(bundle), [], { cwd: dir, stdio: 'ignore',
+      env: { ...process.env, TIMERBOX_P3_CASE: name } });
+    const exit = { value: null };
+    child.on('exit', (code, signal) => { exit.value = { code, signal }; });
+    child.on('error', error => { exit.value = { error }; });
+    return (async () => {
+      await waitExit(child, exit, 15000);
+      if (!exit.value) {
+        // 借鉴 cc-bridge：合成按键可能因应用未激活/菜单未就绪没递到。
+        // 用 Apple Event quit（与 ⌘Q 同一条退出路径，不需辅助功能权限）区分「按键没递到」与「退出被拦截」。
+        const info = join(bundle, 'Contents/Info.plist');
+        const bundleId = execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print :CFBundleIdentifier', info],
+          { encoding: 'utf8' }).trim();
+        assert.match(bundleId, /^[A-Za-z0-9.-]+$/);
+        try {
+          execFileSync('osascript', ['-e', `tell application id "${bundleId}" to quit`],
+            { timeout: 10000, stdio: 'ignore' });
+        } catch {}
+        await waitExit(child, exit, 15000);
+        if (!exit.value) {
+          child.kill('SIGKILL');
+          throw Error('⌘Q 与 Apple Event 均未退出 ' + name);
+        }
+        stage('Apple Event quit 生效（合成 ⌘Q 未递到）');
+      }
+      assert.equal(exit.value.code, 0, '⌘Q 未正常退出 ' + name);
+      assert.equal(read(join(base, name + '.ok')), String(child.pid));
+      assert.ok(!fs.existsSync(join(base, 'failed.json')), '启动自检未通过 ' + name);
+    })();
   }
   stage('核对自启动原路径');
   checkAgent(app);
   fs.mkdirSync(join(dir, 'Moved App'));
   fs.renameSync(app, moved);
   stage('移动应用后启动并验证 ⌘Q');
-  launch(moved, 'moved');
+  await launch(moved, 'moved');
   checkAgent(moved);
   stage('关闭自启动并移回原位');
-  launch(moved, 'disable');
+  await launch(moved, 'disable');
   assert.ok(!fs.existsSync(plist));
   fs.renameSync(moved, app);
-  launch(app, 'disabled');
+  await launch(app, 'disabled');
   assert.ok(!fs.existsSync(plist));
   stage('移动后自启动与原生退出通过');
 }
@@ -340,6 +367,12 @@ async function run(platform, baseline) {
       const file = join(base, name);
       if (fs.existsSync(file)) fs.copyFileSync(file, join(out, name));
     }
+    // 只复制探针写入的受控阶段标记（pid/固定错误码），不复制配置、日志或路径。
+    for (const name of ['moved.ok', 'disable.ok', 'disabled.ok',
+      'relaunch-moved.txt', 'relaunch-disable.txt', 'relaunch-disabled.txt']) {
+      const file = join(base, name);
+      if (fs.existsSync(file)) fs.writeFileSync(join(out, name), read(file).slice(0, 120));
+    }
     if (!result.passed) stage('未通过');
   }
 }
@@ -348,6 +381,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   await run(process.argv[2], process.argv[3] ?? 'same').catch(() => {
     // CLI 异常可能带命令参数和本机路径，上传内容只允许固定阶段、指标和窗口截图。
     console.error('P3 覆盖升级失败。仅限 GitHub 托管机，详见验收阶段记录。');
+    // 像 cc-bridge 一样把受控的阶段与固定错误码直接打到 CI 日志，免得每次失败都要先下载 artifact。
+    try {
+      const out = join(process.env.RUNNER_TEMP ?? '', 'p3-evidence');
+      const result = json(join(out, '验收.json'));
+      const last = result.events.filter(e => e.name !== '未通过').at(-1)?.name ?? '';
+      if (/^[\w \u4e00-\u9fff-]{1,40}$/.test(last)) console.error('最后阶段: ' + last);
+      for (const name of ['relaunch-moved.txt', 'relaunch-disable.txt', 'relaunch-disabled.txt']) {
+        const file = join(out, name);
+        if (!fs.existsSync(file)) continue;
+        const value = read(file).trim();
+        if (/^[a-z-]{1,40}$/.test(value)) console.error(name + ': ' + value);
+      }
+    } catch {}
     process.exitCode = 1;
   });
 }
