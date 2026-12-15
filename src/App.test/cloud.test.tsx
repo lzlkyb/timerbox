@@ -262,6 +262,15 @@ describe("云端控制面", () => {
     expect(host.textContent).toContain("已连接");
 
     await click("断开");
+    expect(calls("unpair_device")).toHaveLength(0);
+    expect(host.textContent).toContain("云端服务器上已上传的登录信息和凭据会被删除");
+    await click("取消");
+    expect(calls("unpair_device")).toHaveLength(0);
+    expect(host.textContent).toContain("已连接");
+
+    await click("断开");
+    await click("确认断开");
+    expect(calls("unpair_device")).toHaveLength(1);
     expect(host.textContent).toContain("未连接");
     expect(host.textContent).not.toContain("a@example.com");
   });
@@ -283,6 +292,7 @@ describe("云端控制面", () => {
     await mount();
     await click("设置");
     await click("断开");
+    await click("确认断开");
 
     expect(host.textContent).toContain("有 1 份凭据没有从服务器上删掉");
     expect(host.textContent).toContain("未连接");

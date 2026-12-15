@@ -137,6 +137,9 @@
 .location-dialog .cloud-login-card { width: 100%; margin: 0; border: 0; box-shadow: none; }
 .location-dialog .cloud-login-card > p { line-height: 1.65; overflow-wrap: anywhere; }
 .location-dialog .cloud-error { margin: 0; }
+.confirm-dialog .cloud-login-card { text-align: start; }
+.confirm-dialog .cloud-login-card > p { margin: 6px 0 12px; }
+.confirm-list { display: grid; gap: 6px; margin: 6px 0 20px; padding-inline-start: 18px; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.55; }
 @media (prefers-reduced-motion: no-preference) {
   .location-dialog[open] { animation: location-in 160ms var(--ease-out); }
   @keyframes location-in { from { opacity: 0; transform: translateY(6px); } }
@@ -164,7 +167,8 @@
   font-size: var(--fs-sm);
 }
 .cloud-section-nav button:hover { color: var(--text); background: var(--surface-3); }
-.cloud-section-nav button[aria-current="page"] { color: var(--accent-ink); background: var(--accent-soft); font-weight: 650; }
+.cloud-section-nav button[aria-selected="true"] { color: var(--accent-ink); background: var(--accent-soft); font-weight: 650; }
+.cloud-tab-panel:focus-visible { outline-offset: 4px; border-radius: var(--r-sm); }
 .cloud-stat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .cloud-stat { display: grid; gap: 5px; padding: 17px; }
 .cloud-stat > span { color: var(--text-3); font-size: var(--fs-sm); }
@@ -215,6 +219,21 @@
   box-shadow: var(--shadow-float);
   overflow-wrap: anywhere;
   pointer-events: none;
+}
+/* 失败提示：暖色边框 + 左侧色条，和普通提示区分开 */
+.toast.toast-error {
+  border: 1px solid var(--danger-line);
+  border-left: 3px solid var(--danger);
+  background: color-mix(in srgb, var(--danger-soft) 45%, var(--surface-elevated));
+}
+.app-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 180px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
 }
 
 .crash-screen { min-height: 100%; display: grid; place-items: center; padding: 24px; }

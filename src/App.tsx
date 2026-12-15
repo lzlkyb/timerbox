@@ -114,7 +114,7 @@ export default function App() {
       await data.refreshStatus();
       notify("日志已清空");
     } catch (e) {
-      notify(`清空失败: ${e}`);
+      notify(`清空失败: ${e}`, "error");
     }
   }, [data.refreshLogs, data.refreshStatus, notify]);
 
@@ -195,6 +195,13 @@ export default function App() {
 
       <main className="app-main" ref={main}>
         <div className="shell-width workspace">
+          {!data.ready ? (
+            <div className="panel app-loading" role="status">
+              <span className="spinner" aria-hidden="true" />
+              <span>正在读取配置…</span>
+            </div>
+          ) : (
+            <>
           {/* 读配置时出的状况放在所有页面之上：它影响的不只是某一页的保存 */}
           {configNotes.length > 0 && (
             <div className={data.status?.config_readonly ? "notice-banner notice-danger" : "notice-banner notice-warn"} role="alert">
@@ -244,6 +251,7 @@ export default function App() {
             status={data.status}
             last={data.last}
             running={data.running}
+            runningTaskId={data.runningTaskId}
             accountCount={enabledAccounts}
             templates={data.templates}
             onTemplates={data.setTemplates}
@@ -296,7 +304,7 @@ export default function App() {
                   notify(result.status === "already_queued" ? "任务已经在队列中" : "云端任务已提交");
                   void cloud.refreshDashboard().catch(() => {});
                 })
-                .catch((e) => notify("云端任务执行失败: " + e));
+                .catch((e) => notify("云端任务执行失败: " + e, "error"));
             }}
           />
 
@@ -304,16 +312,18 @@ export default function App() {
             active={view === "accounts"}
             accounts={cfg.accounts}
             showAdd={accounts.showAdd}
-            onToggleAdd={() => accounts.setShowAdd((value) => !value)}
+            onOpenAdd={() => accounts.setShowAdd(true)}
+            onCloseAdd={accounts.closeAdd}
             draftUser={accounts.newUser}
             draftPassword={accounts.newPwd}
             onDraftUser={accounts.setNewUser}
             onDraftPassword={accounts.setNewPwd}
-            onAdd={() => void accounts.addAccount()}
+            onAdd={() => accounts.addAccount()}
             onUpdate={accounts.updateAccount}
             onSavePassword={(user) => void accounts.savePassword(user)}
             onToggle={(user, enabled) => void accounts.toggleAccount(user, enabled)}
             onRemove={(user) => void accounts.removeAccount(user)}
+            confirmRemove={accounts.confirmRemove}
           />
 
           <LogsView active={view === "logs"} logs={data.logs} last={data.last} onClear={doClearLogs} />
@@ -334,6 +344,8 @@ export default function App() {
             active={view === "cloud"}
             cloud={cloud}
           />
+            </>
+          )}
         </div>
       </main>
 
@@ -341,14 +353,17 @@ export default function App() {
         <div className="footer-inner shell-width">
           <span className="footer-status">
             <Clock3 size={14} aria-hidden="true" />
-            {enabledTasks.length} 项定时计划 · {enabledAccounts} 个已启用账号
-            {boundSites > 0 ? ` · ${boundSites} 个站点账号` : ""}
+            {data.ready
+              ? `${enabledTasks.length} 项定时计划 · ${enabledAccounts} 个已启用账号${
+                  boundSites > 0 ? ` · ${boundSites} 个站点账号` : ""
+                }`
+              : "正在读取配置…"}
           </span>
           <div className="footer-actions">
             <button
               className="footer-button"
               title="用记事本打开日志文件"
-              onClick={() => api.openLogFile().catch((e) => notify(`打开日志失败: ${e}`))}
+              onClick={() => api.openLogFile().catch((e) => notify(`打开日志失败: ${e}`, "error"))}
             >
               <FileText size={14} aria-hidden="true" />日志文件
             </button>
@@ -357,7 +372,14 @@ export default function App() {
         </div>
       </footer>
 
-      {toast && <div className="toast" role="status">{toast}</div>}
+      {toast && (
+        <div
+          className={`toast${toast.tone === "error" ? " toast-error" : ""}`}
+          role={toast.tone === "error" ? "alert" : "status"}
+        >
+          {toast.text}
+        </div>
+      )}
 
       <UpgradeWelcomeBar currentVersion={pkg.version} onOpenHistory={openHistory} />
     </div>

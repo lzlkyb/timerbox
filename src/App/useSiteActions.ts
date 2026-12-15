@@ -12,6 +12,7 @@ import {
 } from "../api";
 import { useTwoStep } from "../useTwoStep";
 import type { NewCheckin } from "./meta";
+import type { Notify } from "./useToast";
 
 interface Deps {
   cfg: AppConfig;
@@ -21,7 +22,7 @@ interface Deps {
   newCheckin: NewCheckin | null;
   setNewCheckin: (value: NewCheckin | null) => void;
   setShowAddTask: (value: boolean) => void;
-  notify: (msg: string) => void;
+  notify: Notify;
   loadAll: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   checkinForm: React.RefObject<HTMLFormElement | null>;
@@ -45,7 +46,7 @@ export function useSiteActions({
     // 签到要先绑定站点账号：任务在绑定成功之后才建
     if (kind === "site-checkin") {
       if (templates.length === 0) {
-        notify("签到模板还没有加载出来，请稍后再试");
+        notify("签到模板还没有加载出来，请稍后再试", "error");
         api.listCheckinTemplates().then(setTemplates).catch(() => {});
         return;
       }
@@ -66,7 +67,7 @@ export function useSiteActions({
       notify(kind === "daily-checkin" ? "账号授权已验证，任务已保存" : `已添加「${KIND_LABEL[kind]}」任务`);
       return id;
     } catch (e) {
-      notify(`添加任务失败: ${e}`);
+      notify(`添加任务失败: ${e}`, "error");
     }
   }
 
@@ -82,7 +83,7 @@ export function useSiteActions({
       await refreshStatus();
       return true;
     } catch (e) {
-      notify(`无法开始绑定: ${e}`);
+      notify(`无法开始绑定: ${e}`, "error");
       return false;
     }
   }
@@ -114,12 +115,12 @@ export function useSiteActions({
   /** 从任务卡片进来：待授权的重新绑定，失效的重新登录（必须还是同一个账号）。 */
   function bindFromTask(task: SiteCheckinTask, mode: "bind" | "reauth") {
     if (status?.binding) {
-      notify("已有账号绑定正在进行");
+      notify("已有账号绑定正在进行", "error");
       return;
     }
     const tpl = templates.find((t) => t.id === task.template);
     if (!tpl) {
-      notify("找不到这个站点的模板");
+      notify("找不到这个站点的模板", "error");
       return;
     }
     // 重新登录必须是同一个账号，沿用上次的登录方式；模板已经不带这个方式时退回第一种
@@ -131,7 +132,7 @@ export function useSiteActions({
       ? preferred
       : tpl.methods[0]?.id;
     if (!method) {
-      notify("找不到这个站点的登录方式");
+      notify("找不到这个站点的登录方式", "error");
       return;
     }
     // 重新绑定的是新账号：站点有好几种登录方式时让用户自己挑，不替他定第一种
@@ -154,7 +155,7 @@ export function useSiteActions({
     try {
       await api.cancelSiteBind();
     } catch (e) {
-      notify(`取消失败: ${e}`);
+      notify(`取消失败: ${e}`, "error");
     }
   }
 
@@ -164,7 +165,7 @@ export function useSiteActions({
       await loadAll();
       notify(`已解除「${task.name}」的站点授权，任务保留为待授权`);
     } catch (e) {
-      notify(`解除授权失败: ${e}`);
+      notify(`解除授权失败: ${e}`, "error");
     }
   }
 
@@ -174,7 +175,7 @@ export function useSiteActions({
       await refreshStatus();
       notify(`已记下：${day.site} ${day.business_day} 的签到核对过了`);
     } catch (e) {
-      notify(`没有记下核对结果: ${e}`);
+      notify(`没有记下核对结果: ${e}`, "error");
     }
   }
 
@@ -185,7 +186,7 @@ export function useSiteActions({
       const site = templates.find((t) => t.id === connection.template)?.label ?? connection.template;
       notify(`已创建「${site} 签到」任务`);
     } catch (e) {
-      notify(`创建签到任务失败: ${e}`);
+      notify(`创建签到任务失败: ${e}`, "error");
     }
   }
 
@@ -203,7 +204,7 @@ export function useSiteActions({
       await loadAll();
       notify("已解除站点授权");
     } catch (e) {
-      notify(`解除授权失败: ${e}`);
+      notify(`解除授权失败: ${e}`, "error");
     }
   }
 

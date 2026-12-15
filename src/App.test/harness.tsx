@@ -356,6 +356,25 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         tasks: backend.config.tasks.filter((t) => t.id !== args.taskId),
       };
       return null;
+    case "add_account":
+      backend.config = {
+        ...backend.config,
+        accounts: [
+          ...backend.config.accounts,
+          { user: String(args.user), password: "", enabled: true },
+        ],
+      };
+      return null;
+    case "remove_account":
+      backend.config = {
+        ...backend.config,
+        accounts: backend.config.accounts.filter((a) => a.user !== args.user),
+      };
+      return null;
+    case "clear_logs":
+      backend.logs = [];
+      backend.status = { ...backend.status, last: null };
+      return null;
     case "set_task_cloud":
       if (backend.cloudToggleError) throw backend.cloudToggleError;
       backend.config = {

@@ -18,6 +18,7 @@ import ScheduleOverview from "../../ScheduleOverview";
 import TaskCard from "../../TaskCard";
 import type { CloudCtl } from "../useCloud";
 import type { NewCheckin } from "../meta";
+import type { Notify } from "../useToast";
 import TaskCreateModal from "./TaskCreateModal";
 
 interface Props {
@@ -27,6 +28,7 @@ interface Props {
   status: Status | null;
   last: LastRun | null;
   running: boolean;
+  runningTaskId?: string | null;
   accountCount: number;
   templates: SiteTemplate[];
   onTemplates: (list: SiteTemplate[]) => void;
@@ -54,7 +56,7 @@ interface Props {
   confirmOrphan: string | null;
   onCreateTaskFor: (connection: SiteConnection) => void;
   onRemoveConnection: (connection: SiteConnection) => void;
-  onNotify: (msg: string) => void;
+  onNotify: Notify;
   onRunRemote: (deviceId: number, taskId: string) => void;
 }
 
@@ -66,6 +68,7 @@ export default function PlanView({
   status,
   last,
   running,
+  runningTaskId = null,
   accountCount,
   templates,
   onTemplates,
@@ -191,6 +194,15 @@ export default function PlanView({
               <CalendarClock size={24} aria-hidden="true" />
               <strong>{tasks.length || remoteCloudTasks.length ? "没有符合筛选条件的任务" : "还没有任务"}</strong>
               <span>{tasks.length || remoteCloudTasks.length ? "切换执行位置筛选，查看其他任务。" : "新建任务后，可以为它设置执行时间。"}</span>
+              {tasks.length || remoteCloudTasks.length ? (
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setFilter("all")}>
+                  显示全部任务
+                </button>
+              ) : (
+                <button type="button" className="btn btn-primary btn-sm" aria-haspopup="dialog" onClick={onOpenAddTask}>
+                  <Plus size={14} aria-hidden="true" />新建任务
+                </button>
+              )}
             </div>
           )}
           {localVisible.map((task) => (
@@ -199,6 +211,7 @@ export default function PlanView({
               task={task}
               status={statusOf.get(task.id)}
               running={running}
+              runningTaskId={runningTaskId}
               accountCount={accountCount}
               connections={connections}
               templates={templates}

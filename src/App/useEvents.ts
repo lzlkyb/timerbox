@@ -4,13 +4,14 @@ import { api, type BindComplete } from "../api";
 import { checkinLabel, checkinMessage } from "../checkin";
 import type { LiveResult } from "./meta";
 import type { AppData } from "./useAppData";
+import type { Notify } from "./useToast";
 
 /**
  * 后端事件的订阅：运行开始/结束、绑定完成、云端代跑结果、设备被吊销。
  * 界面不自己推断「跑没跑完」，只按后端的登记刷新。
  */
 export function useEvents(
-  notify: (msg: string) => void,
+  notify: Notify,
   data: AppData,
   /** useCloud().reload，稳定引用：cloud 整个对象每帧都变，放进依赖会反复重订阅 */
   cloudReload: () => void,
@@ -24,7 +25,7 @@ export function useEvents(
       await refreshStatus();
       await refreshLogs();
       if (!p.ok) {
-        notify(`绑定没有完成：${p.error ?? "未知原因"}`);
+        notify(`绑定没有完成：${p.error ?? "未知原因"}`, "error");
         return;
       }
       const label = p.receipt ? ` · ${checkinLabel(p.receipt)}` : "";
@@ -52,7 +53,7 @@ export function useEvents(
   useEffect(() => {
     loadAll();
     // 站点模板是内置数据，读一次就够
-    api.listCheckinTemplates().then(setTemplates).catch((e) => notify(`读取签到模板失败: ${e}`));
+    api.listCheckinTemplates().then(setTemplates).catch((e) => notify(`读取签到模板失败: ${e}`, "error"));
     // 跑没跑完只看后端的登记：占位由 refreshStatus 在「没有任务在跑」时撤，
     // 这样一个接一个跑的多任务之间不会闪一下「没在跑」
     const offStart = listen("run-start", () => {

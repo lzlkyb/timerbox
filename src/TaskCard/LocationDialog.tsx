@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef } from "react";
 import { Monitor } from "lucide-react";
 import type { TaskConfig } from "../api";
 import type { CloudCtl } from "../App/useCloud";
+import BaseDialog from "../BaseDialog";
 import CloudAccess from "../App/views/CloudAccess";
 
 export type LocationAction = "enable" | "local" | "run";
@@ -15,24 +15,13 @@ interface Props {
 }
 
 export default function LocationDialog({ action, task, cloud, onCancel, onContinue }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useLayoutEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    return () => element.close();
-  }, []);
-
   const local = action === "local";
   const loginInfo = task.kind === "daily-checkin" ? "该账号的签到访问令牌" : task.kind === "site-checkin" ? "站点登录会话" : "Zepp 账号和密码";
   return (
-    <dialog
-      ref={dialog}
-      className="location-dialog"
+    <BaseDialog
       aria-label={local ? "切回本地执行" : "连接云端"}
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!cloud?.busy) onCancel();
-      }}
+      onDismiss={onCancel}
+      blocked={Boolean(cloud?.busy)}
     >
       {local ? (
         <div className="panel cloud-login-card">
@@ -58,6 +47,6 @@ export default function LocationDialog({ action, task, cloud, onCancel, onContin
           onCancel={onCancel}
         />
       )}
-    </dialog>
+    </BaseDialog>
   );
 }

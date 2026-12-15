@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type ProbeReport, type SiteTemplate } from "../../api";
 import { CHECKIN_KIND_LABEL, hostOf } from "../../checkin";
 import type { NewCheckin } from "../meta";
+import type { Notify } from "../useToast";
 
 interface Props {
   templates: SiteTemplate[];
@@ -14,7 +15,7 @@ interface Props {
   /** 正在开始绑定：提交按钮不能重复点，弹窗里这时候也关不掉 */
   busy?: boolean;
   onSubmit: () => void;
-  notify: (msg: string) => void;
+  notify: Notify;
 }
 
 /**
@@ -84,7 +85,7 @@ export default function CheckinForm({
       setSiteUrl("");
       notify(`已添加「${probe.label}」。这个站点还没有在真实账号上验证过。`);
     } catch (e) {
-      notify(`添加站点失败: ${e}`);
+      notify(`添加站点失败: ${e}`, "error");
     }
   }
 
@@ -101,7 +102,7 @@ export default function CheckinForm({
       onChange({ template: first.id, method: first.methods[0]?.id ?? "" });
       notify(`已移除「${label}」`);
     } catch (e) {
-      notify(`移除站点失败: ${e}`);
+      notify(`移除站点失败: ${e}`, "error");
     }
   }
 

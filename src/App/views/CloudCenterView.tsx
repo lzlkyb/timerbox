@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { RefreshCw, ShieldCheck, LogOut } from "lucide-react";
 import CloudAccess from "./CloudAccess";
 import CloudInsecureNotice from "../CloudInsecureNotice";
@@ -42,6 +42,27 @@ export default function CloudCenterView({ active, cloud }: Props) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [needsLogin, setNeedsLogin] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  function selectSection(next: Section) {
+    setSection(next);
+    // 切换分区后主滚动区回到顶部，新内容从头看
+    const scroller = panelRef.current?.closest<HTMLElement>(".app-main");
+    if (scroller) scroller.scrollTop = 0;
+    document.getElementById(`cloud-tab-${next}`)?.focus();
+  }
+
+  function onNavKey(event: React.KeyboardEvent<HTMLElement>) {
+    const index = SECTIONS.findIndex((item) => item.id === section);
+    let next = index;
+    if (event.key === "ArrowRight") next = (index + 1) % SECTIONS.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + SECTIONS.length) % SECTIONS.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = SECTIONS.length - 1;
+    else return;
+    event.preventDefault();
+    selectSection(SECTIONS[next].id);
+  }
 
   async function refresh() {
     if (!cloud.cloud?.logged_in) return;
@@ -109,9 +130,30 @@ export default function CloudCenterView({ active, cloud }: Props) {
             {dashboard?.is_admin && <span className="tag">管理员</span>}
           </div>
           {cloud.cloud?.insecure && <CloudInsecureNotice />}
-          <nav className="cloud-section-nav" aria-label="云端中心">
-            {SECTIONS.map((item) => <button key={item.id} type="button" aria-current={section === item.id ? "page" : undefined} onClick={() => setSection(item.id)}>{item.label}</button>)}
+          <nav className="cloud-section-nav" role="tablist" aria-label="云端中心分区" onKeyDown={onNavKey}>
+            {SECTIONS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                id={`cloud-tab-${item.id}`}
+                aria-selected={section === item.id}
+                aria-controls={`cloud-panel-${item.id}`}
+                tabIndex={section === item.id ? 0 : -1}
+                onClick={() => selectSection(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
           </nav>
+          <div
+            className="cloud-tab-panel"
+            id={`cloud-panel-${section}`}
+            role="tabpanel"
+            aria-labelledby={`cloud-tab-${section}`}
+            ref={panelRef}
+            tabIndex={0}
+          >
           {error && <p className="cloud-error" role="alert">{error}</p>}
           {loading && !dashboard ? <div className="panel cloud-center-empty">正在读取云端信息…</div> : null}
           {dashboard && section === "overview" && (
@@ -157,6 +199,7 @@ export default function CloudCenterView({ active, cloud }: Props) {
             </div>
           )}
           {dashboard?.is_admin && <div className="panel cloud-admin-note"><ShieldCheck size={16} aria-hidden="true" /><span>管理员账号已识别。邀请、租户和服务器运维管理仍在现有网页控制台中。</span></div>}
+          </div>
         </>
       )}
     </section>

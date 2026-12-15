@@ -1,7 +1,9 @@
+import { useState } from "react";
 import { GAP_LIMIT } from "../../normalize";
 import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
 import type { UpdateController } from "../../useUpdate";
+import ConfirmDialog from "../../ConfirmDialog";
 import SettingsAbout from "./SettingsAbout";
 
 interface Props {
@@ -30,6 +32,17 @@ export default function SettingsView({
   update,
 }: Props) {
   const state = cloud.cloud;
+  const [confirmUnpair, setConfirmUnpair] = useState(false);
+  const canPair = !cloud.busy && cloud.code.trim() !== "";
+
+  async function doUnpair() {
+    try {
+      await cloud.unpair();
+    } finally {
+      setConfirmUnpair(false);
+    }
+  }
+
   return (
     <section id="view-settings" hidden={!active} aria-labelledby="settings-heading">
       <div className="page-head">
@@ -147,11 +160,17 @@ export default function SettingsView({
                   placeholder="ABCD2345"
                   maxLength={12}
                   onChange={(e) => cloud.setCode(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && canPair) {
+                      e.preventDefault();
+                      void cloud.pair();
+                    }
+                  }}
                 />
                 <button
                   className="btn"
                   onClick={cloud.pair}
-                  disabled={cloud.busy || cloud.code.trim() === ""}
+                  disabled={!canPair}
                 >
                   连接
                 </button>
@@ -172,7 +191,7 @@ export default function SettingsView({
               <button className="btn" onClick={cloud.sync} disabled={cloud.busy}>
                 立即同步
               </button>
-              <button className="btn btn-ghost" onClick={cloud.unpair} disabled={cloud.busy}>
+              <button className="btn btn-ghost" onClick={() => setConfirmUnpair(true)} disabled={cloud.busy}>
                 断开
               </button>
             </div>
@@ -213,6 +232,22 @@ export default function SettingsView({
       </div>
 
       <SettingsAbout focusSignal={aboutFocus} update={update} />
+
+      {confirmUnpair && (
+        <ConfirmDialog
+          title="断开云端连接？"
+          confirmLabel="确认断开"
+          busy={cloud.busy}
+          onCancel={() => setConfirmUnpair(false)}
+          onConfirm={() => void doUnpair()}
+        >
+          <ul className="confirm-list">
+            <li>由云端执行的任务会改回在这台电脑上执行。</li>
+            <li>云端服务器上已上传的登录信息和凭据会被删除。</li>
+            <li>本机保存的云端账号与设备令牌会被清除。</li>
+          </ul>
+        </ConfirmDialog>
+      )}
     </section>
   );
 }

@@ -2,6 +2,7 @@ import { memo } from "react";
 import { Check, CircleAlert, History, Minus, Trash2 } from "lucide-react";
 import type { LastRun, RunRecord } from "../../api";
 import { balanceText, checkinDetail, checkinLabel, checkinTone, retryText } from "../../checkin";
+import { useTwoStep } from "../../useTwoStep";
 
 interface Props {
   active: boolean;
@@ -12,13 +13,39 @@ interface Props {
 
 /** 执行日志：一条记录一张卡，签到记录没有逐账号的结果列表，结论都在 checkin 里 */
 function LogsView({ active, logs, last, onClear }: Props) {
+  /** 清空日志不可恢复：第一次点只是进入待确认，隔一小会儿的第二次才真清 */
+  const [clearArmed, tapClear] = useTwoStep<"clear">();
+  const clearDisabled = logs.length === 0 && !last;
+
+  function requestClear() {
+    if (clearDisabled) return;
+    const step = tapClear("clear");
+    if (step === "confirm") onClear();
+  }
+
   return (
     <section id="view-logs" hidden={!active} aria-labelledby="logs-heading">
       <div className="page-head">
         <h1 id="logs-heading">执行日志</h1>
-        <button className="btn btn-ghost" onClick={onClear} disabled={logs.length === 0 && !last}>
-          <Trash2 size={16} aria-hidden="true" />清空日志
-        </button>
+        {clearArmed ? (
+          <button
+            className="btn btn-danger"
+            onClick={requestClear}
+            disabled={clearDisabled}
+            title="再点一次以清空全部执行日志（不可恢复）"
+          >
+            <Trash2 size={16} aria-hidden="true" />确认清空
+          </button>
+        ) : (
+          <button
+            className="btn btn-ghost"
+            onClick={requestClear}
+            disabled={clearDisabled}
+            title="清空执行日志（会先要求确认）"
+          >
+            <Trash2 size={16} aria-hidden="true" />清空日志
+          </button>
+        )}
       </div>
       <div className="panel log-list">
         {logs.length === 0 && (

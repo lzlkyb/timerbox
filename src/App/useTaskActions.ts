@@ -2,16 +2,17 @@ import { api, type AppConfig, type Schedule, type TaskConfig, type TaskPatch } f
 import { normalizeConfig } from "../normalize";
 import { SETTINGS_EDIT, taskEdit, type PendingEdits } from "../remoteMerge";
 import { useTwoStep } from "../useTwoStep";
+import type { Notify } from "./useToast";
 
 interface Deps {
   cfg: AppConfig;
   setCfg: React.Dispatch<React.SetStateAction<AppConfig>>;
   unsaved: React.RefObject<PendingEdits>;
-  notify: (msg: string) => void;
+  notify: Notify;
   loadAll: () => Promise<void>;
   refreshStatus: () => Promise<void>;
   running: boolean;
-  setPendingRun: (value: boolean) => void;
+  setPendingRun: React.Dispatch<React.SetStateAction<string | null>>;
 }
 
 /** 任务卡上的动作：改配置、删任务、跑一次、开关云端执行；外加两个设置项 */
@@ -33,7 +34,7 @@ export function useTaskActions({
       await api.saveConfig(safe);
       await refreshStatus();
     } catch (e) {
-      notify(`保存失败: ${e}`);
+      notify(`保存失败: ${e}`, "error");
       await loadAll();
     }
   }
@@ -85,15 +86,16 @@ export function useTaskActions({
       // 留下的授权在任务列表底下看得到，也解除得了。
       notify(`已删除「${t.name}」${t.kind === "site-checkin" ? "，它的站点授权还留着，可在下方解除" : ""}`);
     } catch (e) {
-      notify(`删除失败: ${e}`);
+      notify(`删除失败: ${e}`, "error");
     }
   }
 
   /** 点了「执行」：后端把这次运行登记上之前，先由界面占着「执行中」，挡住重复触发 */
-  function holdRunning() {
-    setPendingRun(true);
+  function holdRunning(taskId: string | null) {
+    const token = taskId ?? "*";
+    setPendingRun(token);
     // 兜底：事件和状态都没回来时，别让「执行中…」一直卡着
-    window.setTimeout(() => setPendingRun(false), 15_000);
+    window.setTimeout(() => setPendingRun((cur) => (cur === token ? null : cur)), 15_000);
   }
 
   async function runTask(t: TaskConfig) {
@@ -110,27 +112,27 @@ export function useTaskActions({
         };
         notify(messages[status] ?? "云端返回未知状态：" + status);
       } catch (e) {
-        notify("云端触发失败: " + e);
+        notify("云端触发失败: " + e, "error");
       }
       return;
     }
-    holdRunning();
+    holdRunning(t.id);
     try {
       await api.runTask(t.id);
     } catch (e) {
-      setPendingRun(false);
-      notify(`触发失败: ${e}`);
+      setPendingRun((cur) => (cur === t.id ? null : cur));
+      notify(`触发失败: ${e}`, "error");
     }
   }
 
   async function doRunAll() {
     if (running) return;
-    holdRunning();
+    holdRunning(null);
     try {
       await api.runNow();
     } catch (e) {
-      setPendingRun(false);
-      notify(`触发失败: ${e}`);
+      setPendingRun((cur) => (cur === "*" ? null : cur));
+      notify(`触发失败: ${e}`, "error");
     }
   }
 
@@ -171,7 +173,7 @@ export function useTaskActions({
       notify(v ? "已开启开机自启" : "已关闭开机自启");
     } catch (e) {
       setCfg({ ...cfg, autostart: prev });
-      notify(`开机自启设置失败: ${e}`);
+      notify(`开机自启设置失败: ${e}`, "error");
     }
   }
 

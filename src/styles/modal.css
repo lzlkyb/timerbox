@@ -43,6 +43,11 @@
 .modal-card .task-flow-head { padding: 0 0 10px; }
 .modal-card .task-kind-form { padding: 0; border-bottom: 0; background: transparent; }
 
+/* 小弹窗（如添加账号）：字段少，不占 600px */
+.modal-card-sm { width: min(440px, 100%); }
+.account-add-form { display: grid; gap: 12px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
 @media (max-width: 640px) {
   .modal-overlay { padding: 12px; }
   .modal-card { max-height: calc(100vh - 24px); }

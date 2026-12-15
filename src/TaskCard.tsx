@@ -23,6 +23,7 @@ import {
 import { cloudBlockReason, checkinAuth, runBlockReason, taskCanRun } from "./checkin";
 import { useTwoStep } from "./useTwoStep";
 import { useLocalDay } from "./useNow";
+import type { Notify } from "./App/useToast";
 
 const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
 
@@ -32,6 +33,8 @@ interface Props {
   task: TaskConfig;
   status?: TaskStatus;
   running: boolean;
+  /** 正在执行的任务 id：只有这一张卡显示转圈，其余禁用并说明原因 */
+  runningTaskId?: string | null;
   accountCount: number;
   /** 站点授权与模板：签到任务据此显示绑定状态 */
   connections?: SiteConnection[];
@@ -55,13 +58,14 @@ interface Props {
   cloud?: CloudCtl;
   /** 删除已进入待确认态：按钮要显式变成「确认删除」，否则用户会重复误点 */
   removeArmed?: boolean;
-  onNotify: (msg: string) => void;
+  onNotify: Notify;
 }
 
 export default function TaskCard({
   task,
   status,
   running,
+  runningTaskId = null,
   accountCount,
   connections = [],
   templates = [],
@@ -101,7 +105,7 @@ export default function TaskCard({
     try {
       onNotify(await api.previewCheckin(task.id));
     } catch (e) {
-      onNotify("只读查询失败，未提交签到。" + String(e));
+      onNotify("只读查询失败，未提交签到。" + String(e), "error");
     } finally {
       setPreviewing(false);
     }
@@ -114,7 +118,7 @@ export default function TaskCard({
       // 重新走只读执行流程，把站点确认结果写进本账号的运行记录。
       onRun();
     } catch (e) {
-      onNotify("签到待核实。" + String(e));
+      onNotify("签到待核实。" + String(e), "error");
     } finally {
       setPreviewing(false);
     }
@@ -126,7 +130,7 @@ export default function TaskCard({
     try {
       await onConfirmManual(task.id, day);
     } catch (e) {
-      onNotify("确认失败，请刷新任务后核对。" + String(e));
+      onNotify("确认失败，请刷新任务后核对。" + String(e), "error");
     } finally {
       setConfirming(false);
     }
@@ -202,7 +206,7 @@ export default function TaskCard({
       : [...task.schedule.weekdays, d].sort((a, b) => a - b);
     // 一天都不选等于永不执行，前端先拦一次给出明确提示（后端还会兜底成每天）
     if (next.length === 0) {
-      onNotify("至少要选一天，否则不会自动执行");
+      onNotify("至少要选一天，否则不会自动执行", "error");
       return;
     }
     onChangeSchedule({ weekdays: next });
@@ -227,6 +231,7 @@ export default function TaskCard({
       : task.schedule.weekdays.map((d) => `周${WEEK_LABELS[d]}`).join("、");
   const jitterText = task.schedule.jitter_mins > 0 ? `+0~${task.schedule.jitter_mins} 分` : "准点";
   const timeText = task.schedule.times.join(" / ");
+  const isRunning = running && runningTaskId === task.id;
 
   return (
     <div className="task">
@@ -309,7 +314,7 @@ export default function TaskCard({
                 if (!target) return;
                 setOpen(true);
                 const opening = target.id === "workbuddy" ? api.openWorkbuddy() : openUrl(target.origin);
-                void opening.catch((e) => onNotify("打开失败，请手动进入。" + String(e)));
+                void opening.catch((e) => onNotify("打开失败，请手动进入。" + String(e), "error"));
               }}
               title={target?.note}>去签到</button>
           ) : checkin && needsAuth ? (
@@ -335,14 +340,26 @@ export default function TaskCard({
               className="btn btn-ghost btn-sm"
               onClick={assisted ? assistCheckin : run}
               disabled={running || previewing || !canRun || switching || (task.cloud && waiting)}
-              title={blockReason ?? (assisted ? "在浏览器里完成签到，最多等待 3 分钟" : "立即执行这个任务")}
+              title={
+                isRunning
+                  ? "正在执行这个任务"
+                  : running
+                    ? "有任务正在执行，请稍候"
+                    : blockReason ?? (assisted ? "在浏览器里完成签到，最多等待 3 分钟" : "立即执行这个任务")
+              }
             >
-              <Play size={14} aria-hidden="true" />{assisted ? (previewing ? "正在核对…" : "去签到并核对") : "执行"}
+              {isRunning ? (
+                <span className="spinner" aria-hidden="true" />
+              ) : (
+                <Play size={14} aria-hidden="true" />
+              )}
+              {assisted ? (previewing ? "正在核对…" : "去签到并核对") : isRunning ? "执行中…" : "执行"}
             </button>
           )}
           <button
             className="icon-btn expand-task"
             title={open ? "收起设置" : "展开设置"}
+            aria-label={open ? "收起设置" : "展开设置"}
             aria-expanded={open}
             onClick={() => setOpen((v) => !v)}
           >
@@ -352,12 +369,19 @@ export default function TaskCard({
             <button
               className="btn btn-danger btn-sm"
               title="确认删除任务"
+              aria-label="确认删除任务"
               disabled={switching} onClick={onRemove}
             >
               确认删除
             </button>
           ) : (
-            <button className="icon-btn icon-danger" title="删除任务" disabled={switching} onClick={onRemove}>
+            <button
+              className="icon-btn icon-danger"
+              title="删除任务"
+              aria-label="删除任务"
+              disabled={switching}
+              onClick={onRemove}
+            >
               <Trash2 size={16} aria-hidden="true" />
             </button>
           )}

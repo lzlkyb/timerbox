@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type AppConfig, type LastRun, type RunRecord, type SiteTemplate, type Status } from "../api";
 import { mergeRemote, type PendingEdits } from "../remoteMerge";
 import { DEFAULT_CFG } from "./meta";
+import type { Notify } from "./useToast";
 
 export interface AppData {
   cfg: AppConfig;
@@ -11,10 +12,14 @@ export interface AppData {
   last: LastRun | null;
   templates: SiteTemplate[];
   setTemplates: (list: SiteTemplate[]) => void;
-  /** 刚点了「执行」、后端还没登记上「正在执行」的那一小段时间 */
-  pendingRun: boolean;
-  setPendingRun: (value: boolean) => void;
+  /** 刚点了「执行」/「全部执行」、后端还没登记上「正在执行」的那一小段时间；值是任务 id，「全部」记为 "*" */
+  pendingRun: string | null;
+  setPendingRun: React.Dispatch<React.SetStateAction<string | null>>;
   running: boolean;
+  /** 此刻正在执行的任务 id；「全部执行」占位期间为 null */
+  runningTaskId: string | null;
+  /** 首次读取配置/状态已经完成：完成前界面显示加载占位，不闪空态与 0 计数 */
+  ready: boolean;
   /** 还没提交的输入。后台重新读配置时要把它们留住 */
   unsaved: React.RefObject<PendingEdits>;
   refreshConfig: () => Promise<AppConfig | null>;
@@ -27,18 +32,22 @@ export interface AppData {
  * 界面上的那几份后端数据：配置、运行状态、执行日志、站点模板。
  * 刷新时以「后端为准、未提交的输入保留」为原则（见 mergeRemote）。
  */
-export function useAppData(notify: (msg: string) => void): AppData {
+export function useAppData(notify: Notify): AppData {
   const [cfg, setCfg] = useState<AppConfig>(DEFAULT_CFG);
   const [logs, setLogs] = useState<RunRecord[]>([]);
   const [status, setStatus] = useState<Status | null>(null);
   const [last, setLast] = useState<LastRun | null>(null);
-  const [pendingRun, setPendingRun] = useState(false);
+  const [pendingRun, setPendingRun] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
   const [templates, setTemplates] = useState<SiteTemplate[]>([]);
   const unsaved = useRef<PendingEdits>(new Set());
 
   // 「正在执行」以后端的登记为准：主窗口在任务跑到一半时重建，开始事件早就发过了，
   // 靠配对开始/结束事件会一直显示「没在跑」。
-  const running = pendingRun || status?.running != null;
+  const running = pendingRun !== null || status?.running != null;
+  // 点下「执行」到后端登记之间，用占位里的任务 id 指定是哪张卡在转
+  const runningTaskId =
+    status?.running?.task_id ?? (pendingRun && pendingRun !== "*" ? pendingRun : null);
 
   // 后端 `get_status` 是 async 的（磁盘 IO 与锁都在阻塞线程池里等），两次请求
   // 可以同时在飞：30 秒的轮询撞上 `run-complete` 的立即刷新时，先发的那次可能
@@ -52,10 +61,10 @@ export function useAppData(notify: (msg: string) => void): AppData {
       setStatus(s);
       setLast(s.last);
       // 没有任务在跑，点「执行」时立的那块占位才可以撤
-      if (!s.running) setPendingRun(false);
+      if (!s.running) setPendingRun(null);
     } catch (e) {
       if (seq !== statusSeq.current) return;
-      notify(`读取状态失败: ${e}`);
+      notify(`读取状态失败: ${e}`, "error");
     }
   }, [notify]);
 
@@ -79,15 +88,19 @@ export function useAppData(notify: (msg: string) => void): AppData {
       setCfg(next);
       return next;
     } catch (e) {
-      notify(`读取配置失败: ${e}`);
+      notify(`读取配置失败: ${e}`, "error");
       return null;
     }
   }, [notify]);
 
   const loadAll = useCallback(async () => {
-    await refreshConfig();
-    await refreshStatus();
-    await refreshLogs();
+    try {
+      await refreshConfig();
+      await refreshStatus();
+      await refreshLogs();
+    } finally {
+      setReady(true);
+    }
   }, [refreshConfig, refreshStatus, refreshLogs]);
 
   // 30 秒一次的轮询只刷后端状态。时间显示由需要按分钟走时的组件自己维护
@@ -111,6 +124,8 @@ export function useAppData(notify: (msg: string) => void): AppData {
     pendingRun,
     setPendingRun,
     running,
+    runningTaskId,
+    ready,
     unsaved,
     refreshConfig,
     refreshStatus,

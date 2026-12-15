@@ -1,3 +1,4 @@
+import type { Notify } from "./App/useToast";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, parseBusy, type Busy, type ForceUpdatePolicy, type UpdateState } from "./api";
@@ -71,7 +72,7 @@ export interface UpdateController {
  * 事实来源是后端 `get_update_state`（窗口重建后也能拿回真相），事件只是**通知**。
  * 挂载时先订阅再取快照；快照请求期间若收到事件，不能用过时快照覆盖新状态。
  */
-export function useUpdate(onNotify: (msg: string) => void): UpdateController {
+export function useUpdate(onNotify: Notify): UpdateController {
   const [state, setState] = useState<UpdateState>(IDLE);
   const [busyTask, setBusyTask] = useState<Busy | null>(null);
   const [speed, setSpeed] = useState(0);
@@ -185,7 +186,7 @@ export function useUpdate(onNotify: (msg: string) => void): UpdateController {
   const check = useCallback(() => {
     api.checkUpdate().catch((e) => {
       reportCheckError(e, "手动检查更新失败");
-      onNotify(`检查更新失败: ${e}`);
+      onNotify(`检查更新失败: ${e}`, "error");
     });
   }, [onNotify, reportCheckError]);
 
@@ -204,7 +205,7 @@ export function useUpdate(onNotify: (msg: string) => void): UpdateController {
           setBusyTask(busy);
           return;
         }
-        onNotify(`安装失败: ${e}`);
+        onNotify(`安装失败: ${e}`, "error");
       });
     },
     [onNotify]

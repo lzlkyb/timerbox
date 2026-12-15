@@ -11,6 +11,7 @@ import {
 } from "../../api";
 import type { NewCheckin } from "../meta";
 import { useModalFocus } from "../../useModalFocus";
+import type { Notify } from "../useToast";
 import CheckinForm from "./CheckinForm";
 
 interface Props {
@@ -22,7 +23,7 @@ interface Props {
   onAddTask: (kind: TaskKind, target?: string, binding?: DailyBinding) => Promise<string | undefined>;
   onCreateCheckin: () => Promise<void>;
   onClose: () => void;
-  onNotify: (msg: string) => void;
+  onNotify: Notify;
   checkinForm: React.RefObject<HTMLFormElement | null>;
 }
 
