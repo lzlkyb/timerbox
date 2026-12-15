@@ -86,6 +86,13 @@ export interface AccountResult {
   success: boolean;
   step: number | null;
   cloud_step: number | null;
+  reading?: {
+    business_day: string;
+    before?: number | null;
+    before_at?: string | null;
+    after_at?: string | null;
+    before_error?: boolean;
+  } | null;
   device: string;
   message: string;
   elapsed_ms: number;
@@ -121,6 +128,8 @@ export interface LastRun {
 export interface TaskStatus {
   task_id: string;
   next_run: string;
+  /** 本机调度器给出的 Unix 秒，含抖动和重试。无计划时为 null。 */
+  next_run_at?: number | null;
   has_retry: boolean;
 }
 
@@ -145,6 +154,8 @@ export interface UnverifiedDay {
 
 export interface Status {
   next_run: string;
+  /** 本机各任务中最早的 next_run_at（Unix 秒）。 */
+  next_run_at?: number | null;
   last: LastRun | null;
   tasks: TaskStatus[];
   /** 正在进行的账号绑定；没有时为 null */
@@ -184,6 +195,13 @@ export interface Balance {
 export interface BalanceReading {
   before?: Balance | null;
   after?: Balance | null;
+  before_at?: string | null;
+  after_at?: string | null;
+  today_usd?: number | null;
+  month_usd?: number | null;
+  ledger_usd?: number | null;
+  reward?: { amount: number; unit: "积分" | "额度" } | null;
+  delayed?: boolean;
 }
 
 /** 一次签到执行的完整结果。不含凭据：账号只有脱敏标签。 */
@@ -374,6 +392,7 @@ export interface CloudState {
 }
 
 export interface AppCloudDashboard {
+  cloud_run_quota?: { used: number; limit: number; timezone: string } | null;
   email: string;
   is_admin: boolean;
   tasks: {
@@ -382,7 +401,12 @@ export interface AppCloudDashboard {
     name: string;
     executor: "local" | "cloud";
     enabled: boolean;
-    schedule: { times?: string[] } | null;
+    schedule: Partial<Schedule> | null;
+    /** 云端调度的 Unix 秒。0 待规划，null 无执行点，旧服务可能不返回。 */
+    next_run_at?: number | null;
+    /** 任务计划使用的 IANA 时区。 */
+    timezone?: string;
+    cloud_capable?: boolean;
     device_id: number | null;
     device_name: string | null;
     updated_at: number;
@@ -395,7 +419,15 @@ export interface AppCloudDashboard {
   }[];
   runs: {
     id: string;
+    /** 和 task_local_id 联合匹配任务。旧记录缺设备时不推断归属。 */
+    device_id?: number | null;
+    site?: string | null;
+    account?: string | null;
     task_local_id: string;
+    business_day?: string;
+    elapsed_ms?: number;
+    retry_after?: number | null;
+    balance_json?: string | null;
     outcome: string;
     detail: string;
     trigger: string;
@@ -403,10 +435,14 @@ export interface AppCloudDashboard {
   }[];
   jobs: {
     id: string;
+    device_id?: number | null;
     task_local_id: string;
     kind: string;
     business_day: string;
     status: string;
+    attempts?: number;
+    /** Unix 秒。仅 queued 且 attempts > 0 时表示下次重试。 */
+    run_at?: number;
     trigger: string;
     detail: string;
     updated_at: number;

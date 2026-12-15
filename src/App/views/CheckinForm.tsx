@@ -11,10 +11,6 @@ interface Props {
   onTemplates: (list: SiteTemplate[]) => void;
   /** 模板健康度提示：待验证的必须说清「还没实测」 */
   hint: (t: SiteTemplate) => string | null;
-  formRef: React.RefObject<HTMLFormElement | null>;
-  /** 正在开始绑定：提交按钮不能重复点，弹窗里这时候也关不掉 */
-  busy?: boolean;
-  onSubmit: () => void;
   notify: Notify;
 }
 
@@ -28,9 +24,6 @@ export default function CheckinForm({
   onChange,
   onTemplates,
   hint,
-  formRef,
-  busy = false,
-  onSubmit,
   notify,
 }: Props) {
   const [siteUrl, setSiteUrl] = useState("");
@@ -107,14 +100,7 @@ export default function CheckinForm({
   }
 
   return (
-    <form
-      className="task-kind-form checkin-form"
-      ref={formRef}
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSubmit();
-      }}
-    >
+    <div className="checkin-form">
       <label className="field">
         <span>签到站点</span>
         {value.task ? (
@@ -262,9 +248,6 @@ export default function CheckinForm({
           ))}
         </div>
       </div>
-      <button type="submit" className="btn btn-primary" disabled={busy}>
-        {busy ? "正在开始绑定…" : value.task ? "绑定账号" : "绑定账号并创建"}
-      </button>
       <p className="hint">
         {value.task
           ? `将打开一个浏览器窗口，请在其中完成 ${tpl.label} 登录，登录成哪个账号，这个任务就用哪个账号。`
@@ -276,6 +259,6 @@ export default function CheckinForm({
           ? "原域名打不开时，可以在「站点入口」里换用站点公布的备用域名；备用域名下的登录还没有实测过。"
           : ""}
       </p>
-    </form>
+    </div>
   );
 }

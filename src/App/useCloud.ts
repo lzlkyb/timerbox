@@ -4,6 +4,9 @@ import { api, type AppCloudDashboard, type CloudState } from "../api";
 export interface CloudCtl {
   cloud: CloudState | null;
   dashboard: AppCloudDashboard | null;
+  dashboardError?: string;
+  dashboardAt?: number;
+  refreshing?: boolean;
   origin: string;
   setOrigin: (value: string) => void;
   code: string;
@@ -40,8 +43,28 @@ export interface CloudFeedback {
  * 每次操作失败的原因都落在 `msg` 或状态里，面板看得见。
  */
 export function useCloud(): CloudCtl {
-  const [cloud, setCloud] = useState<CloudState | null>(null);
+  const [cloud, updateCloud] = useState<CloudState | null>(null);
   const [dashboard, setDashboard] = useState<AppCloudDashboard | null>(null);
+  const [dashboardError, setDashboardError] = useState("");
+  const [dashboardAt, setDashboardAt] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const scope = useRef<{ key: string; email?: string | null } | null>(null);
+  const reads = useRef(0);
+  const requests = useRef(0);
+  const setCloud = useCallback((s: CloudState) => {
+    ++reads.current;
+    const key = s.logged_in ? JSON.stringify([s.origin, s.account_email, s.device_id]) : "";
+    // 退出或更换设备时立即作废在途请求，避免跨账号复用快照。
+    if ((scope.current?.key ?? "") !== key) {
+      scope.current = key ? { key, email: s.account_email } : null;
+      ++requests.current;
+      setDashboard(null);
+      setDashboardAt(0);
+      setDashboardError("");
+      setRefreshing(false);
+    }
+    updateCloud(s);
+  }, []);
   const [origin, setOrigin] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -64,23 +87,38 @@ export function useCloud(): CloudCtl {
   }
 
   const reload = useCallback(() => {
-    api.getCloudState().then(setCloud).catch(() => {});
-  }, []);
+    const version = ++reads.current;
+    api.getCloudState().then(s => { if (version === reads.current) setCloud(s); }).catch(() => {});
+  }, [setCloud]);
 
   const refreshDashboard = useCallback(async () => {
-    if (!cloud?.logged_in) {
-      setDashboard(null);
+    // 执行结束后的刷新可能由登录前的回调发起，按发请求时的账号校验。
+    const session = scope.current;
+    if (!session) return null;
+    const version = ++requests.current;
+    setRefreshing(true);
+    try {
+      const next = await api.getAppCloudDashboard();
+      if (version !== requests.current) return null;
+      if (session.email && next.email !== session.email) throw new Error("云端账号已变化，请重新登录");
+      setDashboard(next);
+      setDashboardError("");
+      setDashboardAt(Date.now());
+      return next;
+    } catch (error) {
+      if (version === requests.current) setDashboardError(String(error));
       return null;
+    } finally {
+      if (version === requests.current) setRefreshing(false);
     }
-    const next = await api.getAppCloudDashboard();
-    setDashboard(next);
-    return next;
-  }, [cloud?.logged_in]);
+  }, []);
 
   useEffect(() => {
+    const version = ++reads.current;
     api
       .getCloudState()
       .then((s) => {
+        if (version !== reads.current) return;
         setCloud(s);
         setOrigin(s.origin);
       })
@@ -88,9 +126,16 @@ export function useCloud(): CloudCtl {
   }, []);
 
   useEffect(() => {
-    if (cloud?.logged_in) void refreshDashboard().catch(() => {});
-    else setDashboard(null);
-  }, [cloud?.logged_in, refreshDashboard]);
+    if (!cloud?.logged_in) return;
+    const refreshVisible = () => { if (!document.hidden) void refreshDashboard(); };
+    refreshVisible();
+    const timer = window.setInterval(refreshVisible, 30_000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
+  }, [cloud?.logged_in, cloud?.account_email, cloud?.origin, cloud?.device_id, cloud?.last_sync, refreshDashboard]);
 
   function time(ts: number): string {
     return ts > 0 ? new Date(ts * 1000).toLocaleString() : "从未";
@@ -245,7 +290,6 @@ export function useCloud(): CloudCtl {
     try {
       const s = await api.cloudLogout();
       setCloud(s);
-      setDashboard(null);
       setMsg({ kind: "success", text: "已退出云端账号；已托管任务继续运行" });
     } catch (e) {
       setMsg({ kind: "error", text: String(e) });
@@ -258,6 +302,9 @@ export function useCloud(): CloudCtl {
   return {
     cloud,
     dashboard,
+    dashboardAt,
+    dashboardError,
+    refreshing,
     origin,
     setOrigin: editOrigin,
     code,

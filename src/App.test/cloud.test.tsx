@@ -26,6 +26,26 @@ import {
 setupAppTest();
 
 describe("云端控制面", () => {
+  it("连接设备后立即执行，等待云端回执期间不能重复提交", async () => {
+    backend.config = config({ tasks: [{ ...zepp, cloud: true }] });
+    backend.cloud = cloudState({ logged_in: true, paired: false, account_email: "a@example.com" });
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    mocks.invoke.mockImplementation(async (name, args) => {
+      if (name === "trigger_cloud_task") await pending;
+      return answer(name, args);
+    });
+    await mount();
+    await click("执行");
+    await click("连接此设备");
+    expect(calls("trigger_cloud_task")).toHaveLength(1);
+    expect(button("查看进度")).toBeDefined();
+    expect(button("执行")).toBeUndefined();
+    await act(async () => { finish(); });
+    await settle();
+    expect(button("执行")?.disabled).toBe(false);
+  });
+
   it("读取连接期间本地可执行，状态明确后点云端只提交一次", async () => {
     backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
     let ready!: (state: CloudState) => void;
@@ -44,6 +64,8 @@ describe("云端控制面", () => {
     await act(async () => { ready(cloudState({ logged_in: true, paired: true })); });
     await click("本地");
     await press(target, "切换到云端");
+    expect(calls("set_task_cloud")).toHaveLength(0);
+    await click("确认切换到云端");
     expect(target.disabled).toBe(true);
     expect(button("执行")?.disabled).toBe(true);
     await press(target, "重复点击");
@@ -86,14 +108,14 @@ describe("云端控制面", () => {
     await press(host.querySelector<HTMLButtonElement>(".task-location button:first-child"), "切回本地");
     await click("确认切回本地");
     expect(host.querySelector("dialog")).toBeNull();
-    expect(host.querySelector('.task-location [aria-pressed="true"]')?.textContent).toBe("本地");
+    expect(host.querySelector('.task-location [aria-pressed="false"]')?.textContent).toBe("本地");
     expect(host.querySelector('.task [role="alert"]')?.textContent).toContain("凭据没有删掉");
   });
 
   it("任务卡原地打开首次连接面板，取消后不切换也不离开计划页", async () => {
     backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
     await mount();
-    const location = host.querySelector<HTMLButtonElement>('.task-location [aria-pressed="false"]');
+    const location = host.querySelector<HTMLButtonElement>('.task-location button');
     await press(location, "任务执行位置");
 
     expect(host.querySelector(".location-dialog[open]")).not.toBeNull();
@@ -101,23 +123,23 @@ describe("云端控制面", () => {
     expect(calls("set_task_cloud")).toHaveLength(0);
     await click("取消");
     expect(host.querySelector(".location-dialog")).toBeNull();
-    expect(host.querySelector('.task-location [aria-pressed="true"]')?.textContent).toContain("本地");
+    expect(host.querySelector('.task-location [aria-pressed="false"]')?.textContent).toContain("本地");
   });
 
   it("切回本地前说明影响；取消不变，更改后仅提交一次", async () => {
     backend.config = config({ tasks: [{ ...zepp, cloud: true }] });
     backend.cloud = cloudState({ paired: true, logged_in: true, device_id: 1 });
     await mount();
-    await press(host.querySelector<HTMLButtonElement>('.task-location [aria-pressed="false"]'), "云端位置");
+    await press(host.querySelector<HTMLButtonElement>('.task-location button'), "云端位置");
     expect(host.textContent).toContain("将由这台电脑按原计划执行");
     expect(calls("set_task_cloud")).toHaveLength(0);
     await click("取消");
     expect(host.querySelector('.task-location [aria-pressed="true"]')?.textContent).toContain("云端");
 
-    await press(host.querySelector<HTMLButtonElement>('.task-location [aria-pressed="false"]'), "云端位置");
+    await press(host.querySelector<HTMLButtonElement>('.task-location button'), "云端位置");
     await click("确认切回本地");
     expect(argsOf("set_task_cloud")).toEqual({ id: "zepp-step", enabled: false });
-    expect(host.querySelector('.task-location [aria-pressed="true"]')?.textContent).toContain("本地");
+    expect(host.querySelector('.task-location [aria-pressed="false"]')?.textContent).toContain("本地");
   });
 
   it("云端账号下其他设备的任务并入主列表，当前设备镜像不重复显示", async () => {
@@ -342,6 +364,7 @@ describe("由云端执行", () => {
     expect(cloudSwitch().checked).toBe(false);
 
     await flip();
+    await click("确认切换到云端");
 
     expect(argsOf("set_task_cloud")).toEqual({ id: "zepp-step", enabled: true });
     expect(cloudSwitch().checked).toBe(true);
@@ -369,6 +392,7 @@ describe("由云端执行", () => {
     await expandZepp();
 
     await flip();
+    await click("确认切换到云端");
 
     expect(argsOf("set_task_cloud")).toEqual({ id: "zepp-step", enabled: true });
     expect(alerts()).toEqual(["开启云端执行失败：还没有连接云端"]);

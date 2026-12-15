@@ -5,6 +5,21 @@ use super::*;
 /// 同一时刻只排一次：托盘菜单连点几下、或界面和托盘各点一次，不该让所有任务
 /// 跑上好几遍。两次触发之间的执行本来就被 `run_lock` 排成先后，拦下的只是重复。
 pub fn trigger_all(app: &AppHandle, trigger: &str) -> RunSummary {
+    trigger_selection(app, trigger, None)
+}
+
+pub fn batch_ids(cfg: &AppConfig, approved: Option<&[String]>) -> Vec<String> {
+    let has_zepp = cfg.accounts.iter().any(|a| a.enabled);
+    cfg.tasks.iter().filter(|t| {
+        // 预览和确认之间可能收到其他设备的修改，不能顺带执行刚启用的任务。
+        approved.is_none_or(|ids| ids.contains(&t.id))
+            && !cfg.handoffs.get(&t.id).is_some_and(|h| h.pending)
+            && crate::app_state::is_schedulable(cfg, t)
+            && (!t.spec.needs_zepp_account() || has_zepp)
+    }).map(|t| t.id.clone()).collect()
+}
+
+pub fn trigger_selection(app: &AppHandle, trigger: &str, approved: Option<&[String]>) -> RunSummary {
     let state = app.state::<AppState>();
     if state
         .running_all
@@ -22,16 +37,7 @@ pub fn trigger_all(app: &AppHandle, trigger: &str) -> RunSummary {
             .lock()
             .map(|c| c.clone())
             .unwrap_or_else(|e| e.into_inner().clone());
-        let has_zepp = cfg.accounts.iter().any(|a| a.enabled);
-        cfg.tasks
-            .iter()
-            // 没有授权的签到任务不跑；刷步任务要有启用的账号
-            .filter(|t| {
-                crate::app_state::is_schedulable(&cfg, t)
-                    && (!t.spec.needs_zepp_account() || has_zepp)
-            })
-            .map(|t| t.id.clone())
-            .collect()
+        batch_ids(&cfg, approved)
     };
 
     let mut total = RunSummary::empty();
@@ -50,6 +56,31 @@ pub(super) struct RunAllGuard<'a>(&'a AppState);
 impl Drop for RunAllGuard<'_> {
     fn drop(&mut self) {
         self.0.running_all.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmed_batch_never_includes_newly_enabled_or_cloud_tasks() {
+        let mut cfg = AppConfig::default();
+        cfg.accounts.push(config::Account {
+            user: "demo".into(),
+            password: String::new(),
+            enabled: true,
+        });
+        let approved = batch_ids(&cfg, None);
+        assert_eq!(approved.len(), 1);
+        let mut another = cfg.tasks[0].clone();
+        another.id = "new".into();
+        cfg.tasks.push(another);
+        assert_eq!(batch_ids(&cfg, Some(&approved)), approved);
+        cfg.tasks[0].cloud = true;
+        assert!(batch_ids(&cfg, Some(&approved)).is_empty());
+        cfg.accounts[0].enabled = false;
+        assert!(batch_ids(&cfg, None).is_empty());
     }
 }
 

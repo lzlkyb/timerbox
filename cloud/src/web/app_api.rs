@@ -160,24 +160,27 @@ async fn me(AppAuth(auth): AppAuth) -> Response {
     .into_response()
 }
 
+fn app_task(task: crate::models::Task) -> Value {
+    json!({
+        "local_id": task.local_id,
+        "kind": task.kind,
+        "name": task.name,
+        "executor": task.executor,
+        "enabled": task.enabled,
+        "schedule": serde_json::from_str::<Value>(&task.schedule_json).unwrap_or(Value::Null),
+        "device_id": task.device_id,
+        "device_name": task.device_name,
+        "cloud_capable": task.cloud_capable,
+        "updated_at": task.updated_at,
+        "next_run_at": task.next_run_at,
+        "timezone": task.timezone,
+    })
+}
+
 async fn dashboard(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
     let repo = TenantRepo::new(&state.pool, auth.tenant);
     let tasks = match repo.tasks().await {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|task| json!({
-                "local_id": task.local_id,
-                "kind": task.kind,
-                "name": task.name,
-                "executor": task.executor,
-                "enabled": task.enabled,
-                "schedule": serde_json::from_str::<Value>(&task.schedule_json).unwrap_or(Value::Null),
-                "device_id": task.device_id,
-                "device_name": task.device_name,
-                "cloud_capable": task.cloud_capable,
-                "updated_at": task.updated_at,
-            }))
-            .collect::<Vec<_>>(),
+        Ok(rows) => rows.into_iter().map(app_task).collect::<Vec<_>>(),
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取任务失败"),
     };
     let devices = match device::list_devices(&state.pool, auth.tenant).await {
@@ -192,8 +195,18 @@ async fn dashboard(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Res
         Ok(rows) => rows,
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取云端作业失败"),
     };
+    // 任务跨时区时统一展示北京时间的用量。配额仍由调度器按各任务业务日核算。
+    let mut zones = tasks.iter().filter(|t| t["executor"] == "cloud")
+        .filter_map(|t| t["timezone"].as_str());
+    let zone = zones.next().filter(|z| zones.all(|other| other == *z)).unwrap_or("Asia/Shanghai");
+    let quota = match crate::quota::for_tenant(&state.pool, auth.tenant).await {
+        Ok(limits) => crate::quota::cloud_runs_used(&state.pool, auth.tenant, zone, Utc::now().timestamp())
+            .await.ok().map(|used| json!({"used": used, "limit": limits.cloud_runs, "timezone": zone})),
+        Err(_) => None,
+    };
     axum::Json(json!({
         "email": auth.email,
+        "cloud_run_quota": quota,
         "is_admin": auth.is_admin,
         "tasks": tasks,
         "devices": devices,
@@ -248,24 +261,7 @@ async fn revoke_device(
 async fn tasks(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
     let repo = TenantRepo::new(&state.pool, auth.tenant);
     match repo.tasks().await {
-        Ok(rows) => {
-            let result: Vec<Value> = rows
-                .into_iter()
-                .map(|task| json!({
-                    "local_id": task.local_id,
-                    "kind": task.kind,
-                    "name": task.name,
-                    "executor": task.executor,
-                    "enabled": task.enabled,
-                    "schedule": serde_json::from_str::<Value>(&task.schedule_json).unwrap_or(Value::Null),
-                    "device_id": task.device_id,
-                    "device_name": task.device_name,
-                    "cloud_capable": task.cloud_capable,
-                    "updated_at": task.updated_at,
-                }))
-                .collect();
-            axum::Json(result).into_response()
-        }
+        Ok(rows) => axum::Json(rows.into_iter().map(app_task).collect::<Vec<_>>()).into_response(),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取任务失败"),
     }
 }

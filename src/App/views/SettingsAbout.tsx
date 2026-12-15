@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { api } from "../../api";
+import { ChevronDown, FileText } from "lucide-react";
 import ChangelogView from "../../ChangelogView";
 import StatusPill from "../../update/StatusPill";
 import type { UpdateController } from "../../useUpdate";
@@ -21,21 +22,18 @@ interface Props {
  * 再引一个注入变量只会多一处能对不上的地方。
  */
 export default function SettingsAbout({ focusSignal, update }: Props) {
+  const [error, setError] = useState("");
   const [open, setOpen] = useState(false);
   const historyRef = useRef<HTMLDivElement>(null);
-  // 首次挂载时 focusSignal 还是 0，不该自动展开——只有「被要求」时才展开
-  const mounted = useRef(false);
-
   useEffect(() => {
-    if (!mounted.current) {
-      mounted.current = true;
-      return;
-    }
+    if (!focusSignal) return;
     setOpen(true);
     // 展开要到下一次渲染才存在，等一帧再滚，否则 ref 还是 null
-    requestAnimationFrame(() => {
-      historyRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+    const frame = requestAnimationFrame(() => {
+      historyRef.current?.focus({ preventScroll: true });
+      historyRef.current?.scrollIntoView?.({ block: "start" });
     });
+    return () => cancelAnimationFrame(frame);
   }, [focusSignal]);
 
   return (
@@ -61,8 +59,17 @@ export default function SettingsAbout({ focusSignal, update }: Props) {
         </button>
       </div>
 
+      <div className="setting-row">
+        <div><strong>诊断日志</strong><p>查看连接、同步和任务执行时的错误信息。</p>
+          {error && <p className="is-error" role="alert">{error}</p>}
+        </div>
+        <button className="btn btn-ghost btn-sm" onClick={() => {
+          setError("");
+          void api.openLogFile().catch(e => setError("打开日志失败，" + String(e)));
+        }}><FileText size={15} aria-hidden="true" />打开日志文件</button>
+      </div>
       {open ? (
-        <div className="cl-wrap" ref={historyRef}>
+        <div className="cl-wrap" tabIndex={-1} ref={historyRef}>
           <ChangelogView id="changelog-history" />
         </div>
       ) : null}

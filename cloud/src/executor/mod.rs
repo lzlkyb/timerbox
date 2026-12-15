@@ -56,7 +56,6 @@ pub struct Job {
     #[serde(skip)]
     pub tenant_id: i64,
     /// 这个作业是哪台设备的任务。迁移前留下的行没有归属（`None`），不再执行。
-    #[serde(skip)]
     pub device_id: Option<i64>,
     pub id: String,
     pub task_local_id: String,

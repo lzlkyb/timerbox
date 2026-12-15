@@ -1,7 +1,7 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import candidates from "../src-tauri/assets/sites/签到候选.json";
-import { useState } from "react";
-import { ChevronDown, Cloud, KeyRound, Monitor, Play, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
+import { Bell, ChevronDown, CircleAlert, CircleCheck, Cloud, Ellipsis, Footprints, Gift, History, KeyRound, Monitor, Play, Trash2 } from "lucide-react";
 import TimePicker from "./TimePicker";
 import CloudField from "./TaskCard/CloudField";
 import ZeppFields from "./TaskCard/ZeppFields";
@@ -12,6 +12,7 @@ import {
   api,
   KIND_LABEL,
   type Schedule,
+  type RunRecord,
   type SiteCheckinTask,
   type SiteConnection,
   type SiteTemplate,
@@ -20,17 +21,23 @@ import {
   type TaskStatus,
   specOf,
 } from "./api";
-import { cloudBlockReason, checkinAuth, runBlockReason, taskCanRun } from "./checkin";
+import { checkinDetail, checkinTone, cloudBlockReason, checkinAuth, runBlockReason, taskCanRun } from "./checkin";
+import PlanDrawer from "./TaskCard/PlanDrawer";
+import { cloudProgress, displayTime, nextCloudTime, type CloudSnapshot } from "./planState";
+import { balanceText, stepText, runSummary } from "./执行明细";
 import { useTwoStep } from "./useTwoStep";
 import { useLocalDay } from "./useNow";
 import type { Notify } from "./App/useToast";
 
 const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
 
-/** 输入框读数：清空或非法时保留原值，避免存入 NaN / 0 */
-
 interface Props {
+  onDrawerChange?: (open: boolean) => void;
   task: TaskConfig;
+  snapshot?: CloudSnapshot;
+  accountLabel?: string;
+  record?: RunRecord;
+  onViewLog?: (id: string) => void;
   status?: TaskStatus;
   running: boolean;
   /** 正在执行的任务 id：只有这一张卡显示转圈，其余禁用并说明原因 */
@@ -44,7 +51,7 @@ interface Props {
   onChange: (patch: TaskPatch) => void;
   onCommit: () => void;
   onChangeSchedule: (patch: Partial<Schedule>) => void;
-  onRun: () => void;
+  onRun: () => void | Promise<void>;
   onConfirmManual?: (id: string, day: string) => Promise<void>;
   onRemove: () => void;
   /** 签到任务：绑定账号，或给已有授权重新登录 */
@@ -63,7 +70,12 @@ interface Props {
 }
 
 export default function TaskCard({
+  onDrawerChange,
   task,
+  record,
+  snapshot,
+  accountLabel,
+  onViewLog,
   status,
   running,
   runningTaskId = null,
@@ -85,7 +97,17 @@ export default function TaskCard({
   removeArmed = false,
   onNotify,
 }: Props) {
-  const [open, setOpen] = useState(false);
+  const [open, showDrawer] = useState(false);
+  const scheduleField = useRef<HTMLDivElement>(null);
+  function showSchedule() {
+    setOpen(true);
+    // 多账号回执可能很长，点时间时应直接看到完整时点。
+    requestAnimationFrame(() => scheduleField.current?.scrollIntoView?.({ block: "center" }));
+  }
+  function setOpen(value: boolean) {
+    showDrawer(value);
+    onDrawerChange?.(value);
+  }
   const [intervalHours, setIntervalHours] = useState(4);
   /** 解除授权的两段式确认：解绑会连同浏览器里的登录会话一起删掉 */
   const [unbindArmed, tapUnbind] = useTwoStep<string>();
@@ -186,13 +208,20 @@ export default function TaskCard({
   function requestLocation(enabled: boolean) {
     if (locked || enabled === cloudOn || !cloudOffered) return;
     if (!enabled) setLocationAction("local");
-    else if (cloud && !cloud.cloud?.paired) setLocationAction("enable");
+    else if (cloud) setLocationAction("enable");
     else void setCloud(true);
   }
 
+  const [sending, setSending] = useState(false);
   function run() {
     if (task.cloud && cloud && !cloud.cloud?.paired) setLocationAction("run");
-    else onRun();
+    else void submitRun();
+  }
+
+  async function submitRun() {
+    if (sending || handingOff || switching || running || !canRun) return;
+    setSending(true);
+    try { await onRun(); } finally { setSending(false); }
   }
 
   /** 时间点由 TimePicker 直接给出合法值，这里只负责落库，不再做字符串解析 */
@@ -233,84 +262,69 @@ export default function TaskCard({
       : task.schedule.weekdays.map((d) => `周${WEEK_LABELS[d]}`).join("、");
   const jitterText = task.schedule.jitter_mins > 0 ? `+0~${task.schedule.jitter_mins} 分` : "准点";
   const timeText = task.schedule.times.join(" / ");
+  const previousAccount = record?.checkin?.account || (record?.results.length === 1 ? record.results[0].user : "");
+  const accountChanged = record?.checkin && (task.kind === "site-checkin"
+    ? record.checkin.template_id !== task.template || previousAccount !== bound?.account_label
+    : task.kind === "daily-checkin" && previousAccount !== task.name);
   const isRunning = running && runningTaskId === task.id;
 
+  const info = cloudProgress(snapshot);
+  const cloudPending = task.cloud && (info.busy || sending);
+  const blocked = switching || handingOff || isRunning || cloudPending;
+  const Tile = manual ? Bell : task.kind === "zepp-step" ? Footprints : checkin ? KeyRound : Gift;
+  const next = handingOff ? "交接中" : !task.enabled ? "已暂停" : !timeText ? "未设时间"
+    : task.cloud ? nextCloudTime(snapshot?.task?.next_run_at) : needsAuth ? "待授权" : pending ? "待验证"
+    : status?.next_run.split("（")[0] || "计算中…";
+  const useCloudResult = task.cloud && info.label && (info.busy || !record ||
+    (info.at ?? 0) * 1000 > Date.parse(record.time.replace(" ", "T")));
+  const outcome = record?.checkin?.outcome;
+  const uncertain = !manual && !needsAuth && (useCloudResult ? info.uncertain : outcome?.code === "needs-verification" || outcome?.code === "unconfirmed");
+  const notice = handingOff ? "等待同步" : switching ? "正在切换" : isRunning || sending ? "执行中…"
+    : needsAuth ? (auth.state === "reauth" ? "需重新授权" : "待授权") : status?.has_retry ? "待重试"
+    : manual ? confirmed ? "今日已手动确认" : "待手动签到" : pending ? progress.split(" · ")[0] : blockReason;
+  const summary = useCloudResult ? info.label : accountChanged ? "历史账号记录" : record ? runSummary(record) : "尚无记录";
+  const [headline, ...rest] = summary.split(" · ");
+  const tone = notice || uncertain || (useCloudResult ? info.attention : record && (record.failed || (outcome && checkinTone(outcome) === "warn")))
+    ? "warn" : !useCloudResult && record && (outcome ? checkinTone(outcome) === "ok" : record.success && record.results.every(r => r.cloud_step != null)) ? "ok" : "";
+  const resultTime = useCloudResult ? displayTime(info.at) : record?.time.slice(5, 16);
+  const context = useCloudResult ? info.retry : rest.join(" · ");
+  const shortTime = task.schedule.times.length > 1 ? task.schedule.times.length + " 个时点" : timeText;
+  const account = bound?.account_label || target?.label || (task.kind === "zepp-step" && accountLabel) || siteLabel || KIND_LABEL[task.kind];
+
   return (
-    <div className="task">
+    <div className="task" data-task-id={task.id}>
       <div className="task-head">
         <div className="task-identity">
-          <label className="switch">
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label={`启用任务 ${task.name}`}
-              checked={task.enabled}
-              disabled={switching}
-              onChange={(e) => {
-                onChange({ enabled: e.target.checked });
-                onCommit();
-              }}
-            />
-            <span className="track" />
-          </label>
+          <span className={"task-tile tile-" + task.kind}><Tile size={19} /></span>
           <div className="task-main">
-            <input
-              className="task-name"
-              value={task.name}
-              readOnly={switching}
-              onChange={(e) => onChange({ name: e.target.value })}
-              onBlur={onCommit}
-              aria-label="任务名称"
-              title="任务名，可改"
-            />
+            <button className="task-name" onClick={() => setOpen(true)}>{task.name || KIND_LABEL[task.kind]}</button>
             <div className="task-tags">
-              <span className="tag">{KIND_LABEL[task.kind]}</span>
-              {target && <span className="tag">{target.label} · {confirmed ? "今日已手动确认" : "待手动签到"}</span>}
-              {bound?.verification?.verified_day && !needsAuth && (
-                <span className="tag" title={"验证日期 " + bound.verification.first_day + "、" + bound.verification.verified_day}>本机已验证</span>
-              )}
-              {auth &&
-                (auth.state === "bound" ? (
-                  <span className="tag">{siteLabel} · {auth.connection.account_label}</span>
-                ) : (
-                  <span className="tag tag-warn">
-                    {auth.state === "reauth" ? "需重新授权" : "待授权"}
-                  </span>
-                ))}
-              <div className="task-location" role="group" aria-label={task.name + "的执行位置"}>
-                <button type="button" aria-pressed={!cloudOn} disabled={locked || !cloudOn}
-                  title={cloudOn ? "切回本地执行" : "由这台电脑执行"} onClick={() => requestLocation(false)}>
-                  <Monitor size={12} aria-hidden="true" />本地
-                </button>
-                <button type="button" aria-pressed={cloudOn} disabled={locked || cloudOn || !cloudOffered}
-                  title={cloudOn ? "由云端执行" : cloudReason ?? "切换到云端，将" + uploadHint}
-                  onClick={() => requestLocation(true)}>
-                  <Cloud size={12} aria-hidden="true" />云端
+              <div className="task-location">
+                <button type="button" aria-pressed={cloudOn} disabled={locked || blocked || !cloudOffered}
+                  title={cloudOn ? "切回本地执行" : cloudReason ?? "切换到云端，将" + uploadHint}
+                  onClick={() => requestLocation(!cloudOn)}>
+                  {cloudOn ? <Cloud size={13} /> : <Monitor size={13} />}{cloudOn ? "云端" : "本地"}
+                  {cloudOffered && <ChevronDown size={11} />}
                 </button>
               </div>
-              {task.enabled ? (
-                status?.has_retry && <span className="tag tag-warn">待重试</span>
-              ) : (
-                <span className="task-paused">已暂停</span>
-              )}
+              <span>{account}</span>
             </div>
           </div>
         </div>
-        <div className="task-meta">
-          <span className={timeText ? "task-times" : "muted"} title={timeText || undefined}>
-            {timeText || "未设置执行时间"}
-          </span>
-          {timeText && <span className="muted">{weekdayText} · {jitterText}</span>}
-          {assisted && <span className="task-next">本机定时核对 · 需本人签到</span>}
-          {pending && <span className="task-next">{progress}</span>}
-          {!pending && task.enabled && timeText && status && (
-            <span className="task-next">下次 {status.next_run}</span>
-          )}
-        </div>
+        <button className="task-meta" onClick={showSchedule}>
+          <strong>{next}</strong>
+          <span>{timeText ? [weekdayText, shortTime, task.schedule.jitter_mins ? jitterText : ""].filter(Boolean).join(" · ") : "未设置执行时间"}</span>
+        </button>
+        <button className="task-result" onClick={() => setOpen(true)}>
+          <strong className={tone}>{tone === "ok" ? <CircleCheck size={14} /> : tone === "warn" ? <CircleAlert size={14} /> : <History size={14} />}{notice || headline}</strong>
+          <span>{[resultTime, notice ? (record || useCloudResult ? summary : "") : context].filter(Boolean).join(" · ") || (task.enabled ? "查看详情" : "定时执行已关闭")}</span>
+        </button>
         <div className="task-actions">
-          {/* 授权不可用时，「执行」的位置换成绑定/重新授权：这是这张卡片
-              此刻唯一有意义的动作，点执行只会再撞一次登录页 */}
-          {manual ? (
+          {handingOff || cloudPending || uncertain ? (
+            <button className="btn btn-ghost btn-sm" onClick={() => setOpen(true)}>{uncertain ? "查看结果" : "查看进度"}</button>
+          ) : !task.enabled && !needsAuth ? (
+            <button className="btn btn-ghost btn-sm" disabled={blocked} onClick={() => { onChange({ enabled: true }); onCommit(); }}>恢复</button>
+          ) : manual ? (
             <button type="button" className="btn btn-ghost btn-sm" disabled={!target || !task.enabled || task.cloud}
               onClick={() => {
                 if (!target) return;
@@ -358,48 +372,53 @@ export default function TaskCard({
               {assisted ? (previewing ? "正在核对…" : "去签到并核对") : isRunning ? "执行中…" : "执行"}
             </button>
           )}
-          <button
-            className="icon-btn expand-task"
-            title={open ? "收起设置" : "展开设置"}
-            aria-label={open ? "收起设置" : "展开设置"}
-            aria-expanded={open}
-            onClick={() => setOpen((v) => !v)}
-          >
-            <ChevronDown size={18} aria-hidden="true" />
+          <button className="icon-btn expand-task" title="任务详情与设置" aria-label={"查看详情与设置 " + task.name}
+            aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+            <Ellipsis size={18} aria-hidden="true" />
           </button>
-          {removeArmed ? (
-            <button
-              className="btn btn-danger btn-sm"
-              title="确认删除任务"
-              aria-label="确认删除任务"
-              disabled={switching} onClick={onRemove}
-            >
-              确认删除
-            </button>
-          ) : (
-            <button
-              className="icon-btn icon-danger"
-              title="删除任务"
-              aria-label="删除任务"
-              disabled={switching}
-              onClick={onRemove}
-            >
-              <Trash2 size={16} aria-hidden="true" />
-            </button>
-          )}
         </div>
       </div>
-
-      {!open && switching && (
-        <p className="hint location-feedback" role="status"><span className="spinner" aria-hidden="true" />
-          {cloudBusy === "on" ? "正在" + uploadHint + "…" : "正在切回本地…"}
-        </p>
-      )}
-      {handingOff && <p className="hint location-feedback" role="status">执行位置等待同步，确认前本机暂停执行</p>}
-      {!handingOff && cloudError && !cloudError.includes("等待同步") && <p className="hint location-feedback task-cloud-error" role="alert">{cloudError}</p>}
-      {open && (
-        <div className="task-body">
-          <div className="field">
+      {switching && <p className="hint location-feedback" role="status"><span className="spinner" />
+        {cloudBusy === "on" ? "正在" + uploadHint + "…" : "正在切回本地…"}</p>}
+      {handingOff && <p className="hint location-feedback" role="status">执行位置等待同步，确认前本机暂停执行
+        {cloud?.cloud?.paired && <button className="btn btn-sm btn-ghost" disabled={cloud.busy} onClick={cloud.sync}>重新同步</button>}
+      </p>}
+      {!handingOff && cloudError && <p className="hint location-feedback task-cloud-error" role="alert">{cloudError}</p>}
+      {open && !locationAction && (
+        <PlanDrawer title="任务详情" close={() => setOpen(false)}>
+          <h3>{task.name}</h3>
+          {bound?.verification?.verified_day && !needsAuth && <p className="hint">{siteLabel} · 本机已验证 · {bound.verification.verified_day}</p>}
+          <p className="hint">{KIND_LABEL[task.kind]} · {account} · {cloudOn ? "云端执行" : "本地执行"}</p>
+          <div className="drawer-result">
+            <strong className={tone}>{notice || summary}</strong>
+            {notice && <p>{pending ? progress : handingOff ? "等待交接回执，确认前本机暂停执行" : summary}</p>}
+            {useCloudResult && <p>{resultTime} {info.retry} {info.detail}</p>}
+            {record && <>
+              <p>{record.time} · {record.trigger} {previousAccount}</p>
+              {record.checkin ? <p>{balanceText(record.checkin, true)} {checkinDetail(record.checkin.outcome)}</p> :
+                record.results.map((r, i) => <p key={i}>{r.user} · {stepText(r, true)} {r.message}</p>)}
+              {onViewLog && <button className="btn btn-ghost btn-sm" onClick={() => { setOpen(false); onViewLog(record.id); }}>查看执行日志</button>}
+            </>}
+          </div>
+          {cloudError && <p className="hint task-cloud-error">{cloudError}</p>}
+          <fieldset disabled={blocked} className="task-body">
+          <div className="drawer-actions">
+            <label className="switch">
+              <input type="checkbox" role="switch" aria-label={"启用任务 " + task.name} checked={task.enabled}
+                onChange={e => { onChange({ enabled: e.target.checked }); onCommit(); }} />
+              <span className="track" />
+            </label>
+            <span>{task.enabled ? "启用计划" : "已暂停"}</span>
+            <button type="button" className="btn btn-sm btn-danger" title={removeArmed ? "确认删除任务" : "删除任务"} onClick={onRemove}>
+              <Trash2 size={14} />{removeArmed ? "确认删除" : "删除任务"}
+            </button>
+          </div>
+          {removeArmed && <p className="hint">再次点击将删除「{task.name}」及其计划。</p>}
+          <label className="field"><span>任务名称</span>
+            <input className="drawer-name" value={task.name} aria-label="任务名称" onChange={e => onChange({ name: e.target.value })} onBlur={onCommit} />
+          </label>
+          <p className="hint">{weekdayText} · {jitterText} · {task.cloud ? (snapshot?.task?.timezone || "云端时区待同步") : status?.next_run || next}</p>
+          <div className="field" ref={scheduleField}>
             <span>执行时间</span>
             <TimePicker
               times={task.schedule.times}
@@ -511,7 +530,8 @@ export default function TaskCard({
               任务会暂停并提醒你重新授权；结果不明的那次不会重复提交。
             </p>
           )}
-        </div>
+          </fieldset>
+        </PlanDrawer>
       )}
 
       {locationAction && (
@@ -522,7 +542,7 @@ export default function TaskCard({
           onCancel={() => setLocationAction(null)}
           onContinue={() => {
             setLocationAction(null);
-            if (locationAction === "run") onRun();
+            if (locationAction === "run") void submitRun();
             else void setCloud(locationAction === "enable");
           }}
         />

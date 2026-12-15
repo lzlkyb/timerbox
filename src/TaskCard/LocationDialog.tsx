@@ -37,6 +37,15 @@ export default function LocationDialog({ action, task, cloud, onCancel, onContin
             <button className="btn btn-primary" type="button" onClick={onContinue}>确认切回本地</button>
           </div>
         </div>
+      ) : action === "enable" && cloud?.cloud?.paired ? (
+        <div className="panel cloud-login-card">
+          <h2>切换到云端执行？</h2>
+          <p>将加密上传{loginInfo}，由云端按计划执行「{task.name}」。交接后本机不再运行，关机也能执行。</p>
+          <div className="cloud-access-actions">
+            <button className="btn btn-ghost" onClick={onCancel}>取消</button>
+            <button className="btn btn-primary" onClick={onContinue}>确认切换到云端</button>
+          </div>
+        </div>
       ) : cloud && (
         <CloudAccess
           cloud={cloud}

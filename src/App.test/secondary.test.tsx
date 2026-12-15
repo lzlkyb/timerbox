@@ -1,0 +1,130 @@
+import { act } from "react";
+import { expect, it, vi } from "vitest";
+import type { RunRecord } from "../api";
+import LogsView from "../App/views/LogsView";
+import {
+  argsOf, backend, calls, checkin, click, cloudState, config, connection, host, input,
+  mount, press, root, setupAppTest, signed, type, zepp,
+} from "./harness";
+
+setupAppTest();
+
+async function action(scope: string, text: string) {
+  const buttons = host.querySelectorAll<HTMLButtonElement>(scope + " button");
+  await press([...buttons].find(button => button.textContent?.trim() === text), text);
+}
+
+it("相同掩码按授权分开，异常筛选保留受影响任务，重新授权使用原连接", async () => {
+  backend.config = config({
+    site_connections: [{ ...connection, auth_state: "needs-auth" }, { ...connection, id: "c2" }],
+    tasks: [checkin, { ...checkin, id: "b", name: "第二个任务" }, { ...checkin, id: "c", name: "正常任务", connection: "c2" }],
+  });
+  await mount();
+  await click("账号");
+  const page = host.querySelector("#view-accounts")!;
+  expect(page.querySelectorAll("article")).toHaveLength(2);
+  expect(page.textContent).toContain("影响 2 项任务");
+  await action("#view-accounts", "只看异常");
+  expect(page.textContent).not.toContain("正常任务");
+  await action("#view-accounts", "解绑");
+  expect(calls("unbind_site_account")).toHaveLength(0);
+  expect(page.textContent).toContain("2 项关联任务会保留");
+  await action("#view-accounts", "重新授权");
+  expect(argsOf("start_site_bind")).toMatchObject({ connection: connection.id, task: checkin.id });
+});
+
+const row = { user: "ac***1", device: "设备一", success: true, step: 100, cloud_step: 100, message: "已校验", elapsed_ms: 10, from_cache: false };
+const record: RunRecord = {
+  id: "first", time: "2026-12-14 12:00:00", task_id: zepp.id, task_name: zepp.name, trigger: "定时", success: 1, failed: 1,
+  results: [row, { ...row, user: "ac***2", device: "设备二", success: false, message: "失败" }],
+};
+const pending: RunRecord = {
+  ...record, id: "second", time: "2026-12-15 08:00:00", task_id: checkin.id, task_name: checkin.name,
+  results: [], success: 0, checkin: { ...signed, outcome: { code: "needs-verification", detail: "回执延迟" } },
+};
+
+async function select(label: string, value: string) {
+  const field = host.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
+  await act(async () => {
+    field.value = value;
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+it("日志按时间排序，待核实与失败分开，账号和设备必须命中同一个结果", async () => {
+  backend.logs = [record, pending];
+  await mount();
+  await click("执行日志");
+  const ids = () => [...host.querySelectorAll("#view-logs article")].map(article => article.id);
+  expect(ids()).toEqual(["run-second", "run-first"]);
+  await action("#view-logs", "待核实 1");
+  expect(ids()).toEqual(["run-second"]);
+  await action("#view-logs", "失败 1");
+  expect(ids()).toEqual(["run-first"]);
+  await select("筛选账号", "ac***2");
+  await select("筛选设备", "设备一");
+  expect(ids()).toEqual([]);
+  await select("筛选设备", "设备二");
+  expect(ids()).toEqual(["run-first"]);
+  await type(input('#view-logs input[type="date"]'), "2026-12-15");
+  expect(ids()).toEqual([]);
+  await action("#view-logs", "清除筛选");
+  expect(ids()).toHaveLength(2);
+});
+
+it("从计划定位日志时清除冲突筛选、展开结果，返回原任务", async () => {
+  const onViewTask = vi.fn();
+  const props = { active: true, logs: [record, pending], last: null, onClear: vi.fn(), onViewTask };
+  await act(async () => root.render(<LogsView {...props} />));
+  await action("#view-logs", "失败 1");
+  await act(async () => root.render(<LogsView {...props} focusRun={{ id: pending.id }} />));
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  expect(document.activeElement?.id).toBe("run-second");
+  expect(host.querySelector("#run-second details[open]")).not.toBeNull();
+  await action("#run-second", "回到计划");
+  expect(onViewTask).toHaveBeenCalledWith(checkin.id);
+});
+
+it("外观偏好生效，通知测试和诊断仅响应主动点击", async () => {
+  await mount();
+  await click("设置");
+  await action("#view-settings", "深色");
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  await act(async () => input("#motion").click());
+  expect(localStorage.getItem("timerbox.reducedMotion")).toBe("true");
+  expect(calls("plugin:notification|notify")).toHaveLength(0);
+  await action("#view-settings", "发送测试通知");
+  expect(calls("plugin:notification|notify")).toHaveLength(1);
+  await action("#view-settings", "打开日志文件");
+  expect(calls("open_log_file")).toHaveLength(1);
+});
+
+it("异机同 ID 的异常只关联来源设备，旧记录不猜，普通账号可回到云端计划", async () => {
+  const email = "a@example.com";
+  backend.cloud = cloudState({ logged_in: true, paired: true, account_email: email, device_id: 1, last_sync: 123 });
+  const task = { local_id: zepp.id, kind: zepp.kind, enabled: true, executor: "cloud" as const, schedule: null, updated_at: 1 };
+  const run = { task_local_id: zepp.id, outcome: "needs_auth", detail: "会话过期", trigger: "自动", created_at: 123 };
+  backend.cloudDashboard = {
+    email, is_admin: false, jobs: [],
+    devices: [{ id: 2, name: "电脑二", created_at: 1, last_seen_at: null }],
+    tasks: [
+      { ...task, device_id: 1, device_name: "电脑一", name: "本机同名编号" },
+      { ...task, device_id: 2, device_name: "电脑二", name: "异机同名编号" },
+    ],
+    runs: [{ ...run, id: "1", device_id: 2 }, { ...run, id: "2" }, { ...run, id: "3", outcome: "checked", device_id: 1 }],
+  };
+  await mount();
+  await click("云端");
+  const page = host.querySelector("#view-cloud")!;
+  expect(page.textContent).not.toContain("管理员");
+  await action("#view-cloud", "定位记录");
+  expect(page.textContent).toContain("异机同名编号");
+  expect(page.textContent).toContain("来源设备未知");
+  expect(page.textContent).not.toContain("本机同名编号");
+  await action("#view-cloud", "设备");
+  await action("#view-cloud", "查看任务");
+  expect(page.textContent).not.toContain("本机同名编号");
+  await action("#view-cloud", "异机同名编号");
+  expect(host.querySelector("#view-plan")?.hasAttribute("hidden")).toBe(false);
+  expect(host.querySelector('.task-filter [aria-pressed="true"]')?.textContent).toContain("云端");
+});

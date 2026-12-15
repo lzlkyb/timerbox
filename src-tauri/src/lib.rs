@@ -342,6 +342,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_config,
             commands::save_config,
+            commands::preview_run_now,
             commands::run_now,
             commands::run_task,
             commands::get_status,

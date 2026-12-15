@@ -1,10 +1,22 @@
-import { Info, Plus, Trash2, UserRound, UsersRound } from "lucide-react";
-import { maskUser, type Account } from "../../api";
+import { useState } from "react";
+import "./secondary.css";
+import { CircleAlert, ShieldCheck, Info, Plus, Trash2, UserRound, UsersRound } from "lucide-react";
+import { maskUser, type Account, type BindProgress, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
 import AccountAddModal from "./AccountAddModal";
 
 interface Props {
   active: boolean;
   accounts: Account[];
+  tasks?: TaskConfig[];
+  connections?: SiteConnection[];
+  templates?: SiteTemplate[];
+  binding?: BindProgress | null;
+  onCancelBind?: () => void;
+  onBind?: (task: SiteCheckinTask, mode: "reauth") => void;
+  onCreateTaskFor?: (connection: SiteConnection) => void;
+  onRemoveConnection?: (connection: SiteConnection) => void;
+  confirmRemoveConnection?: string | null;
+  onViewTask?: (taskId: string) => void;
   showAdd: boolean;
   onOpenAdd: () => void;
   onCloseAdd: () => void;
@@ -24,7 +36,8 @@ interface Props {
 /** 账号：密码单向下行（读回来的永远是空串，输入新值才提交） */
 export default function AccountsView({
   active,
-  accounts,
+  accounts, tasks, connections = [], templates = [], binding, onCancelBind,
+  onBind, onCreateTaskFor, onRemoveConnection, confirmRemoveConnection, onViewTask,
   showAdd,
   onOpenAdd,
   onCloseAdd,
@@ -39,17 +52,86 @@ export default function AccountsView({
   onRemove,
   confirmRemove,
 }: Props) {
+  const [issuesOnly, setIssuesOnly] = useState(false);
+  const zepp = tasks?.filter(t => t.kind === "zepp-step");
+  // 脱敏标签可能相同，只按授权 ID 合并同一个站点账号的任务。
+  const sites = connections.map(connection => {
+    const linked = tasks?.filter((t): t is SiteCheckinTask => t.kind === "site-checkin" && t.connection === connection.id) ?? [];
+    const expired = connection.auth_state !== "ok" || linked.some(t => connection.paused_tasks.includes(t.id));
+    return { connection, linked, expired };
+  });
+  const expiredSites = sites.filter(site => site.expired);
+  const affected = expiredSites.reduce((sum, site) => sum + site.linked.length, 0);
+  const onlyExpired = issuesOnly && expiredSites.length > 0;
+
+  function related(list: TaskConfig[]) {
+    return list.length ? list.map(task => (
+      <div className="related-task" key={task.id}>
+        {onViewTask ? <button className="secondary-link" onClick={() => onViewTask(task.id)}>{task.name}</button> : task.name}
+        <small className={task.cloud ? "secondary-blue" : ""}> · {task.cloud ? "云端" : "本机"}{!task.enabled && " · 已暂停"}</small>
+      </div>
+    )) : <small>暂无关联任务</small>;
+  }
+
   return (
     <>
-      <section id="view-accounts" hidden={!active} aria-labelledby="accounts-heading">
+      <section className="secondary" id="view-accounts" hidden={!active} aria-labelledby="accounts-heading">
         <div className="page-head">
-          <h1 id="accounts-heading">账号</h1>
+          <h1 id="accounts-heading">账号与授权</h1>
           <button className="btn btn-primary" aria-haspopup="dialog" onClick={onOpenAdd}>
             <Plus size={16} aria-hidden="true" />
             添加账号
           </button>
         </div>
 
+        {expiredSites.length > 0 && (
+          <div className="secondary-alert">
+            <CircleAlert size={16} aria-hidden="true" />
+            <span>{expiredSites.length} 个授权需更新，影响 {affected} 项任务</span>
+            <button className="btn btn-ghost btn-sm" aria-pressed={onlyExpired} onClick={() => setIssuesOnly(!onlyExpired)}>
+              {onlyExpired ? "查看全部" : "只看异常"}
+            </button>
+          </div>
+        )}
+        {binding && <div className="secondary-line" role="status">
+          正在等待 {binding.site} 授权
+          {onCancelBind && <button className="btn btn-ghost btn-sm" onClick={onCancelBind}>取消授权</button>}
+        </div>}
+        {sites.length > 0 && <>
+          <h2 className="secondary-heading">站点授权 · {sites.length}</h2>
+          <div className="panel">
+            {(onlyExpired ? expiredSites : sites).map(({ connection, linked, expired }) => {
+              const confirming = confirmRemoveConnection === connection.id;
+              const template = templates.find(t => t.id === connection.template);
+              const pending = connection.verification && !connection.verification.verified_day;
+              return (
+                <article className="site-account" key={connection.id}>
+                  <div>
+                    <div className="secondary-line">
+                      <strong>{template?.label ?? connection.template} · {connection.account_label || "账号未获取"}</strong>
+                      <span className={"secondary-badge " + (expired ? "is-error" : pending ? "warn" : "ok")}>
+                        {expired ? <CircleAlert size={14} /> : <ShieldCheck size={14} />}
+                        {expired ? "需重新授权" : pending ? "待跨日验证" : "已授权"}
+                      </span>
+                    </div>
+                    {related(linked)}
+                    {confirming && <p className="is-error" role="alert">将清除站点登录状态，{linked.length} 项关联任务会保留并等待授权。</p>}
+                  </div>
+                  <div className="secondary-line">
+                    {expired && linked.length > 0 && onBind && <button className="btn btn-primary btn-sm" disabled={!!binding}
+                      onClick={() => onBind(linked[0], "reauth")}>重新授权</button>}
+                    {!linked.length && onCreateTaskFor && <button className="btn btn-ghost btn-sm" disabled={!!binding}
+                      onClick={() => onCreateTaskFor(connection)}>创建签到任务</button>}
+                    {onRemoveConnection && <button className={"btn btn-sm " + (confirming ? "btn-danger" : "btn-ghost")} disabled={!!binding}
+                      onClick={() => onRemoveConnection(connection)}>{confirming ? "确认解除授权" : "解绑"}</button>}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </>}
+        {!onlyExpired && <>
+        <h2 className="secondary-heading">Zepp Life · {accounts.filter(a => a.enabled).length} / {accounts.length} 已启用</h2>
         <div className="panel account-list">
           {accounts.length === 0 && !showAdd && (
             <div className="empty">
@@ -67,7 +149,10 @@ export default function AccountsView({
               <div className="account" key={account.user}>
                 <div className="account-identity">
                   <UserRound size={18} aria-hidden="true" />
-                  <strong>{name}</strong>
+                  <div>
+                    <strong>{name}</strong> <small>{account.enabled ? "已启用" : "已停用"}</small>
+                    {zepp && account.enabled && related(zepp)}
+                  </div>
                 </div>
                 <input
                   className="inline-pwd"
@@ -78,6 +163,7 @@ export default function AccountsView({
                   title="输入新密码后离开此字段即可保存"
                   onChange={(event) => onUpdate(account.user, { password: event.target.value })}
                   onBlur={() => onSavePassword(account.user)}
+                  onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
                 />
                 <div className="account-controls">
                   <label className="switch">
@@ -110,6 +196,9 @@ export default function AccountsView({
                     </button>
                   )}
                 </div>
+                {confirmRemove === account.user && <div className="account-impact is-error" role="alert">
+                  将清除 {name} 的登录缓存。{zepp && account.enabled && "影响 " + zepp.length + " 项刷步任务，任务将保留。"}
+                </div>}
               </div>
             );
           })}
@@ -118,6 +207,7 @@ export default function AccountsView({
           <Info size={16} aria-hidden="true" />
           <span>在 Zepp Life 中绑定微信或支付宝后，步数才能同步到运动页。移除账号会同时清除其登录缓存。</span>
         </p>
+        </>}
       </section>
 
       {showAdd && (

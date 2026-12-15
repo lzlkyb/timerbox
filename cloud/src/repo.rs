@@ -38,8 +38,8 @@ impl<'a> TenantRepo<'a> {
         let rows = sqlx::query_as::<_, Task>(
             "SELECT t.local_id, t.kind, t.name, t.executor, t.enabled, t.schedule_json, \
                     t.template_id, t.connection_local_id, t.cloud_capable, t.updated_at, \
-                    t.device_id, d.name AS device_name \
-             FROM tasks t LEFT JOIN devices d ON d.id = t.device_id \
+                    t.next_run_at, t.timezone, t.device_id, d.name AS device_name \
+             FROM tasks t LEFT JOIN devices d ON d.id = t.device_id AND d.tenant_id = t.tenant_id \
              WHERE t.tenant_id = ? ORDER BY d.name, t.name, t.local_id",
         )
         .bind(self.tenant.0)
@@ -51,8 +51,8 @@ impl<'a> TenantRepo<'a> {
     pub async fn runs(&self, limit: i64) -> Result<Vec<Run>> {
         let limit = limit.clamp(1, 200);
         let rows = sqlx::query_as::<_, Run>(
-            "SELECT id, task_local_id, site, account, business_day, outcome, detail, trigger, \
-                    elapsed_ms, created_at, balance_json \
+            "SELECT id, device_id, task_local_id, site, account, business_day, outcome, detail, trigger, \
+                    elapsed_ms, retry_after, created_at, balance_json \
              FROM runs WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?",
         )
         .bind(self.tenant.0)

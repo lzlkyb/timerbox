@@ -6,9 +6,7 @@ html, body, #root { height: 100%; }
 body {
   margin: 0;
   color: var(--text);
-  background:
-    radial-gradient(ellipse at 50% -22%, color-mix(in srgb, var(--accent-soft) 43%, transparent), transparent 58%),
-    var(--bg);
+  background: var(--bg);
   font: var(--fs-base)/1.45 var(--font-ui);
   font-feature-settings: "ss01";
 }
@@ -39,7 +37,7 @@ svg { vertical-align: middle; }
   margin-inline: auto;
   padding-inline: var(--gutter);
 }
-.workspace { padding-block: 27px 30px; }
+.workspace { padding-block: 20px 30px; }
 
 .topbar, .app-footer { background: color-mix(in srgb, var(--chrome) 94%, transparent); }
 /* 顶栏就是标题栏：拖动区不能选中文字，否则拖一下会留下半截蓝色选区 */

@@ -7,6 +7,108 @@
 mod device_common;
 use device_common::*;
 
+#[tokio::test]
+async fn dashboard_preserves_device_identity_schedule_and_retry_times() {
+    let t = setup().await;
+    let session = auth::create_session(&t.pool, t.tenant, "test")
+        .await
+        .unwrap();
+    let (a, token_a) = pair(&t, "A").await;
+    let (b, token_b) = pair(&t, "B").await;
+    let devices = [
+        (&a, &token_a, "Asia/Shanghai", Some(1_800_000_000_i64)),
+        (&b, &token_b, "America/New_York", None),
+    ];
+    for (device, token, timezone, next) in devices {
+        let mut task = cloud_task("shared", "zepp-step", None);
+        task["timezone"] = json!(timezone);
+        let res = send_device(&t, token, snapshot(json!([task]))).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let id = device["device_id"].as_i64().unwrap();
+        sqlx::query("UPDATE tasks SET next_run_at=? WHERE device_id=? AND local_id='shared'")
+            .bind(next)
+            .bind(id)
+            .execute(&t.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO cloud_jobs (id, tenant_id, device_id, task_local_id, kind, business_day, \
+             attempts, run_at, updated_at) VALUES (?, ?, ?, 'shared', 'zepp-step', '2026-12-15', \
+             2, 1797300120, 1797300000)",
+        )
+        .bind(format!("job-{id}"))
+        .bind(t.tenant.0)
+        .bind(id)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO runs (id, tenant_id, device_id, task_local_id, business_day, outcome, \
+             trigger, created_at, retry_after) VALUES (?, ?, ?, 'shared', '2026-12-14', 'failed', \
+             'schedule', 1797200000, 120)",
+        )
+        .bind(format!("run-{id}"))
+        .bind(t.tenant.0)
+        .bind(id)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO runs (id, tenant_id, task_local_id, business_day, outcome, trigger, created_at) \
+         VALUES ('legacy', ?, 'shared', '2026-12-13', 'done', 'schedule', 1)",
+    )
+    .bind(t.tenant.0)
+    .execute(&t.pool)
+    .await
+    .unwrap();
+
+    let get = async |path: &str| {
+        let req = Request::builder().uri(path).body(Body::empty()).unwrap();
+        let res = send_device(&t, &session, req).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        body_json(res).await
+    };
+    let data = get("/api/app/dashboard").await;
+    let quota = &data["cloud_run_quota"];
+    assert_eq!(quota["timezone"], "Asia/Shanghai");
+    assert!(quota["limit"].as_i64().unwrap() > 0);
+    assert!(quota["used"].as_u64().is_some());
+    for key in ["tasks", "jobs", "runs"] {
+        assert_eq!(data[key], get(&format!("/api/app/{key}")).await);
+    }
+    for (device, _, timezone, next) in devices {
+        let id = &device["device_id"];
+        let find = |key: &str| {
+            data[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["device_id"] == *id)
+                .unwrap()
+        };
+        let task = find("tasks");
+        assert_eq!(task["timezone"], timezone);
+        assert_eq!(task.get("next_run_at"), Some(&json!(next)));
+        assert_eq!(task["schedule"]["times"], json!(["00:00"]));
+        let job = find("jobs");
+        assert_eq!(job["task_local_id"], task["local_id"]);
+        assert_eq!(job["id"], format!("job-{id}"));
+        assert_eq!(job["status"], "queued");
+        assert_eq!(job["attempts"], 2);
+        assert_eq!(job["run_at"], 1797300120);
+        assert!(job.get("tenant_id").is_none());
+        let run = find("runs");
+        assert_eq!(run["task_local_id"], task["local_id"]);
+        assert_eq!(run["id"], format!("run-{id}"));
+        assert_eq!(run["retry_after"], 120);
+    }
+    let legacy = &data["runs"][2];
+    assert_eq!(legacy["id"], "legacy");
+    assert_eq!(legacy.get("device_id"), Some(&Value::Null));
+    assert_eq!(legacy.get("retry_after"), Some(&Value::Null));
+}
+
 /// 两台电脑推同一个 `zepp-step`：各有一份镜像、各有一份凭据，读回来的是自己的账号。
 #[tokio::test]
 async fn two_devices_sharing_a_task_id_keep_their_own_credentials() {

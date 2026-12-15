@@ -22,6 +22,7 @@ pub fn start_site_bind(
     task: Option<String>,
     new_task: Option<bool>,
     origin: Option<String>,
+    plan: Option<crate::commands::TaskCreatePlan>,
 ) -> Result<(), String> {
     // 用户添加的站点模板在配置里：读一眼就放锁，后面还有别的地方要拿它
     let tpl = {
@@ -33,6 +34,12 @@ pub fn start_site_bind(
         return Err(format!("{} 不支持登录方式 {method}", tpl.label));
     }
     let create_task = new_task.unwrap_or(false);
+    if let Some(plan) = &plan {
+        if !create_task {
+            return Err("绑定已有任务时不能替换原计划".into());
+        }
+        plan.validate()?;
+    }
     if create_task && (connection.is_some() || task.is_some()) {
         return Err("新建任务的绑定不能同时指定已有的授权或任务".into());
     }
@@ -111,6 +118,7 @@ pub fn start_site_bind(
         reauth,
         task,
         create_task,
+        plan,
     };
     let app = app.clone();
     std::thread::spawn(move || {
@@ -168,6 +176,7 @@ pub(super) struct BindJob {
     pub(super) task: Option<String>,
     /// 绑定成功的同时新建一个引用这次授权的签到任务
     pub(super) create_task: bool,
+    pub(super) plan: Option<crate::commands::TaskCreatePlan>,
 }
 
 /// 绑定的主体：等用户登录 → 写入授权记录 → 把这次登录的结果记进登记与日志。

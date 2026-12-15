@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::TaskCreatePlan;
 use crate::daily::{self, Api, Site, State};
 use serde_json::{Value, json};
 
@@ -80,6 +81,7 @@ fn prepare(
     alias: &str,
     target: Option<&str>,
     new_id: &str,
+    plan: Option<&TaskCreatePlan>,
 ) -> Result<String, String> {
     let spec = TaskSpec::DailyCheckin { site };
     if let Some(id) = target {
@@ -121,14 +123,10 @@ fn prepare(
         task.spec = spec;
         return Ok(task.id.clone());
     }
-    let name = display_name(site, alias)?;
-    if cfg.tasks.iter().any(|t| t.spec == spec && t.name == name) {
-        return Err("该昵称已有任务，请换个昵称或选择更新授权".into());
-    }
     let id = new_id.to_string();
-    cfg.tasks.push(TaskConfig {
+    let mut task = TaskConfig {
         id: id.clone(),
-        name,
+        name: display_name(site, alias)?,
         enabled: true,
         cloud: false,
         schedule: config::Schedule {
@@ -136,7 +134,18 @@ fn prepare(
             ..config::Schedule::default_checkin()
         },
         spec,
-    });
+    };
+    if let Some(plan) = plan {
+        plan.apply(&mut task);
+    }
+    if cfg
+        .tasks
+        .iter()
+        .any(|t| t.spec == task.spec && t.name == task.name)
+    {
+        return Err("该名称已有任务，请换个名称或选择更新授权".into());
+    }
+    cfg.tasks.push(task);
     Ok(id)
 }
 
@@ -147,7 +156,14 @@ pub async fn bind_daily(
     alias: String,
     target: Option<String>,
     token: String,
+    plan: Option<TaskCreatePlan>,
 ) -> Result<String, String> {
+    if let Some(plan) = &plan {
+        if target.is_some() {
+            return Err("更新授权时不能替换原计划".into());
+        }
+        plan.validate()?;
+    }
     let token = token.trim();
     let status = api(site, token)?.status().await;
     if !matches!(status, State::Ready | State::Signed) {
@@ -155,7 +171,7 @@ pub async fn bind_daily(
     }
     let token = token.to_owned();
     tauri::async_runtime::spawn_blocking(move || {
-        bind_daily_core(&app, site, &alias, target.as_deref(), &token)
+        bind_daily_core(&app, site, &alias, target.as_deref(), &token, plan.as_ref())
     })
     .await
     .map_err(|_| "绑定失败")?
@@ -195,6 +211,7 @@ fn bind_daily_core(
     alias: &str,
     target: Option<&str>,
     token: &str,
+    plan: Option<&TaskCreatePlan>,
 ) -> Result<String, String> {
     let state = app.state::<AppState>();
     let _guard = state.run_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -204,7 +221,7 @@ fn bind_daily_core(
     let (id, others) = {
         let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         let mut probe = cfg.clone();
-        let id = prepare(site, &mut probe, alias, target, &new_id)?;
+        let id = prepare(site, &mut probe, alias, target, &new_id, plan)?;
         let others: Vec<String> = cfg
             .tasks
             .iter()
@@ -229,7 +246,7 @@ fn bind_daily_core(
     // 第三段：锁内重新校验并提交
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     let mut next = cfg.clone();
-    let committed = match prepare(site, &mut next, alias, target, &new_id) {
+    let committed = match prepare(site, &mut next, alias, target, &new_id, plan) {
         Ok(v) => v,
         Err(e) => {
             drop(cfg);
@@ -370,7 +387,7 @@ mod tests {
         target: Option<&str>,
     ) -> Result<String, String> {
         let new_id = format!("{}-{}", site.id(), uuid::Uuid::new_v4());
-        prepare(site, cfg, alias, target, &new_id)
+        prepare(site, cfg, alias, target, &new_id, None)
     }
 
     #[test]

@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from "react";
+import "./secondary.css";
+import { useRef, useState, type FormEvent } from "react";
 import { Cloud, ShieldCheck } from "lucide-react";
 import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
@@ -13,15 +14,18 @@ interface Props {
 
 /** 任务卡与云端中心共用表单，关闭时卸载，避免下次打开还带着上一次的输入。 */
 export default function CloudAccess({ cloud, expired, purpose, onConnected, onCancel }: Props) {
+  const submitting = useRef(false);
+  const passwordField = useRef<HTMLInputElement>(null);
   const [email, setEmail] = useState(cloud.cloud?.account_email || cloud.cloud?.email || "");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const login = !cloud.cloud?.logged_in || expired;
-  const server = cloud.cloud?.origin || cloud.cloud?.default_origin;
+  const server = cloud.cloud?.origin || (!cloud.cloud?.default_is_placeholder && cloud.cloud?.default_origin);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (cloud.busy || (login && (!email.trim() || !password))) return;
+    if (submitting.current || cloud.busy || (login && (!email.trim() || !password))) return;
+    submitting.current = true;
     setError("");
     try {
       let state = login ? await cloud.login(email.trim(), password) : await cloud.connectDevice();
@@ -30,18 +34,20 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
       await onConnected();
     } catch (e) {
       setError(String(e));
+      requestAnimationFrame(() => passwordField.current?.focus());
     } finally {
+      submitting.current = false;
       setPassword("");
     }
   }
 
   return (
-    <div className="panel cloud-login-card">
+    <div className="panel cloud-login-card secondary-access">
       <div className="cloud-login-mark"><Cloud size={21} aria-hidden="true" /></div>
       <h2>{expired ? "云端登录已过期" : login ? "登录 TimerBox 云端" : "连接此设备"}</h2>
       <p>{purpose ?? "连接后可以查看云端任务、设备和执行记录。"}</p>
-      <form onSubmit={submit}>
-        {server && <span className="muted cloud-server">{server}</span>}
+      <form onSubmit={submit} aria-busy={cloud.busy}>
+        {server ? <span className="muted cloud-server">服务器 · {server}</span> : cloud.cloud?.default_is_placeholder && <span className="muted cloud-server">请在「设置」中填写云端服务器地址。</span>}
         {cloud.cloud?.insecure && <CloudInsecureNotice />}
         {login ? <>
           <label className="cloud-login-field">
@@ -50,7 +56,7 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
           </label>
           <label className="cloud-login-field">
             <span>密码</span>
-            <input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required disabled={cloud.busy} />
+            <input ref={passwordField} type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required disabled={cloud.busy} />
           </label>
         </> : <strong>{cloud.cloud?.account_email}</strong>}
         {error && <p className="cloud-error" role="alert">{error}</p>}
@@ -62,7 +68,7 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
           </button>
         </div>
       </form>
-      {cloud.cloud?.paired && <p className="hint">退出个人账号不会停止已托管任务。</p>}
+      {cloud.cloud?.paired && <p className="hint">此设备已配对。退出个人账号不会停止已托管任务。</p>}
     </div>
   );
 }

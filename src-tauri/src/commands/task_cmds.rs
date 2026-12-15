@@ -14,6 +14,48 @@ use crate::app_state::AppState;
 use crate::checkin::template;
 use crate::config::{self, SITE_CHECKIN_ID, TaskConfig, TaskSpec};
 
+#[derive(serde::Deserialize)]
+pub struct TaskCreatePlan {
+    pub name: Option<String>,
+    pub schedule: config::Schedule,
+}
+
+impl TaskCreatePlan {
+    // 旧配置可以容错，新建时不能静默丢掉部分时点或改成每天执行。
+    pub(super) fn validate(&self) -> Result<(), String> {
+        let schedule = &self.schedule;
+        if schedule.times.is_empty()
+            || schedule.times.iter().any(|time| {
+                time.len() != 5
+                    || time.as_bytes()[2] != b':'
+                    || !time.bytes().enumerate().all(|(i, c)| i == 2 || c.is_ascii_digit())
+                    || crate::scheduler::parse_hhmm(time).is_none()
+            })
+        {
+            return Err("请填写有效的执行时点，如 08:30".into());
+        }
+        if schedule.weekdays.is_empty() || schedule.weekdays.iter().any(|&day| day > 6) {
+            return Err("请至少选择一个有效星期".into());
+        }
+        if schedule.jitter_mins > config::MAX_JITTER_MINS {
+            return Err("随机延迟不能超过 30 分钟".into());
+        }
+        if let Some(name) = &self.name
+            && (name.chars().count() > 100 || name.chars().any(char::is_control))
+        {
+            return Err("任务名称不能超过 100 字或包含控制字符".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply(&self, task: &mut TaskConfig) {
+        if let Some(name) = self.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            task.name = name.into();
+        }
+        task.schedule = self.schedule.clone();
+    }
+}
+
 /// 「类型-序号」的任务 id：第一个沿用类型 id，再加的用 `-2`、`-3`。
 ///
 /// 与 marker 的 v1 兼容路径（zepp-step）不冲突，也保证同类型的任务不会共用一个 id。
@@ -39,14 +81,20 @@ pub fn add_task(
     state: State<AppState>,
     name: String,
     kind: String,
+    plan: Option<TaskCreatePlan>,
 ) -> Result<String, String> {
-    let id = add_task_core(&state, &name, &kind)?;
+    let id = add_task_core(&state, &name, &kind, plan.as_ref())?;
     refresh_tray_title(&app);
     Ok(id)
 }
 
 /// `add_task` 的内核，抽出来是为了能在测试里直接跑（不依赖 AppHandle）。
-pub fn add_task_core(state: &AppState, name: &str, kind: &str) -> Result<String, String> {
+pub fn add_task_core(
+    state: &AppState,
+    name: &str,
+    kind: &str,
+    plan: Option<&TaskCreatePlan>,
+) -> Result<String, String> {
     let spec = match kind {
         "zepp-step" => TaskSpec::ZeppStep {
             min_step: 18000,
@@ -55,25 +103,31 @@ pub fn add_task_core(state: &AppState, name: &str, kind: &str) -> Result<String,
         },
         other => return Err(format!("未知任务类型: {other}")),
     };
-    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = current.clone();
     let id = next_task_id(&cfg, spec.kind_id());
     let shown = if name.trim().is_empty() {
         format!("{} {}", spec.label(), cfg.tasks.len() + 1)
     } else {
         name.trim().to_string()
     };
-    cfg.tasks.push(TaskConfig {
+    let mut task = TaskConfig {
         id: id.clone(),
         name: shown,
         enabled: true,
         cloud: false,
         schedule: config::Schedule::default(),
         spec,
-    });
+    };
+    if let Some(plan) = plan {
+        plan.validate()?;
+        plan.apply(&mut task);
+    }
+    cfg.tasks.push(task);
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
-    // guard 还在手上，直接读，不能再 lock 一次
-    state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+    *current = cfg;
+    state.sched.update_tracks(crate::app_state::tracks_of(&current));
     Ok(id)
 }
 
@@ -182,6 +236,31 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn new_plan_is_saved_once_and_invalid_times_are_rejected_together() {
+        let dir = fresh_dir("new-plan");
+        let state = AppState::new(dir.clone(), config::AppConfig::default());
+        let mut plan: TaskCreatePlan = serde_json::from_value(serde_json::json!({
+            "name": "  晚间  ",
+            "schedule": {"times": ["22:49", "08:30", "22:49"], "weekdays": [5, 1], "jitter_mins": 4}
+        })).unwrap();
+        let id = add_task_core(&state, "", "zepp-step", Some(&plan)).unwrap();
+        let saved = config::load(&dir);
+        let task = saved.tasks.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(task.name, "晚间");
+        assert!(!task.cloud);
+        assert_eq!(task.schedule.times, ["08:30", "22:49"]);
+        assert_eq!(task.schedule.weekdays, [1, 5]);
+        assert_eq!(task.schedule.jitter_mins, 4);
+        for invalid in ["24:00", "23:60", "01:02:03", "", "-0:30"] {
+            plan.schedule.times[0] = invalid.into();
+            assert!(add_task_core(&state, "", "zepp-step", Some(&plan)).is_err());
+        }
+        assert_eq!(config::load(&dir).tasks, saved.tasks);
+        assert_eq!(state.config.lock().unwrap().tasks, saved.tasks);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// 回归守卫：`add_task` 曾经在同一把 config 锁上二次加锁，把自己锁死，
     /// 界面表现为「点新建任务就整窗卡死」。用超时把死锁变成失败，而不是挂住测试。
     #[test]
@@ -191,7 +270,7 @@ mod tests {
 
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let r = add_task_core(&state, "测试任务", "zepp-step");
+            let r = add_task_core(&state, "测试任务", "zepp-step", None);
             let _ = tx.send(r);
         });
 
@@ -212,7 +291,7 @@ mod tests {
     fn remove_task_does_not_self_deadlock_and_takes_effect() {
         let dir = fresh_dir("rm-task");
         let state = AppState::new(dir.clone(), crate::config::AppConfig::default());
-        let id = add_task_core(&state, "待删任务", "zepp-step").unwrap();
+        let id = add_task_core(&state, "待删任务", "zepp-step", None).unwrap();
 
         let handle = std::thread::spawn({
             let state = std::sync::Arc::new(state);

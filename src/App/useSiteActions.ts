@@ -12,6 +12,7 @@ import {
 } from "../api";
 import { useTwoStep } from "../useTwoStep";
 import type { NewCheckin } from "./meta";
+import type { TaskCreatePlan } from "./views/TaskCreateModal";
 import type { Notify } from "./useToast";
 
 interface Deps {
@@ -42,7 +43,7 @@ export function useSiteActions({
   refreshStatus,
   checkinForm,
 }: Deps) {
-  async function addTask(kind: TaskKind, site?: string, binding?: DailyBinding) {
+  async function addTask(kind: TaskKind, site?: string, binding?: DailyBinding, plan?: TaskCreatePlan) {
     // 签到要先绑定站点账号：任务在绑定成功之后才建
     if (kind === "site-checkin") {
       if (templates.length === 0) {
@@ -60,8 +61,8 @@ export function useSiteActions({
     }
     setNewCheckin(null);
     try {
-      const id = kind === "daily-checkin" && binding ? await api.bindDaily(binding)
-        : kind === "manual-checkin" ? await api.addManualCheckin(site ?? "") : await api.addTask("", kind);
+      const id = kind === "daily-checkin" && binding ? await api.bindDaily(binding, plan)
+        : kind === "manual-checkin" ? await api.addManualCheckin(site ?? "", plan) : await api.addTask("", kind, plan);
       await loadAll();
       setShowAddTask(false);
       notify(kind === "daily-checkin" ? "账号授权已验证，任务已保存" : `已添加「${KIND_LABEL[kind]}」任务`);
@@ -75,7 +76,7 @@ export function useSiteActions({
   async function startBind(
     template: string,
     method: string,
-    opts: { connection?: string; task?: string; newTask?: boolean; origin?: string } = {},
+    opts: { connection?: string; task?: string; newTask?: boolean; origin?: string; plan?: TaskCreatePlan } = {},
   ): Promise<boolean> {
     try {
       await api.startSiteBind(template, method, opts);
@@ -92,7 +93,7 @@ export function useSiteActions({
    * 提交签到绑定表单。新建任务的，任务由后端随授权记录一起建（不靠完成事件）；
    * 从任务卡片进来的，把那个任务指向新的授权。
    */
-  async function createCheckin() {
+  async function createCheckin(plan?: TaskCreatePlan) {
     const tpl = templates.find((t) => t.id === newCheckin?.template);
     const method =
       tpl?.methods.find((m) => m.id === newCheckin?.method) ?? tpl?.methods[0];
@@ -104,7 +105,7 @@ export function useSiteActions({
       !(await startBind(
         tpl.id,
         method.id,
-        task ? { task, origin } : { newTask: true, origin },
+        task ? { task, origin } : { newTask: true, origin, plan },
       ))
     )
       return;

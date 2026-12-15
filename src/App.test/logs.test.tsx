@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { CheckinResult, RunRecord } from "../api";
-import { backend, click, host, mount, setupAppTest, signed } from "./harness";
+import { balanceText, latestRuns, runSummary, stepText } from "../执行明细";
+import type { AccountResult, CheckinResult, RunRecord } from "../api";
+import { backend, click, host, mount, press, setupAppTest, signed } from "./harness";
 
 setupAppTest();
 
@@ -19,7 +20,7 @@ describe("执行日志里的余额与限流提示", () => {
     };
   }
 
-  it("读到余额就折成美元，站点给了 Retry-After 就写明至少等多久", async () => {
+  it("只有前值就标明执行前余额，站点给了 Retry-After 就写明至少等多久", async () => {
     backend.logs = [
       record({
         ...signed,
@@ -33,15 +34,69 @@ describe("执行日志里的余额与限流提示", () => {
     await click("执行日志");
 
     const note = host.querySelector(".log-note")?.textContent ?? "";
-    expect(note).toContain("余额 $0.50");
+    expect(note).toContain("执行前余额 $0.5");
     expect(note).toContain("站点要求至少等 2 分钟");
   });
 
-  it("没读到余额、也没有限流时不显示提示", async () => {
+  it("未提供数值时如实标明未知", async () => {
     backend.logs = [record(signed)];
     await mount();
     await click("执行日志");
 
-    expect(host.querySelector(".log-note")).toBeNull();
+    expect(host.querySelector(".log-note")?.textContent).toContain("奖励数额未知");
   });
+});
+
+const row: AccountResult = {
+  user: "a***x", success: true, step: 12000, cloud_step: 12000, device: "", elapsed_ms: 1,
+  from_cache: false, message: "已校验",
+  reading: { business_day: "2026-12-12", before: 8400, before_at: "2026-12-12 08:55:00", after_at: "2026-12-12 08:56:00" },
+};
+const log: RunRecord = { id: "latest", task_id: "zepp-step", task_name: "刷步", time: "2026-12-12 08:56:00", trigger: "云端", results: [row], success: 1, failed: 0 };
+
+it("同一天的两次写入各用自己的前值，跨日与旧日志不猜增量", () => {
+  expect(stepText(row)).toContain("本次净增 3,600 步");
+  expect(stepText({ ...row, step: 13000, cloud_step: 13000, reading: { ...row.reading!, before: 12000 } })).toContain("本次净增 1,000 步");
+  expect(stepText({ ...row, reading: { ...row.reading!, after_at: "2026-12-13 00:00:00" } })).not.toContain("净增");
+  expect(stepText({ ...row, reading: undefined })).not.toContain("净增");
+  expect(stepText({ ...row, cloud_step: null })).toBe("已提交 12,000 步 · 未校验");
+  expect(stepText({ ...row, cloud_step: 0, success: false })).toContain("回读不符");
+  expect(stepText({ ...row, reading: { ...row.reading!, before: null, before_error: true } }, true)).toContain("前值读取失败");
+});
+
+it("奖励与余额净变化分开，已签、手工确认与待核实不计奖励", () => {
+  const standard = { ...signed, template_id: "newapi.daily-checkin" };
+  const balance = { before: { quota: 2000, per_unit: 1 }, after: { quota: 2400, per_unit: 1 }, reward: { amount: 500, unit: "额度" as const } };
+  const result = { ...standard, balance };
+  const full = balanceText(result, true);
+  expect(full).toContain("获得 500 额度");
+  expect(full).toContain("余额净增 400 额度");
+  expect(full).toContain("剩余 2,400 额度");
+  expect(balanceText({ ...standard, balance: { ...balance, after: { quota: 0, per_unit: 1 } } }, true)).toContain("余额净减 2,000 额度 · 剩余 0 额度");
+  expect(balanceText({ ...standard, balance: { ...balance, after: { quota: 10, per_unit: 2 } } }, true)).not.toContain("净减");
+  expect(balanceText({ ...standard, balance: { reward: { amount: 0.000001, unit: "积分" } } })).toBe("获得 0.000001 积分");
+  expect(balanceText({ ...standard, balance: { delayed: true } })).toBe("积分延迟到账");
+  for (const outcome of [{ code: "already-checked-in", evidence: "已签" }, { code: "user-confirmed", detail: "手动" }, { code: "needs-verification", detail: "核实" }] as const) {
+    expect(balanceText({ ...result, outcome }, true)).not.toContain("获得");
+  }
+});
+
+it("补拉旧记录不会覆盖新记录，多账号只汇总状态", () => {
+  const old = { ...log, time: "2026-12-11 08:56:00", id: "old" };
+  const result = latestRuns([old, log, { ...old, task_id: "b" }]);
+  expect(result.byTask.get("zepp-step")).toBe(log);
+  expect(result.byTask.get("b")?.id).toBe("old");
+  expect(runSummary({ ...log, results: [row, { ...row, user: "b***y", success: false }], failed: 1 })).toBe("成功 1 · 失败 1");
+});
+
+it("重启后任务卡和首页从日志展示数字，点卡片进入对应日志", async () => {
+  backend.logs = [log];
+  await mount();
+  const button = host.querySelector<HTMLButtonElement>(".task-result");
+  expect(button?.textContent).toContain("本次净增 3,600 步");
+  await press(button, "查看明细");
+  expect(host.querySelector(".drawer-result")?.textContent).toContain("12,000 步");
+  await click("查看执行日志");
+  expect(host.querySelector("#view-logs")?.hasAttribute("hidden")).toBe(false);
+  expect(host.querySelector("#run-latest")?.textContent).toContain("执行前 8,400 步");
 });

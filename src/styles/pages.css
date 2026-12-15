@@ -54,7 +54,8 @@
 }
 .log-user, .log-msg { overflow-wrap: anywhere; }
 .log-user { color: var(--text-3); }
-.log-note { color: var(--text-3); }
+.log-note { display: block; color: var(--text); font-variant-numeric: tabular-nums; }
+.log-item:focus { background: var(--accent-soft); outline: 2px solid var(--accent-line); outline-offset: -2px; }
 
 .cloud-panel .cloud-input { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .cloud-panel .cloud-input input { min-width: 220px; }
@@ -263,16 +264,12 @@
   .topbar-inner { gap: 8px; }
   .workspace-nav button { padding-inline: 7px; }
   .theme-switch button { padding-inline: 5px; }
-  .next-execution, .day-ruler, .previous-execution { padding-inline: 18px; }
 }
 
 @media (max-height: 640px) {
   .topbar-inner { min-height: 50px; }
   .workspace { padding-block-start: 15px; }
   .page-head { margin-bottom: 12px; }
-  .next-execution, .day-ruler { padding-block: 12px; }
-  .next-clock { font-size: 46px; }
-  .previous-execution { min-height: 35px; }
   .list-section { margin-top: 16px; }
   .task-head { min-height: 62px; padding-block: 7px; }
 }
@@ -285,13 +282,9 @@
   .workspace { padding-block-start: 18px; }
   .task-head { grid-template-columns: minmax(0, 1fr) auto; row-gap: 7px; }
   .task-column-head { display: none; }
-  .task-meta { grid-column: 1 / -1; grid-row: 2; margin-inline-start: 47px; }
   .task-actions { grid-column: 2; grid-row: 1; }
   .task-body { grid-template-columns: minmax(0, 1fr); }
   .task-kind-picker, .checkin-form { grid-template-columns: minmax(0, 1fr); }
-  .schedule-board-body { grid-template-columns: minmax(145px, .44fr) minmax(0, 1fr); }
-  .day-heading { align-items: flex-start; flex-direction: column; gap: 3px; }
-  .next-clock { font-size: 44px; }
   .account { grid-template-columns: minmax(0, 1fr) auto; row-gap: 8px; }
   .account-controls { grid-column: 2; grid-row: 1; }
   .account .inline-pwd { grid-column: 1 / -1; }
@@ -302,10 +295,7 @@
 
 @media (max-width: 480px) {
   .page-head { flex-wrap: wrap; }
-  .schedule-board-body, .add-form { grid-template-columns: minmax(0, 1fr); }
-  .day-ruler { border-left: 0; border-top: 1px solid var(--stage-rule); }
-  .day-heading { flex-direction: row; }
-  .previous-detail { min-width: 60%; }
+  .add-form { grid-template-columns: minmax(0, 1fr); }
   .footer-inner { flex-wrap: wrap; gap: 0; padding-block: 4px; }
   .log-row { grid-template-columns: 16px minmax(0, 1fr) auto; }
   .log-msg { grid-column: 2 / 4; grid-row: 2; }

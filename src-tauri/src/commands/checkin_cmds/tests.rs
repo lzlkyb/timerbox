@@ -66,6 +66,7 @@ fn job(
         reauth,
         task: task.map(str::to_string),
         create_task,
+        plan: None,
     }
 }
 
@@ -144,8 +145,16 @@ fn a_binding_can_land_its_new_task_in_the_same_save() {
     let state = AppState::new(dir.clone(), config::AppConfig::default());
     let tpl = template::find("agentrouter.daily-login").unwrap();
 
-    let (conn, created) =
-        save_connection(&state, &job(tpl, None, None, true), &success("7"), "c9").unwrap();
+    let mut request = job(tpl, None, None, true);
+    request.plan = Some(crate::commands::TaskCreatePlan {
+        name: Some("午间签到".into()),
+        schedule: config::Schedule {
+            times: vec!["12:39".into()],
+            weekdays: vec![1, 3],
+            jitter_mins: 7,
+        },
+    });
+    let (conn, created) = save_connection(&state, &request, &success("7"), "c9").unwrap();
 
     assert_eq!(created.as_deref(), Some("site-checkin"));
     let saved = config::load(&dir);
@@ -155,12 +164,30 @@ fn a_binding_can_land_its_new_task_in_the_same_save() {
         .find(|t| t.id == "site-checkin")
         .expect("新任务要落盘");
     assert!(task.enabled);
+    assert!(!task.cloud);
+    assert_eq!(task.name, "午间签到");
+    assert_eq!(task.schedule, request.plan.unwrap().schedule);
     assert_eq!(
         task.spec.checkin_ref(),
         Some(("agentrouter.daily-login", conn.id.as_str()))
     );
     assert_eq!(saved.site_connections[0].id, "c9");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn failed_save_does_not_publish_a_new_connection_or_task() {
+    let dir = tmp();
+    let path = dir.join("file");
+    std::fs::write(&path, b"not a directory").unwrap();
+    let initial = config::AppConfig::default();
+    let state = AppState::new(path, initial.clone());
+    let tpl = template::find("agentrouter.daily-login").unwrap();
+    assert!(save_connection(&state, &job(tpl, None, None, true), &success("7"), "c9").is_err());
+    let cfg = state.config.lock().unwrap();
+    assert!(cfg.site_connections.is_empty());
+    assert_eq!(cfg.tasks, initial.tasks);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

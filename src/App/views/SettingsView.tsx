@@ -1,4 +1,7 @@
 import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { MODE_LABEL, THEME_MODES, type ThemeMode } from "../../theme";
+import "./secondary.css";
 import { GAP_LIMIT } from "../../normalize";
 import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
@@ -8,6 +11,9 @@ import SettingsAbout from "./SettingsAbout";
 
 interface Props {
   active: boolean;
+  mode?: ThemeMode;
+  onModeChange?: (mode: ThemeMode) => void;
+  onOpenCloud?: () => void;
   autostart: boolean;
   onAutostart: (enabled: boolean) => void;
   gapSeconds: number;
@@ -21,7 +27,7 @@ interface Props {
 
 /** 设置：开机自启、任务内账号间隔、云端控制面，以及关于与更新历史 */
 export default function SettingsView({
-  active,
+  active, mode, onModeChange, onOpenCloud,
   autostart,
   onAutostart,
   gapSeconds,
@@ -32,6 +38,26 @@ export default function SettingsView({
   update,
 }: Props) {
   const state = cloud.cloud;
+  const [reduced, setReduced] = useState(() => {
+    try { return localStorage.getItem("timerbox.reducedMotion") === "true"; }
+    catch { return false; }
+  });
+  const [notice, setNotice] = useState("");
+  const [sending, setSending] = useState(false);
+
+  async function testNotification() {
+    setSending(true);
+    setNotice("");
+    try {
+      // 桌面插件的权限查询固定返回允许，只有实测能确认系统是否展示通知。
+      await invoke("plugin:notification|notify", { options: { title: "TimerBox", body: "这是一条测试通知。" } });
+      setNotice("已请求发送。若未收到，请检查 Windows 设置中的系统通知和勿扰模式。");
+    } catch (error) {
+      setNotice("发送失败，" + String(error));
+    } finally {
+      setSending(false);
+    }
+  }
   const [confirmUnpair, setConfirmUnpair] = useState(false);
   const canPair = !cloud.busy && cloud.code.trim() !== "";
 
@@ -44,28 +70,59 @@ export default function SettingsView({
   }
 
   return (
-    <section id="view-settings" hidden={!active} aria-labelledby="settings-heading">
+    <section className="secondary" data-reduced-motion={reduced} id="view-settings" hidden={!active} aria-labelledby="settings-heading">
       <div className="page-head">
         <h1 id="settings-heading">设置</h1>
       </div>
+      <h2 className="secondary-heading">常用</h2>
       <div className="panel settings-list">
         <div className="setting-row">
           <div>
-            <label htmlFor="autostart">开机自启动</label>
-            <p id="autostart-hint">登录 Windows 后启动 TimerBox，让定时任务继续运行。</p>
+            <label htmlFor="autostart">启动与托盘</label>
+            <p id="autostart-hint">登录 Windows 后自动启动。关闭窗口后仍在托盘运行，可从托盘菜单退出。</p>
           </div>
+          <label className="secondary-line">
+            开机自启动
+            <span className="switch">
+              <input id="autostart" type="checkbox" role="switch" aria-describedby="autostart-hint"
+                checked={autostart} onChange={event => onAutostart(event.target.checked)} />
+              <span className="track" />
+            </span>
+          </label>
+        </div>
+        <div className="setting-row">
+          <div>
+            <strong>通知</strong>
+            <p>任务失败、需要核实或重新授权时提醒。通知权限由 Windows 管理。</p>
+            {notice && <p role="status">{notice}</p>}
+          </div>
+          <button className="btn btn-ghost btn-sm" disabled={sending} onClick={() => void testNotification()}>发送测试通知</button>
+        </div>
+      </div>
+      <h2 className="secondary-heading">外观</h2>
+      <div className="panel settings-list">
+        {mode && onModeChange && <div className="setting-row">
+          <strong>界面主题</strong>
+          <div className="secondary-options" role="group" aria-label="外观主题">
+            {THEME_MODES.map(value => <button key={value} aria-pressed={mode === value} onClick={() => onModeChange(value)}>
+              {value === "system" ? "跟随系统" : MODE_LABEL[value]}
+            </button>)}
+          </div>
+        </div>}
+        <div className="setting-row">
+          <div><label htmlFor="motion">减少动画</label><p>关闭页面切换、面板进入和按钮按压动效。</p></div>
           <span className="switch">
-            <input
-              id="autostart"
-              type="checkbox"
-              role="switch"
-              aria-describedby="autostart-hint"
-              checked={autostart}
-              onChange={(event) => onAutostart(event.target.checked)}
-            />
+            <input id="motion" type="checkbox" role="switch" checked={reduced} onChange={event => {
+              const enabled = event.target.checked;
+              setReduced(enabled);
+              try { localStorage.setItem("timerbox.reducedMotion", String(enabled)); } catch { /* 本次会话仍然有效 */ }
+            }} />
             <span className="track" />
           </span>
         </div>
+      </div>
+      <h2 className="secondary-heading">高级</h2>
+      <div className="panel settings-list">
         <div className="setting-row">
           <div>
             <label htmlFor="account-gap">任务内账号间隔</label>
@@ -90,19 +147,23 @@ export default function SettingsView({
       <div className="panel settings-list cloud-panel" aria-labelledby="cloud-heading">
         <div className="setting-row">
           <div>
-            <label id="cloud-heading">云端控制面</label>
+            <strong id="cloud-heading">云端连接</strong>
             <p id="cloud-hint">
               把任务计划同步到自己的服务器，网页上能看结果、点「立即执行」。只有在任务卡上开了「由云端执行」的任务，才会把登录信息加密上传。
             </p>
           </div>
+          <div className="secondary-line">
+          {onOpenCloud && <button className="btn btn-ghost btn-sm" onClick={onOpenCloud}>查看设备</button>}
           <span className={`cloud-badge ${state?.paired ? "ok" : ""}`}>
             {state?.paired ? "已连接" : "未连接"}
           </span>
+          </div>
         </div>
 
         {state?.insecure && <CloudInsecureNotice />}
 
-        {!state?.paired && (
+        {!state && <div className="setting-row"><span role="status">{cloud.msg ? "未能获取连接状态" : "正在读取连接状态…"}</span><button className="btn btn-ghost btn-sm" onClick={cloud.reload}>重新读取</button></div>}
+        {state && !state.paired && (
           <>
             <div className="setting-row">
               <div>
@@ -231,6 +292,7 @@ export default function SettingsView({
         </p>
       </div>
 
+      <h2 className="secondary-heading">关于与诊断</h2>
       <SettingsAbout focusSignal={aboutFocus} update={update} />
 
       {confirmUnpair && (

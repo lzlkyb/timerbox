@@ -4,6 +4,18 @@ import { SETTINGS_EDIT, taskEdit, type PendingEdits } from "../remoteMerge";
 import { useTwoStep } from "../useTwoStep";
 import type { Notify } from "./useToast";
 
+export function triggerMessage(status: string, name?: string) {
+  const subject = name ? "「" + name + "」" : "云端任务";
+  const messages: Record<string, string> = {
+    queued: subject + "已排进云端队列",
+    already_queued: subject + "今天已经在队列中",
+    already_done: subject + "今天已经执行过",
+    quota_full: "今天的云端执行次数已用完",
+    not_cloud: "这项任务当前不由云端执行",
+  };
+  return messages[status] ?? "云端返回未知状态：" + status;
+}
+
 interface Deps {
   cfg: AppConfig;
   setCfg: React.Dispatch<React.SetStateAction<AppConfig>>;
@@ -103,14 +115,7 @@ export function useTaskActions({
     if (t.cloud) {
       try {
         const { status } = await api.triggerCloudTask(t.id);
-        const messages: Record<string, string> = {
-          queued: "「" + t.name + "」已排进云端队列",
-          already_queued: "「" + t.name + "」今天已经在队列中",
-          already_done: "「" + t.name + "」今天已经执行过",
-          quota_full: "今天的云端执行次数已用完",
-          not_cloud: "这项任务当前不由云端执行",
-        };
-        notify(messages[status] ?? "云端返回未知状态：" + status);
+        notify(triggerMessage(status, t.name));
       } catch (e) {
         notify("云端触发失败: " + e, "error");
       }
@@ -125,11 +130,11 @@ export function useTaskActions({
     }
   }
 
-  async function doRunAll() {
+  async function doRunAll(ids: string[]) {
     if (running) return;
     holdRunning(null);
     try {
-      await api.runNow();
+      await api.runNow(ids);
     } catch (e) {
       setPendingRun((cur) => (cur === "*" ? null : cur));
       notify(`触发失败: ${e}`, "error");

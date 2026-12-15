@@ -23,21 +23,22 @@ pub async fn get_status(app: AppHandle) -> Result<serde_json::Value, String> {
 }
 
 fn status_snapshot(state: &AppState) -> Result<serde_json::Value, String> {
-    let next = super::exec::next_run_text(state);
+    // 从同一份调度快照取最早时间，避免跨过执行点时与任务列表不一致。
+    let times = state.sched.next_run_map();
+    let next_run_at = times.iter().filter_map(|(_, ts)| *ts).min();
     let last = state
         .last
         .lock()
         .map(|l| l.clone())
         .map_err(|e| e.to_string())?;
     // 每个任务各自的下次执行时间：任务卡片上要分别显示
-    let per_task: Vec<serde_json::Value> = state
-        .sched
-        .next_run_map()
+    let per_task: Vec<serde_json::Value> = times
         .into_iter()
         .map(|(id, ts)| {
             serde_json::json!({
                 "task_id": id,
                 "next_run": scheduler::next_run_label(ts),
+                "next_run_at": ts,
                 "has_retry": state.sched.has_pending_retry(&id),
             })
         })
@@ -52,13 +53,19 @@ fn status_snapshot(state: &AppState) -> Result<serde_json::Value, String> {
         .map(|r| r.clone())
         .map_err(|e| e.to_string())?;
     // 还需要人去站点核对的签到：通知只弹一次，界面上要能一直提醒到用户确认为止
-    let unverified = {
+    let (next, unverified) = {
         let cfg = state
             .config
             .lock()
             .map(|c| c.clone())
             .map_err(|e| e.to_string())?;
-        crate::checkin::execute::unverified(&state.data_dir, &cfg, chrono::Local::now())
+        let next = match next_run_at {
+            Some(_) => scheduler::next_run_label(next_run_at),
+            None => crate::app_state::idle_label(&cfg).to_string(),
+        };
+        let unverified =
+            crate::checkin::execute::unverified(&state.data_dir, &cfg, chrono::Local::now());
+        (next, unverified)
     };
     // 读配置时出的状况。读不出来时配置只是个替身、修改存不上：界面必须把这件事
     // 摆在明处，而不是等用户改完才发现没保存
@@ -72,6 +79,7 @@ fn status_snapshot(state: &AppState) -> Result<serde_json::Value, String> {
     let config_readonly = crate::config::readonly(&state.data_dir);
     Ok(serde_json::json!({
         "next_run": next,
+        "next_run_at": next_run_at,
         "last": last,
         "tasks": per_task,
         "binding": binding,
@@ -97,6 +105,35 @@ pub fn clear_logs(state: State<AppState>) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::config::AppConfig;
+
+    #[test]
+    fn status_reports_scheduler_seconds_and_keeps_idle_labels() {
+        let dir = std::env::temp_dir().join(format!("timerbox_status_{}", uuid::Uuid::new_v4()));
+        let mut cfg = AppConfig::default();
+        cfg.tasks[0].schedule.times = vec!["00:00".into()];
+        let mut empty = cfg.tasks[0].clone();
+        empty.id = "empty".into();
+        empty.schedule.times.clear();
+        cfg.tasks.push(empty);
+        let state = AppState::new(dir.clone(), cfg.clone());
+        let status = status_snapshot(&state).unwrap();
+        let ts = status["next_run_at"].as_i64().unwrap();
+        assert_eq!(Some(ts), state.sched.next_run_ts());
+        assert_eq!(status["tasks"][0]["next_run_at"], ts);
+        assert_eq!(
+            status["tasks"][1].get("next_run_at"),
+            Some(&serde_json::Value::Null)
+        );
+        assert!(status["next_run"].as_str().unwrap().contains("00:00"));
+
+        cfg.tasks[0].cloud = true;
+        let idle = status_snapshot(&AppState::new(dir, cfg)).unwrap();
+        assert_eq!(idle.get("next_run_at"), Some(&serde_json::Value::Null));
+        assert_eq!(idle["next_run"], "由云端按计划执行");
+    }
+
     /// 守住 `get_status` 的执行位置：Tauri 2 的同步命令直接跑在命令线程上
     /// （macOS 即主线程），一旦有人把它改回 `pub fn`，读台账的磁盘 IO 和四把锁
     /// 就重新回到主线程，界面又会在状态刷新时整体卡顿。这条不测行为，只测结构 ——

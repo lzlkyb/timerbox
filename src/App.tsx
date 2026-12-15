@@ -13,7 +13,7 @@ import { useAppData } from "./App/useAppData";
 import { useCloud } from "./App/useCloud";
 import { useEvents } from "./App/useEvents";
 import { useSiteActions } from "./App/useSiteActions";
-import { useTaskActions } from "./App/useTaskActions";
+import { triggerMessage, useTaskActions } from "./App/useTaskActions";
 import { useTitlebarDrag } from "./App/useTitlebarDrag";
 import { useToast } from "./App/useToast";
 import WindowControls from "./App/WindowControls";
@@ -22,6 +22,7 @@ import LogsView from "./App/views/LogsView";
 import PlanView from "./App/views/PlanView";
 import SettingsView from "./App/views/SettingsView";
 import CloudCenterView from "./App/views/CloudCenterView";
+import { maskUser } from "./api";
 import "./App.css";
 
 export default function App() {
@@ -31,6 +32,9 @@ export default function App() {
   const cloud = useCloud();
   useEvents(notify, data, cloud.reload);
 
+  const [focusTask, setFocusTask] = useState<{ id?: string; cloud?: boolean } | null>(null);
+  const [focusRun, setFocusRun] = useState<{ id: string } | null>(null);
+  function viewTask(id: string) { navigate("plan"); setFocusTask({ id }); }
   const [view, setView] = useState<View | "cloud">("plan");
   // 有没看过的更新说明时，在「设置」上挂一个点；点进去即标记已读
   const [unread, setUnread] = useState(() => unreadCount());
@@ -247,10 +251,17 @@ export default function App() {
           <PlanView
             active={view === "plan"}
             tasks={cfg.tasks}
+            focusTask={focusTask}
+            accountLabel={enabledAccounts === 1 ? maskUser(cfg.accounts.find(a => a.enabled)!.user) : enabledAccounts + " 个启用账号"}
             handoffs={cfg.handoffs}
             connections={cfg.site_connections}
             status={data.status}
             last={data.last}
+            logs={data.logs}
+            onViewLog={(id) => {
+              navigate("logs");
+              setFocusRun({ id });
+            }}
             running={data.running}
             runningTaskId={data.runningTaskId}
             accountCount={enabledAccounts}
@@ -273,14 +284,14 @@ export default function App() {
               await api.confirmManualCheckin(id, day);
               await data.refreshConfig();
             }}
-            onCreateCheckin={() => site.createCheckin()}
+            onCreateCheckin={site.createCheckin}
             checkinForm={checkinForm}
-            onRunAll={() => void tasks.doRunAll()}
+            onRunAll={tasks.doRunAll}
             onCancelBind={() => void site.cancelBind()}
             onChangeTask={tasks.patchTask}
             onCommit={tasks.commitCfg}
             onChangeSchedule={tasks.patchSchedule}
-            onRun={(task) => void tasks.runTask(task)}
+            onRun={async (task) => { await tasks.runTask(task); if (task.cloud) await cloud.refreshDashboard().catch(() => {}); }}
             onRemove={(task) => void tasks.removeTask(task)}
             onBind={site.bindFromTask}
             onUnbind={(task) => void site.unbindSite(task)}
@@ -300,10 +311,10 @@ export default function App() {
             onRemoveConnection={(c) => void site.removeConnection(c)}
             onNotify={notify}
             onRunRemote={(deviceId, id) => {
-              void api.triggerRemoteCloudTask(deviceId, id)
+              return api.triggerRemoteCloudTask(deviceId, id)
                 .then((result) => {
-                  notify(result.status === "already_queued" ? "任务已经在队列中" : "云端任务已提交");
-                  void cloud.refreshDashboard().catch(() => {});
+                  notify(triggerMessage(result.status));
+                  return cloud.refreshDashboard().then(() => {}).catch(() => {});
                 })
                 .catch((e) => notify("云端任务执行失败: " + e, "error"));
             }}
@@ -312,6 +323,16 @@ export default function App() {
           <AccountsView
             active={view === "accounts"}
             accounts={cfg.accounts}
+            connections={cfg.site_connections}
+            templates={data.templates}
+            tasks={cfg.tasks}
+            onViewTask={viewTask}
+            binding={data.status?.binding}
+            onCancelBind={() => void site.cancelBind()}
+            onBind={site.bindFromTask}
+            onCreateTaskFor={c => void site.createTaskFor(c)}
+            onRemoveConnection={c => void site.removeConnection(c)}
+            confirmRemoveConnection={site.confirmRemoveConnection}
             showAdd={accounts.showAdd}
             onOpenAdd={() => accounts.setShowAdd(true)}
             onCloseAdd={accounts.closeAdd}
@@ -327,9 +348,9 @@ export default function App() {
             confirmRemove={accounts.confirmRemove}
           />
 
-          <LogsView active={view === "logs"} logs={data.logs} last={data.last} onClear={doClearLogs} />
+          <LogsView tasks={cfg.tasks} focusRun={focusRun} onViewTask={viewTask} active={view === "logs"} logs={data.logs} last={data.last} onClear={doClearLogs} />
 
-          <SettingsView
+          <SettingsView mode={mode} onModeChange={setMode} onOpenCloud={() => navigate("cloud")}
             active={view === "settings"}
             autostart={cfg.autostart}
             onAutostart={(v) => void tasks.toggleAutostart(v)}
@@ -341,7 +362,7 @@ export default function App() {
             update={update}
           />
 
-          <CloudCenterView
+          <CloudCenterView onViewCloudTasks={() => { navigate("plan"); setFocusTask({ cloud: true }); }}
             active={view === "cloud"}
             cloud={cloud}
           />

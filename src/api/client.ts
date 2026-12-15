@@ -1,11 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
 import type { AppCloudDashboard, AppConfig, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState } from "./types";
 
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
   saveConfig: (cfg: AppConfig) => invoke<void>("save_config", { cfg }),
   /** 执行全部启用任务 */
-  runNow: () => invoke<void>("run_now"),
+  previewRunNow: () => invoke<string[]>("preview_run_now"),
+  runNow: (taskIds: string[]) => invoke<void>("run_now", { taskIds }),
   /** 执行单个任务 */
   runTask: (taskId: string) => invoke<void>("run_task", { taskId }),
   getStatus: () => invoke<Status>("get_status"),
@@ -19,11 +21,11 @@ export const api = {
     invoke<void>("set_password", { user, password }),
   setAccountEnabled: (user: string, enabled: boolean) =>
     invoke<void>("set_account_enabled", { user, enabled }),
-  addTask: (name: string, kind: TaskKind) => invoke<string>("add_task", { name, kind }),
+  addTask: (name: string, kind: TaskKind, plan?: TaskCreatePlan) => invoke<string>("add_task", { name, kind, plan }),
   assistCheckin: (taskId: string) => invoke<string>("preview_checkin", { taskId, assist: true }),
   previewCheckin: (taskId: string) => invoke<string>("preview_checkin", { taskId }),
-  bindDaily: (binding: import("./types").DailyBinding) => invoke<string>("bind_daily", { ...binding }),
-  addManualCheckin: (site: string) => invoke<string>("add_manual_checkin", { site }),
+  bindDaily: (binding: import("./types").DailyBinding, plan?: TaskCreatePlan) => invoke<string>("bind_daily", { ...binding, plan }),
+  addManualCheckin: (site: string, plan?: TaskCreatePlan) => invoke<string>("add_manual_checkin", { site, plan }),
   openWorkbuddy: () => invoke<void>("open_workbuddy"),
   confirmManualCheckin: (taskId: string, day: string) =>
     invoke<void>("confirm_manual_checkin", { taskId, day }),
@@ -51,7 +53,7 @@ export const api = {
   startSiteBind: (
     template: string,
     method: string,
-    opts: { connection?: string; task?: string; newTask?: boolean; origin?: string } = {},
+    opts: { connection?: string; task?: string; newTask?: boolean; origin?: string; plan?: TaskCreatePlan } = {},
   ) =>
     invoke<void>("start_site_bind", {
       template,
@@ -59,6 +61,7 @@ export const api = {
       connection: opts.connection,
       task: opts.task,
       newTask: opts.newTask,
+      plan: opts.plan,
       origin: opts.origin,
     }),
   cancelSiteBind: () => invoke<void>("cancel_site_bind"),

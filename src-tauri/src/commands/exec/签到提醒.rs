@@ -1,14 +1,19 @@
 use super::*;
+use crate::commands::TaskCreatePlan;
 use checkin::registry::{Candidate, candidate};
 
 #[tauri::command]
-pub fn add_manual_checkin(app: AppHandle, site: String) -> Result<String, String> {
-    let id = create(&app.state(), &site)?;
+pub fn add_manual_checkin(
+    app: AppHandle,
+    site: String,
+    plan: Option<TaskCreatePlan>,
+) -> Result<String, String> {
+    let id = create(&app.state(), &site, plan.as_ref())?;
     refresh_tray_title(&app);
     Ok(id)
 }
 
-fn create(state: &AppState, site: &str) -> Result<String, String> {
+fn create(state: &AppState, site: &str, plan: Option<&TaskCreatePlan>) -> Result<String, String> {
     let target = candidate(site).ok_or("未知签到目标")?;
     let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = current.clone();
@@ -19,7 +24,7 @@ fn create(state: &AppState, site: &str) -> Result<String, String> {
     }
     // 不复用旧任务 id，避免迟到的确认落到另一条提醒上。
     let id = format!("manual-{}-{}", site, uuid::Uuid::new_v4());
-    cfg.tasks.push(TaskConfig {
+    let mut task = TaskConfig {
         id: id.clone(),
         name: format!("{} 签到提醒", target.label),
         enabled: true,
@@ -32,7 +37,12 @@ fn create(state: &AppState, site: &str) -> Result<String, String> {
             site: site.into(),
             confirmed_day: None,
         },
-    });
+    };
+    if let Some(plan) = plan {
+        plan.validate()?;
+        plan.apply(&mut task);
+    }
+    cfg.tasks.push(task);
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
     *current = cfg;
@@ -181,7 +191,7 @@ mod tests {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(&dir).unwrap();
         let state = AppState::new(dir.clone(), AppConfig::default());
-        assert!(create(&state, "unknown").is_err());
+        assert!(create(&state, "unknown", None).is_err());
         for site in [
             "workbuddy",
             "xingchi",
@@ -190,8 +200,8 @@ mod tests {
             "seekai",
             "wong",
         ] {
-            let id = create(&state, site).unwrap();
-            assert!(create(&state, site).is_err());
+            let id = create(&state, site, None).unwrap();
+            assert!(create(&state, site, None).is_err());
             let mut cfg = config::load(&dir);
             let task = cfg.tasks.iter().find(|t| t.id == id).unwrap();
             assert!(is_schedulable(&cfg, task));
@@ -209,7 +219,7 @@ mod tests {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(&dir).unwrap();
         let state = AppState::new(dir.clone(), AppConfig::default());
-        let id = create(&state, "workbuddy").unwrap();
+        let id = create(&state, "workbuddy", None).unwrap();
         let today = "2026-12-14";
         assert!(confirm(&state, "zepp-step", today).is_err());
         let (_, result) = confirm(&state, &id, today).unwrap();

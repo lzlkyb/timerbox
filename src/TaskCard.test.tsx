@@ -148,7 +148,9 @@ afterEach(async () => {
 describe("签到任务卡的授权状态", () => {
   it("授权可用：显示站点与脱敏账号，可以执行", async () => {
     await mount(checkinTask(), [conn()]);
-    expect(tags()).toEqual(["站点签到", "本机已验证", "AgentRouter · ab***wxyz"]);
+    expect(tags()).toEqual(["ab***wxyz"]);
+    await expand();
+    expect(host.textContent).toContain("AgentRouter · 本机已验证");
     expect(button("执行")).toBeDefined();
     expect(button("执行")?.disabled).toBe(false);
     expect(button("绑定账号")).toBeUndefined();
@@ -157,7 +159,7 @@ describe("签到任务卡的授权状态", () => {
 
   it("没有授权记录：标「待授权」，执行的位置换成绑定账号", async () => {
     await mount(checkinTask(), []);
-    expect(tags()).toEqual(["站点签到", "待授权"]);
+    expect(host.querySelector(".task-result")?.textContent).toContain("待授权");
     expect(button("执行")).toBeUndefined();
     await click("绑定账号");
     expect(onBind).toHaveBeenCalledWith(checkinTask(), "bind");
@@ -165,7 +167,7 @@ describe("签到任务卡的授权状态", () => {
 
   it("授权失效：标「需重新授权」，引导去重新登录而不是执行", async () => {
     await mount(checkinTask(), [conn({ auth_state: "needs-auth" })]);
-    expect(tags()).toEqual(["站点签到", "需重新授权"]);
+    expect(host.querySelector(".task-result")?.textContent).toContain("需重新授权");
     expect(button("执行")).toBeUndefined();
     await click("重新授权");
     expect(onBind).toHaveBeenCalledWith(checkinTask(), "reauth");
@@ -173,7 +175,7 @@ describe("签到任务卡的授权状态", () => {
 
   it("授权状态恢复了、但任务还在暂停清单里：仍然算需要重新授权", async () => {
     await mount(checkinTask({ enabled: false }), [conn({ paused_tasks: ["site-checkin"] })]);
-    expect(tags()).toContain("需重新授权");
+    expect(host.querySelector(".task-result")?.textContent).toContain("需重新授权");
   });
 
   it("已有绑定在进行：绑定按钮先停下", async () => {
@@ -183,7 +185,7 @@ describe("签到任务卡的授权状态", () => {
 
   it("没有可用的授权时，即使任务已暂停也给出绑定入口", async () => {
     await mount(checkinTask({ enabled: false }), []);
-    expect(tags()).toContain("已暂停");
+    expect(host.querySelector(".task-meta")?.textContent).toContain("已暂停");
     expect(button("绑定账号")).toBeDefined();
   });
 });
@@ -253,7 +255,7 @@ describe("由云端执行", () => {
   it("交接回执到达前显示等待同步并锁住位置", async () => {
     await mount({ ...zeppTask, cloud: true }, [], false, { handingOff: true, onSetCloud: vi.fn() });
     expect(host.textContent).toContain("等待同步");
-    expect(host.querySelectorAll(".task-location button:disabled")).toHaveLength(2);
+    expect(host.querySelectorAll(".task-location button:disabled")).toHaveLength(1);
   });
 
   function cloudSwitch(): HTMLInputElement | null {

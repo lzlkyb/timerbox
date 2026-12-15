@@ -80,34 +80,31 @@ describe("有授权、没有任务的站点账号", () => {
   });
 });
 
+const checkinSchedule = { times: ["09:00"], weekdays: [0, 1, 2, 3, 4, 5, 6], jitter_mins: 0 };
+
 describe("新建签到任务", () => {
-  it("类型选择先给出明确动作；签到步骤可以返回，不会提前创建任务", async () => {
+  it("在同一表单切换类型，不会提前创建任务", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
 
     expect(host.querySelector(".task-list > .empty")).toBeNull();
-    expect(host.querySelectorAll(".task-kind-choice")).toHaveLength(4);
-    const choices = [...host.querySelectorAll<HTMLButtonElement>(".task-kind-choice")];
-    expect(choices.map((choice) => choice.dataset.description)).toContain(
-      "使用已启用的 Zepp Life 账号同步步数",
-    );
-    expect(choices.map((choice) => choice.dataset.description)).toContain(
-      "绑定账号，跨日验证后按计划签到",
-    );
-    expect(choices.find((choice) => choice.textContent?.includes("站点签到"))?.getAttribute("aria-label"))
-      .toContain("继续");
-    expect(choices.find((choice) => choice.textContent?.includes("刷步"))?.getAttribute("aria-label"))
-      .toContain("创建");
+    const form = host.querySelector('[role="dialog"] form')!;
+    expect(form.querySelectorAll('[aria-label="任务类型"] button')).toHaveLength(4);
+    expect(button("刷步")?.getAttribute("aria-pressed")).toBe("true");
+    expect(form.textContent).toContain("Zepp Life");
 
     await click("站点签到");
-    expect(host.querySelector(".task-create-flow-step2")).not.toBeNull();
+    expect(button("站点签到")?.getAttribute("aria-pressed")).toBe("true");
+    expect(form.textContent).toContain("登录方式");
+    expect(button("上一步")).toBeUndefined();
     expect(calls("add_task")).toHaveLength(0);
     expect(calls("start_site_bind")).toHaveLength(0);
 
-    await click("上一步");
-    expect(host.querySelector(".task-create-flow-step2")).toBeNull();
-    expect(host.querySelectorAll(".task-kind-choice")).toHaveLength(4);
+    await click("刷步");
+    expect(form.textContent).not.toContain("登录方式");
+    expect(form.textContent).toContain("Zepp Life");
+    expect(calls("add_task")).toHaveLength(0);
     expect(host.querySelector(".task-list > .empty")).toBeNull();
   });
 
@@ -121,6 +118,7 @@ describe("新建签到任务", () => {
       template: tpl.id,
       method: "github",
       newTask: true,
+      plan: { schedule: { ...checkinSchedule, jitter_mins: 10 } },
     });
 
     // 主窗口在绑定期间被关掉、完成事件丢了也没关系：任务已经随授权记录落盘
@@ -138,6 +136,7 @@ describe("新建签到任务", () => {
 
     expect(calls("add_checkin_task")).toHaveLength(0);
     expect(toast()).toContain("已创建「AgentRouter 签到」任务");
+    await press([...host.querySelectorAll<HTMLButtonElement>(".task-name")].find(n => n.textContent === "AgentRouter 签到"), "任务详情");
     expect(input('input[aria-label="启用任务 AgentRouter 签到"]')).toBeDefined();
   });
 
@@ -254,7 +253,7 @@ describe("添加其它站点", () => {
     expect(toast()).toContain("已添加「Relay」");
   });
 
-  it("添加站点请求期间返回上一步，迟到响应不会重新打开签到步骤", async () => {
+  it("添加站点请求期间切换任务类型，迟到响应不会重新打开站点表单", async () => {
     backend.probe = report;
     let resolveAdd!: () => void;
     const addPending = new Promise<void>((resolve) => { resolveAdd = resolve; });
@@ -273,12 +272,14 @@ describe("添加其它站点", () => {
     await type(input('input[placeholder="https://…"]'), "https://relay.example");
     await click("识别");
     await click("添加这个站点");
-    await click("上一步");
-    expect(host.querySelector(".task-create-flow-step2")).toBeNull();
+    await click("人工签到提醒");
+    expect(button("创建提醒")).toBeDefined();
 
     await act(async () => { resolveAdd(); });
     await settle();
-    expect(host.querySelector(".task-create-flow-step2")).toBeNull();
+    expect(button("创建提醒")).toBeDefined();
+    expect(button("绑定账号并创建")).toBeUndefined();
+    expect(siteSelect()).toBeNull();
   });
 
   it("识别不了就说清楚原因，不留下可以点「添加」的半截结果", async () => {
@@ -337,6 +338,7 @@ describe("从任务卡片绑定账号", () => {
     });
 
     expect(toast()).not.toContain("仍是暂停状态");
+    await press([...host.querySelectorAll<HTMLButtonElement>(".task-name")].find(n => n.textContent === "AgentRouter 签到"), "任务详情");
     expect(input('input[aria-label="启用任务 AgentRouter 签到"]').checked).toBe(true);
   });
 
@@ -377,7 +379,7 @@ describe("WorkBuddy 后台签到", () => {
     await type(input('input[name="alias"]'), "主号");
     await type(input('input[name="access"]'), "test-access");
     await click("验证并创建任务");
-    expect(argsOf("bind_daily")).toEqual({ site:"workbuddy", alias:"主号", token: "test-access" });
+    expect(argsOf("bind_daily")).toEqual({ site: "workbuddy", alias: "主号", token: "test-access", plan: { schedule: checkinSchedule } });
     expect(JSON.stringify(backend.config)).not.toContain("test-access");
     expect(calls("add_manual_checkin")).toHaveLength(0);
     expect(calls("open_workbuddy")).toHaveLength(0);
@@ -406,7 +408,7 @@ describe("本机签到提醒", () => {
     expect(host.querySelectorAll(".checkin-form option")).toHaveLength(6);
     expect(host.textContent).toContain("暂不自动领取");
     await click("创建提醒");
-    expect(argsOf("add_manual_checkin")).toEqual({ site: "workbuddy" });
+    expect(argsOf("add_manual_checkin")).toEqual({ site: "workbuddy", plan: { schedule: checkinSchedule } });
     expect(calls("start_site_bind")).toHaveLength(0);
     expect(calls("open_workbuddy")).toHaveLength(0);
     expect(host.querySelector<HTMLButtonElement>(".task-location button:last-child")?.disabled).toBe(true);
@@ -421,7 +423,7 @@ describe("本机签到提醒", () => {
     expect(button("测试提醒")?.disabled).toBe(true);
   });
 
-  it("切换到星驰时展示官网地址，创建时只发送目标标识", async () => {
+  it("切换到星驰时展示官网地址，创建时发送目标标识和计划", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
@@ -433,7 +435,7 @@ describe("本机签到提醒", () => {
     });
     expect(host.textContent).toContain("https://xingchiapi.com");
     await click("创建提醒");
-    expect(argsOf("add_manual_checkin")).toEqual({ site: "xingchi" });
+    expect(argsOf("add_manual_checkin")).toEqual({ site: "xingchi", plan: { schedule: checkinSchedule } });
     expect(calls("add_checkin_task")).toHaveLength(0);
   });
 });
@@ -442,7 +444,7 @@ it("验收中的授权仅可单独执行，不能全部执行", async () => {
   backend.config = config({ tasks: [checkin], site_connections: [{ ...connection, verification: { first_day: "2026-12-13", verified_day: null } }] });
   await mount();
   expect(host.textContent).toContain("已验证 1 天");
-  expect(button("全部执行一次")?.disabled).toBe(true);
+  expect(button("执行本机任务")?.disabled).toBe(true);
   expect(button("执行")?.disabled).toBe(false);
 });
 
@@ -474,5 +476,6 @@ it("简直了旧提醒可以明确选择升级，不重复建任务", async () =
   expect(host.textContent).toContain("仅在本机定时查状态");
   await click("绑定账号");
   expect(argsOf("start_site_bind")).toMatchObject({ template: site.id, task: "old" });
+  expect(argsOf("start_site_bind").plan).toBeUndefined();
   expect(calls("add_manual_checkin")).toHaveLength(0);
 });

@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import candidates from "../../../src-tauri/assets/sites/签到候选.json";
-import { Bell, Cloud, Footprints, KeyRound, X } from "lucide-react";
+import { Bell, ChevronDown, Clock3, Footprints, KeyRound, Monitor, X, CalendarCheck } from "lucide-react";
 import {
   KIND_LABEL,
   type DailyBinding,
   type DailySite,
+  type Schedule,
   type SiteTemplate,
   type TaskConfig,
   type TaskKind,
@@ -14,14 +16,25 @@ import { useModalFocus } from "../../useModalFocus";
 import type { Notify } from "../useToast";
 import CheckinForm from "./CheckinForm";
 
+import { TimeEditor } from "../../TimePicker";
+import { parseTimes, previewSchedule } from "../../timeEditor";
+import { JITTER_LIMIT } from "../../normalize";
+import "./TaskCreateModal.css";
+
+export interface TaskCreatePlan {
+  name?: string;
+  schedule: Schedule;
+}
+
 interface Props {
+  accountCount?: number;
   tasks: TaskConfig[];
   templates: SiteTemplate[];
   onTemplates: (list: SiteTemplate[]) => void;
   newCheckin: NewCheckin | null;
   onNewCheckin: (value: NewCheckin | null) => void;
-  onAddTask: (kind: TaskKind, target?: string, binding?: DailyBinding) => Promise<string | undefined>;
-  onCreateCheckin: () => Promise<void>;
+  onAddTask: (kind: TaskKind, target?: string, binding?: DailyBinding, plan?: TaskCreatePlan) => Promise<string | undefined>;
+  onCreateCheckin: (plan?: TaskCreatePlan) => Promise<void>;
   onClose: () => void;
   onNotify: Notify;
   checkinForm: React.RefObject<HTMLFormElement | null>;
@@ -41,272 +54,235 @@ function statusHint(t: SiteTemplate): string | null {
   }
 }
 
-/**
- * 新建任务弹窗：类型选择 → 第二步表单（自动签到 / 签到提醒 / 站点授权）。
- * 也承接任务卡「绑定账号」在站点有多种登录方式时的选择步骤。
- * 提交成功由调用方把弹窗关掉（`setShowAddTask(false)`），失败时保留在这里重试。
- */
+const icons = { "zepp-step": Footprints, "site-checkin": KeyRound, "daily-checkin": CalendarCheck, "manual-checkin": Bell };
+const days = [0, 1, 2, 3, 4, 5, 6];
+
+function initialDraft(kind: TaskKind) {
+  return {
+    name: "",
+    text: kind === "zepp-step" ? "08:30 12:39 22:49" : "09:00",
+    weekdays: days,
+    jitter: kind === "zepp-step" || kind === "site-checkin" ? 10 : 0,
+  };
+}
+
+function Preview({ schedule }: { schedule: Schedule }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setTimeout(() => setNow(new Date()), 60000 - now.getSeconds() * 1000 - now.getMilliseconds());
+    return () => window.clearTimeout(timer);
+  }, [now]);
+  const next = previewSchedule(schedule, now);
+  return (
+    <div className="create-preview" role="status">
+      {next ? <>
+        <span>下次计划</span>
+        <strong>{next.day} {next.time}</strong>
+        <span>{next.delay ? `随机延后 0–${next.delay} 分钟` : "准点"}</span>
+      </> : <span>请填写有效的执行时点</span>}
+    </div>
+  );
+}
+
 export default function TaskCreateModal({
-  tasks,
-  templates,
-  onTemplates,
-  newCheckin,
-  onNewCheckin,
-  onAddTask,
-  onCreateCheckin,
-  onClose,
-  onNotify,
-  checkinForm,
+  tasks, accountCount, templates, onTemplates, newCheckin, onNewCheckin,
+  onAddTask, onCreateCheckin, onClose, onNotify, checkinForm,
 }: Props) {
-  const [manualSite, setManualSite] = useState("");
+  const [kind, setKind] = useState<TaskKind>(newCheckin ? "site-checkin" : "zepp-step");
+  const [drafts, setDrafts] = useState<Partial<Record<TaskKind, ReturnType<typeof initialDraft>>>>({});
+  const [advanced, setAdvanced] = useState(false);
+  const [manualSite, setManualSite] = useState(candidates[0].id);
   const [dailySite, setDailySite] = useState<DailySite>("workbuddy");
   const [target, setTarget] = useState("");
   const [busy, setBusy] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  // ESC 关闭（提交中不可关）、Tab 圈在弹窗内、关闭后焦点还给触发按钮
   useModalFocus(cardRef, onClose, busy, true);
 
+  const draft = drafts[kind] ?? initialDraft(kind);
+  function edit(patch: Partial<typeof draft>) {
+    setDrafts({ ...drafts, [kind]: { ...draft, ...patch } });
+  }
+  const { times } = parseTimes(draft.text);
+  const schedule = { times, weekdays: draft.weekdays, jitter_mins: draft.jitter };
   const accounts = tasks.filter(
     (t) => (t.kind === "daily-checkin" || t.kind === "manual-checkin") && t.site === dailySite,
   );
-  const current = accounts.find((t) => t.id === target);
+  const current = kind === "daily-checkin" ? accounts.find((t) => t.id === target) : undefined;
   const original = tasks.find((t) => t.kind === "manual-checkin" && t.site === manualSite);
   const upgradeId = manualSite === "seekai" ? "seekai.daily-checkin" : manualSite === "jianzhile" ? "jianzhile.assisted" : null;
   const upgrade = templates.find((t) => t.id === upgradeId);
-  const selected = candidates.find((s) => s.id === manualSite);
+  const selected = candidates.find((s) => s.id === manualSite)!;
+  const upgrading = kind === "manual-checkin" && original && upgrade;
+  const binding = !!newCheckin?.task;
+  const creating = !binding && !current && !upgrading;
+  const blocked = busy || current?.cloud || (creating && !times.length) ||
+    (kind === "site-checkin" && !templates.some((t) => t.id === newCheckin?.template && t.methods.length));
 
-  // 步骤切换时原按钮随卸载消失，焦点会落到 body；把焦点拉回卡片，Tab 才不会从头找
-  const step = newCheckin
-    ? newCheckin.task
-      ? "bind-task"
-      : "checkin"
-    : manualSite === "daily-checkin"
-      ? "daily"
-      : selected
-        ? "manual"
-        : "pick";
-  useEffect(() => {
-    cardRef.current?.focus();
-  }, [step]);
-
-  async function createManual() {
-    if (busy || !selected) return;
-    setBusy(true);
-    try {
-      await onAddTask("manual-checkin", selected.id);
-    } finally {
-      if (mounted.current) setBusy(false);
-    }
+  function choose(next: TaskKind) {
+    if (next === kind) return;
+    if (next === "site-checkin") {
+      // 现有入口在模板还没加载时会发起重试。
+      if (!templates.length) {
+        void onAddTask(next);
+        return;
+      }
+      const first = templates[0];
+      onNewCheckin({ template: first.id, method: first.methods[0]?.id ?? "" });
+    } else onNewCheckin(null);
+    setKind(next);
+    setTarget("");
   }
 
-  async function submitDaily(event: React.FormEvent<HTMLFormElement>) {
+  function toggleDay(day: number) {
+    const weekdays = draft.weekdays.includes(day) ? draft.weekdays.filter((d) => d !== day) : [...draft.weekdays, day].sort();
+    if (!weekdays.length) return onNotify("至少要选一天，否则不会自动执行", "error");
+    edit({ weekdays });
+  }
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || current?.cloud) return;
+    if (blocked) return;
+    if (upgrading && original) {
+      onNewCheckin({ template: upgrading.id, method: upgrading.methods[0].id, task: original.id });
+      setKind("site-checkin");
+      cardRef.current?.focus();
+      return;
+    }
+    const plan = { name: draft.name.trim() || undefined, schedule };
     const form = event.currentTarget;
-    const fields = new FormData(form);
-    const token = String(fields.get("access") ?? "").trim();
-    (form.elements.namedItem("access") as HTMLInputElement).value = "";
-    if (!token) return;
     setBusy(true);
     try {
-      const ok = await onAddTask("daily-checkin", undefined, {
-        site: dailySite,
-        alias: String(fields.get("alias") ?? ""),
-        target: current?.id,
-        token,
-      });
-      if (ok) {
-        setTarget("");
-        setManualSite("");
+      if (kind === "site-checkin") {
+        if (binding) await onCreateCheckin();
+        else await onCreateCheckin(plan);
+      } else if (kind === "daily-checkin") {
+        const fields = new FormData(form);
+        const token = String(fields.get("access") ?? "").trim();
+        (form.elements.namedItem("access") as HTMLInputElement).value = "";
+        if (!token) return onNotify("请填写访问令牌", "error");
+        const auth = { site: dailySite, alias: String(fields.get("alias") ?? "").trim(), target: current?.id, token };
+        if (current) await onAddTask(kind, undefined, auth);
+        else await onAddTask(kind, undefined, auth, plan);
+      } else {
+        await onAddTask(kind, kind === "manual-checkin" ? manualSite : undefined, undefined, plan);
       }
     } finally {
-      if (mounted.current) setBusy(false);
+      setBusy(false);
     }
   }
 
-  async function submitCheckin() {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await onCreateCheckin();
-    } finally {
-      if (mounted.current) setBusy(false);
-    }
-  }
+  const action = {
+    "zepp-step": "创建任务",
+    "manual-checkin": upgrading ? "绑定账号并升级原提醒" : "创建提醒",
+    "site-checkin": binding ? "绑定账号" : "绑定账号并创建",
+    "daily-checkin": current?.kind === "manual-checkin" ? "验证并升级提醒" : current ? "验证并更新授权" : "验证并创建任务",
+  }[kind];
 
-  return (
-    <div className="modal-overlay" onClick={() => !busy && onClose()}>
-      <div
-        className="modal-card"
-        ref={cardRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="task-create-title"
-        tabIndex={-1}
-        onClick={(event) => event.stopPropagation()}
-      >
+  // 计划页入场动画的 transform 会让 fixed 遮罩跟着列表滚动并被裁掉。
+  return createPortal(
+    <div className="modal-overlay create-overlay" onClick={() => !busy && onClose()}>
+      <div className="modal-card create-card" ref={cardRef} role="dialog" aria-modal="true"
+        aria-labelledby="task-create-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
         <div className="modal-head">
-          <h2 id="task-create-title">{newCheckin?.task ? "绑定站点账号" : "新建任务"}</h2>
-          {!busy && (
-            <button type="button" className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
-              <X size={18} aria-hidden="true" />
-            </button>
-          )}
+          <h2 id="task-create-title">{binding ? "绑定站点账号" : "新建任务"}</h2>
+          {creating && <span className="create-local"><Monitor size={15} aria-hidden="true" />本地执行</span>}
+          <button type="button" className="icon-btn" onClick={onClose} disabled={busy} aria-label="关闭">
+            <X size={18} aria-hidden="true" />
+          </button>
         </div>
-
-        <div className="modal-body">
-          {!newCheckin && !manualSite && (
-            <div className="task-create-flow">
-              <div className="task-flow-head">
-                <span className="task-flow-step">01</span>
-                <div className="task-flow-copy">
-                  <strong>选择任务类型</strong>
-                  <span>创建后还可以调整执行时间、星期和运行位置。</span>
+        <form ref={checkinForm} className={binding ? "create-form checkin-form" : "create-form"} onSubmit={submit}>
+          <div className="modal-body">
+            <fieldset disabled={busy}>
+              {!binding && (
+                <div className="create-types" role="group" aria-label="任务类型">
+                  {(Object.keys(KIND_LABEL) as TaskKind[]).map((key) => {
+                    const Icon = icons[key];
+                    return (
+                      <button key={key} type="button" aria-pressed={kind === key} onClick={() => choose(key)}>
+                        <Icon size={17} aria-hidden="true" />{KIND_LABEL[key]}
+                      </button>
+                    );
+                  })}
                 </div>
-              </div>
-              <div className="task-kind-form task-kind-picker">
-                {(Object.keys(KIND_LABEL) as TaskKind[]).map((kind) => {
-                  const manual = kind === "manual-checkin";
-                  const action = kind === "zepp-step" ? "创建" : "继续";
-                  const automatic = kind === "daily-checkin";
-                  const Icon = automatic ? Cloud : manual ? Bell : kind === "site-checkin" ? KeyRound : Footprints;
-                  const description = automatic ? "WorkBuddy、星驰 API · 多账号，本机或云端" : manual ? "星驰 API 等，仅本机提醒" : kind === "site-checkin"
-                    ? "绑定账号，跨日验证后按计划签到"
-                    : "使用已启用的 Zepp Life 账号同步步数";
-                  return (
-                    <button
-                      key={kind}
-                      type="button"
-                      className="task-kind-choice"
-                      aria-label={
-                        KIND_LABEL[kind] + "，" + description + "，" +
-                        action
-                      }
-                      data-description={description}
-                      data-action={action}
-                      aria-pressed={automatic ? manualSite === kind : manual ? !!selected : kind === "site-checkin" ? newCheckin !== null : undefined}
-                      onClick={() => {
-                        setTarget(""); setManualSite(automatic ? kind : manual ? candidates[0].id : "");
-                        if (manual || automatic) onNewCheckin(null);
-                        else void onAddTask(kind);
-                      }}
-                    >
-                      <span className="task-kind-icon"><Icon size={19} aria-hidden="true" /></span>
-                      <span className="task-kind-copy">
-                        <strong>{KIND_LABEL[kind]}</strong>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-          {!newCheckin && manualSite === "daily-checkin" && (
-            <div className="task-create-flow task-create-flow-step2">
-              <div className="task-flow-head">
-                <span className="task-flow-step">02</span>
-                <div className="task-flow-copy">
-                  <strong>后台自动签到 · 试用</strong>
-                  <span>{current ? "更新授权或升级提醒会保留原时间和启用状态。" : "每个账号单独建任务。默认每天 09:00 本机执行，可在任务卡切换到云端。"}</span>
-                </div>
-                <button type="button" className="link-btn task-flow-back" disabled={busy} onClick={() => setManualSite("")}>上一步</button>
-              </div>
-              <form className="task-kind-form checkin-form" onSubmit={(event) => void submitDaily(event)}>
+              )}
+              {kind === "zepp-step" && (
+                <p className="hint">{accountCount === 0 ? "还没有启用的 Zepp Life 账号。创建后，请在「账号」中添加或启用账号。"
+                  : `使用已启用的${accountCount ? ` ${accountCount} 个` : ""} Zepp Life 账号同步步数。`}</p>
+              )}
+              {kind === "daily-checkin" && <div className="checkin-form">
                 <label className="field"><span>签到平台</span>
-                  <select value={dailySite} disabled={busy} onChange={(e) => { setDailySite(e.target.value as DailySite); setTarget(""); }}>
+                  <select value={dailySite} onChange={(e) => { setDailySite(e.target.value as DailySite); setTarget(""); }}>
                     <option value="workbuddy">WorkBuddy</option><option value="xingchi">星驰 API</option>
                   </select>
                 </label>
                 <label className="field"><span>账号任务</span>
-                  <select value={current?.id ?? ""} disabled={busy} onChange={(e) => setTarget(e.target.value)}>
+                  <select value={current?.id ?? ""} onChange={(e) => setTarget(e.target.value)}>
                     <option value="">添加新账号</option>
                     {accounts.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.kind === "manual-checkin" ? "升级提醒" : "更新授权"}</option>)}
                   </select>
                 </label>
                 {current?.cloud ? <p className="hint">请先将此账号切回本机，更新授权后再切回云端。</p> : <>
                   {current?.kind !== "daily-checkin" && <label className="field"><span>账号昵称</span>
-                    <input key={dailySite + target} name="alias" placeholder="例如 主号" required maxLength={24} disabled={busy} />
+                    <input key={dailySite + target} name="alias" placeholder="例如 主号" required maxLength={24} />
                   </label>}
                   <label className="field"><span>{dailySite === "workbuddy" ? "WorkBuddy 访问令牌" : "星驰面板访问令牌"}</span>
-                    <input key={dailySite + target} name="access" type="password" required autoComplete="off" maxLength={4096} disabled={busy} />
+                    <input key={dailySite + target} name="access" type="password" required autoComplete="off" maxLength={4096} />
                   </label>
                   <p className="hint">仅使用本人获准用于签到的令牌。先只读验证，保存到系统凭据库。切换云端时才会上传，过期需重新授权。</p>
-                  <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "正在验证…" : current?.kind === "manual-checkin" ? "验证并升级提醒" : current ? "验证并更新授权" : "验证并创建任务"}</button>
                 </>}
-              </form>
-            </div>
-          )}
-          {!newCheckin && selected && (
-            <div className="task-create-flow task-create-flow-step2">
-              <div className="task-flow-head">
-                <span className="task-flow-step">02</span>
-                <div className="task-flow-copy"><strong>选择签到提醒</strong>
-                  <span>每天 09:00 本机提醒，可调整时间。需自行签到并确认，暂不自动领取。</span>
-                </div>
-                <button type="button" className="link-btn task-flow-back" disabled={busy} onClick={() => setManualSite("")}>上一步</button>
-              </div>
-              <div className="task-kind-form checkin-form">
+              </div>}
+              {kind === "manual-checkin" && <div className="checkin-form">
                 <label className="field"><span>提醒目标</span>
-                  <select value={manualSite} disabled={busy} onChange={(event) => setManualSite(event.target.value)}>
+                  <select value={manualSite} onChange={(event) => setManualSite(event.target.value)}>
                     {candidates.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
                   </select>
                 </label>
-                <p className="hint">{selected.origin} · {selected.note}</p>
-                {original && upgrade ? (
-                  <button type="button" className="btn btn-primary" disabled={busy} onClick={() => {
-                    setManualSite("");
-                    onNewCheckin({ template: upgrade.id, method: upgrade.methods[0].id, task: original.id });
-                  }}>绑定账号并升级原提醒</button>
-                ) : <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void createManual()}>创建提醒</button>}
-              </div>
-            </div>
-          )}
-          {newCheckin && (
-            <div className="task-create-flow task-create-flow-step2">
-              <div className="task-flow-head">
-                <span className="task-flow-step">02</span>
-                <div className="task-flow-copy">
-                  <strong>{newCheckin.task ? "为任务绑定站点账号" : "选择站点并授权"}</strong>
-                  <span>
-                    {newCheckin.task
-                      ? "登录完成后，当前任务将使用这个站点账号。"
-                      : "登录会在独立浏览器窗口中完成，成功后自动创建任务。"}
-                  </span>
+                <p className="hint">{selected.origin} · 需自行签到并确认，暂不自动领取。{selected.note}</p>
+              </div>}
+              {newCheckin && (
+                <CheckinForm templates={templates} value={newCheckin} onChange={onNewCheckin}
+                  onTemplates={onTemplates} hint={statusHint} notify={onNotify} />
+              )}
+              {creating && <>
+                <label className="field create-name"><span>任务名称</span>
+                  <input maxLength={100} value={draft.name} placeholder="留空自动命名" onChange={(event) => edit({ name: event.target.value })} />
+                </label>
+                <div className="create-time">
+                  <strong><Clock3 size={16} aria-hidden="true" />执行时点</strong>
+                  <TimeEditor required value={draft.text} onInput={(text) => edit({ text })}
+                    onChange={(values) => edit({ text: values.join(" ") })} />
                 </div>
-                {!newCheckin.task && (
-                  <button
-                    type="button"
-                    className="link-btn task-flow-back"
-                    disabled={busy}
-                    onClick={() => onNewCheckin(null)}
-                  >
-                    上一步
-                  </button>
-                )}
-              </div>
-              <CheckinForm
-                templates={templates}
-                value={newCheckin}
-                onChange={onNewCheckin}
-                onTemplates={onTemplates}
-                hint={statusHint}
-                formRef={checkinForm}
-                busy={busy}
-                onSubmit={() => void submitCheckin()}
-                notify={onNotify}
-              />
-            </div>
-          )}
-        </div>
+                <button className="create-advanced" type="button" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
+                  <ChevronDown size={16} aria-hidden="true" />高级选项
+                  <span>{draft.weekdays.length === 7 ? "每天" : draft.weekdays.map((d) => "周" + "日一二三四五六"[d]).join("、")} · {draft.jitter ? `延后 0–${draft.jitter} 分钟` : "准点"}</span>
+                </button>
+                {advanced && <div className="create-rules">
+                  <div className="field"><span>重复星期</span>
+                    <div className="week-row">
+                      {[1, 2, 3, 4, 5, 6, 0].map((d) => (
+                        <button key={d} type="button" className="week-pill" aria-label={"周" + "日一二三四五六"[d]}
+                          aria-pressed={draft.weekdays.includes(d)} onClick={() => toggleDay(d)}>{"日一二三四五六"[d]}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <label className="field"><span>随机延迟上限</span>
+                    <select value={draft.jitter} onChange={(e) => edit({ jitter: Number(e.target.value) })}>
+                      {Array.from({ length: JITTER_LIMIT + 1 }, (_, i) => <option key={i} value={i}>{i ? `${i} 分钟` : "准点"}</option>)}
+                    </select>
+                  </label>
+                </div>}
+              </>}
+            </fieldset>
+          </div>
+          <div className="create-actions">
+            {creating ? <Preview schedule={schedule} /> : <span className="hint">保留原任务的时间和启用状态</span>}
+            <button type="submit" className="btn btn-primary" disabled={blocked}>
+              {busy ? kind === "daily-checkin" ? "正在验证…" : kind === "site-checkin" ? "正在开始绑定…" : "正在创建…" : action}
+            </button>
+          </div>
+        </form>
       </div>
-    </div>
+    </div>,
+    document.querySelector(".app") ?? document.body,
   );
 }

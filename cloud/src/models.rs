@@ -24,6 +24,9 @@ pub struct Task {
     pub executor: String,
     pub enabled: bool,
     pub schedule_json: String,
+    /// UTC Unix 秒。0 表示等待规划，None 表示没有可执行的时间点。
+    pub next_run_at: Option<i64>,
+    pub timezone: String,
     pub template_id: Option<String>,
     pub connection_local_id: Option<String>,
     pub cloud_capable: bool,
@@ -56,6 +59,8 @@ pub struct CommandRow {
 #[derive(Debug, Clone, sqlx::FromRow, Serialize)]
 pub struct Run {
     pub id: String,
+    /// 旧记录可能没有设备归属，不能只凭 task_local_id 猜测。
+    pub device_id: Option<i64>,
     pub task_local_id: String,
     pub site: Option<String>,
     pub account: Option<String>,
@@ -64,6 +69,7 @@ pub struct Run {
     pub detail: String,
     pub trigger: String,
     pub elapsed_ms: i64,
+    pub retry_after: Option<i64>,
     pub created_at: i64,
     /// 余额快照（JSON：quota / per_unit），只有签到成功后有
     pub balance_json: Option<String>,

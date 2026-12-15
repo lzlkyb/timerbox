@@ -1,0 +1,80 @@
+import type { AccountResult, CheckinResult, LastRun, RunRecord } from "./api";
+import { checkinLabel } from "./checkin";
+
+const numbers = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 17 });
+const fmt = (n: number) => numbers.format(n);
+const join = (parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(" · ");
+const stamp = (at?: string | null) => at ? "（" + at + "）" : "";
+const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+function change(label: string, before: number, after: number, unit: string) {
+  return label + (after < before ? "净减 " : "净增 ") + fmt(Math.abs(after - before)) + " " + unit;
+}
+
+export function stepText(row: AccountResult, full = false) {
+  const { reading, step, cloud_step: after } = row;
+  const before = reading?.before;
+  const target = count(step) ? fmt(step) + " 步" : "";
+  if (!count(after) && row.success && target) return "已提交 " + target + " · 未校验";
+  const day = reading?.business_day;
+  const sameDay = day?.length === 10 && reading?.before_at?.slice(0, 10) === day && reading.after_at?.slice(0, 10) === day;
+  const prior = count(before) ? "执行前 " + fmt(before) + " 步" : reading?.before_error ? "前值读取失败" : "当日无前值";
+  return join([
+    full && reading?.before_at && prior + stamp(reading.before_at),
+    (full || !row.success) && target && "目标 " + target,
+    count(after) && (full ? "回读 " : "当日 ") + fmt(after) + " 步" + (full ? stamp(reading?.after_at) : ""),
+    count(before) && count(after) && (sameDay ? change("本次", before, after, "步") : "跨日或日期不明，未计算变化"),
+    !row.success && target && (count(after) ? "回读不符" : reading && !reading.after_at ? "提交失败" : "回读失败"),
+  ]);
+}
+
+export function balanceText(result: CheckinResult, full = false) {
+  const b = result.balance;
+  const before = b?.before?.quota;
+  const after = b?.after?.quota;
+  if (b && ["agentrouter.daily-login", "agentrouter-audit-checkin"].includes(result.template_id)) {
+    const amount = b.today_usd;
+    const usd = (n: number) => "$" + fmt(Math.round(n * 1e6) / 1e6);
+    const total = (label: string, value?: number | null) =>
+      full && typeof value === "number" && Number.isFinite(value) && value >= 0 && label + usd(value);
+    const unit = b.after?.per_unit;
+    return join([
+      (result.outcome.code === "checked-in" || result.outcome.code === "already-checked-in") && typeof amount === "number" && Number.isFinite(amount) && amount > 0 && "今日签到到账 " + usd(amount),
+      total("本月签到 ", b.month_usd),
+      total("可查流水累计 ", b.ledger_usd),
+      full && count(before) && b.before && b.before.per_unit > 0 && "执行前余额 " + usd(before / b.before.per_unit) + stamp(b.before_at),
+      full && count(before) && count(after) && typeof unit === "number" && unit > 0 && unit === b.before?.per_unit && (after >= before ? "余额净增 " : "余额净减 ") + usd(Math.abs(after - before) / unit),
+      count(after) && typeof unit === "number" && unit > 0 && "剩余 " + usd(after / unit) + (full ? stamp(b.after_at) : ""),
+    ]);
+  }
+  const claimed = result.outcome.code === "checked-in";
+  const reward = claimed && !b?.delayed ? b?.reward : null;
+  const hasReward = reward && Number.isFinite(reward.amount) && reward.amount >= 0 && reward.amount <= Number.MAX_SAFE_INTEGER;
+  const comparable = count(before) && count(after) && b?.before?.per_unit === b?.after?.per_unit;
+  return join([
+    hasReward && "获得 " + fmt(reward.amount) + " " + reward.unit,
+    claimed && !hasReward && (b?.delayed ? "积分延迟到账" : (full || !comparable) && "奖励数额未知"),
+    count(before) && (full || !count(after)) && "执行前余额 " + fmt(before) + " 额度" + (full ? stamp(b?.before_at) : ""),
+    comparable && (full || !hasReward) && change("余额", before, after, "额度"),
+    count(after) && "剩余 " + fmt(after) + " 额度" + (full ? stamp(b?.after_at) : ""),
+    full && claimed && !count(after) && "执行后余额未获取",
+  ]);
+}
+
+export function runSummary(run: Pick<LastRun, "success" | "failed" | "results" | "checkin">) {
+  if (run.checkin) return join([checkinLabel(run.checkin.outcome), balanceText(run.checkin)]);
+  const row = run.results?.length === 1 ? run.results[0] : null;
+  if (row) return join([row.success ? "成功" : "失败", stepText(row)]);
+  return "成功 " + run.success + " · 失败 " + run.failed;
+}
+
+// 云端补拉的旧记录可能比本地新记录更晚入库。相同时间保留日志靠前的一条。
+export function latestRuns(logs: RunRecord[]) {
+  const byTask = new Map<string, RunRecord>();
+  let latest: RunRecord | undefined;
+  for (const row of logs) {
+    if (!latest || row.time > latest.time) latest = row;
+    if (row.task_id && (byTask.get(row.task_id)?.time ?? "") < row.time) byTask.set(row.task_id, row);
+  }
+  return { latest, byTask };
+}

@@ -24,6 +24,7 @@ describe("后台重新读配置时不抹掉没提交的输入", () => {
   it("任务名敲到一半时一次签到跑完：名字还在，后端那边的改动也跟上", async () => {
     backend.config = config({ tasks: [zepp, checkin] });
     await mount();
+    await press(host.querySelector(".task-name"), "任务详情");
     await type(input('input[aria-label="任务名称"]'), "敲到一半的名字");
 
     // 签到跑完，后端那边的配置也变了（这里拿「刷步任务被停用」代替）
@@ -80,13 +81,14 @@ describe("后台重新读配置时不抹掉没提交的输入", () => {
       checkin: signed,
     });
 
-    expect(input('input[aria-label="任务名称"]').value).toBe("后端改的名字");
+    expect(host.querySelector(".task-name")?.textContent).toBe("后端改的名字");
   });
 });
 
 describe("删除任务要两段确认", () => {
   it("连点两下不会真的删掉：第二下落在「确认删除」上，但不算确认", async () => {
     await mount();
+    await press(host.querySelector(".expand-task"), "任务详情");
     vi.useFakeTimers();
     try {
       await press(host.querySelector('button[title="删除任务"]'), "删除任务");

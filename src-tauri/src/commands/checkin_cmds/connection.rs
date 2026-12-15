@@ -25,8 +25,10 @@ pub(super) fn save_connection(
         job.task.as_deref(),
         job.create_task,
     );
-    // 拿一次 guard，原地改，改完存；改完绝不回头再 lock 一次
-    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    // 授权和计划落盘后再发布给调度器，写入失败时旧授权仍可用。
+    let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = current.clone();
+    let mut stale = Vec::new();
     // 浏览器登录期间提醒可能被删除。只升级用户明确选中的同站提醒，保留原计划。
     let mut upgrade = None;
     if tpl.local_trial() {
@@ -116,7 +118,7 @@ pub(super) fn save_connection(
             paused_tasks.len()
         );
     } else {
-        let stale: Vec<crate::config::SiteConnection> = cfg
+        stale = cfg
             .site_connections
             .iter()
             .filter(|c| c.template == tpl.id && c.account_id == ok.account_id && c.id != conn_id)
@@ -139,16 +141,6 @@ pub(super) fn save_connection(
         cfg.site_connections
             .retain(|c| !stale.iter().any(|old| old.id == c.id));
         cfg.site_connections.push(conn.clone());
-        for old in &stale {
-            // 旧连接的浏览器数据里有同一个账号的旧会话。删不掉不算绑定失败，
-            // 但要留下线索：会话还留在磁盘上。
-            if let Err(e) = browser::remove_profile(&state.data_dir, &old.id) {
-                log::warn!(
-                    "旧授权 {} 的浏览器配置目录没有删掉，会话可能还在磁盘上: {e}",
-                    old.id
-                );
-            }
-        }
     }
 
     if let Some(id) = upgrade
@@ -177,7 +169,7 @@ pub(super) fn save_connection(
     // 任务和授权记录写在同一份配置里：要么都在，要么都不在
     let created = create_task.then(|| {
         let id = super::super::task_cmds::next_task_id(&cfg, crate::config::SITE_CHECKIN_ID);
-        cfg.tasks.push(config::TaskConfig {
+        let mut task = config::TaskConfig {
             id: id.clone(),
             name: if tpl.local_trial() {
                 format!("{} · {}", tpl.label, conn.account_label)
@@ -191,14 +183,27 @@ pub(super) fn save_connection(
                 template: tpl.id.clone(),
                 connection: conn_id.to_string(),
             },
-        });
+        };
+        if let Some(plan) = &job.plan {
+            plan.apply(&mut task);
+        }
+        cfg.tasks.push(task);
         id
     });
 
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
-    // guard 还在手上，直接读，不能再 lock 一次
-    state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+    *current = cfg;
+    state.sched.update_tracks(crate::app_state::tracks_of(&current));
+    drop(current);
+    for old in &stale {
+        if let Err(e) = browser::remove_profile(&state.data_dir, &old.id) {
+            log::warn!(
+                "旧授权 {} 的浏览器配置目录没有删掉，会话可能还在磁盘上: {e}",
+                old.id
+            );
+        }
+    }
     Ok((conn, created))
 }
 
