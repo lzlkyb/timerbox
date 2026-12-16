@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::CloudClient;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AdminStats {
     pub tenants: i64,
@@ -23,27 +23,6 @@ pub struct AdminStats {
     pub due_jobs: i64,
     pub oldest_due_seconds: i64,
     pub failed_notifications: i64,
-}
-
-impl Default for AdminStats {
-    fn default() -> Self {
-        Self {
-            tenants: 0,
-            active_tenants: 0,
-            new_tenants_7d: 0,
-            devices: 0,
-            active_devices_24h: 0,
-            cloud_tasks: 0,
-            runs_today: 0,
-            runs_7d: 0,
-            successful_runs_7d: 0,
-            failed_runs_7d: 0,
-            attention_runs_7d: 0,
-            due_jobs: 0,
-            oldest_due_seconds: 0,
-            failed_notifications: 0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
