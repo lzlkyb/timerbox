@@ -1,0 +1,100 @@
+//! 管理员接口的类型与调用。权限判定完全在云端：桌面端只负责带着当前会话令牌
+//! 发请求，服务端每次都会重新核对 `is_admin`。
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::CloudClient;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminTenant {
+    pub id: i64,
+    pub email: String,
+    pub is_admin: bool,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminSite {
+    pub site: String,
+    pub daily_cap: i64,
+    pub status: String,
+    pub used_today: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminAudit {
+    pub tenant_id: Option<i64>,
+    pub at: i64,
+    pub actor: String,
+    pub action: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminOverview {
+    pub registration: String,
+    pub smtp_configured: bool,
+    pub key_version: i64,
+    pub tenants: Vec<AdminTenant>,
+    pub sites: Vec<AdminSite>,
+    pub audit: Vec<AdminAudit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminInvite {
+    pub code: String,
+    pub url: String,
+    pub expires_in_days: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminRotate {
+    pub rotated: u64,
+    pub key_version: i64,
+}
+
+impl CloudClient {
+    pub fn admin_overview(&self) -> Result<AdminOverview, String> {
+        let v = self.get("/api/app/admin/overview")?;
+        serde_json::from_value(v).map_err(|e| format!("管理概览响应不正确: {e}"))
+    }
+
+    pub fn admin_create_invite(&self) -> Result<AdminInvite, String> {
+        let v = self.post("/api/app/admin/invites", &json!({}))?;
+        serde_json::from_value(v).map_err(|e| format!("邀请码响应不正确: {e}"))
+    }
+
+    pub fn admin_set_tenant_status(&self, tenant_id: i64, status: &str) -> Result<(), String> {
+        self.post(
+            &format!("/api/app/admin/tenants/{tenant_id}/status"),
+            &json!({"status": status}),
+        )?;
+        Ok(())
+    }
+
+    pub fn admin_set_registration(&self, mode: &str) -> Result<(), String> {
+        self.post("/api/app/admin/registration", &json!({"mode": mode}))?;
+        Ok(())
+    }
+
+    pub fn admin_set_site(
+        &self,
+        site: &str,
+        daily_cap: Option<i64>,
+        status: &str,
+    ) -> Result<(), String> {
+        let mut body = json!({"site": site, "status": status});
+        if let Some(cap) = daily_cap {
+            body["daily_cap"] = json!(cap);
+        }
+        self.post("/api/app/admin/sites", &body)?;
+        Ok(())
+    }
+
+    pub fn admin_rotate_keys(&self) -> Result<AdminRotate, String> {
+        let v = self.post("/api/app/admin/rotate-keys", &json!({}))?;
+        serde_json::from_value(v).map_err(|e| format!("密钥轮换响应不正确: {e}"))
+    }
+}

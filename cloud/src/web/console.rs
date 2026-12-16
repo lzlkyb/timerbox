@@ -109,9 +109,9 @@ pub(super) async fn admin_new_invite(
     if form.csrf != csrf {
         return Ok((StatusCode::BAD_REQUEST, notice("页面已过期，请刷新后重试")).into_response());
     }
-    let code = auth::create_invite(&state.pool, auth.tenant, 7).await?;
+    let invite = crate::admin::create_invite(&state, auth.tenant).await?;
     tracing::info!("管理员 {} 生成了邀请码", auth.email);
-    render_admin(&state, &auth, csrf, code, String::new()).await
+    render_admin(&state, &auth, csrf, invite.code, String::new()).await
 }
 
 pub(super) async fn render_admin(

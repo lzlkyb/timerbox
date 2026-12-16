@@ -1,12 +1,14 @@
 import { useRef, useState } from "react";
 import "./secondary.css";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { cloudLabel, cloudProgress, nextCloudTime, snapshots, taskKey, type CloudTask } from "../../planState";
 import { CircleAlert, RefreshCw, ShieldCheck, LogOut } from "lucide-react";
 import CloudAccess from "./CloudAccess";
+import CloudAdminView from "./CloudAdminView";
 import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
 
-type Section = "overview" | "tasks" | "devices" | "runs" | "jobs";
+type Section = "overview" | "tasks" | "devices" | "runs" | "jobs" | "admin";
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "overview", label: "概览" },
@@ -41,9 +43,13 @@ interface Props {
 export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Props) {
   const state = cloud.cloud;
   const dashboard = state?.account_email && cloud.dashboard?.email !== state.account_email ? null : cloud.dashboard;
+  const adminReady = dashboard?.is_admin === true && dashboard.admin_api === true;
+  const sections = adminReady ? [...SECTIONS, { id: "admin" as const, label: "管理" }] : SECTIONS;
   const [deviceId, setDeviceId] = useState<number | null>(null);
   const [issuesOnly, setIssuesOnly] = useState(false);
   const [section, setSection] = useState<Section>("overview");
+  // 账号或权限变化后「管理」分区可能消失：停留在旧分区会显示空白，回退到概览
+  const current: Section = sections.some((item) => item.id === section) ? section : "overview";
   const loading = cloud.refreshing;
   const [signOutError, setError] = useState("");
   const error = signOutError || cloud.dashboardError;
@@ -61,20 +67,29 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
   }
 
   function onNavKey(event: React.KeyboardEvent<HTMLElement>) {
-    const index = SECTIONS.findIndex((item) => item.id === section);
+    const index = sections.findIndex((item) => item.id === current);
     let next = index;
-    if (event.key === "ArrowRight") next = (index + 1) % SECTIONS.length;
-    else if (event.key === "ArrowLeft") next = (index - 1 + SECTIONS.length) % SECTIONS.length;
+    if (event.key === "ArrowRight") next = (index + 1) % sections.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + sections.length) % sections.length;
     else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = SECTIONS.length - 1;
+    else if (event.key === "End") next = sections.length - 1;
     else return;
     event.preventDefault();
-    selectSection(SECTIONS[next].id);
+    selectSection(sections[next].id);
   }
 
   function refresh() {
     setError("");
     void cloud.refreshDashboard();
+  }
+
+  function openWebConsole() {
+    const origin = (state?.origin || state?.default_origin || "").replace(/\/+$/, "");
+    if (!origin) {
+      setError("尚未配置云端地址，无法打开网页控制台");
+      return;
+    }
+    void openUrl(origin + "/admin").catch((e) => setError(String(e)));
   }
 
   async function signOut() {
@@ -162,15 +177,15 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
           {cloud.msg && <p className={"cloud-msg cloud-msg-" + cloud.msg.kind} role="status">{cloud.msg.text}</p>}
           {cloud.cloud?.insecure && <CloudInsecureNotice />}
           <nav className="cloud-section-nav" role="tablist" aria-label="云端中心分区" onKeyDown={onNavKey}>
-            {SECTIONS.map((item) => (
+            {sections.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 role="tab"
                 id={`cloud-tab-${item.id}`}
-                aria-selected={section === item.id}
+                aria-selected={current === item.id}
                 aria-controls={`cloud-panel-${item.id}`}
-                tabIndex={section === item.id ? 0 : -1}
+                tabIndex={current === item.id ? 0 : -1}
                 onClick={() => selectSection(item.id)}
               >
                 {item.label}
@@ -179,15 +194,15 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
           </nav>
           <div
             className="cloud-tab-panel"
-            id={`cloud-panel-${section}`}
+            id={`cloud-panel-${current}`}
             role="tabpanel"
-            aria-labelledby={`cloud-tab-${section}`}
+            aria-labelledby={`cloud-tab-${current}`}
             ref={panelRef}
             tabIndex={0}
           >
           {error && <p className="secondary-alert" role="alert">{error}{dashboard && " · 以下为上次获取的数据"}</p>}
           {loading && !dashboard ? <div className="panel cloud-center-empty">正在读取云端信息…</div> : null}
-          {dashboard && section === "overview" && (
+          {dashboard && current === "overview" && (
             <>
               <div className="cloud-stat-grid">
                 <button className="panel cloud-stat" onClick={() => selectSection("tasks")}><span>云端执行</span><strong className="secondary-blue">{hosted.length}</strong><small>共同步 {dashboard.tasks.length} 项任务</small></button>
@@ -208,7 +223,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
               </div>
             </>
           )}
-          {dashboard && section === "tasks" && (
+          {dashboard && current === "tasks" && (
             <div className="panel cloud-list">
               <h2>云端任务 {deviceId != null && <button className="secondary-link" onClick={() => setDeviceId(null)}>{devices.get(deviceId)} × 清除设备筛选</button>}
                 {onViewCloudTasks && <button className="btn btn-ghost btn-sm" onClick={onViewCloudTasks}>查看云端计划</button>}
@@ -228,7 +243,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
               );})}
             </div>
           )}
-          {dashboard && section === "devices" && (
+          {dashboard && current === "devices" && (
             <div className="panel cloud-list">
               <h2>已连接设备</h2>
               {dashboard.devices.map(device => {
@@ -243,7 +258,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
               {dashboard.devices.length === 0 && <p className="cloud-center-empty">尚无连接设备。</p>}
             </div>
           )}
-          {dashboard && section === "runs" && (
+          {dashboard && current === "runs" && (
             <div className="panel cloud-list">
               <h2>最近执行记录 {issueToggle}</h2>
               {(issuesOnly ? runIssues : runs).map(run => <div className="cloud-list-row" key={run.id}>
@@ -253,7 +268,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
               {!(issuesOnly ? runIssues : runs).length && <p className="cloud-center-empty">暂无符合条件的执行记录。</p>}
             </div>
           )}
-          {dashboard && section === "jobs" && (
+          {dashboard && current === "jobs" && (
             <div className="panel cloud-list">
               <h2>云端作业 {issueToggle}</h2>
               {(issuesOnly ? jobIssues : jobs).map(job => <div className="cloud-list-row" key={job.id}>
@@ -265,7 +280,16 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
               {!(issuesOnly ? jobIssues : jobs).length && <p className="cloud-center-empty">暂无符合条件的云端作业。</p>}
             </div>
           )}
-          {dashboard?.is_admin && <div className="panel cloud-admin-note"><ShieldCheck size={16} aria-hidden="true" /><span>管理员账号已识别。邀请、租户和服务器运维管理仍在现有网页控制台中。</span></div>}
+          {dashboard && adminReady && current === "admin" && <CloudAdminView />}
+          {dashboard?.is_admin && !dashboard.admin_api && (
+            <div className="panel cloud-admin-note">
+              <ShieldCheck size={16} aria-hidden="true" />
+              <span>当前云端版本尚未提供桌面管理接口，邀请、租户和服务器运维请前往网页控制台。</span>
+              <button className="btn btn-ghost btn-sm" type="button" onClick={() => void openWebConsole()}>
+                打开网页控制台
+              </button>
+            </div>
+          )}
           </div>
         </>
       )}

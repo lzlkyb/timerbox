@@ -184,6 +184,25 @@
 .cloud-center-empty { padding: 21px 17px; color: var(--text-3); font-size: var(--fs-sm); }
 .cloud-admin-note { display: flex; gap: 8px; align-items: center; margin-top: 12px; padding: 12px 15px; color: var(--text-3); font-size: var(--fs-sm); }
 .cloud-admin-note svg { flex: none; color: var(--accent-ink); }
+.cloud-admin-note .btn { margin-inline-start: auto; flex: none; }
+.cloud-admin { display: grid; gap: 12px; }
+.cloud-admin .cloud-msg { margin: 0; }
+.cloud-admin-panel { margin: 0; }
+.cloud-admin-invite { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 0 17px 14px; }
+.cloud-admin-code { display: grid; gap: 4px; min-width: 0; flex: 1 1 260px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--r-sm); background: var(--surface-2); }
+.cloud-admin-code strong { font-family: var(--font-mono); font-size: 18px; letter-spacing: 1px; }
+.cloud-admin-code code { color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.cloud-admin-code .btn { justify-self: start; }
+.cloud-admin-hint { margin: 0; padding: 0 17px 10px; color: var(--text-3); font-size: var(--fs-sm); }
+.cloud-admin-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; padding: 12px 17px 14px; border-top: 1px solid var(--border-subtle); }
+.cloud-admin-panel > .cloud-admin-hint + .cloud-admin-form { border-top: 0; padding-top: 4px; }
+.cloud-admin-form label { display: grid; gap: 4px; flex: 1 1 150px; min-width: 0; color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; }
+.cloud-admin-form input, .cloud-admin-form select { width: 100%; min-width: 0; }
+.cloud-admin-form > .btn { flex: none; }
+@media (max-width: 650px) {
+  .cloud-admin { gap: 10px; }
+  .cloud-admin-form label { flex-basis: 100%; }
+}
 
 @media (max-width: 650px) {
   .cloud-login-card { margin-top: 20px; padding: 21px; }

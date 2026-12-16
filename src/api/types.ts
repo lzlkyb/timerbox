@@ -424,6 +424,8 @@ export interface AppCloudDashboard {
   cloud_run_quota?: { used: number; limit: number; timezone: string } | null;
   email: string;
   is_admin: boolean;
+  /** 云端是否提供桌面管理接口；旧服务没有这个字段，不要当成 true。 */
+  admin_api?: boolean;
   tasks: {
     local_id: string;
     kind: string;
@@ -478,7 +480,49 @@ export interface AppCloudDashboard {
   }[];
 }
 
+/** 云端管理员概览。字段名与云端 JSON 一致（snake_case）。 */
+export interface CloudAdminTenant {
+  id: number;
+  email: string;
+  is_admin: boolean;
+  status: "active" | "disabled" | string;
+  created_at: number;
+}
 
+export interface CloudAdminSite {
+  site: string;
+  daily_cap: number;
+  status: "open" | "paused" | string;
+  used_today: number;
+}
+
+export interface CloudAdminAudit {
+  tenant_id: number | null;
+  at: number;
+  actor: string;
+  action: string;
+  detail: string;
+}
+
+export interface CloudAdminOverview {
+  registration: "invite" | "open" | "closed" | string;
+  smtp_configured: boolean;
+  key_version: number;
+  tenants: CloudAdminTenant[];
+  sites: CloudAdminSite[];
+  audit: CloudAdminAudit[];
+}
+
+export interface CloudAdminInvite {
+  code: string;
+  url: string;
+  expires_in_days: number;
+}
+
+export interface CloudAdminRotate {
+  rotated: number;
+  key_version: number;
+}
 
 /** 更新阶段。与后端 UpdateState.phase 一一对应。 */
 export type UpdatePhase =

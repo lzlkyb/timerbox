@@ -279,3 +279,114 @@ fn runs_are_asked_for_by_timestamp_and_returned_as_a_list() {
     let (client, _) = fake_cloud(|_| (200, r#"{"runs":[]}"#.to_string()));
     assert!(client.cloud_runs(0).unwrap().is_empty());
 }
+
+#[test]
+fn admin_overview_uses_the_session_bearer_and_decodes_the_shape() {
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({
+                "registration": "invite",
+                "smtp_configured": false,
+                "key_version": 1,
+                "tenants": [{"id": 1, "email": "admin@example.com", "is_admin": true,
+                             "status": "active", "created_at": 7}],
+                "sites": [{"site": "api.example.com", "daily_cap": 200, "status": "open", "used_today": 3}],
+                "audit": [{"tenant_id": null, "at": 9, "actor": "admin@example.com",
+                           "action": "keys.rotate", "detail": "重包 0 条密文到第 2 版"}]
+            })
+            .to_string(),
+        )
+    });
+    let overview = client.admin_overview().unwrap();
+    assert_eq!(overview.registration, "invite");
+    assert!(!overview.smtp_configured);
+    assert_eq!(overview.tenants[0].email, "admin@example.com");
+    assert!(overview.tenants[0].is_admin);
+    assert_eq!(overview.sites[0].used_today, 3);
+    assert_eq!(overview.audit[0].tenant_id, None);
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "GET");
+    assert_eq!(req.target, "/api/app/admin/overview");
+    assert_eq!(req.authorization, "Bearer device-token");
+}
+
+#[test]
+fn admin_actions_post_to_the_expected_paths_with_their_bodies() {
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"code": "ABCD2345", "url": "https://x/join?code=ABCD2345", "expires_in_days": 7})
+                .to_string(),
+        )
+    });
+    let invite = client.admin_create_invite().unwrap();
+    assert_eq!(invite.code, "ABCD2345");
+    assert_eq!(invite.expires_in_days, 7);
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/api/app/admin/invites");
+    assert_eq!(req.authorization, "Bearer device-token");
+
+    let (client, got) = fake_cloud(|_| (200, json!({"ok": true}).to_string()));
+    client.admin_set_tenant_status(42, "disabled").unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/tenants/42/status");
+    assert_eq!(
+        serde_json::from_str::<Value>(&req.body).unwrap()["status"],
+        "disabled"
+    );
+
+    let (client, got) = fake_cloud(|_| (200, json!({"ok": true}).to_string()));
+    client.admin_set_registration("closed").unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/registration");
+    assert_eq!(
+        serde_json::from_str::<Value>(&req.body).unwrap()["mode"],
+        "closed"
+    );
+
+    let (client, got) = fake_cloud(|_| (200, json!({"ok": true}).to_string()));
+    client
+        .admin_set_site("api.example.com", Some(500), "paused")
+        .unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/sites");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["site"], "api.example.com");
+    assert_eq!(body["daily_cap"], 500);
+    assert_eq!(body["status"], "paused");
+
+    let (client, got) = fake_cloud(|_| (200, json!({"ok": true}).to_string()));
+    client
+        .admin_set_site("api.example.com", None, "open")
+        .unwrap();
+    let body: Value = serde_json::from_str(&got.recv().unwrap().body).unwrap();
+    assert!(body.get("daily_cap").is_none(), "未填上限时不传 daily_cap");
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"ok": true, "rotated": 4, "key_version": 2}).to_string(),
+        )
+    });
+    let out = client.admin_rotate_keys().unwrap();
+    assert_eq!(out.rotated, 4);
+    assert_eq!(out.key_version, 2);
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/rotate-keys");
+}
+
+#[test]
+fn admin_errors_are_surfaced_from_the_server_response() {
+    let (client, _) = fake_cloud(|_| (403, json!({"error": "需要管理员权限"}).to_string()));
+    assert_eq!(client.admin_create_invite().unwrap_err(), "需要管理员权限");
+
+    let (client, _) = fake_cloud(|_| (400, json!({"error": "站点状态不对"}).to_string()));
+    assert_eq!(
+        client
+            .admin_set_site("api.example.com", Some(10), "bad")
+            .unwrap_err(),
+        "站点状态不对"
+    );
+}

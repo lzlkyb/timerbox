@@ -10,6 +10,7 @@
 
 mod account_cmds;
 mod checkin_cmds;
+mod cloud_admin;
 mod cloud_cmds;
 mod config_cmds;
 mod exec;
@@ -20,6 +21,7 @@ mod task_cmds;
 
 pub use account_cmds::*;
 pub use checkin_cmds::*;
+pub use cloud_admin::*;
 pub use cloud_cmds::*;
 pub use config_cmds::*;
 pub use exec::*;

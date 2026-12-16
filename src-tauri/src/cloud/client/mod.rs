@@ -12,6 +12,9 @@ use std::time::Duration;
 
 use crate::net::FallbackClient;
 
+mod admin;
+pub use admin::*;
+
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// 拉云端执行记录时一页要多少条。服务器上限 200；一次要满，离线期间攒下的结果
 /// 几轮就能补齐。

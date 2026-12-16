@@ -31,6 +31,7 @@ mod brand;
 pub mod client_ip;
 mod session;
 
+mod app_admin;
 mod app_api;
 mod console;
 
@@ -65,6 +66,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tasks", get(api_tasks))
         .route("/api/runs", get(api_runs))
         .merge(app_api::routes())
+        .merge(app_admin::routes())
         .route("/api/device/pair", post(api_pair))
         .route("/api/device/snapshot", post(api_snapshot))
         .route("/api/device/heartbeat", post(api_heartbeat))

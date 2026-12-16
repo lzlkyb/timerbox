@@ -6,6 +6,7 @@ import type {
   AppConfig,
   AppCloudDashboard,
   CheckinResult,
+  CloudAdminOverview,
   CloudState,
   DailySite,
   ProbeReport,
@@ -22,11 +23,12 @@ import App from "../App";
 const hoisted = vi.hoisted(() => ({
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
   invoke: vi.fn(),
+  openUrl: vi.fn(),
 }));
 
 export const mocks = hoisted;
 vi.mock("@tauri-apps/api/core", () => ({ invoke: hoisted.invoke }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: hoisted.openUrl }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
     hoisted.handlers.set(name, handler);
@@ -157,6 +159,7 @@ export interface Backend {
   /** 「重新上传凭据」时后端给的原因：有值就拒绝 */
   cloudRetryError?: string;
   cloudDashboard?: AppCloudDashboard;
+  cloudAdmin?: CloudAdminOverview;
 }
 
 /** 假后端手里的东西。测试改它，就相当于后端那边的状态变了。 */
@@ -343,6 +346,66 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         runs: [],
         jobs: [],
       };
+    case "get_cloud_admin_overview":
+      return JSON.parse(JSON.stringify(backend.cloudAdmin ?? {
+        registration: "invite",
+        smtp_configured: false,
+        key_version: 1,
+        tenants: [
+          { id: 1, email: "admin@example.com", is_admin: true, status: "active", created_at: 1_700_000_000 },
+          { id: 2, email: "user@example.com", is_admin: false, status: "active", created_at: 1_700_000_100 },
+        ],
+        sites: [],
+        audit: [],
+      }));
+    case "create_cloud_invite":
+      return { code: "INVITE88", url: "http://127.0.0.1/join?code=INVITE88", expires_in_days: 7 };
+    case "set_cloud_tenant_status": {
+      const data = backend.cloudAdmin;
+      if (data) {
+        backend.cloudAdmin = {
+          ...data,
+          tenants: data.tenants.map((t) =>
+            t.id === args.tenantId ? { ...t, status: String(args.status) } : t,
+          ),
+        };
+      }
+      return null;
+    }
+    case "set_cloud_registration": {
+      const data = backend.cloudAdmin;
+      if (data) backend.cloudAdmin = { ...data, registration: String(args.mode) };
+      return null;
+    }
+    case "set_cloud_site_limit": {
+      const data = backend.cloudAdmin;
+      if (data) {
+        const site = String(args.site).trim().toLowerCase();
+        const cap = args.dailyCap == null ? 200 : Number(args.dailyCap);
+        const existing = data.sites.some((s) => s.site === site);
+        backend.cloudAdmin = {
+          ...data,
+          sites: existing
+            ? data.sites.map((s) =>
+                s.site === site ? { ...s, daily_cap: cap, status: String(args.status) } : s,
+              )
+            : [
+                ...data.sites,
+                { site, daily_cap: cap, status: String(args.status), used_today: 0 },
+              ],
+        };
+      }
+      return null;
+    }
+    case "rotate_cloud_keys": {
+      const data = backend.cloudAdmin;
+      if (data) {
+        const next = data.key_version + 1;
+        backend.cloudAdmin = { ...data, key_version: next };
+        return { rotated: 0, key_version: next };
+      }
+      return { rotated: 0, key_version: 2 };
+    }
     case "trigger_cloud_task":
       return { status: "queued" };
     case "trigger_remote_cloud_task":

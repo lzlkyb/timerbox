@@ -1,0 +1,269 @@
+import { act } from "react";
+import { describe, expect, it, vi } from "vitest";
+import type { CloudAdminOverview } from "../api";
+import {
+  backend,
+  calls,
+  click,
+  cloudState,
+  host,
+  mocks,
+  mount,
+  press,
+  setupAppTest,
+  settle,
+  type,
+} from "./harness";
+
+setupAppTest();
+
+function adminOverview(over: Partial<CloudAdminOverview> = {}): CloudAdminOverview {
+  return {
+    registration: "invite",
+    smtp_configured: false,
+    key_version: 1,
+    tenants: [
+      { id: 1, email: "admin@example.com", is_admin: true, status: "active", created_at: 1_700_000_000 },
+      { id: 2, email: "user@example.com", is_admin: false, status: "active", created_at: 1_700_000_100 },
+    ],
+    sites: [],
+    audit: [
+      {
+        tenant_id: null,
+        at: 1_700_000_200,
+        actor: "admin@example.com",
+        action: "registration.mode",
+        detail: "注册方式 → invite",
+      },
+    ],
+    ...over,
+  };
+}
+
+async function openCloudCenter() {
+  await mount();
+  await click("云端");
+}
+
+async function adminClick(text: string) {
+  const button = [...host.querySelectorAll<HTMLButtonElement>(".cloud-admin button")].find(
+    (item) => item.textContent?.trim() === text,
+  );
+  expect(button, `管理分区里找不到按钮：${text}`).toBeDefined();
+  await press(button, text);
+}
+
+async function choose(selector: string, value: string) {
+  const element = host.querySelector<HTMLSelectElement>(selector);
+  expect(element, `找不到下拉框：${selector}`).not.toBeNull();
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(element!, value);
+    element!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+describe("云端中心管理员分区", () => {
+  it("云端提供管理接口时管理员才看到管理分区", async () => {
+    backend.cloud = cloudState({
+      logged_in: true,
+      paired: true,
+      account_email: "admin@example.com",
+      device_id: 1,
+    });
+    backend.cloudDashboard = {
+      email: "admin@example.com",
+      is_admin: true,
+      admin_api: true,
+      tasks: [],
+      devices: [],
+      runs: [],
+      jobs: [],
+    };
+    backend.cloudAdmin = adminOverview();
+    await openCloudCenter();
+    const tab = host.querySelector<HTMLButtonElement>("#cloud-tab-admin");
+    expect(tab?.textContent).toBe("管理");
+    await press(tab, "管理");
+    expect(calls("get_cloud_admin_overview")).toHaveLength(1);
+    const page = host.querySelector("#view-cloud")!;
+    expect(page.textContent).toContain("租户与邀请");
+    expect(page.textContent).toContain("user@example.com");
+    expect(page.textContent).toContain("注册方式");
+    expect(page.textContent).toContain("站点配额");
+    expect(page.textContent).toContain("密钥轮换");
+    expect(page.textContent).toContain("最近审计");
+    expect(page.textContent).toContain("registration.mode");
+    expect(page.textContent).not.toContain("当前云端版本尚未提供桌面管理接口");
+  });
+
+  it("普通账号看不到管理分区，也没有旧提示", async () => {
+    backend.cloud = cloudState({
+      logged_in: true,
+      paired: true,
+      account_email: "a@example.com",
+      device_id: 1,
+    });
+    backend.cloudDashboard = {
+      email: "a@example.com",
+      is_admin: false,
+      admin_api: true,
+      tasks: [],
+      devices: [],
+      runs: [],
+      jobs: [],
+    };
+    await openCloudCenter();
+    expect(host.querySelector("#cloud-tab-admin")).toBeNull();
+    expect(host.querySelector("#view-cloud")?.textContent).not.toContain(
+      "当前云端版本尚未提供桌面管理接口",
+    );
+  });
+
+  it("停留在管理分区时权限消失会回退到概览", async () => {
+    backend.cloud = cloudState({
+      logged_in: true,
+      paired: true,
+      account_email: "admin@example.com",
+      device_id: 1,
+    });
+    backend.cloudDashboard = {
+      email: "admin@example.com",
+      is_admin: true,
+      admin_api: true,
+      tasks: [],
+      devices: [],
+      runs: [],
+      jobs: [],
+    };
+    backend.cloudAdmin = adminOverview();
+    await openCloudCenter();
+    await press(host.querySelector<HTMLButtonElement>("#cloud-tab-admin"), "管理");
+    expect(host.querySelector("#cloud-panel-admin")).not.toBeNull();
+
+    backend.cloudDashboard = { ...backend.cloudDashboard, is_admin: false };
+    const refresh = [...host.querySelectorAll<HTMLButtonElement>("#view-cloud .cloud-center-actions button")].find(
+      (item) => item.textContent?.includes("刷新"),
+    );
+    expect(refresh).toBeDefined();
+    await press(refresh, "刷新");
+    await settle();
+    expect(host.querySelector("#cloud-tab-admin")).toBeNull();
+    expect(host.querySelector("#cloud-panel-overview")).not.toBeNull();
+    expect(host.querySelector("#view-cloud")?.textContent).toContain("近期异常");
+  });
+
+  it("旧云端没有管理接口时保留说明，并可从桌面打开网页控制台", async () => {
+    backend.cloud = cloudState({
+      logged_in: true,
+      paired: true,
+      account_email: "admin@example.com",
+      device_id: 1,
+    });
+    backend.cloudDashboard = {
+      email: "admin@example.com",
+      is_admin: true,
+      tasks: [],
+      devices: [],
+      runs: [],
+      jobs: [],
+    };
+    await openCloudCenter();
+    expect(host.querySelector("#cloud-tab-admin")).toBeNull();
+    expect(host.querySelector("#view-cloud")?.textContent).toContain("当前云端版本尚未提供桌面管理接口");
+    mocks.openUrl.mockReset().mockResolvedValue(undefined);
+    await click("打开网页控制台");
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://timerbox.example.com/admin");
+  });
+
+  it("邀请码只展示一次；封禁需确认；注册方式、站点配额与密钥轮换保存后刷新概览", async () => {
+    backend.cloud = cloudState({
+      logged_in: true,
+      paired: true,
+      account_email: "admin@example.com",
+      device_id: 1,
+    });
+    backend.cloudDashboard = {
+      email: "admin@example.com",
+      is_admin: true,
+      admin_api: true,
+      tasks: [],
+      devices: [],
+      runs: [],
+      jobs: [],
+    };
+    backend.cloudAdmin = adminOverview();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    await openCloudCenter();
+    await press(host.querySelector<HTMLButtonElement>("#cloud-tab-admin"), "管理");
+
+    // 邀请码
+    await adminClick("生成邀请码");
+    expect(calls("create_cloud_invite")).toHaveLength(1);
+    const page = host.querySelector(".cloud-admin")!;
+    expect(page.textContent).toContain("INVITE88");
+    expect(page.textContent).toContain("http://127.0.0.1/join?code=INVITE88");
+    expect(page.textContent).toContain("只显示这一次");
+    await adminClick("复制链接");
+    expect(writeText).toHaveBeenCalledWith("http://127.0.0.1/join?code=INVITE88");
+    expect(host.querySelector(".cloud-admin")?.textContent).toContain("已复制");
+
+    // 封禁：先确认，取消不调用；确认后刷新为已封禁
+    await adminClick("封禁");
+    expect(host.querySelector("dialog")?.textContent).toContain("封禁 user@example.com？");
+    expect(calls("set_cloud_tenant_status")).toHaveLength(0);
+    await click("取消");
+    await adminClick("封禁");
+    await click("确认封禁");
+    expect(calls("set_cloud_tenant_status")).toHaveLength(1);
+    expect(calls("set_cloud_tenant_status")[0][1]).toEqual({ tenantId: 2, status: "disabled" });
+    await settle();
+    expect(calls("get_cloud_admin_overview")).toHaveLength(2);
+    expect(host.querySelector(".cloud-admin")?.textContent).toContain("已封禁 user@example.com");
+    expect(host.querySelector(".cloud-admin")?.textContent).toContain("已封禁");
+    await adminClick("解封");
+    expect(calls("set_cloud_tenant_status")[1][1]).toEqual({ tenantId: 2, status: "active" });
+    await settle();
+
+    // 注册方式：未配 SMTP 时开放注册不可选，保存后刷新
+    expect(
+      host.querySelector<HTMLOptionElement>("#cloud-admin-registration option[value='open']")?.disabled,
+    ).toBe(true);
+    await choose("#cloud-admin-registration", "closed");
+    await adminClick("保存");
+    expect(calls("set_cloud_registration")).toHaveLength(1);
+    expect(calls("set_cloud_registration")[0][1]).toEqual({ mode: "closed" });
+    await settle();
+    expect(host.querySelector(".cloud-admin")?.textContent).toContain("当前：关闭注册");
+
+    // 站点配额：提交域名、上限与状态，列表刷新显示
+    await type(host.querySelector<HTMLInputElement>("#cloud-admin-site")!, "API.Example.com");
+    await type(host.querySelector<HTMLInputElement>("#cloud-admin-cap")!, "500");
+    await choose("#cloud-admin-site-status", "paused");
+    await adminClick("设置");
+    expect(calls("set_cloud_site_limit")).toHaveLength(1);
+    expect(calls("set_cloud_site_limit")[0][1]).toEqual({
+      site: "API.Example.com",
+      dailyCap: 500,
+      status: "paused",
+    });
+    await settle();
+    const text = host.querySelector(".cloud-admin")!.textContent ?? "";
+    expect(text).toContain("api.example.com");
+    expect(text).toContain("每日上限 500 次");
+    expect(text).toContain("已暂停");
+
+    // 密钥轮换：确认前不调用，确认后展示结果与新的密钥版本
+    await adminClick("轮换密钥");
+    expect(host.querySelector("dialog")?.textContent).toContain("轮换云端密钥？");
+    expect(calls("rotate_cloud_keys")).toHaveLength(0);
+    await click("确认轮换");
+    expect(calls("rotate_cloud_keys")).toHaveLength(1);
+    await settle();
+    const after = host.querySelector(".cloud-admin")!.textContent ?? "";
+    expect(after).toContain("已把 0 条密文重新封装到第 2 版密钥");
+    expect(after).toContain("当前凭据密钥版本：2");
+  });
+});

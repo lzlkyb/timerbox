@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
-import type { AppCloudDashboard, AppConfig, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
+import type { AppCloudDashboard, AppConfig, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
 
 export const api = {
   getConfig: async () => {
@@ -118,6 +118,15 @@ export const api = {
   cloudConnectDevice: () => invoke<CloudState>("cloud_connect_device"),
   cloudLogout: () => invoke<CloudState>("cloud_logout"),
   getAppCloudDashboard: () => invoke<AppCloudDashboard>("get_app_cloud_dashboard"),
+  getCloudAdminOverview: () => invoke<CloudAdminOverview>("get_cloud_admin_overview"),
+  createCloudInvite: () => invoke<CloudAdminInvite>("create_cloud_invite"),
+  setCloudTenantStatus: (tenantId: number, status: "active" | "disabled") =>
+    invoke<void>("set_cloud_tenant_status", { tenantId, status }),
+  setCloudRegistration: (mode: string) =>
+    invoke<void>("set_cloud_registration", { mode }),
+  setCloudSiteLimit: (site: string, dailyCap: number | null, status: string) =>
+    invoke<void>("set_cloud_site_limit", { site, dailyCap, status }),
+  rotateCloudKeys: () => invoke<CloudAdminRotate>("rotate_cloud_keys"),
   triggerCloudTask: (id: string) => invoke<{ status: string }>("trigger_cloud_task", { id }),
   triggerRemoteCloudTask: (deviceId: number, id: string) =>
     invoke<{ status: string }>("trigger_remote_cloud_task", { deviceId, id }),

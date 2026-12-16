@@ -7,6 +7,7 @@
 //! - 业务查询只能通过 [`repo::TenantRepo`]，它把租户 id 钉死在每条 SQL 里；
 //! - 凭据只以密文进库，每个租户一把派生密钥（[`crypto::Keyring`]）。
 
+pub mod admin;
 pub mod audit;
 pub mod auth;
 pub mod config;

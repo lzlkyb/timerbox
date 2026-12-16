@@ -223,6 +223,7 @@ async fn dashboard(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Res
         "email": auth.email,
         "cloud_run_quota": quota,
         "is_admin": auth.is_admin,
+        "admin_api": true,
         "tasks": tasks,
         "devices": devices,
         "runs": runs,
