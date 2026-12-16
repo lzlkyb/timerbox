@@ -511,6 +511,26 @@ export interface CloudAdminOverview {
   tenants: CloudAdminTenant[];
   sites: CloudAdminSite[];
   audit: CloudAdminAudit[];
+  /** 新版服务返回的运营聚合指标；旧版服务没有这些可选字段。 */
+  stats?: CloudAdminStats;
+  trends?: CloudAdminDay[];
+  workers?: CloudAdminWorker[];
+}
+
+export interface CloudAdminStats {
+  tenants: number; active_tenants: number; new_tenants_7d: number;
+  devices: number; active_devices_24h: number; cloud_tasks: number;
+  runs_today: number; runs_7d: number; successful_runs_7d: number;
+  failed_runs_7d: number; attention_runs_7d: number; due_jobs: number;
+  oldest_due_seconds: number; failed_notifications: number;
+}
+
+export interface CloudAdminDay {
+  day: string; tenants: number; runs: number; successful_runs: number; failed_runs: number;
+}
+
+export interface CloudAdminWorker {
+  name: string; up: boolean; restarts: number; errors: number; last_poll_seconds: number | null;
 }
 
 export interface CloudAdminInvite {

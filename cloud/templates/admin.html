@@ -5,8 +5,10 @@
   <strong>TimerBox</strong>
   <span class="spacer"></span>
   <nav class="nav-links" aria-label="管理导航">
-    <a href="/admin" aria-current="page">管理</a>
-    <a href="/admin/ops">运维</a>
+    <a href="/admin" aria-current="page">总览</a>
+    <a href="#tenants">用户</a>
+    <a href="#activity">执行趋势</a>
+    <a href="/admin/ops">运维与审计</a>
     <a href="/">返回看板</a>
   </nav>
   <span class="spacer"></span>
@@ -18,13 +20,74 @@
 </header>
 <main>
   <header class="page-heading">
-    <h1>租户与邀请</h1>
-    <p>管理云端账号状态，并为新用户生成一次性邀请码。</p>
+    <h1>云端运营总览</h1>
+    <p>账户、设备和云端执行情况。业务记录按服务端 UTC 日期统计；执行趋势可查看近 14 天。</p>
   </header>
   {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
 
+  <section class="stats admin-stats" aria-label="核心指标">
+    <article class="stat"><b>{{ stats.tenants }}</b><span>注册用户 · {{ stats.active_tenants }} 个正常</span></article>
+    <article class="stat"><b>{{ stats.new_tenants_7d }}</b><span>近 7 天新增用户</span></article>
+    <article class="stat"><b>{{ stats.active_devices_24h }} / {{ stats.devices }}</b><span>近 24 小时在线设备</span></article>
+    <article class="stat"><b>{{ stats.cloud_tasks }}</b><span>启用的云端任务</span></article>
+    <article class="stat"><b>{{ stats.runs_today }}</b><span>今日执行记录</span></article>
+    <article class="stat"><b>{{ stats.runs_7d }}</b><span>近 7 天执行记录</span></article>
+    <article class="stat"><b>{{ stats.failed_runs_7d }}</b><span>近 7 天失败</span></article>
+    <article class="stat"><b>{{ stats.attention_runs_7d }}</b><span>近 7 天需处理 / 待核实</span></article>
+  </section>
+
+  <div class="admin-grid">
+    <section class="panel admin-chart" id="activity">
+      <div class="admin-panel-head"><div><h2>每日云端执行</h2><p class="muted small">最近 14 天 · 成功与失败记录</p></div><strong>{{ stats.successful_runs_7d }} 成功 / 7 天</strong></div>
+      <div class="admin-bars" role="img" aria-label="最近 14 天每日执行数量趋势">
+        {% for d in trends %}
+        <div class="admin-bar-row" title="{{ d.day }}：{{ d.runs }} 次，成功 {{ d.successful }} 次，失败 {{ d.failed }} 次">
+          <span>{{ d.day }}</span><div class="admin-bar-track"><i style="width:{{ d.run_width }}%"></i></div><b>{{ d.runs }}</b>
+        </div>
+        {% endfor %}
+      </div><a class="admin-text-link" href="/admin/report?section=runs">筛选执行记录 →</a>
+    </section>
+    <section class="panel admin-chart">
+      <div class="admin-panel-head"><div><h2>用户增长</h2><p class="muted small">每日新注册 · 最近 14 天</p></div><strong>{{ stats.new_tenants_7d }} 新增 / 7 天</strong></div>
+      <div class="admin-bars admin-signup-bars" role="img" aria-label="最近 14 天每日新增用户趋势">
+        {% for d in trends %}
+        <div class="admin-bar-row" title="{{ d.day }}：新增 {{ d.tenants }} 个用户">
+          <span>{{ d.day }}</span><div class="admin-bar-track"><i style="width:{{ d.tenant_width }}%"></i></div><b>{{ d.tenants }}</b>
+        </div>
+        {% endfor %}
+      </div><a class="admin-text-link" href="/admin/report?section=users">查看新增用户 →</a>
+    </section>
+  </div>
+
+  <div class="admin-grid admin-health-grid">
+    <section class="panel"><h2>后台循环状态</h2>
+      <div class="admin-worker-list">{% for w in workers %}<div><span class="dot {% if w.up %}ok{% endif %}"></span><b>{{ w.name }}</b><span>{% if w.up %}运行中{% else %}异常或尚未启动{% endif %}</span><small>重启 {{ w.restarts }} · 错误 {{ w.errors }}{% match w.last_poll_seconds %}{% when Some with (age) %} · 上次轮询 {{ age }} 秒前{% when None %} · 暂无轮询记录{% endmatch %}</small></div>{% endfor %}</div>
+    </section>
+    <section class="panel">
+      <h2>需要关注</h2>
+      {% if stats.due_jobs > 0 %}<p class="admin-alert"><b>{{ stats.due_jobs }}</b> 个到期作业仍在队列中，最久 {{ stats.oldest_due_seconds }} 秒。建议检查调度器和上游服务。</p>{% else %}<p class="admin-ok">当前没有到期积压作业。</p>{% endif %}
+      {% if stats.failed_notifications > 0 %}<p class="admin-alert"><b>{{ stats.failed_notifications }}</b> 条通知投递失败，请在运维与审计中排查。</p>{% else %}<p class="muted small">没有处于失败状态的通知。</p>{% endif %}
+      <p class="muted small">运行记录仅保留 90 天；成功率和用户活跃度不跨保留周期外推。</p>
+    </section>
+    <section class="panel">
+      <h2>今日站点调用</h2>
+      {% if sites.is_empty() %}<p class="muted">暂无站点调用记录。</p>{% else %}
+      <div class="admin-site-list">{% for s in sites %}<div><span><b>{{ s.site }}</b><small>{{ s.used }} / {{ s.cap }} 次 · {% if s.status == "paused" %}已暂停{% else %}正常{% endif %}</small></span><i><em style="width:{{ s.usage_width }}%"></em></i></div>{% endfor %}</div>
+      {% endif %}
+      <a class="admin-text-link" href="/admin/ops">查看全部站点配额与运维设置 →</a>
+    </section>
+  </div>
+  <nav class="admin-workspaces" aria-label="管理明细">
+    <a href="/admin/report?section=users"><strong>用户与设备</strong><span>注册状态、设备心跳、账号活动 →</span></a>
+    <a href="/admin/report?section=tasks"><strong>任务</strong><span>执行位置、启用状态、计划时点 →</span></a>
+    <a href="/admin/report?section=runs"><strong>执行分析</strong><span>按结果、站点、租户和日期排查 →</span></a>
+    <a href="/admin/report?section=jobs"><strong>作业队列</strong><span>到期积压、重试与作业状态 →</span></a>
+    <a href="/admin/report?section=notifications"><strong>通知投递</strong><span>排队、送达与失败摘要 →</span></a>
+    <a href="/admin/report?section=audit"><strong>安全审计</strong><span>管理员操作和租户变更 →</span></a>
+  </nav>
+
   {% if !new_code.is_empty() %}
-  <section class="panel">
+  <section class="panel" id="new-invite">
     <h2>新邀请码（只显示这一次）</h2>
     <div class="codebox">
       <b>{{ new_code }}</b>
@@ -33,7 +96,7 @@
   </section>
   {% endif %}
 
-  <section class="panel">
+  <section class="panel admin-invite-panel">
     <h2>生成邀请码</h2>
     <p class="muted small">邀请制阶段：只有拿到邀请码的人能注册。</p>
     <form method="post" action="/admin/invite">
@@ -42,13 +105,14 @@
     </form>
   </section>
 
-  <section class="panel">
-    <h2>租户</h2>
+  <section class="panel" id="tenants">
+    <div class="admin-panel-head"><div><h2>用户与租户</h2><p class="muted small">共 {{ tenants.len() }} 个账户。管理员账户受保护，普通用户可封禁或解封。</p></div><span class="admin-total">{{ tenants.len() }} 账户</span></div>
+    <label class="admin-search" for="tenant-search">搜索邮箱<input id="tenant-search" type="search" placeholder="输入邮箱筛选列表" autocomplete="off"></label>
     <table>
       <thead><tr><th>#</th><th>邮箱</th><th>角色</th><th>状态</th><th>创建时间</th><th></th></tr></thead>
       <tbody>
       {% for t in tenants %}
-        <tr>
+        <tr data-tenant-email="{{ t.email }}">
           <td>{{ t.id }}</td>
           <td>{{ t.email }}</td>
           <td>{{ t.role }}</td>
@@ -75,6 +139,7 @@
       {% endfor %}
       </tbody>
     </table>
+    <p class="muted small" id="tenant-empty" hidden>没有匹配的用户。</p>
   </section>
   <section class="panel">
     <h2>云端服务 v{{ version }}</h2>
@@ -87,3 +152,4 @@
   </section>
 </main>
 {% endblock %}
+{% block scripts %}<script src="/admin.js" defer></script>{% endblock %}

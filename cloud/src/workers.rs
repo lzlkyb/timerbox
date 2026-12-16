@@ -1,5 +1,6 @@
 //! 监督后台循环。进度只由实际工作推进，独立定时器不能代替成功的调度轮次。
 use crate::{executor, notify, retention, state::AppState};
+use serde::Serialize;
 use std::{
     fmt::Write,
     future::Future,
@@ -13,6 +14,15 @@ pub(crate) enum Worker {
     Scheduler,
     Notify,
     Retention,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkerSnapshot {
+    pub name: &'static str,
+    pub up: bool,
+    pub restarts: u64,
+    pub errors: u64,
+    pub last_poll_seconds: Option<u64>,
 }
 use Worker::*;
 const ALL: [Worker; 3] = [Scheduler, Notify, Retention];
@@ -55,6 +65,24 @@ pub struct Workers {
 }
 
 impl Workers {
+    pub fn snapshot(&self) -> Vec<WorkerSnapshot> {
+        let now = Instant::now();
+        ALL.into_iter()
+            .map(|worker| {
+                let status = self.status(worker);
+                WorkerSnapshot {
+                    name: worker.name(),
+                    up: !self.stopping() && status.healthy(now),
+                    restarts: status.restarts,
+                    errors: status.errors,
+                    last_poll_seconds: status
+                        .last_poll
+                        .map(|at| now.saturating_duration_since(at).as_secs()),
+                }
+            })
+            .collect()
+    }
+
     fn status(&self, worker: Worker) -> std::sync::MutexGuard<'_, Status> {
         self.status[worker as usize]
             .lock()

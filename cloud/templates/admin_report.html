@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}{{ report.title }} · TimerBox 管理{% endblock %}
+{% block body %}
+<a class="admin-skip" href="#report-content">跳到内容</a>
+<header class="top">
+  <strong>TimerBox</strong><span class="spacer"></span>
+  <nav class="nav-links" aria-label="管理导航">
+    <a href="/admin">总览</a>
+    <a href="/admin/report?section=users" {% if filter.section == "users" || filter.section == "devices" %}aria-current="page"{% endif %}>用户与设备</a>
+    <a href="/admin/report?section=tasks" {% if filter.section == "tasks" %}aria-current="page"{% endif %}>任务</a>
+    <a href="/admin/report?section=runs" {% if filter.section == "runs" %}aria-current="page"{% endif %}>执行分析</a>
+    <a href="/admin/ops">服务运维</a>
+    <a href="/admin/report?section=audit" {% if filter.section == "audit" %}aria-current="page"{% endif %}>安全审计</a>
+  </nav><span class="spacer"></span><a href="/">用户看板</a>
+  <form method="post" action="/logout" class="inline"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="link" type="submit">退出</button></form>
+</header>
+<main class="admin-main" id="report-content">
+  <header class="page-heading"><p class="admin-eyebrow">TimerBox / 管理控制台</p><h1>{{ report.title }}</h1><p>{{ report.description }}</p></header>
+  <nav class="admin-subnav" aria-label="报表分类">
+    <a href="/admin/report?section=users">用户</a><a href="/admin/report?section=devices">设备</a><a href="/admin/report?section=tasks">任务</a><a href="/admin/report?section=runs">执行记录</a><a href="/admin/report?section=jobs">作业队列</a><a href="/admin/report?section=notifications">通知</a><a href="/admin/report?section=audit">审计</a>
+  </nav>
+  <section class="panel">
+    <form class="admin-report-filter" method="get" action="/admin/report">
+      <input type="hidden" name="section" value="{{ filter.section }}">
+      <label>搜索<input type="search" name="q" value="{{ filter.q }}" placeholder="邮箱、任务、设备或详情"></label>
+      <label>租户 ID<input type="number" min="1" name="tenant" value="{% match filter.tenant %}{% when Some with (id) %}{{ id }}{% when None %}{% endmatch %}" placeholder="全部租户"></label>
+      {% if filter.section == "devices" || filter.section == "tasks" || filter.section == "runs" || filter.section == "jobs" %}<label>设备 ID<input type="number" min="1" name="device" value="{% match filter.device %}{% when Some with (id) %}{{ id }}{% when None %}{% endmatch %}" placeholder="全部设备"></label>{% endif %}
+      {% if filter.section == "tasks" || filter.section == "runs" || filter.section == "jobs" %}<label>任务本地 ID<input name="task_id" value="{{ filter.task_id }}" placeholder="全部任务"></label>{% endif %}
+      {% if filter.section != "devices" %}<label>{% if filter.section == "audit" %}动作{% else if filter.section == "tasks" %}执行位置{% else %}状态 / 结果{% endif %}<input name="status" value="{{ filter.status }}" list="report-status" placeholder="全部"></label>{% endif %}
+      <datalist id="report-status">
+      {% if filter.section == "users" %}<option value="active">正常</option><option value="disabled">封禁</option>
+      {% else if filter.section == "tasks" %}<option value="local">本地</option><option value="cloud">云端</option>
+      {% else if filter.section == "runs" %}<option value="checked-in">成功</option><option value="already-checked-in">已签到</option><option value="failed">失败</option><option value="needs-auth">需授权</option><option value="uncertain">待核实</option>
+      {% else if filter.section == "jobs" %}<option value="due">到期积压</option><option value="queued">排队</option><option value="running">运行中</option><option value="done">完成</option><option value="failed">失败</option><option value="needs_auth">需授权</option><option value="uncertain">待核实</option>
+      {% else if filter.section == "notifications" %}<option value="queued">排队</option><option value="sent">已送达</option><option value="failed">失败</option>
+      {% else if filter.section == "audit" %}<option value="tenant.status"></option><option value="registration.mode"></option><option value="site.limit"></option><option value="keys.rotate"></option><option value="credential.read"></option>{% endif %}
+      </datalist>
+      {% if filter.section == "runs" %}<label>站点<input name="site" value="{{ filter.site }}" placeholder="完整域名"></label>{% endif %}
+      {% if filter.section == "runs" || filter.section == "jobs" || filter.section == "notifications" || filter.section == "audit" %}
+        <label>最近天数<input type="number" min="1" max="{% if filter.section == "audit" %}180{% else if filter.section == "notifications" %}30{% else %}90{% endif %}" name="days" value="{{ filter.days }}"></label>
+        <label>指定日期 · UTC<input type="date" name="day" value="{{ filter.day }}"></label>
+      {% endif %}
+      <button type="submit">筛选</button><a href="/admin/report?section={{ filter.section }}">清除筛选</a>
+    </form>
+    <div class="admin-panel-head"><p class="muted small">{{ report.total }} 条记录 · 第 {{ report.page }} / {{ report.pages }} 页 · 每页最多 25 条</p><span class="muted small">当前管理员：{{ email }}</span></div>
+    <div class="admin-table-scroll" tabindex="0" role="region" aria-label="{{ report.title }}明细">
+      <table class="admin-report-table"><thead><tr>{% for header in report.headers %}<th scope="col">{{ header }}</th>{% endfor %}<th scope="col">关联排查</th></tr></thead>
+        <tbody>{% for row in report.rows %}<tr>{% for cell in row.cells %}<td><span class="admin-cell">{{ cell }}</span></td>{% endfor %}<td>{% if row.tenant > 0 %}<details class="admin-relations"><summary>租户 #{{ row.tenant }}</summary><div><a href="/admin/report?section=devices&amp;tenant={{ row.tenant }}">设备</a><a href="/admin/report?section=tasks&amp;tenant={{ row.tenant }}">任务</a><a href="/admin/report?section=runs&amp;tenant={{ row.tenant }}">执行</a><a href="/admin/report?section=audit&amp;tenant={{ row.tenant }}">审计</a><a href="/admin#tenants">账户操作</a>
+        {% match row.device_id %}{% when Some with (device_id) %}<a href="/admin/report?section=tasks&amp;tenant={{ row.tenant }}&amp;device={{ device_id }}">此设备任务</a><a href="/admin/report?section=runs&amp;tenant={{ row.tenant }}&amp;device={{ device_id }}">此设备执行</a>{% when None %}{% endmatch %}
+        {% if !row.link_key_query.is_empty() %}{% match row.device_id %}{% when Some with (device_id) %}<a href="/admin/report?section=runs&amp;tenant={{ row.tenant }}&amp;device={{ device_id }}&amp;{{ row.link_key_query }}">此任务执行</a><a href="/admin/report?section=jobs&amp;tenant={{ row.tenant }}&amp;device={{ device_id }}&amp;{{ row.link_key_query }}">此任务作业</a>{% when None %}{% endmatch %}{% endif %}</div></details>{% else %}全站事件{% endif %}</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    {% if report.rows.is_empty() %}<div class="admin-empty"><strong>没有符合条件的记录</strong><p>调整时间范围、用户或状态筛选后再试。</p><a href="/admin/report?section={{ filter.section }}">清除筛选</a></div>{% endif %}
+    <nav class="admin-pagination" aria-label="报表分页">{% if report.page > 1 %}<a href="{{ previous }}">← 上一页</a>{% endif %}<span>{{ report.page }} / {{ report.pages }}</span>{% if report.page < report.pages %}<a href="{{ next }}">下一页 →</a>{% endif %}</nav>
+  </section>
+</main>
+{% endblock %}

@@ -9,7 +9,7 @@
 use crate::auth::{self, CSRF_COOKIE, SESSION_COOKIE};
 use crate::device::{self, DeviceAuth as DeviceAuthInfo, SnapshotTask};
 use crate::models::TenantId;
-use crate::repo::{self, TenantRepo};
+use crate::repo::TenantRepo;
 use crate::state::AppState;
 use askama::Template;
 use axum::Router;
@@ -74,6 +74,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/device/commands/{id}", post(api_ack))
         .route("/api/device/runs", get(api_device_runs))
         .route("/admin", get(admin_page))
+        .route("/admin.js", get(admin_script))
         .route("/admin/invite", post(admin_new_invite))
         .route("/metrics", get(metrics))
         .merge(crate::web_exec::routes())

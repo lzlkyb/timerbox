@@ -27,6 +27,9 @@ function adminOverview(over: Partial<CloudAdminOverview> = {}): CloudAdminOvervi
       { id: 2, email: "user@example.com", is_admin: false, status: "active", created_at: 1_700_000_100 },
     ],
     sites: [],
+    stats: { tenants: 2, active_tenants: 2, new_tenants_7d: 1, devices: 1, active_devices_24h: 1, cloud_tasks: 3, runs_today: 2, runs_7d: 8, successful_runs_7d: 6, failed_runs_7d: 1, attention_runs_7d: 1, due_jobs: 0, oldest_due_seconds: 0, failed_notifications: 0 },
+    trends: [{ day: "2026-12-16", tenants: 1, runs: 2, successful_runs: 2, failed_runs: 0 }],
+    workers: [{ name: "scheduler", up: true, restarts: 0, errors: 0, last_poll_seconds: 2 }],
     audit: [
       {
         tenant_id: null,
@@ -88,6 +91,11 @@ describe("云端中心管理员分区", () => {
     expect(calls("get_cloud_admin_overview")).toHaveLength(1);
     const page = host.querySelector("#view-cloud")!;
     expect(page.textContent).toContain("租户与邀请");
+    expect(page.textContent).toContain("近 7 天新增");
+    expect(page.textContent).toContain("每日执行 · 14 天");
+    expect(page.textContent).toContain("没有到期作业积压");
+    expect(page.textContent).toContain("后台循环");
+    expect(page.textContent).toContain("scheduler");
     expect(page.textContent).toContain("user@example.com");
     expect(page.textContent).toContain("注册方式");
     expect(page.textContent).toContain("站点配额");

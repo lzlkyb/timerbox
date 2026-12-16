@@ -85,6 +85,24 @@ pub(super) struct TenantRow {
     pub(super) created: String,
 }
 
+pub(super) struct AdminTrendRow {
+    pub(super) day: String,
+    pub(super) tenants: i64,
+    pub(super) runs: i64,
+    pub(super) successful: i64,
+    pub(super) failed: i64,
+    pub(super) run_width: i64,
+    pub(super) tenant_width: i64,
+}
+
+pub(super) struct AdminSiteRow {
+    pub(super) site: String,
+    pub(super) used: i64,
+    pub(super) cap: i64,
+    pub(super) usage_width: i64,
+    pub(super) status: String,
+}
+
 #[derive(Template)]
 #[template(path = "admin.html")]
 pub(super) struct AdminView {
@@ -95,6 +113,10 @@ pub(super) struct AdminView {
     pub(super) csrf: String,
     pub(super) email: String,
     pub(super) tenants: Vec<TenantRow>,
+    pub(super) stats: crate::admin::AdminStats,
+    pub(super) trends: Vec<AdminTrendRow>,
+    pub(super) sites: Vec<AdminSiteRow>,
+    pub(super) workers: Vec<crate::workers::WorkerSnapshot>,
     pub(super) new_code: String,
     pub(super) new_code_url: String,
     pub(super) error: String,

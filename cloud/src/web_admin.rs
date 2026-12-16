@@ -5,7 +5,7 @@
 
 use askama::Template;
 use axum::Router;
-use axum::extract::{Form, Path, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -18,10 +18,49 @@ use crate::web::{AppError, Auth, Csrf, fmt_ts};
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/admin/ops", get(ops_page))
+        .route("/admin/report", get(report_page))
         .route("/admin/tenant/{id}/status", post(tenant_status))
         .route("/admin/sites", post(site_limit))
         .route("/admin/rotate-keys", post(rotate_keys))
         .route("/admin/registration", post(registration))
+}
+
+#[derive(Template)]
+#[template(path = "admin_report.html")]
+struct ReportView {
+    csrf: String,
+    email: String,
+    filter: admin::reports::Filter,
+    report: admin::reports::Report,
+    previous: String,
+    next: String,
+}
+
+async fn report_page(
+    State(state): State<AppState>,
+    Csrf(csrf): Csrf,
+    auth: Auth,
+    Query(filter): Query<admin::reports::Filter>,
+) -> Result<Response, AppError> {
+    if let Err(response) = require_admin(&auth) {
+        return Ok(response);
+    }
+    let filter = match filter.normalize() {
+        Ok(value) => value,
+        Err(message) => return Ok((StatusCode::BAD_REQUEST, message).into_response()),
+    };
+    let report = admin::reports::report(&state.pool, &filter).await?;
+    let previous = filter.url((report.page - 1).max(1));
+    let next = filter.url((report.page + 1).min(report.pages));
+    let view = ReportView {
+        csrf,
+        email: auth.email,
+        filter,
+        report,
+        previous,
+        next,
+    };
+    Ok(axum::response::Html(view.render()?).into_response())
 }
 
 #[derive(Template)]

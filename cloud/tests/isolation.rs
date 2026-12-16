@@ -267,16 +267,78 @@ async fn admin_invites_and_single_use_join() {
         .unwrap();
     assert_eq!(admin.0, 1);
     assert_eq!(user.0, 2);
+    let inserted_device = sqlx::query(
+        "INSERT INTO devices (tenant_id, name, token_hash, created_at) VALUES (?, '测试设备', ?, 1)",
+    )
+    .bind(admin.0)
+    .bind("admin-report-device-token")
+    .execute(&t.pool)
+    .await
+    .unwrap();
+    let device_id = inserted_device.last_insert_rowid();
+    sqlx::query(
+        "INSERT INTO tasks (tenant_id, device_id, local_id, kind, name, schedule_json, executor, enabled, created_at, updated_at) \
+         VALUES (?, ?, 'weird&task#id', 'zepp-step', '特殊 ID 任务', '{}', 'cloud', 1, 1, 1)",
+    )
+    .bind(admin.0)
+    .bind(device_id)
+    .execute(&t.pool)
+    .await
+    .unwrap();
 
     let user_session = login(&t.app, "user@example.com", "password-123").await;
     let res = get_with_session(&t.app, "/admin", &user_session).await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = get_with_session(&t.app, "/admin/report?section=runs", &user_session).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
 
     let admin_session = login(&t.app, "admin@example.com", "password-123").await;
     let html = body_text(get_with_session(&t.app, "/admin", &admin_session).await).await;
+    assert!(html.contains("云端运营总览"));
+    assert!(html.contains("近 7 天新增用户"));
+    assert!(html.contains("后台循环状态"));
     assert!(html.contains(concat!("云端服务 v", env!("CARGO_PKG_VERSION"))));
     assert!(html.contains("数据库迁移"));
     assert!(html.contains("云端更新记录"));
+    let report =
+        body_text(get_with_session(&t.app, "/admin/report?section=users", &admin_session).await)
+            .await;
+    assert!(report.contains("用户与设备"));
+    assert!(report.contains("设备数"));
+    let task_report =
+        body_text(get_with_session(&t.app, "/admin/report?section=tasks", &admin_session).await)
+            .await;
+    assert!(task_report.contains(&format!("device={device_id}&amp;task_id=weird%26task%23id")));
+    let encoded_task = format!(
+        "/admin/report?section=tasks&tenant={}&device={device_id}&task_id=weird%26task%23id",
+        admin.0
+    );
+    let filtered_task =
+        body_text(get_with_session(&t.app, &encoded_task, &admin_session).await).await;
+    assert!(filtered_task.contains("特殊 ID 任务"));
+    let audit =
+        body_text(get_with_session(&t.app, "/admin/report?section=audit", &admin_session).await)
+            .await;
+    assert!(audit.contains("安全审计"));
+    assert!(audit.contains("操作者"));
+    for (section, heading) in [
+        ("devices", "设备"),
+        ("tasks", "任务"),
+        ("runs", "执行记录"),
+        ("jobs", "作业队列"),
+        ("notifications", "通知投递"),
+    ] {
+        let uri = format!("/admin/report?section={section}");
+        let page = body_text(get_with_session(&t.app, &uri, &admin_session).await).await;
+        assert!(page.contains(heading), "{section} 报表应正常呈现");
+    }
+    let invalid_date = get_with_session(
+        &t.app,
+        "/admin/report?section=runs&day=not-a-date",
+        &admin_session,
+    )
+    .await;
+    assert_eq!(invalid_date.status(), StatusCode::BAD_REQUEST);
     // CSRF 是双提交：GET 拿 Cookie + 页面里的隐藏字段，POST 两样都要带上
     let (csrf, csrf_cookie) = csrf_from_dashboard(&t.app, &admin_session).await;
     let res = send(
@@ -293,7 +355,12 @@ async fn admin_invites_and_single_use_join() {
     .await;
     assert_eq!(res.status(), StatusCode::OK);
     let html = body_text(res).await;
-    let start = html.find("<b>").expect("页面应显示邀请码") + 3;
+    let invite_section = html.find("id=\"new-invite\"").expect("页面应显示邀请码区");
+    let start = html[invite_section..]
+        .find("<b>")
+        .expect("页面应显示邀请码")
+        + invite_section
+        + 3;
     let end = html[start..].find("</b>").unwrap() + start;
     let code = html[start..end].to_string();
     assert_eq!(code.len(), 8);

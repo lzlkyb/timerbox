@@ -129,6 +129,10 @@ async fn admin_api_requires_admin_and_exposes_no_secrets() {
     assert_eq!(overview["registration"], "invite");
     assert_eq!(overview["smtp_configured"], false);
     assert_eq!(overview["key_version"], 1);
+    assert_eq!(overview["stats"]["tenants"], 3);
+    assert_eq!(overview["stats"]["active_tenants"], 3);
+    assert_eq!(overview["stats"]["runs_today"], 0);
+    assert_eq!(overview["trends"].as_array().unwrap().len(), 14);
     let tenants = overview["tenants"].as_array().unwrap();
     assert_eq!(tenants.len(), 3);
     assert_eq!(

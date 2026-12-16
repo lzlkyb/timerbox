@@ -7,6 +7,64 @@ use serde_json::json;
 use super::CloudClient;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdminStats {
+    pub tenants: i64,
+    pub active_tenants: i64,
+    pub new_tenants_7d: i64,
+    pub devices: i64,
+    pub active_devices_24h: i64,
+    pub cloud_tasks: i64,
+    pub runs_today: i64,
+    pub runs_7d: i64,
+    pub successful_runs_7d: i64,
+    pub failed_runs_7d: i64,
+    pub attention_runs_7d: i64,
+    pub due_jobs: i64,
+    pub oldest_due_seconds: i64,
+    pub failed_notifications: i64,
+}
+
+impl Default for AdminStats {
+    fn default() -> Self {
+        Self {
+            tenants: 0,
+            active_tenants: 0,
+            new_tenants_7d: 0,
+            devices: 0,
+            active_devices_24h: 0,
+            cloud_tasks: 0,
+            runs_today: 0,
+            runs_7d: 0,
+            successful_runs_7d: 0,
+            failed_runs_7d: 0,
+            attention_runs_7d: 0,
+            due_jobs: 0,
+            oldest_due_seconds: 0,
+            failed_notifications: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminDay {
+    pub day: String,
+    pub tenants: i64,
+    pub runs: i64,
+    pub successful_runs: i64,
+    pub failed_runs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminWorker {
+    pub name: String,
+    pub up: bool,
+    pub restarts: u64,
+    pub errors: u64,
+    pub last_poll_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminTenant {
     pub id: i64,
     pub email: String,
@@ -40,6 +98,12 @@ pub struct AdminOverview {
     pub tenants: Vec<AdminTenant>,
     pub sites: Vec<AdminSite>,
     pub audit: Vec<AdminAudit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<AdminStats>,
+    #[serde(default)]
+    pub trends: Vec<AdminDay>,
+    #[serde(default)]
+    pub workers: Vec<AdminWorker>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

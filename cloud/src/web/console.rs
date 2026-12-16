@@ -97,6 +97,16 @@ pub(super) async fn admin_page(
     render_admin(&state, &auth, csrf, String::new(), String::new()).await
 }
 
+pub(super) async fn admin_script() -> impl IntoResponse {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/javascript; charset=utf-8",
+        )],
+        include_str!("../../assets/admin.js"),
+    )
+}
+
 pub(super) async fn admin_new_invite(
     State(state): State<AppState>,
     Csrf(csrf): Csrf,
@@ -121,7 +131,8 @@ pub(super) async fn render_admin(
     new_code: String,
     error: String,
 ) -> Result<Response, AppError> {
-    let tenants = repo::admin_list_tenants(&state.pool).await?;
+    let overview = crate::admin::overview(state).await?;
+    let tenants = overview.tenants.clone();
     let new_code_url = if new_code.is_empty() {
         String::new()
     } else {
@@ -153,6 +164,53 @@ pub(super) async fn render_admin(
                 created: fmt_ts(t.created_at),
             })
             .collect(),
+        stats: overview.stats.clone(),
+        trends: {
+            let max_runs = overview
+                .trends
+                .iter()
+                .map(|d| d.runs)
+                .max()
+                .unwrap_or(0)
+                .max(1);
+            let max_tenants = overview
+                .trends
+                .iter()
+                .map(|d| d.tenants)
+                .max()
+                .unwrap_or(0)
+                .max(1);
+            overview
+                .trends
+                .iter()
+                .map(|d| AdminTrendRow {
+                    day: d.day[5..].to_string(),
+                    tenants: d.tenants,
+                    runs: d.runs,
+                    successful: d.successful_runs,
+                    failed: d.failed_runs,
+                    run_width: d.runs * 100 / max_runs,
+                    tenant_width: d.tenants * 100 / max_tenants,
+                })
+                .collect()
+        },
+        sites: overview
+            .sites
+            .into_iter()
+            .take(5)
+            .map(|s| AdminSiteRow {
+                site: s.site,
+                used: s.used_today,
+                cap: s.daily_cap,
+                usage_width: if s.daily_cap > 0 {
+                    (s.used_today * 100 / s.daily_cap).min(100)
+                } else {
+                    0
+                },
+                status: s.status,
+            })
+            .collect(),
+        workers: overview.workers,
         new_code,
         new_code_url,
         error,

@@ -305,10 +305,40 @@ fn admin_overview_uses_the_session_bearer_and_decodes_the_shape() {
     assert!(overview.tenants[0].is_admin);
     assert_eq!(overview.sites[0].used_today, 3);
     assert_eq!(overview.audit[0].tenant_id, None);
+    assert!(overview.stats.is_none(), "旧版云端缺少指标时应保持缺省");
+    assert!(
+        serde_json::to_value(&overview)
+            .unwrap()
+            .get("stats")
+            .is_none()
+    );
     let req = got.recv().unwrap();
     assert_eq!(req.method, "GET");
     assert_eq!(req.target, "/api/app/admin/overview");
     assert_eq!(req.authorization, "Bearer device-token");
+}
+
+#[test]
+fn admin_overview_decodes_optional_metrics_when_present() {
+    let (client, _) = fake_cloud(|_| {
+        (
+            200,
+            json!({
+                "registration": "invite",
+                "smtp_configured": false,
+                "key_version": 1,
+                "tenants": [],
+                "sites": [],
+                "audit": [],
+                "stats": {"tenants": 12, "failed_runs_7d": 3},
+                "trends": [],
+                "workers": []
+            })
+            .to_string(),
+        )
+    });
+    let overview = client.admin_overview().unwrap();
+    assert_eq!(overview.stats.unwrap().tenants, 12);
 }
 
 #[test]

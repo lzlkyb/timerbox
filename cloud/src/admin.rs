@@ -10,6 +10,8 @@ use crate::audit;
 use crate::models::{TenantId, TenantSummary};
 use crate::state::AppState;
 
+pub mod reports;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AdminSite {
     pub site: String,
@@ -26,6 +28,40 @@ pub struct AdminOverview {
     pub tenants: Vec<TenantSummary>,
     pub sites: Vec<AdminSite>,
     pub audit: Vec<audit::AuditRow>,
+    /// 聚合统计不包含任何凭据字段；新增字段默认值保证旧桌面客户端/服务端可兼容。
+    #[serde(default)]
+    pub stats: AdminStats,
+    #[serde(default)]
+    pub trends: Vec<AdminDay>,
+    #[serde(default)]
+    pub workers: Vec<crate::workers::WorkerSnapshot>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct AdminStats {
+    pub tenants: i64,
+    pub active_tenants: i64,
+    pub new_tenants_7d: i64,
+    pub devices: i64,
+    pub active_devices_24h: i64,
+    pub cloud_tasks: i64,
+    pub runs_today: i64,
+    pub runs_7d: i64,
+    pub successful_runs_7d: i64,
+    pub failed_runs_7d: i64,
+    pub attention_runs_7d: i64,
+    pub due_jobs: i64,
+    pub oldest_due_seconds: i64,
+    pub failed_notifications: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AdminDay {
+    pub day: String,
+    pub tenants: i64,
+    pub runs: i64,
+    pub successful_runs: i64,
+    pub failed_runs: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,6 +167,8 @@ pub async fn sites(pool: &SqlitePool) -> anyhow::Result<Vec<AdminSite>> {
 }
 
 pub async fn overview(state: &AppState) -> anyhow::Result<AdminOverview> {
+    let stats = stats(&state.pool).await?;
+    let trends = trends(&state.pool).await?;
     Ok(AdminOverview {
         registration: crate::settings::registration_mode(
             &state.pool,
@@ -142,7 +180,92 @@ pub async fn overview(state: &AppState) -> anyhow::Result<AdminOverview> {
         tenants: tenants(&state.pool).await?,
         sites: sites(&state.pool).await?,
         audit: audit::recent(&state.pool, 60).await?,
+        stats,
+        trends,
+        workers: state.workers.snapshot(),
     })
+}
+
+async fn stats(pool: &SqlitePool) -> anyhow::Result<AdminStats> {
+    let now = chrono::Utc::now().timestamp();
+    let day_start = chrono::Utc::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .map(|v| v.and_utc().timestamp())
+        .unwrap_or(now);
+    let row = sqlx::query_as::<_, (i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64)>(
+        "SELECT
+          (SELECT COUNT(*) FROM tenants),
+          (SELECT COUNT(*) FROM tenants WHERE status='active'),
+          (SELECT COUNT(*) FROM tenants WHERE created_at >= ?),
+          (SELECT COUNT(*) FROM devices),
+          (SELECT COUNT(*) FROM devices WHERE last_seen_at >= ?),
+          (SELECT COUNT(*) FROM tasks WHERE executor='cloud' AND enabled=1),
+          (SELECT COUNT(*) FROM runs WHERE created_at >= ?),
+          (SELECT COUNT(*) FROM runs WHERE created_at >= ?),
+          (SELECT COUNT(*) FROM runs WHERE created_at >= ? AND outcome IN ('checked-in','already-checked-in')) ,
+          (SELECT COUNT(*) FROM runs WHERE created_at >= ? AND outcome='failed'),
+          (SELECT COUNT(*) FROM runs WHERE created_at >= ? AND outcome IN ('needs-auth','uncertain')),
+          (SELECT COUNT(*) FROM cloud_jobs WHERE status='queued' AND run_at <= ?),
+          (SELECT COALESCE(MAX(0, ? - MIN(run_at)), 0) FROM cloud_jobs WHERE status='queued' AND run_at <= ?),
+          (SELECT COUNT(*) FROM notifications WHERE status='failed')"
+    )
+    .bind(now - 7 * 86_400).bind(now - 86_400).bind(day_start)
+    .bind(now - 7 * 86_400).bind(now - 7 * 86_400).bind(now - 7 * 86_400)
+    .bind(now - 7 * 86_400).bind(now).bind(now).bind(now)
+    .fetch_one(pool).await?;
+    Ok(AdminStats {
+        tenants: row.0,
+        active_tenants: row.1,
+        new_tenants_7d: row.2,
+        devices: row.3,
+        active_devices_24h: row.4,
+        cloud_tasks: row.5,
+        runs_today: row.6,
+        runs_7d: row.7,
+        successful_runs_7d: row.8,
+        failed_runs_7d: row.9,
+        attention_runs_7d: row.10,
+        due_jobs: row.11,
+        oldest_due_seconds: row.12,
+        failed_notifications: row.13,
+    })
+}
+
+async fn trends(pool: &SqlitePool) -> anyhow::Result<Vec<AdminDay>> {
+    let start = chrono::Utc::now().date_naive() - chrono::Days::new(13);
+    let from = start.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+    let tenant_rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT date(created_at, 'unixepoch') AS day, COUNT(*) FROM tenants WHERE created_at >= ? GROUP BY day",
+    ).bind(from).fetch_all(pool).await?;
+    let run_rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT date(created_at, 'unixepoch') AS day, COUNT(*),
+          SUM(CASE WHEN outcome IN ('checked-in','already-checked-in') THEN 1 ELSE 0 END),
+          SUM(CASE WHEN outcome='failed' THEN 1 ELSE 0 END)
+         FROM runs WHERE created_at >= ? GROUP BY day",
+    )
+    .bind(from)
+    .fetch_all(pool)
+    .await?;
+    Ok((0..14)
+        .map(|offset| {
+            let day = (start + chrono::Days::new(offset))
+                .format("%Y-%m-%d")
+                .to_string();
+            let run = run_rows.iter().find(|row| row.0 == day);
+            AdminDay {
+                tenants: tenant_rows
+                    .iter()
+                    .find(|row| row.0 == day)
+                    .map(|row| row.1)
+                    .unwrap_or(0),
+                day,
+                runs: run.map(|row| row.1).unwrap_or(0),
+                successful_runs: run.map(|row| row.2).unwrap_or(0),
+                failed_runs: run.map(|row| row.3).unwrap_or(0),
+            }
+        })
+        .collect())
 }
 
 pub async fn create_invite(state: &AppState, created_by: TenantId) -> anyhow::Result<Invite> {

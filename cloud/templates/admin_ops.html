@@ -5,9 +5,9 @@
   <strong>TimerBox</strong>
   <span class="spacer"></span>
   <nav class="nav-links" aria-label="管理导航">
-    <a href="/admin">租户与邀请</a>
+    <a href="/admin">运营总览</a>
     <a href="/admin/ops" aria-current="page">运维</a>
-    <a href="/">返回看板</a>
+    <a href="/">返回用户看板</a>
   </nav>
   <span class="spacer"></span>
   <span class="muted">{{ email }}</span>
@@ -97,7 +97,7 @@
   </section>
 
   <section class="panel">
-    <h2>最近审计</h2>
+    <div class="admin-panel-head"><div><h2>最近审计</h2><p class="muted small">以下展示最近 60 条，完整记录支持筛选和分页。</p></div><a href="/admin/report?section=audit">查看完整审计 →</a></div>
     {% if audit.is_empty() %}
       <p class="muted">还没有记录。</p>
     {% else %}

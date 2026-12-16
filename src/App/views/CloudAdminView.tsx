@@ -167,6 +167,36 @@ export default function CloudAdminView() {
       {loading && !overview && <div className="panel cloud-center-empty">正在读取管理信息…</div>}
       {overview && (
         <>
+          {overview.stats && <section className="cloud-admin-overview" aria-label="云端运营指标">
+            <div className="cloud-admin-kpis">
+              <article><strong>{overview.stats.tenants}</strong><span>注册用户 · {overview.stats.active_tenants} 正常</span></article>
+              <article><strong>{overview.stats.new_tenants_7d}</strong><span>近 7 天新增</span></article>
+              <article><strong>{overview.stats.active_devices_24h} / {overview.stats.devices}</strong><span>近 24 小时在线设备</span></article>
+              <article><strong>{overview.stats.cloud_tasks}</strong><span>启用云端任务</span></article>
+              <article><strong>{overview.stats.runs_today}</strong><span>今日执行</span></article>
+              <article><strong>{overview.stats.runs_7d}</strong><span>近 7 天执行</span></article>
+              <article><strong>{overview.stats.failed_runs_7d}</strong><span>近 7 天失败</span></article>
+              <article><strong>{overview.stats.attention_runs_7d}</strong><span>近 7 天需处理</span></article>
+            </div>
+            <div className="cloud-admin-trends">
+              <section><h3>每日执行 · 14 天</h3>{(overview.trends ?? []).map((day) => {
+                const max = Math.max(1, ...(overview.trends ?? []).map((item) => item.runs));
+                return <div className="cloud-admin-trend-row" key={day.day} title={`${day.runs} 次 · 成功 ${day.successful_runs} · 失败 ${day.failed_runs}`}>
+                  <time>{day.day.slice(5)}</time><i><b style={{ width: `${day.runs * 100 / max}%` }} /></i><span>{day.runs}</span>
+                </div>;
+              })}</section>
+              <aside><h3>需要关注</h3>
+                <p>{overview.stats.due_jobs ? `${overview.stats.due_jobs} 个到期作业积压，最久 ${overview.stats.oldest_due_seconds} 秒` : "没有到期作业积压"}</p>
+                <p>{overview.stats.failed_notifications} 条通知投递失败</p>
+                <small>运行记录保留 90 天。旧版服务不返回趋势数据时，此区块会隐藏。</small>
+              </aside>
+            </div>
+            {!!overview.workers?.length && <section className="cloud-admin-workers"><h3>后台循环</h3>{overview.workers.map((worker) => <div key={worker.name}>
+              <span className={worker.up ? "cloud-worker-dot is-up" : "cloud-worker-dot"} />
+              <strong>{worker.name}</strong><span>{worker.up ? "运行中" : "异常或尚未启动"}</span>
+              <small>重启 {worker.restarts} · 错误 {worker.errors}{worker.last_poll_seconds == null ? " · 暂无轮询记录" : ` · 上次轮询 ${worker.last_poll_seconds} 秒前`}</small>
+            </div>)}</section>}
+          </section>}
           <div className="panel cloud-list cloud-admin-panel">
             <h2>
               租户与邀请
