@@ -38,6 +38,11 @@ pub struct Mock {
     pub gets: u32,
     pub fake_device: bool,
     pub steps: Option<u64>,
+    /// 每个 Zepp 用户各自的步数。多条刷步任务并发执行时，共用一个 `steps`
+    /// 会互相覆盖，导致回读校验随机失败。
+    pub steps_by_user: std::collections::HashMap<String, u64>,
+    /// 登录时分配的 Zepp 用户 ID；首个是 42，之后每个账号递增。
+    pub next_user_id: u64,
 }
 
 pub type Shared = Arc<Mutex<Mock>>;
@@ -110,9 +115,16 @@ pub async fn zp_code() -> axum::response::Response {
         .into_response()
 }
 
-pub async fn zp_login() -> Json<Value> {
+pub async fn zp_login(State(m): State<Shared>) -> Json<Value> {
+    let mut g = m.lock().unwrap();
+    g.next_user_id = if g.next_user_id == 0 {
+        42
+    } else {
+        g.next_user_id + 1
+    };
+    let uid = g.next_user_id;
     Json(
-        json!({"result": "ok", "token_info": {"login_token": "l", "app_token": "app", "user_id": 42}}),
+        json!({"result": "ok", "token_info": {"login_token": "l", "app_token": "app", "user_id": uid}}),
     )
 }
 
@@ -131,15 +143,31 @@ pub async fn zp_write(State(m): State<Shared>, body: String) -> Json<Value> {
         if let Some(end) = rest.find("%2C")
             && let Ok(n) = rest[..end].parse::<u64>()
         {
-            m.lock().unwrap().steps = Some(n);
+            let mut g = m.lock().unwrap();
+            if let Some(uid) = body
+                .find("userid=")
+                .and_then(|pos| body[pos + 7..].split('&').next())
+            {
+                g.steps_by_user.insert(uid.to_string(), n);
+            }
+            g.steps = Some(n);
         }
     }
     Json(json!({"message": "success"}))
 }
 
-pub async fn zp_read(State(m): State<Shared>) -> Json<Value> {
+pub async fn zp_read(
+    State(m): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Json<Value> {
     use base64::Engine;
-    let steps = m.lock().unwrap().steps.unwrap_or(0);
+    let g = m.lock().unwrap();
+    let steps = q
+        .get("userid")
+        .and_then(|uid| g.steps_by_user.get(uid))
+        .copied()
+        .or(g.steps)
+        .unwrap_or(0);
     let summary = base64::engine::general_purpose::STANDARD
         .encode(json!({"stp": {"ttl": steps}}).to_string());
     Json(json!({"data": [{"summary": summary}]}))
