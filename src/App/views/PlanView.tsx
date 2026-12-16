@@ -26,7 +26,7 @@ import { useLocalDay } from "../../useNow";
 import { snapshots, cloudProgress, taskKey, taskResult } from "../../planState";
 import BatchPreview from "../../TaskCard/BatchPreview";
 import RemoteTask from "../../TaskCard/RemoteTask";
-import TaskCreateModal, { type TaskCreatePlan } from "./TaskCreateModal";
+import TaskCreateModal, { type TaskCreatePlan, type TaskCreatePreset } from "./TaskCreateModal";
 
 const filters = [["all", "全部"], ["local", "本地"], ["cloud", "云端"], ["attention", "待处理"], ["paused", "已暂停"]] as const;
 type Filter = typeof filters[number][0];
@@ -57,6 +57,7 @@ interface Props {
   onConfirmManual: (id: string, day: string) => Promise<void>;
   onCreateCheckin: (plan?: TaskCreatePlan) => Promise<void>;
   checkinForm: React.RefObject<HTMLFormElement | null>;
+  taskPreset?: TaskCreatePreset | null;
   onRunAll: (ids: string[]) => void;
   onCancelBind: () => void;
   onChangeTask: (id: string, patch: TaskPatch) => void;
@@ -101,6 +102,7 @@ export default function PlanView({
   onConfirmManual,
   onCreateCheckin,
   checkinForm,
+  taskPreset,
   onRunAll,
   onCancelBind,
   onChangeTask,
@@ -387,6 +389,7 @@ export default function PlanView({
           onClose={onCloseAddTask}
           onNotify={onNotify}
           checkinForm={checkinForm}
+          preset={taskPreset}
         />
       )}
     </section>

@@ -145,6 +145,7 @@ describe("状态反馈", () => {
     await mount();
     await click("账号");
     await click("添加账号");
+    await press(host.querySelector<HTMLButtonElement>(".account-add-choice"), "Zepp Life 刷步账号");
     const fields = host.querySelectorAll<HTMLInputElement>('[role="dialog"] input');
     await type(fields[0], "new@example.com");
     await type(fields[1], "secret");
@@ -158,6 +159,32 @@ describe("状态反馈", () => {
 });
 
 describe("添加账号弹窗", () => {
+  it("选签到平台后直接打开对应平台的任务授权表单", async () => {
+    await mount();
+    await click("账号");
+    await click("添加账号");
+    const platform = [...host.querySelectorAll<HTMLButtonElement>(".account-add-platforms button")]
+      .find((button) => button.querySelector("strong")?.textContent === "WorkBuddy 国际版");
+    await press(platform, "WorkBuddy 国际版");
+
+    expect(host.querySelector("#task-create-title")?.textContent).toBe("新建任务");
+    expect(host.querySelector<HTMLSelectElement>('.checkin-form select')?.value).toBe("workbuddy-ai");
+    expect(host.textContent).toContain("登录 WorkBuddy");
+  });
+
+  it("选择网站授权后预选默认站点和登录方式", async () => {
+    await mount();
+    await click("账号");
+    await click("添加账号");
+    await press(host.querySelectorAll<HTMLButtonElement>(".account-add-choice")[1], "网站授权");
+
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="任务类型"] button[aria-pressed="true"]')?.textContent)
+      .toContain("站点签到");
+    expect(host.querySelector(".checkin-value")?.textContent).toBe("AgentRouter");
+    expect(host.querySelector<HTMLButtonElement>('.checkin-form button[aria-pressed="true"]')?.textContent)
+      .toBe("GitHub");
+  });
+
   it("打开时有弹窗语义，关闭清空草稿并恢复窗口销毁标记", async () => {
     await mount();
     await click("账号");
@@ -167,6 +194,7 @@ describe("添加账号弹窗", () => {
     expect(dialog).not.toBeNull();
     expect(dialog?.getAttribute("aria-modal")).toBe("true");
     expect(document.activeElement).toBe(dialog);
+    await press(host.querySelector<HTMLButtonElement>(".account-add-choice"), "Zepp Life 刷步账号");
 
     const fields = host.querySelectorAll<HTMLInputElement>('[role="dialog"] input');
     await type(fields[0], "draft@example.com");
@@ -182,6 +210,7 @@ describe("添加账号弹窗", () => {
 
     // 再次打开是干净的表单，密码不会留在 state 里
     await click("添加账号");
+    await press(host.querySelector<HTMLButtonElement>(".account-add-choice"), "Zepp Life 刷步账号");
     const again = host.querySelectorAll<HTMLInputElement>('[role="dialog"] input');
     expect(again[0].value).toBe("");
     expect(again[1].value).toBe("");
@@ -191,6 +220,7 @@ describe("添加账号弹窗", () => {
     await mount();
     await click("账号");
     await click("添加账号");
+    await press(host.querySelector<HTMLButtonElement>(".account-add-choice"), "Zepp Life 刷步账号");
     const fields = host.querySelectorAll<HTMLInputElement>('[role="dialog"] input');
     await type(fields[0], "user@example.com");
     await type(fields[1], "secret");

@@ -19,6 +19,8 @@ interface Props {
   onViewTask?: (taskId: string) => void;
   showAdd: boolean;
   onOpenAdd: () => void;
+  onAddDaily: (site: DailySite) => void;
+  onAddWebsite: () => void;
   onCloseAdd: () => void;
   draftUser: string;
   draftPassword: string;
@@ -40,6 +42,8 @@ export default function AccountsView({
   onBind, onCreateTaskFor, onRemoveConnection, confirmRemoveConnection, onViewTask,
   showAdd,
   onOpenAdd,
+  onAddDaily,
+  onAddWebsite,
   onCloseAdd,
   draftUser,
   draftPassword,
@@ -248,6 +252,8 @@ export default function AccountsView({
           onPassword={onDraftPassword}
           onAdd={onAdd}
           onClose={onCloseAdd}
+          onAddDaily={onAddDaily}
+          onAddWebsite={onAddWebsite}
         />
       )}
     </>

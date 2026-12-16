@@ -46,6 +46,32 @@
 /* 小弹窗（如添加账号）：字段少，不占 600px */
 .modal-card-sm { width: min(440px, 100%); }
 .account-add-form { display: grid; gap: 12px; }
+.account-add-choices { display: grid; gap: 11px; }
+.account-add-intro { margin: 0; color: var(--text-2); font-size: var(--fs-sm); }
+.account-add-choice {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+  color: var(--text);
+  text-align: left;
+}
+.account-add-choice:hover, .account-add-platforms button:hover { border-color: var(--accent-line); background: var(--surface-2); }
+.account-add-choice > span:nth-child(2), .account-add-platforms button { display: grid; gap: 3px; }
+.account-add-choice strong, .account-add-platforms strong { font-size: var(--fs-sm); font-weight: 650; }
+.account-add-choice small, .account-add-platforms small { color: var(--text-3); font-size: var(--fs-xs); }
+.account-add-icon { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 10px; background: var(--accent-soft); color: var(--accent-ink); }
+.account-add-group-label { margin-top: 3px; color: var(--text-3); font-size: var(--fs-xs); font-weight: 650; }
+.account-add-platforms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.account-add-platforms button { min-width: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-1); color: var(--text); text-align: left; }
+.account-add-hint { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--text-3); font-size: var(--fs-xs); }
+.account-add-hint svg { flex: none; color: var(--accent-ink); }
+.account-add-back { display: inline-flex; align-items: center; justify-self: start; gap: 5px; padding: 0; border: 0; background: none; color: var(--text-2); font-size: var(--fs-sm); }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
 @media (max-width: 640px) {

@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { CircleAlert, Clock3, FileText, Cloud } from "lucide-react";
-import { api } from "./api";
+import { api, type DailySite } from "./api";
 import UpdatePanel from "./UpdatePanel";
 import UpgradeWelcomeBar from "./update/UpgradeWelcomeBar";
 import pkg from "../package.json";
@@ -22,6 +22,7 @@ import LogsView from "./App/views/LogsView";
 import PlanView from "./App/views/PlanView";
 import SettingsView from "./App/views/SettingsView";
 import CloudCenterView from "./App/views/CloudCenterView";
+import type { TaskCreatePreset } from "./App/views/TaskCreateModal";
 import "./App.css";
 
 export default function App() {
@@ -40,6 +41,7 @@ export default function App() {
   // 递增一次 = 请设置页展开并滚到更新历史（独立信号，不复用已读状态）
   const [aboutFocus, setAboutFocus] = useState(0);
   const [showAddTask, setShowAddTask] = useState(false);
+  const [taskPreset, setTaskPreset] = useState<TaskCreatePreset | null>(null);
   const [newCheckin, setNewCheckin] = useState<NewCheckin | null>(null);
   const main = useRef<HTMLElement>(null);
   const checkinForm = useRef<HTMLFormElement>(null);
@@ -268,13 +270,16 @@ export default function App() {
             showAddTask={showAddTask}
             onOpenAddTask={() => {
               setNewCheckin(null);
+              setTaskPreset(null);
               setShowAddTask(true);
             }}
             onCloseAddTask={() => {
               // 关闭弹窗时一并丢掉选到一半的签到选项
               setNewCheckin(null);
+              setTaskPreset(null);
               setShowAddTask(false);
             }}
+            taskPreset={taskPreset}
             newCheckin={newCheckin}
             onNewCheckin={setNewCheckin}
             onAddTask={site.addTask}
@@ -334,6 +339,34 @@ export default function App() {
             confirmRemoveConnection={site.confirmRemoveConnection}
             showAdd={accounts.showAdd}
             onOpenAdd={() => accounts.setShowAdd(true)}
+            onAddDaily={(dailySite: DailySite) => {
+              accounts.closeAdd();
+              setNewCheckin(null);
+              setTaskPreset({ kind: "daily-checkin", dailySite });
+              setShowAddTask(true);
+            }}
+            onAddWebsite={async () => {
+              accounts.closeAdd();
+              setShowAddTask(false);
+              let templates = data.templates;
+              if (!templates.length) {
+                try {
+                  templates = await api.listCheckinTemplates();
+                  data.setTemplates(templates);
+                } catch (error) {
+                  notify("无法读取网站授权列表: " + error, "error");
+                  return;
+                }
+              }
+              const first = templates.find((template) => template.methods.length > 0);
+              if (!first) {
+                notify("当前没有可用的网站授权方式", "error");
+                return;
+              }
+              setNewCheckin({ template: first.id, method: first.methods[0].id });
+              setTaskPreset({ kind: "site-checkin" });
+              setShowAddTask(true);
+            }}
             onCloseAdd={accounts.closeAdd}
             draftUser={accounts.newUser}
             draftPassword={accounts.newPwd}
