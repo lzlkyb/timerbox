@@ -23,6 +23,24 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.2.6",
+    date: "2026-12-16",
+    summary: "云端刷步可以每个账号单独建任务，后台签到也改成登录一次就自动续期。",
+    items: [
+      { category: "新增", title: "云端刷步支持多账号", text: "每个 Zepp 账号分别建一条任务，都能交给云端执行。" },
+      { category: "新增", title: "刷步任务可选执行账号", text: "新建时可多选账号，自动按账号拆成一条条任务。" },
+      { category: "新增", title: "任务卡可改绑执行账号", text: "刷步任务在详情里选择账号，未绑定或账号停用时说明原因。" },
+      { category: "新增", title: "旧配置自动按账号拆分", text: "升级后原来的刷步任务会按启用账号自动拆开，不必手动重建。" },
+      { category: "新增", title: "WorkBuddy 点一下就能登录", text: "不用再找访问令牌，点「登录 WorkBuddy」在浏览器里用自己的账号登录一次即可。" },
+      { category: "新增", title: "登录过期会自动续期", text: "令牌快到期时自动换新，不用每隔几天重新授权一次。" },
+      { category: "新增", title: "支持 WorkBuddy 国际版", text: "国内版和国际版分开添加，各自用对的登录入口，不会登串区。" },
+      { category: "新增", title: "AgentRouter 只填账号密码", text: "新建时不用再找「用户 ID」和「访问令牌」，填账号密码即可。" },
+      { category: "新增", title: "简直了也能账号密码直连", text: "和 AgentRouter 一样填账号密码，到点自动签到。" },
+      { category: "新增", title: "授权方式可以自己选", text: "可选「换长期令牌」或「保存密码」，后者适合站点不提供长期令牌的情况。" },
+      { category: "修复", title: "WorkBuddy 签到不再被挡", text: "补上站点要求的身份信息，之前只填令牌会被判成未登录。" },
+    ],
+  },
+  {
     version: "0.2.5",
     date: "2026-12-15",
     summary: "软件更新改成双栏弹窗并支持后台下载，任务跑着会先等你确认；任务卡和执行回执还能直接看到步数变化、签到奖励和余额。",
