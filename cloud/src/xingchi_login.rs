@@ -94,10 +94,24 @@ impl XingchiAuth {
 
     /// 该续期了：有续期令牌，且记了过期时间、剩余不足 5 分钟。
     ///
-    /// 没记过期时间时返回 `false`：先拿现有的试，401 再续 —— 比每次都白跑一次
+    /// 没记过期时间时通常返回 `false`：先拿现有的试，401 再续 —— 比每次都白跑一次
     /// refresh 更省事，也避开了「续期接口挂了但令牌其实还能用」的误伤。
+    ///
+    /// **例外：手上没有可用的 access 时必须续期。** 这个例外不是优化，是必需的：
+    /// 用户刚贴完续期令牌时 `token` 本来就是空的（绑定期还没换过），`expires_at`
+    /// 也还是 0。若按上面的规则「先拿现有的试」，试的就是空串 —— 必然 401，
+    /// 而 401 会被上层报成「授权不可用，请更新访问令牌」，让刚授权成功的用户
+    /// 立刻看到「授权不可用」。实测复现：stale 凭据直接跑云端返回 needs-auth，
+    /// elapsed 只有 2ms（根本没发请求，是在本地被 401 判定挡下的）。
     pub fn needs_refresh(&self, now: i64) -> bool {
-        self.refreshable() && self.expires_at > 0 && self.expires_at - now < REFRESH_MARGIN_SECS
+        if !self.refreshable() {
+            return false;
+        }
+        // 没有可用 access：没有「试一下」的余地，只能续期
+        if self.token.is_empty() {
+            return true;
+        }
+        self.expires_at > 0 && self.expires_at - now < REFRESH_MARGIN_SECS
     }
 
     /// 距离过期还剩多少秒。`None` 表示不知道。
@@ -426,6 +440,52 @@ mod tests {
             XingchiAuth::from_payload(&json!({})),
             XingchiAuth::default()
         );
+    }
+
+    /// 守卫：刚授权、还没换过 access 的凭据，必须直接续期。
+    ///
+    /// 这是真机验证撞到的：用户贴完续期令牌，`token` 是空的、`expires_at` 是 0。
+    /// 若 `needs_refresh` 按「没记过期时间就先拿现有的试」返回 false，试的就是
+    /// 空串 —— 必然 401，上层报成「授权不可用，请更新访问令牌」。用户刚授权成功
+    /// 却看到「授权不可用」，还会被引导去重新授权，而重新授权的结果一模一样。
+    ///
+    /// 线上表现：runs.outcome = needs-auth，detail = 授权不可用，elapsed_ms ≈ 2
+    /// （2 毫秒意味着根本没发网络请求，是在本地就被判死的）。
+    #[test]
+    fn needs_refresh_when_access_missing_even_without_deadline() {
+        let now = 1_800_000_000_i64;
+        // 刚授权的样子：只有续期令牌
+        let fresh = XingchiAuth {
+            token: String::new(),
+            refresh_token: "rt_x".into(),
+            expires_at: 0,
+            login: String::new(),
+        };
+        assert!(
+            fresh.needs_refresh(now),
+            "没有可用 access 时必须续期，否则拿空串去撞 401"
+        );
+
+        // 有 access 且没记过期时间：保持原行为，先试再说（不白跑一次 refresh）
+        let unknown = XingchiAuth {
+            token: "at_x".into(),
+            refresh_token: "rt_x".into(),
+            expires_at: 0,
+            login: String::new(),
+        };
+        assert!(
+            !unknown.needs_refresh(now),
+            "有令牌但不知到期时间时不该每次都续期"
+        );
+
+        // 没续期令牌：无从续起，永远不判为要续期（交给 401 提示重新授权）
+        let legacy = XingchiAuth {
+            token: "at_x".into(),
+            refresh_token: String::new(),
+            expires_at: 0,
+            login: String::new(),
+        };
+        assert!(!legacy.needs_refresh(now), "没有续期令牌时不该判为可续期");
     }
 
     /// `renew` 除了换令牌，还要把账号标识读回来 —— 那是同账号去重的唯一依据。
