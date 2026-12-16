@@ -27,11 +27,15 @@ pub fn seed(dir: &Path) {
     assert!(!config::data_file(dir).exists());
     let mut cfg = config::AppConfig::default();
     cfg.autostart = false;
-    cfg.accounts.push(config::Account {
-        user: "p3@example.invalid".into(),
-        password: String::new(),
-        enabled: true,
-    });
+    cfg.accounts.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "acc-p3",
+            "user": "p3@example.invalid",
+            "password": "",
+            "enabled": true,
+        }))
+        .unwrap(),
+    );
     // 跨午夜时限制到目标星期，防止启动补跑误触发昨天的同一时刻。
     let due = Local::now() + chrono::Duration::minutes(3);
     let task = &mut cfg.tasks[0];
@@ -39,8 +43,24 @@ pub fn seed(dir: &Path) {
     task.name = "P3 本地模拟任务".into();
     if historical {
         task.name = "旧版保留任务 024".into();
-        task.spec = config::TaskSpec::ZeppStep { min_step: 12340, max_step: 12349, verify: false };
+        if let config::TaskSpec::ZeppStep {
+            min_step,
+            max_step,
+            verify,
+            ..
+        } = &mut task.spec
+        {
+            *min_step = 12340;
+            *max_step = 12349;
+            *verify = false;
+        }
     }
+    // 新版一条刷步任务只跑绑定的启用账号；v0.2.4 没有这个字段，反序列化时忽略。
+    let mut spec = serde_json::to_value(&task.spec).unwrap();
+    if let Some(obj) = spec.as_object_mut() {
+        obj.insert("account_id".into(), serde_json::json!("acc-p3"));
+    }
+    task.spec = serde_json::from_value(spec).unwrap();
     task.schedule.times = vec![due.format("%H:%M").to_string()];
     task.schedule.weekdays = vec![due.weekday().num_days_from_sunday()];
     task.schedule.jitter_mins = 0;
@@ -84,7 +104,7 @@ pub async fn p3_record(app: tauri::AppHandle, phase: String) -> Result<bool, Str
         task.id == "p3-clock" && task.name == "旧版保留任务 024" && task.enabled && !task.cloud
             && task.schedule.jitter_mins == 0 && task.schedule.times.len() == 1
             && task.schedule.weekdays.len() == 1
-            && matches!(task.spec, config::TaskSpec::ZeppStep { min_step: 12340, max_step: 12349, verify: false })
+            && matches!(task.spec, config::TaskSpec::ZeppStep { min_step: 12340, max_step: 12349, verify: false, .. })
     });
     let policy_verified = phase == "before" && fs::read(state.data_dir.join("update-policy-cache.json"))
         .ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -93,7 +113,17 @@ pub async fn p3_record(app: tauri::AppHandle, phase: String) -> Result<bool, Str
     let exe = fs::read_to_string(root().join("exe.txt")).unwrap();
     let installed = std::env::current_exe().unwrap().canonicalize().unwrap()
         == Path::new(&exe).canonicalize().unwrap();
-    let digest: String = Sha256::digest(serde_json::to_vec(&tasks).unwrap())
+    // v2→v3 升级会给刷步任务补上 account_id（预期变化）；摘要只看任务本身，
+    // 不把迁移补出的字段算进去，否则升级后「配置没变」的断言必红。
+    let mut tasks_json = serde_json::to_value(&tasks).unwrap();
+    if let Some(list) = tasks_json.as_array_mut() {
+        for task in list {
+            if let Some(obj) = task.as_object_mut() {
+                obj.remove("account_id");
+            }
+        }
+    }
+    let digest: String = Sha256::digest(serde_json::to_vec(&tasks_json).unwrap())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
