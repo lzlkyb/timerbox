@@ -34,7 +34,7 @@ function lastArg(name: string): Record<string, unknown> {
 describe("破坏性操作先确认", () => {
   it("移除账号第一次只是待确认，隔一会儿再点才真的移除", async () => {
     backend.config = config({
-      accounts: [{ user: "a@b.c", password: "", enabled: true }],
+      accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }],
     });
     await mount();
     await click("账号");

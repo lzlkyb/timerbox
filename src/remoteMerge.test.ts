@@ -9,6 +9,7 @@ const zepp: ZeppStepTask = {
   cloud: false,
   schedule: { times: ["08:30"], weekdays: [1], jitter_mins: 0 },
   kind: "zepp-step",
+  account_id: "acc-1",
   min_step: 100,
   max_step: 200,
   verify: true,
@@ -57,11 +58,11 @@ describe("后台重读配置时不抹掉没提交的输入", () => {
     expect(next.tasks[1]).toBe(remote.tasks[1]);
   });
 
-  it("刷步任务的步数区间与回读开关也算没提交的输入", () => {
-    const mine = { ...zepp, min_step: 500, max_step: 900, verify: false, schedule: { ...zepp.schedule, times: ["07:00"] } };
+  it("刷步任务的账号、步数区间与回读开关也算没提交的输入", () => {
+    const mine = { ...zepp, account_id: "acc-2", min_step: 500, max_step: 900, verify: false, schedule: { ...zepp.schedule, times: ["07:00"] } };
     const next = mergeRemote(cfg({ tasks: [mine, checkin] }), cfg(), editing(taskEdit("zepp-step")));
 
-    expect(next.tasks[0]).toMatchObject({ min_step: 500, max_step: 900, verify: false, schedule: { times: ["07:00"] } });
+    expect(next.tasks[0]).toMatchObject({ account_id: "acc-2", min_step: 500, max_step: 900, verify: false, schedule: { times: ["07:00"] } });
   });
 
   it("签到任务只留名字和时间表，授权引用用后端的", () => {
@@ -76,18 +77,18 @@ describe("后台重读配置时不抹掉没提交的输入", () => {
 
   it("密码敲到一半：后端读回来的永远是空串，要留本地敲的那个", () => {
     const user = "+8613800138000";
-    const local = cfg({ accounts: [{ user, password: "new-secret", enabled: true }] });
-    const remote = cfg({ accounts: [{ user, password: "", enabled: false }] });
+    const local = cfg({ accounts: [{ id: "acc-1", user, password: "new-secret", enabled: true }] });
+    const remote = cfg({ accounts: [{ id: "acc-1", user, password: "", enabled: false }] });
 
     const next = mergeRemote(local, remote, editing(accountEdit(user)));
 
-    expect(next.accounts[0]).toEqual({ user, password: "new-secret", enabled: false });
+    expect(next.accounts[0]).toEqual({ id: "acc-1", user, password: "new-secret", enabled: false });
   });
 
   it("没在改的账号不保留密码", () => {
     const user = "+8613800138000";
-    const local = cfg({ accounts: [{ user, password: "new-secret", enabled: true }] });
-    const remote = cfg({ accounts: [{ user, password: "", enabled: true }] });
+    const local = cfg({ accounts: [{ id: "acc-1", user, password: "new-secret", enabled: true }] });
+    const remote = cfg({ accounts: [{ id: "acc-1", user, password: "", enabled: true }] });
 
     const next = mergeRemote(local, remote, editing(taskEdit("zepp-step")));
 
@@ -107,7 +108,7 @@ describe("后台重读配置时不抹掉没提交的输入", () => {
 
   it("后端新增的任务、删掉的账号都照常出现与消失", () => {
     const user = "+8613800138000";
-    const local = cfg({ accounts: [{ user, password: "x", enabled: true }] });
+    const local = cfg({ accounts: [{ id: "acc-1", user, password: "x", enabled: true }] });
     const added: SiteCheckinTask = { ...checkin, id: "site-checkin-2", name: "另一个" };
 
     const next = mergeRemote(local, cfg({ tasks: [zepp, checkin, added] }), editing(accountEdit(user)));

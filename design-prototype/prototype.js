@@ -17,7 +17,7 @@ let tasks=[
  {id:5,name:'星河 API 签到',account:4,times:['06:30'],days:every,cloud:true,on:true},
  {id:6,name:'青云 API 签到',account:5,times:['09:00'],days:'12345',cloud:false,on:false}];
 const logs=[['12:00',3,'成功'],['08:30',2,'成功'],['06:30',5,'待核实'],['昨天 21:00',4,'成功'],['昨天 15:30',1,'成功'],['周五 09:00',6,'需授权']].map(([time,id,state])=>{const t=task(id);return {time,id,state,name:t.name,cloud:t.cloud,via:'定时执行',shared:true}});
-let nextId=10, current=0,page='计划',filter='全部',dark=false,auth='',pair='',expires=0,invite='',mode='邀请码注册',rotation=1;
+let nextId=10, current=0,page='计划',filter='全部',dark=false,auth='',pair='',expires=0,invite='',mode='邀请码注册',rotation=1,accountQuery='',accountIssues=false;
 const prefs={auto:true,motion:true,gap:5}, blocked=new Set(), sites=[{name:'New API',limit:150,on:true},{name:'星河 API',limit:80,on:true}];
 const channels=[{kind:'飞书',target:'https://example.com/hooks/demo',on:true,success:false,quiet:true,start:'22:00',end:'08:00'}];
 const deliveries=[{time:'06:31',name:'飞书',content:'星河 API 签到 · 待核实',ok:false}];
@@ -140,7 +140,17 @@ function run(t){
  if(t.busy==='排队中')setTimeout(()=>change(t.cloud?'执行中':'已送达'),850);
  setTimeout(()=>change(remote&&!t.cloud&&!connected()?'过期':!t.cloud&&l.shared&&!connected()?'失败':'成功'),2100);
 }
-function accountView(){return head('账号','管理刷步账号和站点登录授权。',primary('添加账号','add','Plus'))+stack(...[true,false].map(z=>panel(z?'Zepp Life':'站点授权',join(accounts.filter(a=>!a.removed&&!!a.step===z).map(a=>row(e(a.name)+' '+tag(a.on?z?'启用中':'已授权':z?'未启用':'需授权',a.on?'ok':'warn'),e(a.label)+(a.local?' · 浏览器登录，仅本机可用':''),z?toggle(a.label,'zepp:'+a.id,a.on)+ib('移除账号','remove:'+a.id,'Trash2'):small(a.on?'重新登录':'绑定账号','renew:'+a.id)+ (a.on?ib('解除授权','remove:'+a.id,'Unplug'):''))))||empty('暂无账号'))))}
+function accountView(){
+ const term=accountQuery.trim().toLowerCase(),matches=(...v)=>!term||v.some(x=>String(x||'').toLowerCase().includes(term));
+ const available=accounts.filter(a=>!a.removed),zepp=available.filter(a=>a.step&&matches(a.name,a.label,...tasks.filter(t=>t.account===a.id).map(t=>t.name))),sites=available.filter(a=>!a.step&&matches(a.name,a.label,...tasks.filter(t=>t.account===a.id).map(t=>t.name)));
+ const daily=tasks.filter(t=>!account(t).step&&(!accountIssues||!account(t).on)&&matches(t.name,account(t).name,account(t).label));
+ const issues=available.filter(a=>!a.on),shownZepp=accountIssues?zepp.filter(a=>!a.on):zepp,shownSites=accountIssues?sites.filter(a=>!a.on):sites,rows=(items,step)=>items.map(a=>{const related=tasks.filter(t=>t.account===a.id);return row((step?'Zepp Life':e(a.name))+' · '+e(a.label)+' '+tag(a.on?step?'已启用':'已授权':step?'已停用':'需重新授权',a.on?'ok':'warn'),related.length?related.map(t=>e(t.name)+' · '+place(t)+(t.on?'':' · 已暂停')).join(' / '):'暂无关联任务'+(a.local?' · 浏览器登录，仅本机可用':''),step?toggle('启用 '+a.label,'zepp:'+a.id,a.on)+ib('移除账号','remove:'+a.id,'Trash2'):(!a.on?small('重新授权','renew:'+a.id,'KeyRound'):'')+(!related.length?small('创建任务','new','Plus'):'')+ib('解除授权','remove:'+a.id,'Unplug'))}).join('');
+ const group=(title,count,content,none)=>panel(title+' <span class="count">'+count+'</span>','<div class="account-items">'+(content||empty(none))+'</div>','',true);
+ return head('账号与授权','账号供本机和云端任务使用；任务启停和执行位置在计划中管理。',primary('添加账号','add','Plus'))+
+ '<div class="account-toolbar"><label class="account-search">'+icon('Search')+'<input type="search" data-account-search aria-label="搜索账号或关联任务" placeholder="搜索账号或关联任务" value="'+e(accountQuery)+'"></label>'+(issues.length?btn((accountIssues?'查看全部':'只看异常')+' · '+issues.length,'account-issues','CircleAlert','btn-sm'):'')+'<span>'+available.filter(a=>a.step&&a.on).length+' 个已启用 · '+available.filter(a=>a.step).length+' 个刷步账号</span></div>'+
+ (accountIssues&&issues.length?note(issues.length+' 个账号需处理，相关计划会等待授权。','warn'):'')+
+ stack(group('按任务绑定的账号',daily.length,join(daily.map(t=>row(e(t.name),e(account(t).name)+' · '+place(t)+' · '+(t.on?'已启用':'已暂停')+' · '+t.times.join(' / '),small('查看计划','detail:'+t.id,'CalendarDays')))),'暂无绑定账号'),group('站点授权',shownSites.length,rows(shownSites,false),'暂无需处理的站点授权'),group('Zepp Life',shownZepp.length,rows(shownZepp,true),accountIssues?'暂无需处理的 Zepp Life 账号':'还没有账号。添加 Zepp Life 账号后即可执行刷步任务。'));
+}
 const cloudTasks=()=>tasks.filter(t=>t.cloud);
 function credentials(){return panel('云端凭据',join(cloudTasks().map(t=>row(e(t.name),e(account(t).name+' · '+account(t).label),current?tag('已加密','ok','LockKeyhole'):small('更新','refresh:'+t.id)+small('撤销','revoke:'+t.id))))||empty('暂无云端凭据'))}
 function connection(){return `<div class="connection-card"><div class="connection-identity"><div class="connection-logo">${icon(connected()?'CloudCheck':'CloudOff')}</div><div><strong>书房电脑 · ${connected()?'已连接':'未连接'}</strong><span>${connected()?'14:26 已同步 · 每 30 秒同步一次':'使用云端设备页的 8 位配对码连接'}</span></div></div><div class="actions">${connected()?btn('立即同步','sync','RefreshCw')+ib('断开连接','disconnect:0','Unplug'):primary('输入配对码','pair','Link2')}</div></div>`}
@@ -200,6 +210,7 @@ document.addEventListener('click',async ev=>{
  switch(action){
  case 'go':go(id,arg);break;
  case 'filter':filter=id;render();break;
+ case 'account-issues':accountIssues=!accountIssues;render();break;
  case 'dark':dark=!dark;render();break;
  case 'close':dialog.close();break;
  case 'reset':ask('恢复初始演示？','本次体验的所有变更将被清除。','恢复',()=>location.reload());break;
@@ -221,7 +232,7 @@ document.addEventListener('click',async ev=>{
  wizard(2);break}
  case 'delete':ask('删除任务？','删除「'+e(t.name)+'」及其计划，保留执行日志。','确认删除',()=>{tasks=tasks.filter(x=>x!==t);done('任务已删除')});break;
  case 'authorize':draft.name=dialog.querySelector('[name=name]').value;a.on=true;a.removed=false;checkZepp();wizard();break;
- case 'add':modal('添加账号',select('type','类型',[['step','Zepp Life'],['api','New API 站点'],['web','浏览器登录站点']],'step')+field('label','账号标识','demo@example.com')+field('site','站点名称（仅站点签到）','云杉 API')+note('模拟授权，无需提供真实密码。'),'模拟绑定',v=>{const step=v.type==='step';accounts.push({id:nextId++,step,name:step?'Zepp Life':v.site,label:v.label,on:!step,local:v.type==='web'});done(step?'账号已添加，请手动启用':'演示授权已完成')});break;
+ case 'add':modal('添加 Zepp Life 账号',field('label','邮箱或手机号','demo@example.com')+field('password','Zepp Life 密码','','password')+note('账号保存在本机。站点签到授权在创建对应任务时完成；本地使用无需登录云端。'),'保存账号',v=>{accounts.push({id:nextId++,step:true,name:'Zepp Life',label:v.label,on:false});accountQuery='';done('账号已添加，请手动启用')});break;
  case 'renew':ask('绑定 '+a.name,'模拟在浏览器中登录 '+e(a.label)+'，完成后恢复授权。','完成登录',()=>{a.on=true;done('已授权')},false);break;
  case 'remove':ask(a.step?'移除账号？':'解除授权？','清除登录缓存并保留任务。无法继续执行的计划需要重新授权。','确认',()=>{a.on=false;if(a.step){a.removed=true;checkZepp()}else tasks.filter(x=>x.account===a.id).forEach(x=>x.cloud=false);done('账号已断开')});break;
  case 'sync':audit.unshift('书房电脑手动同步');done('计划和执行结果已同步');break;
@@ -250,6 +261,7 @@ document.addEventListener('click',async ev=>{
  case 'rotate':ask('轮换加密密钥？','模拟将凭据迁移至下一版本的加密密钥。','确认轮换',()=>{rotation++;logAction('已轮换密钥至 v'+rotation)});break;
  }
 });
+document.addEventListener('input',ev=>{if(!ev.target.matches('[data-account-search]'))return;const pos=ev.target.selectionStart;accountQuery=ev.target.value;render();const input=document.querySelector('[data-account-search]');input.focus();input.setSelectionRange(pos,pos)});
 dialog.addEventListener('change',ev=>{if(ev.target.name==='account'){
  const name=dialog.querySelector('[name=name]').value;draft.name=name===account(draft).name+' 签到'?ev.target.selectedOptions[0].text.split(' · ')[0]+' 签到':name;draft.account=+ev.target.value;wizard();
 }});

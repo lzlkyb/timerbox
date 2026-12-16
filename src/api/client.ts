@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
-import type { AppCloudDashboard, AppConfig, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState } from "./types";
+import type { AppCloudDashboard, AppConfig, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
 
 export const api = {
   getConfig: async () => {
@@ -28,9 +28,44 @@ export const api = {
   setAccountEnabled: (user: string, enabled: boolean) =>
     invoke<void>("set_account_enabled", { user, enabled }),
   addTask: (name: string, kind: TaskKind, plan?: TaskCreatePlan) => invoke<string>("add_task", { name, kind, plan }),
+  /** 新建刷步任务：按选中的账号拆成 N 条任务，返回各任务 id */
+  addZeppTasks: (name: string, plan: ZeppTaskPlan & { schedule: Schedule }) =>
+    invoke<string[]>("add_zepp_tasks", { name, plan }),
   assistCheckin: (taskId: string) => invoke<string>("preview_checkin", { taskId, assist: true }),
   previewCheckin: (taskId: string) => invoke<string>("preview_checkin", { taskId }),
   bindDaily: (binding: import("./types").DailyBinding, plan?: TaskCreatePlan) => invoke<string>("bind_daily", { ...binding, plan }),
+  /**
+   * 账号密码绑定：后端登录换凭据，用户不用去找访问令牌。
+   * `strategy` 决定存长期令牌还是存密码。
+   */
+  bindDailyLogin: (
+    args: { site: import("./types").DailySite; alias: string; target?: string; login: string; password: string; strategy: import("./types").LoginStrategy },
+    plan?: TaskCreatePlan,
+  ) => invoke<string>("bind_daily_login", { ...args, plan }),
+  /**
+   * WorkBuddy 登录：申请会话并打开系统浏览器。
+   * 返回 `state` 与要展示的地址，之后用 `pollWorkbuddyLogin` 等结果。
+   */
+  startWorkbuddyLogin: (site: string) =>
+    invoke<{ site: string; url: string; state: string }>("start_workbuddy_login", { site }),
+  /** 轮询一次登录结果。`status` 为 `pending` 时前端隔两秒再问 */
+  pollWorkbuddyLogin: (site: string, state: string) =>
+    invoke<
+      | { status: "pending" }
+      | { status: "ready"; name: string; email: string; account_type: string; expires_at: number }
+      | { status: "failed"; reason: string }
+    >("poll_workbuddy_login", { site, state }),
+  /** 登录成功后落盘：建任务或更新已有账号的授权 */
+  commitWorkbuddyLogin: (args: {
+    site: string;
+    state: string;
+    alias: string;
+    target?: string;
+    plan?: TaskCreatePlan;
+  }) => invoke<string>("commit_workbuddy_login", args),
+  /** 这个账号的登录还能用几天；`null` 表示旧版手工令牌，没有有效期信息 */
+  workbuddyLoginState: (taskId: string) =>
+    invoke<number | null>("workbuddy_login_state", { taskId }),
   addManualCheckin: (site: string, plan?: TaskCreatePlan) => invoke<string>("add_manual_checkin", { site, plan }),
   openWorkbuddy: () => invoke<void>("open_workbuddy"),
   confirmManualCheckin: (taskId: string, day: string) =>

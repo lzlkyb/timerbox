@@ -23,6 +23,9 @@ pub struct SnapshotTask {
     /// 任务时区（IANA 名），云端按它算业务日与到点时间
     #[serde(default = "default_tz")]
     pub timezone: String,
+    /// 刷步任务绑定的本机账号稳定 ID；旧客户端/旧任务缺省为空，落到 default 凭据
+    #[serde(default)]
+    pub zepp_account_id: Option<String>,
 }
 
 pub(super) fn default_tz() -> String {
@@ -132,6 +135,7 @@ pub async fn snapshot_with_handoffs(
         }
         let schedule_json = serde_json::to_string(&t.schedule)?;
         let tz = parse_timezone(&t.timezone);
+        let zepp_account_id = t.zepp_account_id.as_deref().unwrap_or("").trim();
         let executor = if t.executor.is_empty() {
             "local"
         } else {
@@ -140,13 +144,14 @@ pub async fn snapshot_with_handoffs(
         sqlx::query(
             "INSERT INTO tasks (tenant_id, device_id, local_id, kind, name, schedule_json, \
              executor, enabled, template_id, connection_local_id, cloud_capable, timezone, \
-             created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             zepp_account_id, created_at, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(tenant_id, device_id, local_id) DO UPDATE SET \
                kind = excluded.kind, name = excluded.name, schedule_json = excluded.schedule_json, \
                executor = excluded.executor, enabled = excluded.enabled, \
                template_id = excluded.template_id, connection_local_id = excluded.connection_local_id, \
                cloud_capable = excluded.cloud_capable, timezone = excluded.timezone, \
+               zepp_account_id = excluded.zepp_account_id, \
                updated_at = excluded.updated_at \
              WHERE excluded.updated_at >= tasks.updated_at OR ?",
         )
@@ -162,6 +167,7 @@ pub async fn snapshot_with_handoffs(
         .bind(&t.connection_local_id)
         .bind(t.cloud_capable)
         .bind(&tz)
+        .bind(zepp_account_id)
         .bind(now)
         .bind(if t.updated_at == 0 { now } else { t.updated_at })
         .bind(switching)
@@ -290,6 +296,21 @@ pub(super) fn validate_task(t: &SnapshotTask) -> Result<()> {
     if !t.schedule.is_object() {
         bail!("时间表格式不对");
     }
+    if let Some(account) = t.zepp_account_id.as_deref() {
+        let account = account.trim();
+        if !account.is_empty() {
+            if t.kind != "zepp-step" {
+                bail!("只有刷步任务可以绑定账号");
+            }
+            if account.len() > 120
+                || !account
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                bail!("任务绑定的账号标识不合法");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -358,5 +379,32 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn zepp_account_id_is_validated() {
+        let mut task: SnapshotTask = serde_json::from_value(json!({
+            "local_id": "zepp-1",
+            "kind": "zepp-step",
+            "name": "刷步",
+            "schedule": {},
+            "zepp_account_id": "acc-1_B"
+        }))
+        .unwrap();
+        validate_task(&task).unwrap();
+        task.zepp_account_id = Some("bad id!".into());
+        assert!(validate_task(&task).is_err());
+        task.zepp_account_id = Some("acc-1".into());
+        task.kind = "site-checkin".into();
+        assert!(validate_task(&task).is_err());
+        let legacy: SnapshotTask = serde_json::from_value(json!({
+            "local_id": "zepp-2",
+            "kind": "zepp-step",
+            "name": "刷步",
+            "schedule": {}
+        }))
+        .unwrap();
+        assert_eq!(legacy.zepp_account_id, None);
+        validate_task(&legacy).unwrap();
     }
 }

@@ -2,14 +2,19 @@ import { act } from "react";
 import { describe, expect, it } from "vitest";
 import {
   answer,
+  argsOf,
+  backend,
   button,
+  calls,
   click,
+  config,
   host,
   input,
   mocks,
   mount,
   settle,
   setupAppTest,
+  toast,
   type,
 } from "./harness";
 
@@ -27,6 +32,56 @@ async function escapeKey() {
 }
 
 describe("新建任务弹窗", () => {
+  it("仅展开高级选项不会被当作未保存的修改", async () => {
+    await mount();
+    await click("新建任务");
+    await act(async () => { host.querySelector<HTMLButtonElement>(".create-advanced")!.click(); });
+    await escapeKey();
+    expect(dialog()).toBeNull();
+    expect(host.querySelector(".task-unsaved-dialog")).toBeNull();
+  });
+
+  it("输入后恢复原值不会多弹一次未保存提示", async () => {
+    await mount();
+    await click("新建任务");
+    const name = input(".create-name input");
+    await type(name, "临时名称");
+    await type(name, "");
+    await act(async () => { host.querySelector<HTMLElement>(".create-overlay")!.click(); });
+    expect(dialog()).toBeNull();
+    expect(host.querySelector(".task-unsaved-dialog")).toBeNull();
+  });
+
+  it("有输入时关闭需确认，继续编辑保留内容，放弃创建不落盘", async () => {
+    await mount();
+    await click("新建任务");
+    await type(input(".create-name input"), "未完成的任务");
+    await escapeKey();
+    expect(host.querySelector(".task-unsaved-dialog")?.textContent).toContain("尚有未保存的新任务");
+    await click("继续编辑");
+    expect(input(".create-name input").value).toBe("未完成的任务");
+    await act(async () => { host.querySelector<HTMLElement>(".create-overlay")!.click(); });
+    await click("放弃创建");
+    expect(dialog()).toBeNull();
+    expect(calls("add_zepp_tasks")).toHaveLength(0);
+  });
+
+  it("未命名时填写授权信息也有关闭保护", async () => {
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const selects = [...host.querySelectorAll<HTMLSelectElement>(".checkin-form select")];
+    await act(async () => {
+      selects[0].value = "xingchi";
+      selects[0].dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await type(input('input[name="access"]'), "test-only-token");
+    await escapeKey();
+    expect(host.querySelector(".task-unsaved-dialog")).not.toBeNull();
+    await click("继续编辑");
+    expect(input('input[name="access"]').value).toBe("test-only-token");
+  });
+
   it("点「新建任务」打开模态弹窗，焦点落在弹窗上", async () => {
     await mount();
     expect(dialog()).toBeNull();
@@ -85,6 +140,12 @@ describe("新建任务弹窗", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
+    // 用星驰：WorkBuddy 已改走登录流程，这里要测的是「提交中锁住弹窗」
+    const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => {
+      siteSelect.value = "xingchi";
+      siteSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await type(input('input[name="alias"]'), "主号");
     await type(input('input[name="access"]'), "token-1");
     await click("验证并创建任务");
@@ -106,5 +167,60 @@ describe("新建任务弹窗", () => {
     });
     await settle();
     expect(dialog()).toBeNull();
+  });
+
+  it("多个启用账号：多选后按账号各建一条刷步任务", async () => {
+    backend.config = config({
+      accounts: [
+        { id: "acc-1", user: "13800001111", password: "pw", enabled: true },
+        { id: "acc-2", user: "13900002222", password: "pw", enabled: true },
+        { id: "acc-3", user: "13700003333", password: "pw", enabled: false },
+      ],
+      tasks: [],
+    });
+    await mount();
+    await click("新建任务");
+    const form = host.querySelector('[role="dialog"] form')!;
+    const picks = [...form.querySelectorAll<HTMLInputElement>(".account-pick input")];
+    expect(picks).toHaveLength(2);
+    expect(picks.every((p) => !p.checked)).toBe(true);
+    expect(button("创建任务")?.disabled).toBe(true);
+    expect(form.textContent).toContain("138***1111");
+    expect(form.textContent).not.toContain("137***3333");
+
+    for (const pick of picks) {
+      await act(async () => { pick.click(); });
+    }
+    await type(input(".create-name input"), "晚间刷步");
+    expect(button("创建 2 条任务")?.disabled).toBe(false);
+    await click("创建 2 条任务");
+
+    expect(calls("add_task")).toHaveLength(0);
+    expect(argsOf("add_zepp_tasks")).toEqual({
+      name: "晚间刷步",
+      plan: {
+        schedule: { times: ["08:30", "12:39", "22:49"], weekdays: [0, 1, 2, 3, 4, 5, 6], jitter_mins: 10 },
+        account_ids: ["acc-1", "acc-2"],
+      },
+    });
+    expect(backend.config.tasks.map((t) => t.id)).toEqual(["zepp-step-1", "zepp-step-2"]);
+    expect(toast()).toContain("已添加 2 条刷步任务，每个账号一条");
+  });
+
+  it("只有一个启用账号时默认勾选，直接创建一条绑定该账号的任务", async () => {
+    backend.config = config({
+      accounts: [{ id: "acc-1", user: "13800001111", password: "pw", enabled: true }],
+      tasks: [],
+    });
+    await mount();
+    await click("新建任务");
+    const pick = host.querySelector<HTMLInputElement>(".account-pick input")!;
+    expect(pick.checked).toBe(true);
+    expect(button("创建任务")?.disabled).toBe(false);
+    await click("创建任务");
+    expect(argsOf("add_zepp_tasks")).toMatchObject({
+      plan: { account_ids: ["acc-1"] },
+    });
+    expect(toast()).toContain("已添加「刷步」任务");
   });
 });

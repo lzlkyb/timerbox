@@ -1,4 +1,6 @@
+import { maskUser } from "./api/helpers";
 import type {
+  Account,
   CheckinKind,
   CheckinOutcome,
   CheckinResult,
@@ -111,29 +113,79 @@ export function siteVerification(task: TaskConfig, auth: CheckinAuth | null) {
   return { assisted, siteAudit, pending };
 }
 
+/** 刷步任务绑定的账号此刻是什么状态。每条刷步任务只绑定一个账号。 */
+export type ZeppAccountState =
+  | { state: "bound"; account: Account }
+  | { state: "disabled"; account: Account }
+  | { state: "missing" }
+  | { state: "unbound" };
+
+export function zeppAccountState(
+  task: TaskConfig,
+  accounts: Account[],
+): ZeppAccountState | null {
+  if (task.kind !== "zepp-step") return null;
+  const id = (task.account_id ?? "").trim();
+  if (!id) return { state: "unbound" };
+  const account = accounts.find((a) => a.id === id);
+  if (!account) return { state: "missing" };
+  if (!account.enabled) return { state: "disabled", account };
+  return { state: "bound", account };
+}
+
+/** 刷步任务卡上的账号标签：脱敏账号，或说明为什么用不了。 */
+export function zeppAccountLabel(task: TaskConfig, accounts: Account[]): string {
+  const state = zeppAccountState(task, accounts);
+  if (!state) return "";
+  switch (state.state) {
+    case "bound":
+      return maskUser(state.account.user);
+    case "disabled":
+      return `${maskUser(state.account.user)}（已停用）`;
+    case "missing":
+      return "账号已不存在";
+    case "unbound":
+      return "未绑定账号";
+  }
+}
+
+/**
+ * 回执归属比较用的账号名：停用仍是同一个账号，不能带「（已停用）」后缀去和历史回执比，
+ * 否则同一个账号的最近结果会被当成「历史账号记录」。缺失或未绑定时用展示标签，
+ * 让旧回执明确显示为历史记录。
+ */
+export function zeppResultAccount(task: TaskConfig, accounts: Account[]): string | undefined {
+  const state = zeppAccountState(task, accounts);
+  if (!state) return undefined;
+  if (state.state === "bound" || state.state === "disabled") {
+    return maskUser(state.account.user);
+  }
+  return zeppAccountLabel(task, accounts);
+}
+
 /** 由云端执行的任务不在这台电脑上跑：「执行」按钮的说明，也是「全部执行一次」跳过它的原因 */
 const CLOUD_RUN_REASON = "这个任务由云端执行，不会在这台电脑上运行";
 
 /**
- * 「执行」是否可用。刷步要有启用的 Zepp 账号，签到要有可用的站点授权 ——
- * 授权失效时再执行只会再撞一次登录页。由云端执行的任务不在这台电脑上跑。
+ * 「执行」是否可用。刷步任务绑定的账号要存在且启用，签到要有可用的站点授权 ——
+ * 授权失效时再执行只会再撞一次登录页。由云端执行的任务不在这台电脑上不跑。
  */
 export function taskCanRun(
   task: TaskConfig,
-  enabledAccounts: number,
+  accounts: Account[],
   connections: SiteConnection[],
 ): boolean {
   if (!task.enabled) return false;
   if (task.cloud) return false;
   if (task.kind === "site-checkin") return checkinAuth(task, connections).state === "bound";
   if (task.kind === "manual-checkin" || task.kind === "daily-checkin") return true;
-  return enabledAccounts > 0;
+  return zeppAccountState(task, accounts)?.state === "bound";
 }
 
 /** 不能执行时给用户看的原因；不需要解释（比如任务已暂停）时为 null。 */
 export function runBlockReason(
   task: TaskConfig,
-  enabledAccounts: number,
+  accounts: Account[],
   connections: SiteConnection[],
 ): string | null {
   if (!task.enabled) return null;
@@ -145,30 +197,54 @@ export function runBlockReason(
     return null;
   }
   if (task.kind === "manual-checkin" || task.kind === "daily-checkin") return null;
-  return enabledAccounts === 0 ? "先添加并启用账号" : null;
+  switch (zeppAccountState(task, accounts)?.state) {
+    case "bound":
+      return null;
+    case "unbound":
+      return "先给任务选择一个账号";
+    case "missing":
+      return "绑定的账号已不存在，请重新选择账号";
+    case "disabled":
+      return "绑定的账号已停用，请启用或改选账号";
+    default:
+      return null;
+  }
 }
 
 /**
  * 这个任务此刻能不能由云端执行；不能时返回原因。与后端 `cloud_blocker` 是同一套规则、
- * 同一句话（任务卡原样显示它）：
- * - 刷步：云端每个用户名下只放得下一份 Zepp 账号，必须恰好有一个启用的账号；
+ * 同一句话（任务卡原样显示它，后端仍是最终判定，尤其是密码是否为空前端看不到）：
+ * - 刷步：任务必须绑定一个存在且启用的账号，且同一账号只能有一条云端刷步任务；
  * - 站点签到：云端没有浏览器，只有「独立签到接口 + 能回查状态」的站点靠接口就能完成。
  *
  * 不看任务是否启用、授权是否还在，与后端口径一致。
  */
 export function cloudBlockReason(
   task: TaskConfig,
-  enabledAccounts: number,
+  accounts: Account[],
+  tasks: TaskConfig[],
   templates: SiteTemplate[],
 ): string | null {
   if (task.kind === "manual-checkin") {
     return "签到提醒仅在本机执行，需要你手动完成签到";
   }
   if (task.kind === "daily-checkin") return null;
-  if (task.kind !== "site-checkin") {
-    return enabledAccounts === 1
-      ? null
-      : `云端刷步目前只支持单个启用的账号（当前启用了 ${enabledAccounts} 个）`;
+  if (task.kind === "zepp-step") {
+    const state = zeppAccountState(task, accounts);
+    if (state?.state === "unbound") return "刷步任务还没有绑定账号，请先编辑任务选择账号";
+    if (state?.state === "missing") return "刷步任务绑定的账号已不存在，请重新编辑任务选择账号";
+    if (state?.state === "disabled") {
+      return `刷步任务绑定的账号 ${maskUser(state.account.user)} 已停用`;
+    }
+    const id = (task.account_id ?? "").trim();
+    const duplicate = tasks.some(
+      (other) =>
+        other.id !== task.id &&
+        other.cloud &&
+        other.kind === "zepp-step" &&
+        (other.account_id ?? "").trim() === id,
+    );
+    return duplicate ? "这个账号已经有一条由云端执行的刷步任务" : null;
   }
   // 自行添加的站点模板存在配置里，所以只认后端给的模板列表
   const tpl = templates.find((t) => t.id === task.template);

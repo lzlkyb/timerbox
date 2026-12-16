@@ -287,7 +287,7 @@ src-tauri/src/              Rust 后端
 
 - **Windows 已跑通全链路真机验证**。macOS 的窗口层已进 CI（`macos-latest` 门禁 + universal 构建），但真机安装、拖拽手感与自动更新还差一次人工验收
 - 站点签到目前内置 AgentRouter 和 AnyRouter 模板，并可添加兼容的 New API / One API 站点。内置模板状态为「待验证」，用户添加的站点也需要逐站验收。AgentRouter 的跨日续登、签到日切及不同登录提供方的实际表现仍待真实账号验证
-- 云端执行目前只通过 mock 上游自动化测试，尚未用真实 WorkBuddy、星驰 API、New API 站点或 Zepp Life 账号验收。AgentRouter 的浏览器登录模板不能由云端执行；云端刷步只支持单个启用的 Zepp 账号
+- 云端执行目前只通过 mock 上游自动化测试，尚未用真实 WorkBuddy、星驰 API、New API 站点或 Zepp Life 账号验收。AgentRouter 的浏览器登录模板不能由云端执行；云端刷步每条任务绑定一个账号，同一账号只允许一条云端刷步任务，旧版云端与未绑定账号的旧任务仍兼容单账号 `default` 凭据
 - 依赖 Zepp 的非公开接口，官方改动可能导致某天突然失效。失效时日志里会有明确的 HTTP 状态与返回体
 - Windows 安装包没有代码签名证书，每次新版本首次运行都会被 SmartScreen 提示；macOS 包是 ad-hoc 签名（未公证），首次打开需要手动放行一次，详见[下载安装](#下载安装)
 

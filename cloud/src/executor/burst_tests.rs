@@ -52,9 +52,12 @@ async fn mock_load(
             }
         };
         app = match site {
-            Site::Workbuddy => app.route("/v2/billing/meter/checkin-activity-status", post(handle)),
+            Site::Workbuddy | Site::WorkbuddyAi => {
+                app.route("/v2/billing/meter/checkin-activity-status", post(handle))
+            }
             Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
             Site::Xingchi => app.route("/api/v1/user/checkin", get(handle)),
+            Site::Jianzhile => app.route("/api/user/checkin", get(handle)),
         };
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -97,6 +100,7 @@ async fn mock_load(
                 cloud_capable: true,
                 updated_at: 0,
                 timezone: "Asia/Shanghai".into(),
+                zepp_account_id: None,
             });
         }
         device::replace_snapshot(&pool, &dev, &tasks).await?;

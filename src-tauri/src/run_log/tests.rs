@@ -151,8 +151,16 @@ fn record_counts_follow_the_outcome() {
 // ---------- 云端执行的结果 ----------
 
 fn cloud_cfg() -> AppConfig {
+    let mut zepp = TaskConfig {
+        cloud: true,
+        ..TaskConfig::default_zepp_step()
+    };
+    if let TaskSpec::ZeppStep { account_id, .. } = &mut zepp.spec {
+        *account_id = "acc-runlog".into();
+    }
     AppConfig {
         accounts: vec![crate::config::Account {
+            id: "acc-runlog".into(),
             user: "a@b.c".into(),
             password: String::new(),
             enabled: true,
@@ -172,10 +180,7 @@ fn cloud_cfg() -> AppConfig {
             verification: Default::default(),
         }],
         tasks: vec![
-            TaskConfig {
-                cloud: true,
-                ..TaskConfig::default_zepp_step()
-            },
+            zepp,
             TaskConfig {
                 id: "site-checkin".into(),
                 name: "AgentRouter 签到".into(),
@@ -276,6 +281,21 @@ fn a_cloud_step_run_is_one_result_row() {
         uncertain.results[0].message,
         "结果待核实：云端写入后没有拿到明确的回读，请打开 Zepp Life 核对当天的步数"
     );
+}
+
+/// 云端回执缺账号标签时，也要按任务绑定的账号写，不能因为启用了多个账号就退化成泛称。
+#[test]
+fn a_cloud_step_run_without_a_server_label_uses_the_bound_account() {
+    let mut cfg = cloud_cfg();
+    cfg.accounts.push(crate::config::Account {
+        id: "acc-extra".into(),
+        user: "b@b.c".into(),
+        password: String::new(),
+        enabled: true,
+    });
+    let at = 1_765_491_605;
+    let ok = make_cloud_record(&cfg, &cloud_run("r", "zepp-step", "checked-in", at)).unwrap();
+    assert_eq!(ok.results[0].user, "a***c");
 }
 
 /// 只认这台电脑仍托付给云端的任务：别的设备同名的、已经删掉的、改回本地的都不记。

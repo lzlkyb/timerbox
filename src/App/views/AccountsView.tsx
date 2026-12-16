@@ -1,7 +1,7 @@
 import { useState } from "react";
 import "./secondary.css";
 import { CircleAlert, ShieldCheck, Info, Plus, Trash2, UserRound, UsersRound, Search, Gift } from "lucide-react";
-import { maskUser, type Account, type BindProgress, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
+import { maskUser, type Account, type BindProgress, type DailySite, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
 import AccountAddModal from "./AccountAddModal";
 
 interface Props {
@@ -57,7 +57,7 @@ export default function AccountsView({
   const term = query.trim().toLowerCase();
   const matches = (...values: string[]) => values.some(value => value.toLowerCase().includes(term));
   const daily = tasks?.filter(t => t.kind === "daily-checkin") ?? [];
-  const dailySite = { workbuddy: "WorkBuddy", xingchi: "星驰 API", agentrouter: "AgentRouter", "agentrouter-claim": "AgentRouter" };
+  const dailySite: Record<DailySite, string> = { workbuddy: "WorkBuddy", "workbuddy-ai": "WorkBuddy 国际版", xingchi: "星驰 API", agentrouter: "AgentRouter", "agentrouter-claim": "AgentRouter", jianzhile: "简直了" };
   const zepp = tasks?.filter(t => t.kind === "zepp-step");
   // 脱敏标签可能相同，只按授权 ID 合并同一个站点账号的任务。
   const sites = connections.map(connection => {
@@ -71,7 +71,8 @@ export default function AccountsView({
   const visibleDaily = onlyExpired ? [] : daily.filter(t => matches(dailySite[t.site], t.name));
   const visibleSites = (onlyExpired ? expiredSites : sites).filter(({ connection, linked }) =>
     matches(templates.find(t => t.id === connection.template)?.label ?? connection.template, connection.account_label, ...linked.map(t => t.name)));
-  const visibleAccounts = accounts.filter(a => matches("Zepp Life", maskUser(a.user), ...(zepp ?? []).map(t => t.name)));
+  const visibleAccounts = accounts.filter(a => matches("Zepp Life", maskUser(a.user), ...(zepp ?? []).filter(t => t.account_id === a.id).map(t => t.name)));
+  const visibleEnabledAccounts = visibleAccounts.filter(account => account.enabled).length;
 
   function related(list: TaskConfig[]) {
     return list.length ? list.map(task => (
@@ -93,19 +94,21 @@ export default function AccountsView({
           </button>
         </div>
 
-        {(query || daily.length + sites.length + accounts.length > 0) && <div className="task-list-toolbar">
+        {(query || daily.length + sites.length + accounts.length > 0) && <div className="task-list-toolbar account-toolbar">
           <label className="task-search"><Search size={15} aria-hidden="true" />
             <input type="search" aria-label="搜索账号或关联任务" placeholder="搜索账号或关联任务" value={query} onChange={e => setQuery(e.target.value)} />
           </label>
+          {expiredSites.length > 0 && <button className="btn btn-ghost btn-sm" aria-pressed={onlyExpired} onClick={() => setIssuesOnly(!issuesOnly)}>
+            <CircleAlert size={14} aria-hidden="true" />{onlyExpired ? "查看全部" : "只看异常"}
+          </button>}
+          {expiredSites.length > 0 && <small className="account-issue-count">· {expiredSites.length}</small>}
+          <span className="account-summary">{visibleEnabledAccounts} 个已启用 · {visibleAccounts.length} 个刷步账号</span>
           {term && !visibleDaily.length && !visibleSites.length && (onlyExpired || !visibleAccounts.length) && <small role="status">没有匹配的账号</small>}
         </div>}
         {expiredSites.length > 0 && (
           <div className="secondary-alert">
             <CircleAlert size={16} aria-hidden="true" />
             <span>{expiredSites.length} 个授权需更新，影响 {affected} 项任务</span>
-            <button className="btn btn-ghost btn-sm" aria-pressed={onlyExpired} onClick={() => setIssuesOnly(!onlyExpired)}>
-              {onlyExpired ? "查看全部" : "只看异常"}
-            </button>
           </div>
         )}
         {binding && <div className="secondary-line" role="status">
@@ -171,13 +174,14 @@ export default function AccountsView({
           )}
           {visibleAccounts.map((account) => {
             const name = maskUser(account.user);
+            const bound = (zepp ?? []).filter(t => t.account_id === account.id);
             return (
-              <div className="account" key={account.user}>
+              <div className="account" key={account.id}>
                 <div className="account-identity">
                   <UserRound size={18} aria-hidden="true" />
                   <div>
                     <strong>{name}</strong> <small>{account.enabled ? "已启用" : "已停用"}</small>
-                    {zepp && account.enabled && related(zepp)}
+                    {(account.enabled || bound.length > 0) && related(bound)}
                   </div>
                 </div>
                 <input
@@ -223,7 +227,7 @@ export default function AccountsView({
                   )}
                 </div>
                 {confirmRemove === account.user && <div className="account-impact is-error" role="alert">
-                  将清除 {name} 的登录缓存。{zepp && account.enabled && "影响 " + zepp.length + " 项刷步任务，任务将保留。"}
+                  将清除 {name} 的登录缓存。{bound.length > 0 && "影响 " + bound.length + " 项刷步任务，任务将保留。"}
                 </div>}
               </div>
             );

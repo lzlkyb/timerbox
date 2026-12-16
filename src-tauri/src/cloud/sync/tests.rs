@@ -15,6 +15,7 @@ fn cfg() -> AppConfig {
                     jitter_mins: 0,
                 },
                 spec: TaskSpec::ZeppStep {
+                    account_id: String::new(),
                     min_step: 100,
                     max_step: 200,
                     verify: true,
@@ -403,6 +404,37 @@ fn the_notice_says_what_happened_to_the_tasks() {
     let unsaved = revoked_notice(2, Some("只读"));
     assert!(unsaved.contains("2 个任务没能改回本地执行"));
     assert!(unsaved.contains("手动关闭「由云端执行」"));
+}
+
+#[test]
+fn zepp_account_id_is_sent_only_when_the_cloud_supports_it() {
+    let mut c = cfg();
+    if let TaskSpec::ZeppStep { account_id, .. } = &mut c.tasks[0].spec {
+        *account_id = "acc-alice".into();
+    }
+    // 旧云端是 deny_unknown_fields：多一个字段整份快照会被拒收
+    let legacy = snapshot_with_capability(&c, false, false);
+    assert!(
+        task_of(&legacy, "zepp-step")
+            .get("zepp_account_id")
+            .is_none()
+    );
+    let new = snapshot_with_capability(&c, false, true);
+    assert_eq!(task_of(&new, "zepp-step")["zepp_account_id"], "acc-alice");
+
+    // 没绑定账号的任务不带这个字段
+    c.tasks[0].spec = TaskSpec::ZeppStep {
+        account_id: String::new(),
+        min_step: 100,
+        max_step: 200,
+        verify: true,
+    };
+    let unbound = snapshot_with_capability(&c, false, true);
+    assert!(
+        task_of(&unbound, "zepp-step")
+            .get("zepp_account_id")
+            .is_none()
+    );
 }
 
 #[test]

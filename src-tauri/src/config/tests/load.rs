@@ -12,6 +12,7 @@ pub(super) fn unreadable_config_blocks_writes_instead_of_overwriting() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut cfg = AppConfig::default();
     cfg.accounts.push(Account {
+        id: "acc-1".into(),
         user: "13800138000".into(),
         password: "secret".into(),
         enabled: true,
@@ -75,6 +76,7 @@ pub(super) fn config_misjudged_by_an_older_version_is_reclaimed() {
     std::fs::create_dir_all(&dir).unwrap();
     let real = AppConfig {
         accounts: vec![Account {
+            id: "acc-1".into(),
             user: "13800138000".into(),
             password: "secret".into(),
             enabled: true,
@@ -140,6 +142,7 @@ pub(super) fn nothing_is_reclaimed_over_user_data_or_without_checkin_data() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut real = AppConfig::default();
     real.accounts.push(Account {
+        id: "acc-1".into(),
         user: "13800138000".into(),
         password: "secret".into(),
         enabled: true,
@@ -150,6 +153,7 @@ pub(super) fn nothing_is_reclaimed_over_user_data_or_without_checkin_data() {
     // 用户在旧版本里重新填了账号：以他现在的为准
     let mut edited = AppConfig::default();
     edited.accounts.push(Account {
+        id: "acc-2".into(),
         user: "13900139000".into(),
         password: "new".into(),
         enabled: true,

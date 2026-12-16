@@ -1,5 +1,38 @@
 use super::*;
 
+/// 一条任务只跑它绑定的那个账号：绑定不存在或已停用时不执行任何账号，也不联网。
+#[test]
+fn run_bound_only_runs_the_bound_enabled_account() {
+    let dir = std::env::temp_dir().join(format!("timerbox_runbound_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = AppConfig {
+        accounts: vec![
+            Account {
+                id: "acc-on".into(),
+                user: "on@example.com".into(),
+                password: "pw".into(),
+                enabled: true,
+            },
+            Account {
+                id: "acc-off".into(),
+                user: "off@example.com".into(),
+                password: "pw".into(),
+                enabled: false,
+            },
+        ],
+        ..AppConfig::default()
+    };
+    let p = StepParams {
+        min_step: 100,
+        max_step: 200,
+        verify: false,
+    };
+    assert!(run_bound(&cfg, "acc-off", p, &dir).is_empty());
+    assert!(run_bound(&cfg, "acc-gone", p, &dir).is_empty());
+    assert!(run_bound(&cfg, "", p, &dir).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn settled(readback: Option<Readback>) -> AccountResult {
     after_submit(
         "138***8000",

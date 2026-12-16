@@ -32,20 +32,21 @@ pub fn set_password(
         .find(|a| a.user == target || a.user == user)
         .ok_or_else(|| "账号不存在".to_string())?;
     acc.password = password;
+    let account_id = acc.id.clone();
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
-    // 有刷步任务由云端执行、而云端拿着的正是这个账号的密码时：密码换了，云端那份要
-    // 跟着换。云端刷步的前提是恰好一个启用的账号，所以「就是这个账号」等价于它是
-    // 唯一启用的那个。
-    let enabled: Vec<&Account> = cfg.accounts.iter().filter(|a| a.enabled).collect();
-    let cloud_uses_it = matches!(enabled.as_slice(), [one] if one.user == target);
-    let cloud_zepp = cfg
+    // 密码换了：绑定这个账号、由云端执行的刷步任务，云端手里那份凭据也要跟着换。
+    let bound: Vec<String> = cfg
         .tasks
         .iter()
-        .find(|t| t.cloud && matches!(t.spec, TaskSpec::ZeppStep { .. }))
-        .map(|t| t.id.clone());
+        .filter(|t| {
+            t.cloud
+                && matches!(&t.spec, TaskSpec::ZeppStep { account_id: id, .. } if id.trim() == account_id.trim())
+        })
+        .map(|t| t.id.clone())
+        .collect();
     drop(cfg);
-    if cloud_uses_it && let Some(task) = cloud_zepp {
-        creds::refresh_zepp(app, task);
+    for task in bound {
+        creds::refresh_zepp(app.clone(), task);
     }
     Ok(())
 }
@@ -66,21 +67,38 @@ pub fn add_account_core(state: &AppState, user: &str, password: &str) -> Result<
     }
     // 统一成规范写法，避免 13800138000 与 +8613800138000 被当成两个账号
     let user = auth::normalize_user(trimmed);
-    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-    if cfg.accounts.iter().any(|a| a.user == user) {
+    let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    if current.accounts.iter().any(|a| a.user == user) {
         return Err("账号已存在".into());
     }
+    let mut cfg = current.clone();
+    let had_enabled = cfg.accounts.iter().any(|a| a.enabled);
+    let id = config::new_account_id();
     cfg.accounts.push(Account {
+        id: id.clone(),
         user,
         password: password.to_string(),
         enabled: true,
     });
-    // 有刷步任务由云端执行时，云端只认得一个启用的账号。先过检查再落盘
-    if let Err(e) = config::check_cloud(&cfg) {
-        cfg.accounts.pop();
-        return Err(e);
+    // 之前一个启用账号都没有（旧任务因此没绑定）：把这个新账号绑定给这些任务
+    if !had_enabled {
+        for task in &mut cfg.tasks {
+            if task.cloud {
+                continue;
+            }
+            if let TaskSpec::ZeppStep { account_id, .. } = &mut task.spec
+                && account_id.trim().is_empty()
+            {
+                *account_id = id.clone();
+            }
+        }
     }
-    config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())
+    // 已经上云的任务必须仍满足云端执行前提
+    config::check_cloud(&cfg)?;
+    config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
+    state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+    *current = cfg;
+    Ok(())
 }
 
 /// 删除账号，连同它的登录凭据。
@@ -128,9 +146,14 @@ fn remove_account_core(state: &AppState, user: &str, wait: Duration) -> Result<(
             .map_err(|e| format!("账号没有删除：它的登录凭据没能从磁盘清除（{e}）"))?;
     }
 
-    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = current.clone();
     cfg.accounts.retain(|a| a.user != target && a.user != user);
-    config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())
+    config::sanitize(&mut cfg)?;
+    config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
+    state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+    *current = cfg;
+    Ok(())
 }
 
 #[tauri::command]
@@ -144,20 +167,19 @@ pub fn set_account_enabled(
 
 /// `set_account_enabled` 的内核，理由同 [`add_account_core`]。
 pub fn set_account_enabled_core(state: &AppState, user: &str, enabled: bool) -> Result<(), String> {
-    let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(index) = cfg.accounts.iter().position(|a| a.user == user) else {
-        return config::save(&state.data_dir, &cfg).map_err(|e| e.to_string());
+    let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(index) = current.accounts.iter().position(|a| a.user == user) else {
+        return Ok(());
     };
-    // 拨回去要还原成**原来的**状态，不能取反：把已经停用的账号再停用一次
-    // （幂等调用、界面连点）时取反会把它意外启用，而这次调用本来什么都没要改。
-    let was = cfg.accounts[index].enabled;
+    let mut cfg = current.clone();
     cfg.accounts[index].enabled = enabled;
-    // 有刷步任务由云端执行时，启用账号的个数是它的前提：不满足就把开关拨回去
-    if let Err(e) = config::check_cloud(&cfg) {
-        cfg.accounts[index].enabled = was;
-        return Err(e);
-    }
-    config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())
+    // 由云端执行的刷步任务绑定的账号停用/缺失会被拦下并说明怎么办
+    config::check_cloud(&cfg)?;
+    config::sanitize(&mut cfg)?;
+    config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
+    state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+    *current = cfg;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -179,6 +201,7 @@ mod tests {
         let user = auth::normalize_user("13800138000");
         let cfg = AppConfig {
             accounts: vec![Account {
+                id: "acc-1".into(),
                 user: user.clone(),
                 password: "pw".into(),
                 enabled: true,
@@ -237,34 +260,34 @@ mod tests {
         cleanup(&dir);
     }
 
-    /// 刷步任务由云端执行的前提是恰好一个启用的账号。开着的时候，加账号、停用、删除
-    /// 都会被挡下来并说明怎么办 —— 否则那个任务会变成云端不跑、本地也不跑。
+    /// 云端刷步任务绑定着某个账号时：加新账号不影响它；停用、删除被绑定的账号都要挡住
+    /// 并说明怎么办 —— 否则那个任务会变成云端不跑、本地也不跑。
     #[test]
     fn account_changes_cannot_break_a_task_running_in_the_cloud() {
         let dir = tmp_dir("cloud");
         let user = auth::normalize_user("13800138000");
         let mut cfg = AppConfig {
             accounts: vec![Account {
+                id: "acc-1".into(),
                 user: user.clone(),
                 password: "pw".into(),
                 enabled: true,
             }],
             ..AppConfig::default()
         };
+        if let TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
+            *account_id = "acc-1".into();
+        }
         cfg.tasks[0].cloud = true;
         config::save(&dir, &cfg).unwrap();
         let state = AppState::new(dir.clone(), cfg);
 
-        let err = add_account_core(&state, "a@b.c", "pw").unwrap_err();
-        assert!(err.contains("云端刷步目前只支持单个启用的账号"), "{err}");
-        assert!(err.contains("请先关闭"), "{err}");
-        assert_eq!(
-            state.config.lock().unwrap().accounts.len(),
-            1,
-            "被拒绝的添加不能留下账号"
-        );
+        // 新加账号不影响已绑定的云端任务
+        add_account_core(&state, "a@b.c", "pw").unwrap();
+        assert_eq!(state.config.lock().unwrap().accounts.len(), 2);
 
         let err = set_account_enabled_core(&state, &user, false).unwrap_err();
+        assert!(err.contains("已停用"), "{err}");
         assert!(err.contains("请先关闭"), "{err}");
         assert!(
             state.config.lock().unwrap().accounts[0].enabled,
@@ -272,12 +295,12 @@ mod tests {
         );
         assert!(config::load(&dir).accounts[0].enabled, "磁盘上也没动");
 
-        assert!(remove_account_core(&state, &user, Duration::ZERO).is_err());
-        assert_eq!(state.config.lock().unwrap().accounts.len(), 1);
+        let err = remove_account_core(&state, &user, Duration::ZERO).unwrap_err();
+        assert!(err.contains("已不存在"), "{err}");
+        assert_eq!(state.config.lock().unwrap().accounts.len(), 2);
 
         // 关掉云端执行之后，这些操作照常
         state.config.lock().unwrap().tasks[0].cloud = false;
-        add_account_core(&state, "a@b.c", "pw").unwrap();
         set_account_enabled_core(&state, &user, false).unwrap();
         remove_account_core(&state, &user, Duration::ZERO).unwrap();
         assert_eq!(state.config.lock().unwrap().accounts.len(), 1);
@@ -292,18 +315,23 @@ mod tests {
         let user = auth::normalize_user("13800138000");
         let mut cfg = AppConfig {
             accounts: vec![Account {
+                id: "acc-1".into(),
                 user: user.clone(),
                 password: "pw".into(),
                 enabled: false,
             }],
             ..AppConfig::default()
         };
+        if let TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
+            *account_id = "acc-1".into();
+        }
         cfg.tasks[0].cloud = true;
-        // 这份配置本身已经不满足云端执行的前提（0 个启用账号），直接摆进内存
+        // 这份配置本身已经不满足云端执行的前提（绑定账号停用），直接摆进内存
         let state = AppState::new(dir.clone(), cfg);
 
         let err = set_account_enabled_core(&state, &user, false).unwrap_err();
-        assert!(err.contains("云端刷步"), "{err}");
+        assert!(err.contains("已停用"), "{err}");
+        assert!(err.contains("请先关闭"), "{err}");
         assert!(
             !state.config.lock().unwrap().accounts[0].enabled,
             "幂等的停用不该把开关拨成启用"

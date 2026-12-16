@@ -8,7 +8,7 @@ use crate::cloud::client::{CloudClient, CloudTrigger, Meta};
 use crate::cloud::creds;
 use crate::cloud::store::{self, CloudState};
 use crate::cloud::sync;
-use crate::config::{self, Account, AppConfig, TaskSpec};
+use crate::config::{self, AppConfig, TaskSpec};
 
 #[derive(Serialize)]
 pub struct CloudView {
@@ -96,19 +96,20 @@ fn cfg_of(state: &AppState) -> AppConfig {
 /// 显示的是同一个账号；刷步按「唯一启用的账号」算，多账号时 `current` 留空 ——
 /// 那时 `cloud_blocker` 已经在任务卡上说明为什么不能上云了。
 fn creds_view(cfg: &AppConfig, st: &CloudState) -> Vec<CloudCred> {
-    let enabled: Vec<&Account> = cfg.accounts.iter().filter(|a| a.enabled).collect();
     cfg.tasks
         .iter()
         .filter(|t| t.cloud)
         .filter_map(|t| {
-            let key = creds::CredentialKey::of(t);
+            let key = creds::CredentialKey::of(t, st);
             let current = match &t.spec {
                 TaskSpec::DailyCheckin { .. } => t.name.clone(),
                 TaskSpec::ManualCheckin { .. } => return None,
-                TaskSpec::ZeppStep { .. } => match enabled.as_slice() {
-                    [one] => config::mask_user(&one.user),
-                    _ => String::new(),
-                },
+                TaskSpec::ZeppStep { account_id, .. } => cfg
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == *account_id)
+                    .map(|a| config::mask_user(&a.user))
+                    .unwrap_or_default(),
                 TaskSpec::SiteCheckin { connection, .. } => cfg
                     .site_connections
                     .iter()
@@ -507,12 +508,20 @@ mod tests {
     fn zepp_config(user: &str) -> AppConfig {
         let mut cfg = AppConfig {
             accounts: vec![Account {
+                id: config::new_account_id(),
                 user: user.into(),
                 password: "pw".into(),
                 enabled: true,
             }],
             ..AppConfig::default()
         };
+        let account_id = cfg.accounts[0].id.clone();
+        if let TaskSpec::ZeppStep {
+            account_id: bound, ..
+        } = &mut cfg.tasks[0].spec
+        {
+            *bound = account_id;
+        }
         cfg.tasks[0].cloud = true;
         cfg
     }
@@ -530,7 +539,7 @@ mod tests {
         assert_eq!(creds[0].label, "", "没传过就没有云端账号");
         assert_eq!(creds[0].current, config::mask_user("13800138000"));
 
-        let key = creds::CredentialKey::of(&cfg.tasks[0]);
+        let key = creds::CredentialKey::of(&cfg.tasks[0], &st);
         st.cred_labels
             .insert(key.slug(), config::mask_user("13900139000"));
         let creds = creds_view(&cfg, &st);

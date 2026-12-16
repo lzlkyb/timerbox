@@ -17,6 +17,10 @@ pub mod mac_window;
 pub mod marker;
 pub mod migrate;
 pub mod net;
+/// New API 系站点的账号密码登录（换长期令牌 / 保存密码两条路）。
+/// 与云端共用同一份实现，避免两端对同一协议的判断出现漂移。
+#[path = "../../cloud/src/newapi_login.rs"]
+pub mod newapi_login;
 pub mod notify;
 #[path = "../../cloud/src/执行读数.rs"]
 pub mod readings;
@@ -33,6 +37,9 @@ pub mod update;
 pub mod vault;
 pub mod window;
 pub mod window_guard;
+/// WorkBuddy 官方登录与续期。与云端共用同一份实现，避免两端协议漂移。
+#[path = "../../cloud/src/workbuddy_login.rs"]
+pub mod workbuddy_login;
 pub mod zepp;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -371,11 +378,17 @@ pub fn run() {
             commands::set_password,
             commands::set_account_enabled,
             commands::add_task,
+            commands::add_zepp_tasks,
             commands::preview_checkin,
             commands::add_manual_checkin,
             commands::confirm_manual_checkin,
             commands::open_workbuddy,
             commands::bind_daily,
+            commands::bind_daily_login,
+            commands::start_workbuddy_login,
+            commands::poll_workbuddy_login,
+            commands::commit_workbuddy_login,
+            commands::workbuddy_login_state,
             commands::remove_task,
             commands::list_checkin_templates,
             commands::probe_site,

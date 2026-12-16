@@ -23,13 +23,25 @@ fn an_empty_local_schedule_says_when_the_cloud_runs_it_instead() {
     let dir = std::env::temp_dir().join(format!("timerbox_nextrun_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
 
-    let local = AppState::new(dir.clone(), AppConfig::default());
+    let mut local_cfg = AppConfig {
+        accounts: vec![crate::config::Account {
+            id: "acc-1".into(),
+            user: "a@b.c".into(),
+            password: "pw".into(),
+            enabled: true,
+        }],
+        ..AppConfig::default()
+    };
+    if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut local_cfg.tasks[0].spec {
+        *account_id = "acc-1".into();
+    }
+    let local = AppState::new(dir.clone(), local_cfg.clone());
     assert!(
         next_run_text(&local).contains('（'),
         "有本地任务：是倒计时，如「08:30（10小时5分后）」"
     );
 
-    let mut cfg = AppConfig::default();
+    let mut cfg = local_cfg;
     cfg.tasks[0].cloud = true;
     let delegated = AppState::new(dir.clone(), cfg);
     assert_eq!(next_run_text(&delegated), "由云端按计划执行");

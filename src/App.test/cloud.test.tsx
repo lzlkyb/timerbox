@@ -52,7 +52,7 @@ describe("云端控制面", () => {
   });
 
   it("读取连接期间本地可执行，状态明确后点云端只提交一次", async () => {
-    backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
     let ready!: (state: CloudState) => void;
     let finish!: () => void;
     const state = new Promise<CloudState>((resolve) => { ready = resolve; });
@@ -83,7 +83,7 @@ describe("云端控制面", () => {
   });
 
   it("登录失败保留原任务和邮箱，清空密码，取消后不执行切换", async () => {
-    backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
     mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
       if (name === "cloud_login") throw "密码不正确";
       return answer(name, args);
@@ -118,7 +118,7 @@ describe("云端控制面", () => {
   });
 
   it("任务卡原地打开首次连接面板，取消后不切换也不离开计划页", async () => {
-    backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
     await mount();
     const location = host.querySelector<HTMLButtonElement>('.task-location button');
     await press(location, "任务执行位置");
@@ -176,7 +176,7 @@ describe("云端控制面", () => {
   });
 
   it("本地启动不要求云端登录；切换云端任务时才打开登录面板", async () => {
-    backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
     await mount();
     expect(calls("cloud_login")).toHaveLength(0);
     expect(calls("get_app_cloud_dashboard")).toHaveLength(0);
@@ -190,7 +190,7 @@ describe("云端控制面", () => {
   });
 
   it("登录后回到原任务并完成云端切换", async () => {
-    backend.config = config({ accounts: [{ user: "a@b.c", password: "", enabled: true }] });
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
     await mount();
     await press(host.querySelector<HTMLButtonElement>(".expand-task"), "展开设置");
     await act(async () => { input('input[aria-label="由云端执行"]').click(); });
@@ -420,7 +420,7 @@ describe("云端控制面", () => {
 });
 
 describe("由云端执行", () => {
-  const account = { user: "a@b.c", password: "", enabled: true };
+  const account = { id: "acc-1", user: "a@b.c", password: "", enabled: true };
 
   function cloudSwitch(): HTMLInputElement {
     return input('input[aria-label="由云端执行"]');

@@ -1,20 +1,18 @@
 use super::*;
 
-/// 那唯一一个启用的 Zepp 账号。不是恰好一个时报 [`AppConfig::cloud_blocker`] 的原因。
+/// 刷步任务绑定的账号：存在、启用、有密码。不满足时给出 [`AppConfig::cloud_blocker`] 的原因。
 pub(super) fn zepp_account<'a>(
     cfg: &'a AppConfig,
     task: &TaskConfig,
 ) -> Result<&'a Account, String> {
-    let enabled: Vec<&Account> = cfg.accounts.iter().filter(|a| a.enabled).collect();
-    match enabled.as_slice() {
-        [one] => Ok(one),
-        _ => Err(cfg
-            .cloud_blocker(task)
-            .unwrap_or_else(|| "云端刷步目前只支持单个启用的账号".into())),
-    }
+    let TaskSpec::ZeppStep { account_id, .. } = &task.spec else {
+        return Err("这不是刷步任务".into());
+    };
+    cfg.zepp_account_of(account_id)
+        .map_err(|reason| cfg.cloud_blocker(task).unwrap_or(reason))
 }
 
-/// 刷步任务的凭据：那唯一一个启用的账号，加上这个任务的步数区间与是否回读。
+/// 刷步任务的凭据：绑定的那个账号，加上这个任务的步数区间与是否回读。
 ///
 /// 云端拿着这一份照着做：登录、按区间随机、回读。所以区间或回读开关在本地改了，
 /// 要重新上传一次（见 [`refresh_zepp`]）。
@@ -23,7 +21,8 @@ pub fn zepp_payload(cfg: &AppConfig, task: &TaskConfig) -> Result<Value, String>
         min_step,
         max_step,
         verify,
-    } = task.spec
+        ..
+    } = &task.spec
     else {
         return Err("这不是刷步任务".into());
     };
@@ -61,7 +60,7 @@ pub fn refresh_zepp(app: AppHandle, task_id: String) {
         let Some(task) = cfg.tasks.iter().find(|t| t.id == task_id && t.cloud) else {
             return;
         };
-        let key = CredentialKey::of(task);
+        let key = CredentialKey::of(task, &st);
         let failed = |what: String| {
             log::warn!("云端刷步的参数没有更新: {what}");
             store::note_cred_issue(&data_dir, &key.slug(), &what);
@@ -78,4 +77,68 @@ pub fn refresh_zepp(app: AppHandle, task_id: String) {
             failed(e);
         }
     });
+}
+
+/// 旧云端升级到支持多账号（快照协议 ≥ 3）后的一次性迁移：
+/// 把每个云端刷步任务的凭据改存到 `zepp-account:<account_id>`，推一份带账号绑定的快照，
+/// 成功后本地切到账号主体并删掉旧的 `zepp-account:default`。
+///
+/// 必须在 `PUSH_LOCK` 内调用，避免与普通快照推送互相覆盖。
+pub(crate) fn migrate_zepp_accounts(app: &AppHandle, client: &CloudClient) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let data_dir = state.data_dir.clone();
+    let cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    // 先上传所有账号主体凭据：失败就退回旧的 default 路径，云端任务照常跑
+    for task in cfg
+        .tasks
+        .iter()
+        .filter(|t| t.cloud && matches!(t.spec, TaskSpec::ZeppStep { .. }))
+    {
+        let TaskSpec::ZeppStep { account_id, .. } = &task.spec else {
+            continue;
+        };
+        let id = account_id.trim();
+        if id.is_empty() {
+            return Err(format!("任务「{}」还没有绑定账号", task.name));
+        }
+        let key = CredentialKey {
+            kind: KIND_ZEPP,
+            subject: id.to_string(),
+        };
+        let payload = zepp_payload(&cfg, task)?;
+        let label = config::mask_user(text(&payload, "username"));
+        upload(client, &data_dir, &key, label, String::new(), payload)?;
+    }
+    // 凭据已就位，推一份带账号绑定的快照。这一步成功后云端才开始按账号主体找凭据。
+    let st = store::load(&data_dir);
+    let snapshot = sync::snapshot_with_capability(&cfg, st.cloud_tasks_only, true);
+    sync::send_snapshot_now(app, client, &snapshot)?;
+    // 从这里起本地也按账号主体找凭据；旧的 default 清理失败只留标记，下次同步再试
+    let mut st = store::load(&data_dir);
+    st.zepp_accounts_migrated = true;
+    st.zepp_default_pending_cleanup = true;
+    store::save(&data_dir, &st).map_err(|e| format!("保存云端迁移状态失败: {e}"))?;
+    cleanup_zepp_default(client, &data_dir);
+    Ok(())
+}
+
+/// 清理迁移前留在云端的那份默认刷步凭据。失败只保留待清理标记，下次同步再试。
+pub(crate) fn cleanup_zepp_default(client: &CloudClient, data_dir: &Path) {
+    match client.delete_credential(KIND_ZEPP, ZEPP_SUBJECT) {
+        Ok(()) => {
+            let mut st = store::load(data_dir);
+            if st.zepp_default_pending_cleanup {
+                st.zepp_default_pending_cleanup = false;
+                if let Err(e) = store::save(data_dir, &st) {
+                    log::warn!("保存默认凭据清理状态失败: {e}");
+                }
+            }
+            store::forget_cred(data_dir, &format!("{KIND_ZEPP}:{ZEPP_SUBJECT}"));
+        }
+        Err(e) => log::warn!("旧的默认刷步凭据没有删掉，下次同步再试: {e}"),
+    }
 }

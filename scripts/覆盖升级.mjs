@@ -112,7 +112,12 @@ export function prepare(dir, url, os = process.platform, history = null) {
     edit('src/store.rs', /fn local_key\(\) -> Option<\[u8; 32\]> \{[\s\S]*?\n\}/g,
       'fn local_key() -> Option<[u8; 32]> { Some(*b"' + randomUUID().replaceAll('-', '') + '") }');
   }
-  edit('src/runner/mod.rs', /let r = run_account\(account, p, &mut tokens\);/g, 'let r = crate::probe::simulate(account);');
+  // v0.2.4 是旧版循环（`let r = ...`），当前版一条任务只跑绑定账号（`let result = ...`）。
+  if (history?.old) {
+    edit('src/runner/mod.rs', /let r = run_account\(account, p, &mut tokens\);/g, 'let r = crate::probe::simulate(account);');
+  } else {
+    edit('src/runner/mod.rs', /let result = run_account\(account, p, &mut tokens\);/g, 'let result = crate::probe::simulate(account);');
+  }
   if (os === 'darwin') {
     fs.copyFileSync(join(root, 'scripts/Mac验收.rs'), join(base, 'src/Mac验收.rs'));
     fs.copyFileSync(join(root, 'scripts/窗口截图.m'), join(base, '窗口截图.m'));

@@ -57,6 +57,7 @@ pub(super) fn send_snapshot(
         if sent["cloud"] == false {
             pull_once(app, client)?.ok_or("等待同步云端结果")?;
         }
+        let st = super::store::load(&state.data_dir);
         let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = cfg.clone();
         let last = confirm(&mut next, id, ack)?;
@@ -64,7 +65,7 @@ pub(super) fn send_snapshot(
             .tasks
             .iter()
             .find(|t| t.id == *id && !t.cloud)
-            .map(creds::CredentialKey::of);
+            .map(|t| creds::CredentialKey::of(t, &st));
         if key
             .as_ref()
             .is_some_and(|k| k.kind == crate::daily::Site::AgentrouterClaim.credential())

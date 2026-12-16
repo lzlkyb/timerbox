@@ -9,15 +9,14 @@ pub fn trigger_all(app: &AppHandle, trigger: &str) -> RunSummary {
 }
 
 pub fn batch_ids(cfg: &AppConfig, approved: Option<&[String]>) -> Vec<String> {
-    let has_zepp = cfg.accounts.iter().any(|a| a.enabled);
     cfg.tasks
         .iter()
         .filter(|t| {
             // 预览和确认之间可能收到其他设备的修改，不能顺带执行刚启用的任务。
             approved.is_none_or(|ids| ids.contains(&t.id))
                 && !cfg.handoffs.get(&t.id).is_some_and(|h| h.pending)
+                // is_schedulable 已包含刷步任务绑定账号可用、站点授权有效等条件
                 && crate::app_state::is_schedulable(cfg, t)
-                && (!t.spec.needs_zepp_account() || has_zepp)
         })
         .map(|t| t.id.clone())
         .collect()
@@ -91,10 +90,14 @@ mod tests {
     fn confirmed_batch_never_includes_newly_enabled_or_cloud_tasks() {
         let mut cfg = AppConfig::default();
         cfg.accounts.push(config::Account {
+            id: "acc-demo".into(),
             user: "demo".into(),
-            password: String::new(),
+            password: "pw".into(),
             enabled: true,
         });
+        if let config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
+            *account_id = "acc-demo".into();
+        }
         let approved = batch_ids(&cfg, None);
         assert_eq!(approved.len(), 1);
         let mut another = cfg.tasks[0].clone();

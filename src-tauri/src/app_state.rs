@@ -149,7 +149,15 @@ pub fn tracks_of(cfg: &AppConfig) -> Vec<TrackSeed> {
 /// 解绑之后任务还留着（开关是用户的意图，不替他做主），但它跑不了 ——
 /// 排在时间表上只会在到点时白跑一趟。
 pub fn is_schedulable(cfg: &AppConfig, task: &crate::config::TaskConfig) -> bool {
-    !task.cloud && task.enabled && crate::checkin::acceptance::eligible(cfg, task, false)
+    !task.cloud
+        && task.enabled
+        && match &task.spec {
+            crate::config::TaskSpec::ZeppStep { account_id, .. } => {
+                cfg.zepp_account_of(account_id).is_ok()
+            }
+            _ => true,
+        }
+        && crate::checkin::acceptance::eligible(cfg, task, false)
 }
 
 /// 这台电脑的时间表上一个任务都没有时，「下次执行」那一栏怎么说。
@@ -250,11 +258,28 @@ mod tests {
     /// 它仍是启用的 —— 开关是用户的意图，不替他做主。
     #[test]
     fn a_task_delegated_to_the_cloud_is_not_scheduled_locally() {
-        let mut cfg = AppConfig::default();
+        let mut cfg = AppConfig {
+            accounts: vec![crate::config::Account {
+                id: "acc-1".into(),
+                user: "a@b.c".into(),
+                password: "pw".into(),
+                enabled: true,
+            }],
+            ..AppConfig::default()
+        };
+        if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
+            *account_id = "acc-1".into();
+        }
         cfg.tasks.push(crate::config::TaskConfig {
             id: "zepp-step-2".into(),
             name: "云端的刷步".into(),
             cloud: true,
+            spec: crate::config::TaskSpec::ZeppStep {
+                account_id: "acc-1".into(),
+                min_step: 18_000,
+                max_step: 25_000,
+                verify: true,
+            },
             ..crate::config::TaskConfig::default_zepp_step()
         });
         let tracks = tracks_of(&cfg);

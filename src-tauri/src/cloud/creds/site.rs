@@ -207,6 +207,31 @@ pub(super) fn export_site(
     ))
 }
 
+/// 旧云端（快照协议 < 3 或迁移未完成）只认得一份 `default` 刷步凭据：
+/// 只能有一条云端刷步任务，否则后上传的那份会覆盖前一条的账号密码。
+pub(super) fn legacy_multi_zepp_blocker(
+    cfg: &AppConfig,
+    task: &TaskConfig,
+    st: &CloudState,
+) -> Option<String> {
+    if !matches!(task.spec, TaskSpec::ZeppStep { .. }) || st.supports_zepp_accounts() {
+        return None;
+    }
+    let another = cfg
+        .tasks
+        .iter()
+        .any(|t| t.id != task.id && t.cloud && matches!(t.spec, TaskSpec::ZeppStep { .. }));
+    if !another {
+        return None;
+    }
+    Some(if st.server_snapshot_schema >= 3 {
+        "云端刷步账号迁移还没有完成，暂时只能保留一条云端刷步任务，请稍后重试（可在设置页查看凭据问题）"
+            .into()
+    } else {
+        "当前云端版本只能运行一个刷步账号，请先升级云端（或把其他刷步任务切回本机执行）".into()
+    })
+}
+
 /// 开启某个任务的云端执行：检查前提 → 取凭据 → 上传 → 上传成功才改配置。
 ///
 /// 任何一步失败都返回错误，配置原样不动。站点签到会开一次无头浏览器读会话，
@@ -217,11 +242,14 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
     if state.installing.load(Ordering::SeqCst) {
         return Err("正在安装更新，请重启后再试".into());
     }
-    let st = store::load(&data_dir);
-    if !st.paired() {
+    let st0 = store::load(&data_dir);
+    if !st0.paired() {
         return Err("还没有连接云端".into());
     }
-    let client = CloudClient::new(&st.server_origin(), &st.token)?;
+    let client = CloudClient::new(&st0.server_origin(), &st0.token)?;
+    // 先刷新云端协议能力：服务器支持多账号时把旧凭据迁到账号主体，再决定新凭据存哪
+    sync::refresh_capabilities(app, &data_dir, &client);
+    let st = store::load(&data_dir);
     let cfg = state
         .config
         .lock()
@@ -237,12 +265,21 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
         return Err("请先在本机完成两个签到日和重启验证".into());
     }
     client.require_handoff()?;
+    if matches!(task.spec, TaskSpec::ZeppStep { .. })
+        && st.server_snapshot_schema >= 3
+        && !st.zepp_accounts_migrated
+    {
+        return Err("云端刷步账号迁移还没有完成，请稍后重试（可在设置页查看凭据问题）".into());
+    }
+    if let Some(reason) = legacy_multi_zepp_blocker(&cfg, task, &st) {
+        return Err(reason);
+    }
     let _daily_guard = matches!(task.spec, TaskSpec::DailyCheckin { .. })
         .then(|| state.run_lock.lock().unwrap_or_else(|e| e.into_inner()));
     if task.cloud {
         return Err("已在云端或等待同步".into());
     }
-    let key = CredentialKey::of(task);
+    let key = CredentialKey::of(task, &st);
 
     let (label, origin, payload) = match &task.spec {
         TaskSpec::ZeppStep { .. } => {
@@ -265,7 +302,7 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
         // 但同一份凭据可能还被别的任务用着 —— 凭据是按授权存的，一个站点授权下
         // 可以有好几个签到任务。删掉它会让那些任务立刻变成「凭据已撤销」，
         // 所以只收确实没人用的那一份。
-        let still_used = key.tasks_using(&cfg).iter().any(|id| id != task_id);
+        let still_used = key.tasks_using(&cfg, &st).iter().any(|id| id != task_id);
         if still_used {
             log::warn!("凭据已上传，但任务没能改成云端执行：{e}；这份凭据还有别的任务在用，留着");
         } else {
@@ -302,17 +339,13 @@ pub fn disable(app: &AppHandle, task_id: &str) -> Result<(), String> {
 }
 
 pub(crate) fn revoke_unused(app: &AppHandle, key: &CredentialKey) -> Result<(), String> {
-    if !key
-        .tasks_using(
-            &app.state::<AppState>()
-                .config
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        )
-        .is_empty()
-    {
+    let state = app.state::<AppState>();
+    let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let st = store::load(&state.data_dir);
+    if !key.tasks_using(&cfg, &st).is_empty() {
         return Ok(());
     }
+    drop(cfg);
     revoke(app, key)
 }
 

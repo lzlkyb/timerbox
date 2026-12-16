@@ -22,7 +22,6 @@ import LogsView from "./App/views/LogsView";
 import PlanView from "./App/views/PlanView";
 import SettingsView from "./App/views/SettingsView";
 import CloudCenterView from "./App/views/CloudCenterView";
-import { maskUser } from "./api";
 import "./App.css";
 
 export default function App() {
@@ -252,7 +251,7 @@ export default function App() {
             active={view === "plan"}
             tasks={cfg.tasks}
             focusTask={focusTask}
-            accountLabel={enabledAccounts === 1 ? maskUser(cfg.accounts.find(a => a.enabled)!.user) : enabledAccounts + " 个启用账号"}
+            accounts={cfg.accounts}
             handoffs={cfg.handoffs}
             connections={cfg.site_connections}
             status={data.status}
@@ -264,7 +263,6 @@ export default function App() {
             }}
             running={data.running}
             runningTaskId={data.runningTaskId}
-            accountCount={enabledAccounts}
             templates={data.templates}
             onTemplates={data.setTemplates}
             showAddTask={showAddTask}
@@ -280,6 +278,7 @@ export default function App() {
             newCheckin={newCheckin}
             onNewCheckin={setNewCheckin}
             onAddTask={site.addTask}
+            onReload={async () => { await data.refreshConfig(); }}
             onConfirmManual={async (id, day) => {
               await api.confirmManualCheckin(id, day);
               await data.refreshConfig();

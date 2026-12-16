@@ -116,6 +116,7 @@ fn saving_a_binding_keeps_changes_made_while_it_ran() {
         let mut cfg = state.config.lock().unwrap();
         cfg.tasks[0].name = "绑定期间改的名字".into();
         cfg.accounts.push(config::Account {
+            id: "acc-checkin".into(),
             user: "13800138000".into(),
             password: "pw".into(),
             enabled: true,

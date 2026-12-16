@@ -120,7 +120,18 @@ fn local_timezone() -> String {
 /// 真出现这种配置（模板换了、账号变了）时宁可让云端先不管它，也不能让一条坏数据
 /// 把整份快照连同其它任务一起拖垮。站点能不能上云只认
 /// [`config::template_cloud_capable`]，与开启云端执行时的检查是同一条判断。
+#[cfg(test)]
 fn snapshot_json(cfg: &AppConfig, cloud_tasks_only: bool) -> Value {
+    snapshot_with_capability(cfg, cloud_tasks_only, false)
+}
+
+/// 生成云端快照。`zepp_accounts` 为真（云端快照协议 ≥ 3 且旧凭据已迁移）时，
+/// 刷步任务才带上 `zepp_account_id`；旧云端是 `deny_unknown_fields`，多一个字段会整份拒收。
+pub(crate) fn snapshot_with_capability(
+    cfg: &AppConfig,
+    cloud_tasks_only: bool,
+    zepp_accounts: bool,
+) -> Value {
     // 服务器会为缺省 updated_at 填写接收时间。快照只含业务字段，避免每次心跳都触发全量写入。
     let timezone = local_timezone();
     let tasks: Vec<Value> = cfg
@@ -147,7 +158,7 @@ fn snapshot_json(cfg: &AppConfig, cloud_tasks_only: bool) -> Value {
                             .is_some_and(|tpl| config::template_cloud_capable(&tpl)),
                 ),
             };
-            Some(json!({
+            let mut task = json!({
                 "local_id": t.id,
                 "kind": kind,
                 "name": t.name,
@@ -158,7 +169,14 @@ fn snapshot_json(cfg: &AppConfig, cloud_tasks_only: bool) -> Value {
                 "connection_local_id": connection_local_id,
                 "cloud_capable": cloud_capable,
                 "timezone": if matches!(t.spec,TaskSpec::DailyCheckin{..}) { FALLBACK_TIMEZONE } else { &timezone },
-            }))
+            });
+            if zepp_accounts
+                && let TaskSpec::ZeppStep { account_id, .. } = &t.spec
+                && !account_id.trim().is_empty()
+            {
+                task["zepp_account_id"] = json!(account_id.trim());
+            }
+            Some(task)
         })
         .collect();
     let handoffs: std::collections::BTreeMap<_, _> = cfg
@@ -173,6 +191,56 @@ fn snapshot_json(cfg: &AppConfig, cloud_tasks_only: bool) -> Value {
     json!({ "schema": if handoffs.is_empty() {1} else {2}, "tasks": tasks, "handoffs": handoffs })
 }
 
+/// 迁移时直接推一份快照（已持有 `PUSH_LOCK` 的调用方用）。
+pub(crate) fn send_snapshot_now(
+    app: &AppHandle,
+    client: &CloudClient,
+    body: &Value,
+) -> Result<usize, String> {
+    send_snapshot(app, client, body)
+}
+
+/// 刷新云端快照协议能力；发现服务器升级到支持多账号的版本时执行一次旧的 `default` 凭据迁移。
+/// 迁移失败记在凭据问题上，不阻塞后续快照（继续走旧的 default 路径）。
+/// 调用方需已经持有 `PUSH_LOCK`。
+fn refresh_capabilities_locked(app: &AppHandle, data_dir: &Path, client: &CloudClient) {
+    let meta = match client.meta() {
+        Ok(m) => m,
+        Err(e) => {
+            log::warn!("读取云端版本信息失败: {e}");
+            return;
+        }
+    };
+    let mut st = store::load(data_dir);
+    if st.server_snapshot_schema != meta.snapshot_schema {
+        st.server_snapshot_schema = meta.snapshot_schema;
+        if let Err(e) = store::save(data_dir, &st) {
+            log::warn!("保存云端协议版本失败: {e}");
+        }
+    }
+    if meta.snapshot_schema >= 3
+        && !st.zepp_accounts_migrated
+        && let Err(e) = creds::migrate_zepp_accounts(app, client)
+    {
+        log::warn!("云端刷步账号迁移未完成，继续使用旧的默认凭据: {e}");
+        store::note_cred_issue(
+            data_dir,
+            &format!("{}:{}", creds::KIND_ZEPP, creds::ZEPP_SUBJECT),
+            &format!("云端刷步账号迁移未完成：{e}"),
+        );
+    }
+    let st = store::load(data_dir);
+    if st.zepp_default_pending_cleanup && st.zepp_accounts_migrated {
+        creds::cleanup_zepp_default(client, data_dir);
+    }
+}
+
+/// 供命令/凭据流程调用：自己取得 `PUSH_LOCK` 再刷新能力与迁移。
+pub(crate) fn refresh_capabilities(app: &AppHandle, data_dir: &Path, client: &CloudClient) {
+    let _guard = PUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    refresh_capabilities_locked(app, data_dir, client);
+}
+
 /// 立刻推一轮快照。失败时把原因记进 `last_error`，不弹窗、不阻塞执行。
 pub fn push(app: &AppHandle) -> Result<usize, String> {
     let mut last = PUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -182,13 +250,16 @@ pub fn push(app: &AppHandle) -> Result<usize, String> {
     if !st.paired() {
         return Err("还没有连接云端".into());
     }
+    let client = cached_client(&st.server_origin(), &st.token)?;
+    // 先刷新云端协议能力（必要时完成旧账号迁移），再按当前能力生成快照
+    refresh_capabilities_locked(app, &data_dir, &client);
+    let st = store::load(&data_dir);
     let cfg = state
         .config
         .lock()
         .map(|c| c.clone())
         .unwrap_or_else(|e| e.into_inner().clone());
-    let snapshot = snapshot_json(&cfg, st.cloud_tasks_only);
-    let client = cached_client(&st.server_origin(), &st.token)?;
+    let snapshot = snapshot_with_capability(&cfg, st.cloud_tasks_only, st.supports_zepp_accounts());
     let n = match push_and_remember(&mut last, &st, &snapshot, || {
         send_snapshot(app, &client, &snapshot)
     }) {
@@ -266,6 +337,16 @@ pub fn start(app: AppHandle) {
             {
                 continue;
             }
+            // 云端能力还没确认、旧账号还没迁移、或默认凭据待清理时刷新一次
+            {
+                let now = store::load(&data_dir);
+                if now.server_snapshot_schema < 3
+                    || !now.zepp_accounts_migrated
+                    || now.zepp_default_pending_cleanup
+                {
+                    refresh_capabilities_locked(&app, &data_dir, &client);
+                }
+            }
             let (snapshot, has_cloud_tasks) = {
                 let state = app.state::<AppState>();
                 let cfg = state
@@ -273,7 +354,12 @@ pub fn start(app: AppHandle) {
                     .lock()
                     .map(|c| c.clone())
                     .unwrap_or_else(|e| e.into_inner().clone());
-                let snapshot = snapshot_json(&cfg, st.cloud_tasks_only);
+                let caps = store::load(&data_dir);
+                let snapshot = snapshot_with_capability(
+                    &cfg,
+                    st.cloud_tasks_only,
+                    caps.supports_zepp_accounts(),
+                );
                 // 以快照里真正交给云端的任务为准（交接过渡期 executor 可能是 local）
                 let has = snapshot["tasks"]
                     .as_array()

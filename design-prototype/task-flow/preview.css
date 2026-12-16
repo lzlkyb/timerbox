@@ -1,0 +1,16 @@
+/* Existing UI styles are imported from src. Only proposed save controls are added here. */
+.prototype-save { position: sticky; bottom: 0; display: flex; align-items: center; gap: 8px; padding: 14px 0; margin-top: 24px; background: var(--surface-elevated); border-top: 1px solid var(--border); z-index: 2; }
+.prototype-save > span { flex: 1; font-size: var(--fs-xs); color: var(--text-3); }
+.prototype-save .ok { color: var(--ok); }
+.prototype-error { color: var(--danger); font-size: var(--fs-sm); }
+.prototype-confirm { width: min(400px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface-elevated); color: var(--text); box-shadow: var(--shadow-float); }
+.prototype-confirm::backdrop { background: var(--overlay); }
+.prototype-confirm h2 { margin: 0 0 12px; font-size: var(--fs-lg); }
+.prototype-confirm p { color: var(--text-3); line-height: 1.6; }
+.prototype-confirm .modal-actions { margin-top: 20px; flex-wrap: wrap; }
+.prototype-meta { color: var(--text-3); font-size: var(--fs-xs); }
+.prototype-toast { position: fixed; inset: auto 24px 58px auto; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 48px); padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-elevated); color: var(--text); box-shadow: var(--shadow-float); z-index: 1000; }
+.prototype-toast[role=alert] { color: var(--danger); }
+.prototype-save-error { margin-top: 10px; }
+@media (max-width: 720px) { .prototype-meta { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+

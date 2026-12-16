@@ -92,7 +92,8 @@ describe("新建签到任务", () => {
     const form = host.querySelector('[role="dialog"] form')!;
     expect(form.querySelectorAll('[aria-label="任务类型"] button')).toHaveLength(4);
     expect(button("刷步")?.getAttribute("aria-pressed")).toBe("true");
-    expect(form.textContent).toContain("Zepp Life");
+    expect(form.textContent).toContain("执行账号");
+    expect(form.textContent).toContain("138***1234");
 
     await click("站点签到");
     expect(button("站点签到")?.getAttribute("aria-pressed")).toBe("true");
@@ -103,7 +104,7 @@ describe("新建签到任务", () => {
 
     await click("刷步");
     expect(form.textContent).not.toContain("登录方式");
-    expect(form.textContent).toContain("Zepp Life");
+    expect(form.textContent).toContain("执行账号");
     expect(calls("add_task")).toHaveLength(0);
     expect(host.querySelector(".task-list > .empty")).toBeNull();
   });
@@ -370,8 +371,8 @@ describe("从任务卡片绑定账号", () => {
   });
 });
 
-describe("AgentRouter 到账核验", () => {
-  it("自动领取单独授权，密码只交给绑定命令", async () => {
+describe("AgentRouter 账号密码直连", () => {
+  it("自动领取只填账号密码，不再要求用户找访问令牌", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
@@ -379,15 +380,21 @@ describe("AgentRouter 到账核验", () => {
     const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
     await act(async () => { select.value = "agentrouter-claim"; select.dispatchEvent(new Event("change", { bubbles: true })); });
     await type(input('input[name="alias"]'), "主账号");
-    await type(input('input[name="accountId"]'), "42");
-    await type(input('input[name="access"]'), "test-access");
+    // 这三个输入框都已经不存在了：用户看得到的是账号和密码
+    expect(host.querySelector('input[name="accountId"]')).toBeNull();
+    expect(host.querySelector('input[name="access"]')).toBeNull();
+    await type(input('input[name="login"]'), "me@example.org");
     await type(input('input[name="password"]'), " test-password ");
     await click("验证并创建任务");
-    expect(argsOf("bind_daily")).toMatchObject({ site: "agentrouter-claim", accountId: "42", password: " test-password ", token: "test-access" });
-    expect(JSON.stringify(backend.config)).not.toMatch(/test-password|test-access/);
+    expect(argsOf("bind_daily_login")).toMatchObject({
+      site: "agentrouter-claim", alias: "主账号", login: "me@example.org", password: " test-password ", strategy: "token",
+    });
+    expect(calls("bind_daily")).toHaveLength(0);
+    // 密码不进任务配置
+    expect(JSON.stringify(backend.config)).not.toMatch(/test-password/);
     expect(backend.config.tasks[0]).toMatchObject({ site: "agentrouter-claim", cloud: false });
   });
-  it("两个账号分别创建只读任务，不把令牌写进任务配置", async () => {
+  it("两个账号分别创建只读任务，不把密码写进任务配置", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     for (const [index, id] of ["42", "43"].entries()) {
@@ -395,46 +402,119 @@ describe("AgentRouter 到账核验", () => {
       await click("后台自动签到");
       const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
       await act(async () => { select.value = "agentrouter"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-      expect(host.textContent).toContain("不登录、不领取");
+      expect(host.textContent).toContain("不领取");
       expect(host.textContent).not.toContain("切换云端时才会上传");
       await type(input('input[name="alias"]'), "账号" + id);
-      await type(input('input[name="accountId"]'), id);
-      await type(input('input[name="access"]'), "test-access-" + id);
+      await type(input('input[name="login"]'), "user" + id + "@example.org");
+      await type(input('input[name="password"]'), "pw-" + id);
       await click("验证并创建任务");
-      expect(argsOf("bind_daily", index)).toMatchObject({ site: "agentrouter", alias: "账号" + id, accountId: id, token: "test-access-" + id });
+      expect(argsOf("bind_daily_login", index)).toMatchObject({
+        site: "agentrouter", alias: "账号" + id, login: "user" + id + "@example.org", password: "pw-" + id,
+      });
     }
     expect(backend.config.tasks.map(t => t.kind === "daily-checkin" && t.site)).toEqual(["agentrouter", "agentrouter"]);
-    expect(JSON.stringify(backend.config)).not.toContain("test-access");
+    expect(JSON.stringify(backend.config)).not.toContain("pw-");
     expect(calls("bind_checkin")).toHaveLength(0);
+  });
+  it("选保存密码时把策略一起传下去", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { select.value = "agentrouter"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    const strategy = host.querySelector<HTMLSelectElement>('select[name="strategy"]')!;
+    await act(async () => { strategy.value = "password"; strategy.dispatchEvent(new Event("change", { bubbles: true })); });
+    await type(input('input[name="alias"]'), "只读账号");
+    await type(input('input[name="login"]'), "me@example.org");
+    await type(input('input[name="password"]'), "pw");
+    await click("验证并创建任务");
+    expect(argsOf("bind_daily_login")).toMatchObject({ strategy: "password" });
+  });
+  it("简直了也是账号密码直连，不提访问令牌", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { select.value = "jianzhile"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    // 同样是填账号密码：没有令牌框，也没有用户 ID 框
+    expect(host.querySelector('input[name="access"]')).toBeNull();
+    expect(host.querySelector('input[name="accountId"]')).toBeNull();
+    expect(host.textContent).toContain("到点自动签到");
+    await type(input('input[name="alias"]'), "简直了主号");
+    await type(input('input[name="login"]'), "me@example.org");
+    await type(input('input[name="password"]'), "pw-123");
+    await click("验证并创建任务");
+    expect(argsOf("bind_daily_login")).toMatchObject({
+      site: "jianzhile", alias: "简直了主号", login: "me@example.org", password: "pw-123", strategy: "token",
+    });
+    expect(calls("bind_daily")).toHaveLength(0);
+    expect(JSON.stringify(backend.config)).not.toContain("pw-123");
+    expect(backend.config.tasks[0]).toMatchObject({ site: "jianzhile" });
   });
 });
 
 describe("WorkBuddy 后台签到", () => {
-  it("单独验证授权并提供云端执行，不把令牌写入配置", async () => {
+  it("走官方登录，不需要用户填写访问令牌", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
     await click("后台自动签到");
     await type(input('input[name="alias"]'), "主号");
-    await type(input('input[name="access"]'), "test-access");
-    await click("验证并创建任务");
-    expect(argsOf("bind_daily")).toEqual({ site: "workbuddy", alias: "主号", token: "test-access", plan: { schedule: checkinSchedule } });
-    expect(JSON.stringify(backend.config)).not.toContain("test-access");
-    expect(calls("add_manual_checkin")).toHaveLength(0);
-    expect(calls("open_workbuddy")).toHaveLength(0);
-    expect(host.querySelector<HTMLButtonElement>(".task-location button:last-child")?.disabled).toBe(false);
-    expect(button("执行")).toBeDefined();
-    for (const site of ["workbuddy", "xingchi", "xingchi"]) {
-      await click("新建任务");
-      await click("后台自动签到");
-      const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-      await act(async () => { select.value = site; select.dispatchEvent(new Event("change", { bubbles: true })); });
-      const alias = "账号" + backend.config.tasks.length;
-      await type(input('input[name="alias"]'), alias);
-      await type(input('input[name="access"]'), "test-" + alias);
-      await click("验证并创建任务");
-    }
-    expect(backend.config.tasks.map((t) => t.kind === "daily-checkin" && t.site)).toEqual(["workbuddy", "workbuddy", "xingchi", "xingchi"]);
+    // 令牌输入框已经不在了：用户只点登录
+    expect(host.querySelector('input[name="access"]')).toBeNull();
+    await click("登录 WorkBuddy");
+    expect(argsOf("start_workbuddy_login")).toEqual({ site: "workbuddy" });
+    // 轮询拿到结果后展示确认，落盘时带上昵称
+    await settle();
+    await settle();
+    expect(button("保存账号")).toBeDefined();
+    await click("保存账号");
+    expect(argsOf("commit_workbuddy_login")).toMatchObject({ site: "workbuddy", state: "st-1", alias: "主号" });
+    expect(backend.config.tasks.map((t) => t.kind === "daily-checkin" && t.site)).toEqual(["workbuddy"]);
+    // 凭据不进配置
+    expect(JSON.stringify(backend.config)).not.toContain("st-1");
+    expect(calls("bind_daily")).toHaveLength(0);
+  });
+
+  it("新建时填写的任务名称与执行时点随登录一起生效；底部提交按钮给出指引而不是空转发", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    await type(input('input[name="alias"]'), "主号");
+    await type(input(".create-name input"), "早上签到");
+
+    // 底部按钮没有令牌字段可读：应提示用上方的登录面板，而不是抛异常
+    await press(host.querySelector<HTMLButtonElement>("form.create-form button[type=submit]"), "验证并创建任务");
+    expect(toast()).toContain("登录 WorkBuddy");
+    expect(calls("commit_workbuddy_login")).toHaveLength(0);
+
+    await click("登录 WorkBuddy");
+    await settle();
+    await settle();
+    await click("保存账号");
+    expect(argsOf("commit_workbuddy_login")).toMatchObject({
+      plan: { name: "早上签到", schedule: { times: ["09:00"], weekdays: [0, 1, 2, 3, 4, 5, 6], jitter_mins: 0 } },
+    });
+    expect(backend.config.tasks[0]).toMatchObject({ name: "早上签到", schedule: { times: ["09:00"] } });
+  });
+
+  it("国际版走另一个平台标识，星驰仍然手工填令牌", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { select.value = "workbuddy-ai"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await click("登录 WorkBuddy");
+    expect(argsOf("start_workbuddy_login")).toEqual({ site: "workbuddy-ai" });
+
+    await act(async () => { select.value = "xingchi"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    // 星驰没有登录流程，仍然是令牌输入
+    expect(host.querySelector('input[name="access"]')).not.toBeNull();
+    expect(host.textContent).toContain("星驰面板访问令牌");
   });
 });
 

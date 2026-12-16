@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SiteCheckinTask, SiteConnection, SiteTemplate, TaskConfig } from "./api";
+import type { Account, SiteCheckinTask, SiteConnection, SiteTemplate, TaskConfig } from "./api";
 import TaskCard from "./TaskCard";
 import { AUTO_DISARM_MS } from "./useTwoStep";
 
@@ -35,10 +35,15 @@ const zeppTask: TaskConfig = {
   cloud: false,
   schedule: { times: ["08:30"], weekdays: [0], jitter_mins: 0 },
   kind: "zepp-step",
+  account_id: "acc-1",
   min_step: 0,
   max_step: 10000,
   verify: true,
 };
+
+function account(over: Partial<Account> = {}): Account {
+  return { id: "acc-1", user: "13800001111", password: "pw", enabled: true, ...over };
+}
 
 /** New API 一族的站点：有独立的签到接口，能回查状态 —— 云端靠接口就能签到 */
 const relay: SiteTemplate = {
@@ -75,10 +80,13 @@ async function mount(
   connections: SiteConnection[] = [],
   binding = false,
   over: {
-    accountCount?: number;
+    accounts?: Account[];
+    tasks?: TaskConfig[];
     templates?: SiteTemplate[];
     handingOff?: boolean;
     onSetCloud?: (task: TaskConfig, enabled: boolean) => Promise<void>;
+    onChange?: (patch: unknown) => void;
+    onCommit?: (taskDraft?: TaskConfig) => Promise<boolean>;
   } = {},
 ) {
   await act(async () => {
@@ -89,9 +97,10 @@ async function mount(
         templates={over.templates ?? [tpl]}
         binding={binding}
         running={false}
-        accountCount={over.accountCount ?? 0}
-        onChange={vi.fn()}
-        onCommit={vi.fn()}
+        accounts={over.accounts ?? [account()]}
+        tasks={over.tasks ?? [task]}
+        onChange={over.onChange ?? vi.fn()}
+        onCommit={over.onCommit ?? vi.fn(async () => true)}
         onChangeSchedule={vi.fn()}
         onRun={vi.fn()}
         onRemove={vi.fn()}
@@ -238,15 +247,60 @@ describe("解除授权要两段确认", () => {
   });
 });
 
-describe("刷步任务卡不受影响", () => {
-  it("没有启用的 Zepp 账号时不能执行，并说明原因", async () => {
+describe("刷步任务卡", () => {
+  it("绑定了启用的账号：显示脱敏账号，可以执行", async () => {
     await mount(zeppTask, [conn()]);
-    expect(tags()).toEqual(["刷步"]);
-    expect(button("执行")?.disabled).toBe(true);
-    expect(button("执行")?.title).toBe("先添加并启用账号");
+    expect(tags()).toEqual(["138***1111"]);
+    expect(button("执行")?.disabled).toBe(false);
+    expect(button("执行")?.title).toBe("立即执行这个任务");
     // 展开后没有站点账号这一栏
     await expand();
     expect(host.textContent).not.toContain("站点账号");
+  });
+
+  it("没有绑定账号时不能执行，并说明原因", async () => {
+    await mount({ ...zeppTask, account_id: "" }, [conn()]);
+    expect(tags()).toEqual(["未绑定账号"]);
+    expect(button("执行")?.disabled).toBe(true);
+    expect(button("执行")?.title).toBe("先给任务选择一个账号");
+    await expand();
+    expect(button("执行")?.title).toBe("先给任务选择一个账号");
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="执行账号"]')?.value).toBe("");
+  });
+
+  it("绑定的账号已停用：不能执行，并在编辑抽屉里改选", async () => {
+    await mount(zeppTask, [conn()], false, { accounts: [account({ enabled: false })] });
+    expect(tags()).toEqual(["138***1111（已停用）"]);
+    expect(button("执行")?.disabled).toBe(true);
+    expect(button("执行")?.title).toBe("绑定的账号已停用，请启用或改选账号");
+  });
+
+  it("编辑抽屉里可以改选执行账号", async () => {
+    const onChange = vi.fn();
+    const onCommit = vi.fn(async () => true);
+    const second = account({ id: "acc-2", user: "13900002222" });
+    await mount(zeppTask, [], false, { accounts: [account(), second], onChange, onCommit });
+    await expand();
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="执行账号"]')!;
+    expect(select.value).toBe("acc-1");
+    await act(async () => {
+      select.value = "acc-2";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(button("保存修改")?.disabled).toBe(false);
+    await click("保存修改");
+    expect(onCommit).toHaveBeenCalledWith(expect.objectContaining({ account_id: "acc-2" }));
+  });
+
+  it("云端任务不能直接换绑账号", async () => {
+    const second = account({ id: "acc-2", user: "13900002222" });
+    await mount({ ...zeppTask, cloud: true }, [], false, { accounts: [account(), second] });
+    await expand();
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="执行账号"]')!;
+    expect(select.disabled).toBe(true);
+    expect(host.textContent).toContain("由云端执行的任务不能直接换绑账号，请先切回本机再改。");
   });
 });
 
@@ -272,8 +326,8 @@ describe("由云端执行", () => {
     await act(async () => { target!.click(); });
   }
 
-  it("刷步：恰好一个启用的账号才有开关；打开时把新状态交给上层", async () => {
-    await mount(zeppTask, [], false, { accountCount: 1, onSetCloud });
+  it("刷步：绑定了启用账号才有开关；打开时把新状态交给上层", async () => {
+    await mount(zeppTask, [], false, { onSetCloud });
     await expand();
     expect(cloudSwitch()?.checked).toBe(false);
     expect(host.textContent).toContain("这台电脑");
@@ -289,11 +343,19 @@ describe("由云端执行", () => {
     expect(alerts()).toEqual([]);
   });
 
-  it("启用的账号不是恰好一个：不出开关，只淡淡地写明原因", async () => {
-    await mount(zeppTask, [], false, { accountCount: 0 });
+  it("刷步没有绑定账号：不出开关，只说明原因", async () => {
+    const task: TaskConfig = { ...zeppTask, account_id: "" };
+    await mount(task, [], false, { onSetCloud });
     await expand();
     expect(cloudSwitch()).toBeNull();
-    expect(host.textContent).toContain("云端刷步目前只支持单个启用的账号（当前启用了 0 个）");
+    expect(host.textContent).toContain("刷步任务还没有绑定账号，请先编辑任务选择账号");
+  });
+
+  it("绑定的账号已停用：不出开关，说明原因", async () => {
+    await mount(zeppTask, [], false, { onSetCloud, accounts: [account({ enabled: false })] });
+    await expand();
+    expect(cloudSwitch()).toBeNull();
+    expect(host.textContent).toContain("刷步任务绑定的账号 138***1111 已停用");
   });
 
   it("其他重新登录站点仍说明云端限制", async () => {
@@ -340,7 +402,7 @@ describe("由云端执行", () => {
   it("处理中：开关先停住，旁边说明在等什么；结束后恢复", async () => {
     let finish!: () => void;
     onSetCloud.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
-    await mount(zeppTask, [], false, { accountCount: 1, onSetCloud });
+    await mount(zeppTask, [], false, { onSetCloud });
     await expand();
 
     await flip();
@@ -398,10 +460,11 @@ describe("由云端执行", () => {
   });
 
   it("已经开着、可条件已经不满足：说出来，别让它悄悄不跑", async () => {
-    await mount({ ...zeppTask, cloud: true }, [], false, { accountCount: 2 });
+    const other: TaskConfig = { ...zeppTask, id: "zepp-step-2", cloud: true };
+    await mount({ ...zeppTask, cloud: true }, [], false, { tasks: [{ ...zeppTask, cloud: true }, other] });
     await expand();
     expect(alerts()).toEqual([
-      "云端执行的条件已不满足：云端刷步目前只支持单个启用的账号（当前启用了 2 个）",
+      "云端执行的条件已不满足：这个账号已经有一条由云端执行的刷步任务",
     ]);
   });
 });

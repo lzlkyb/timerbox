@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::checkin::{CheckinOutcome, CheckinResult};
-use crate::config::{AppConfig, TaskSpec};
+use crate::config::{AppConfig, TaskConfig, TaskSpec};
 use crate::runner::AccountResult;
 
 const MAX_LOGS: usize = 200;
@@ -202,13 +202,14 @@ fn cloud_checkin_outcome(outcome: &str) -> CheckinOutcome {
     }
 }
 
-/// 刷步记录里那一行写谁：由云端执行的前提是恰好一个启用的账号，标签与本地执行的一致。
-fn zepp_label(cfg: &AppConfig) -> String {
-    let mut enabled = cfg.accounts.iter().filter(|a| a.enabled);
-    match (enabled.next(), enabled.next()) {
-        (Some(one), None) => crate::config::mask_user(&one.user),
-        _ => "Zepp 账号".into(),
+/// 刷步记录里那一行写谁：跟本地执行一致，用任务绑定的那个账号的脱敏名。
+fn zepp_label(cfg: &AppConfig, task: &TaskConfig) -> String {
+    if let TaskSpec::ZeppStep { account_id, .. } = &task.spec
+        && let Some(account) = cfg.accounts.iter().find(|a| a.id == account_id.trim())
+    {
+        return crate::config::mask_user(&account.user);
     }
+    "Zepp 账号".into()
 }
 
 /// 云端执行的一条结果，换成运行日志里的条目，结论用桌面端已有的说法。
@@ -298,7 +299,7 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
                     if values.is_object() {
                         "Zepp 账号".into()
                     } else {
-                        zepp_label(cfg)
+                        zepp_label(cfg, task)
                     }
                 }),
                 success,

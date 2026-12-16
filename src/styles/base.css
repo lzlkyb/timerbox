@@ -15,9 +15,22 @@ body, .app-main, .update-card, .update-gate-card {
   scrollbar-width: thin;
 }
 ::selection { background: var(--accent-soft); color: var(--text-strong); }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
+/* 按输入类型提供默认样式，避免新表单遗漏 .field 后退回系统原生外观。 */
+:where(input:not([type]), input[type="text"], input[type="email"], input[type="password"], input[type="url"], input[type="tel"], input[type="search"], input[type="number"], input[type="date"], input[type="time"], textarea, select) {
+  min-width: 0;
+  width: 100%;
+  min-height: var(--control-height);
+  padding: 5px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  background: var(--surface-1);
+  caret-color: var(--accent-ink);
+}
+input::placeholder, textarea::placeholder { color: var(--text-3); opacity: 1; }
 button { cursor: pointer; }
-:where(button, input, select):focus-visible {
+:where(button, input, select, textarea):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -195,8 +208,10 @@ svg { vertical-align: middle; }
   transition: background var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
 }
 .btn svg, .icon-btn svg { flex: none; }
+.btn { color: var(--text-2); background: var(--surface-2); border-color: var(--border); }
+.btn:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border-strong); }
 .btn:disabled { cursor: not-allowed; opacity: .52; }
-.btn-primary { color: var(--on-accent); background: var(--accent); }
+.btn-primary { color: var(--on-accent); background: var(--accent); border-color: transparent; }
 .btn-primary:hover:not(:disabled) { background: var(--accent-hover); box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 28%, transparent); transform: translateY(-1px); }
 .btn-primary:active:not(:disabled) { border-color: var(--accent-ink); transform: translateY(0) scale(.985); }
 .btn-ghost { color: var(--text-2); background: var(--surface-1); border-color: var(--border); }

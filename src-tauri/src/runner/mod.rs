@@ -354,23 +354,27 @@ fn fail(masked: &str, started: Instant, message: &str, from_cache: bool) -> Acco
     }
 }
 
-/// 跑全部启用账号；账号之间间隔 sleep_gap_secs 降低 429 概率。
-pub fn run_all(config: &AppConfig, p: StepParams, data_dir: &Path) -> Vec<AccountResult> {
+/// 只跑任务绑定的那一个账号（一条刷步任务 = 一个账号）。
+/// 绑定账号不存在或已停用时返回空列表：调用方在此之前应已用
+/// [`crate::config::AppConfig::zepp_account_of`] 拦下并提示。
+pub fn run_bound(
+    config: &AppConfig,
+    account_id: &str,
+    p: StepParams,
+    data_dir: &Path,
+) -> Vec<AccountResult> {
+    let Some(account) = config
+        .accounts
+        .iter()
+        .find(|a| a.id == account_id.trim() && a.enabled)
+    else {
+        return Vec::new();
+    };
     let mut tokens = token_cache::load(data_dir);
-    let enabled: Vec<&Account> = config.accounts.iter().filter(|a| a.enabled).collect();
-    let mut results = Vec::new();
-
-    for (i, account) in enabled.iter().enumerate() {
-        if i > 0 && config.sleep_gap_secs > 0 {
-            thread::sleep(Duration::from_secs(config.sleep_gap_secs));
-        }
-        let r = run_account(account, p, &mut tokens);
-        results.push(r);
-    }
-
+    let result = run_account(account, p, &mut tokens);
     // 无论成败都回写缓存（失效项已 invalidate）
     let _ = token_cache::save(data_dir, &tokens);
-    results
+    vec![result]
 }
 
 /// 北京时间字符串，用于日志时间戳。

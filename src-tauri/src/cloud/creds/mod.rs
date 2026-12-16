@@ -18,7 +18,8 @@ use crate::checkin::adapter::{self, RunInput};
 use crate::checkin::browser::{self, Browser};
 use crate::checkin::template::{self, Action, SiteTemplate};
 use crate::cloud::client::CloudClient;
-use crate::cloud::{store, sync};
+use crate::cloud::store::{self, CloudState};
+use crate::cloud::sync;
 use crate::commands::{refresh_tray_title, try_acquire};
 use crate::config::{self, Account, AppConfig, SiteConnection, TaskConfig, TaskSpec};
 use serde_json::{Value, json};
@@ -58,12 +59,22 @@ pub struct CredentialKey {
 impl CredentialKey {
     /// 这个任务由云端执行时要用的凭据。与任务此刻是否开着云端执行无关 ——
     /// 关闭之后还要靠它找到留在服务器上的那一份。
-    pub fn of(task: &TaskConfig) -> Self {
+    ///
+    /// 刷步按账号存：新云端（协议 ≥ 3 且旧凭据已迁移）用任务绑定的账号 ID 作主体；
+    /// 旧云端或还没迁移完时继续共用 `default`（旧客户端/旧任务兼容）。
+    pub fn of(task: &TaskConfig, st: &CloudState) -> Self {
         match &task.spec {
-            TaskSpec::ZeppStep { .. } => Self {
-                kind: KIND_ZEPP,
-                subject: ZEPP_SUBJECT.into(),
-            },
+            TaskSpec::ZeppStep { account_id, .. } => {
+                let subject = if st.supports_zepp_accounts() && !account_id.trim().is_empty() {
+                    account_id.trim().to_string()
+                } else {
+                    ZEPP_SUBJECT.into()
+                };
+                Self {
+                    kind: KIND_ZEPP,
+                    subject,
+                }
+            }
             // 与云端执行器同一口径：站点任务的凭据主体就是授权引用
             TaskSpec::SiteCheckin { connection, .. } => Self {
                 kind: KIND_SITE,
@@ -85,10 +96,10 @@ impl CredentialKey {
     ///
     /// 凭据是按授权（或按账号）存的，不是按任务：同一个授权下可以有好几个签到任务。
     /// 关掉其中一个就删凭据，其它的会立刻变成「凭据已撤销」。
-    fn tasks_using(&self, cfg: &AppConfig) -> Vec<String> {
+    fn tasks_using(&self, cfg: &AppConfig, st: &CloudState) -> Vec<String> {
         cfg.tasks
             .iter()
-            .filter(|t| t.cloud && Self::of(t) == *self)
+            .filter(|t| t.cloud && Self::of(t, st) == *self)
             .map(|t| t.id.clone())
             .collect()
     }

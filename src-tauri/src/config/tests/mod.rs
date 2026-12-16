@@ -3,6 +3,7 @@ use super::*;
 mod cloud;
 mod defaults;
 mod load;
+mod migrate_v3;
 mod sanitize;
 
 /// 走一遍真实的「解密 -> 迁移 -> 反序列化」路径，而不是直接 from_slice，
@@ -10,6 +11,7 @@ mod sanitize;
 fn load_from_json(json: &str) -> AppConfig {
     let mut val: serde_json::Value = serde_json::from_str(json).unwrap();
     migrate_legacy(&mut val);
+    migrate_v3(&mut val);
     serde_json::from_value(val).unwrap()
 }
 
@@ -29,6 +31,7 @@ fn checkin_task(template: &str, connection: &str) -> TaskConfig {
 
 fn account(user: &str, enabled: bool) -> Account {
     Account {
+        id: format!("acc-{user}"),
         user: user.into(),
         password: "pw".into(),
         enabled,

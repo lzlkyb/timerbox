@@ -52,3 +52,36 @@
   .modal-overlay { padding: 12px; }
   .modal-card { max-height: calc(100vh - 24px); }
 }
+
+/* WorkBuddy 登录面板：用户只输账号密码，看不到令牌 */
+/* 登录链接可能很长：独占表单一行，并允许内部网格收缩。 */
+.wb-login { display: grid; grid-template-columns: minmax(0, 1fr); grid-column: 1 / -1; min-width: 0; gap: 10px; }
+.wb-login-btn { width: fit-content; gap: 6px; }
+.wb-login-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.wb-login-done .wb-login-title { color: var(--ok); }
+.wb-login-url {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+.wb-login-url code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+}
+.wb-spin { animation: spin 1s linear infinite; }

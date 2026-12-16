@@ -142,20 +142,39 @@ pub(super) fn a_click_site_without_a_status_api_is_not_cloud_capable() {
     }
 }
 
-/// 云端每个用户名下只放得下一份 Zepp 账号：必须恰好有一个启用的账号。
+/// 云端刷步任务必须绑定一个存在、启用且有密码的账号；同一账号只能有一条云端刷步任务。
 #[test]
-pub(super) fn zepp_needs_exactly_one_enabled_account() {
+pub(super) fn zepp_needs_a_bound_enabled_account_and_one_cloud_task_per_account() {
     let mut cfg = AppConfig::default();
-    let task = zepp_task(true);
-    let why = cfg.cloud_blocker(&task).unwrap();
-    assert!(why.contains("云端刷步目前只支持单个启用的账号"), "{why}");
-    assert!(why.contains("0 个"), "{why}");
+    let why = cfg.cloud_blocker(&cfg.tasks[0]).unwrap();
+    assert!(why.contains("还没有绑定账号"), "{why}");
 
     cfg.accounts = vec![account("a@b.c", true), account("+8613800138000", true)];
-    assert!(cfg.cloud_blocker(&task).is_some(), "两个启用的账号不行");
-
-    cfg.accounts[1].enabled = false;
-    assert_eq!(cfg.cloud_blocker(&task), None, "启用一个、停用另一个：可以");
+    cfg.tasks[0].spec = TaskSpec::ZeppStep {
+        account_id: cfg.accounts[0].id.clone(),
+        min_step: 18_000,
+        max_step: 25_000,
+        verify: true,
+    };
+    assert_eq!(cfg.cloud_blocker(&cfg.tasks[0]), None);
+    // 同一账号再来一条云端刷步任务：拒绝
+    cfg.tasks[0].cloud = true;
+    let mut second = cfg.tasks[0].clone();
+    second.id = "zepp-step-2".into();
+    second.cloud = false;
+    cfg.tasks.push(second);
+    let why = cfg.cloud_blocker(&cfg.tasks[1]).unwrap();
+    assert!(why.contains("已经有一条"), "{why}");
+    // 停用绑定的账号：不能上云
+    cfg.tasks.pop();
+    cfg.accounts[0].enabled = false;
+    let why = cfg.cloud_blocker(&cfg.tasks[0]).unwrap();
+    assert!(why.contains("已停用"), "{why}");
+    // 缺少密码：不能上云
+    cfg.accounts[0].enabled = true;
+    cfg.accounts[0].password.clear();
+    let why = cfg.cloud_blocker(&cfg.tasks[0]).unwrap();
+    assert!(why.contains("缺少密码"), "{why}");
 }
 
 /// 已经上云的任务，在其它修改破坏了它的前提时不能跟着落盘：拒绝这次保存，
@@ -166,16 +185,27 @@ pub(super) fn saving_refuses_to_keep_a_task_in_the_cloud_once_its_precondition_b
         accounts: vec![account("a@b.c", true)],
         ..AppConfig::default()
     };
+    cfg.tasks[0].spec = TaskSpec::ZeppStep {
+        account_id: cfg.accounts[0].id.clone(),
+        min_step: 18_000,
+        max_step: 25_000,
+        verify: true,
+    };
     cfg.tasks[0].cloud = true;
-    sanitize(&mut cfg).expect("一个启用的账号 + 云端刷步：合法");
+    sanitize(&mut cfg).expect("绑定的账号启用且有密码 + 云端刷步：合法");
 
+    // 再加一个账号不影响已绑定的云端任务
     cfg.accounts.push(account("+8613800138000", true));
-    let err = sanitize(&mut cfg).expect_err("第二个账号启用后，云端刷步的前提没了");
-    assert!(err.contains("云端刷步目前只支持单个启用的账号"), "{err}");
+    sanitize(&mut cfg).expect("多加一个账号不破坏已绑定任务的前提");
+
+    // 停用绑定的账号：前提没了
+    cfg.accounts[0].enabled = false;
+    let err = sanitize(&mut cfg).expect_err("绑定账号停用后，云端刷步的前提没了");
+    assert!(err.contains("已停用"), "{err}");
     assert!(err.contains("请先关闭"), "{err}");
 
     cfg.tasks[0].cloud = false;
-    sanitize(&mut cfg).expect("关掉云端执行之后，两个账号照常");
+    sanitize(&mut cfg).expect("关掉云端执行之后，停用的账号照常");
 }
 
 #[test]

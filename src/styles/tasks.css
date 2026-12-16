@@ -148,6 +148,15 @@
 .drawer-name { width: 100%; }
 .plan-drawer .field-row, .plan-drawer .toggle-row { flex-wrap: wrap; }
 .plan-drawer .task-body { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; min-width: 0; border: 0; padding: 0; margin: 0; }
+.task-save-bar { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 13px 0; margin-top: 18px; border-top: 1px solid var(--border); background: var(--surface-1); }
+.task-save-status { display: inline-flex; align-items: center; gap: 5px; flex: 1; min-width: 0; color: var(--text-2); font-size: var(--fs-xs); }
+.task-save-status.is-saved { color: var(--ok); }
+.task-save-error { color: var(--danger); }
+.task-unsaved-dialog { width: min(400px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface-1); color: var(--text); box-shadow: var(--shadow-float); }
+.task-unsaved-dialog::backdrop { background: rgba(24, 32, 30, .32); }
+.task-unsaved-dialog h2 { margin: 0 0 12px; font-size: 18px; }
+.task-unsaved-dialog p { color: var(--text-2); line-height: 1.6; }
+.task-unsaved-dialog .modal-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
 @media (max-width: 910px) {
   .schedule-board { grid-template-columns: auto minmax(0,1fr) auto; padding: 11px 16px; }
   .task-tile { display: none; }

@@ -48,7 +48,7 @@ describe("执行日志里的余额与限流提示", () => {
 });
 
 const row: AccountResult = {
-  user: "a***x", success: true, step: 12000, cloud_step: 12000, device: "", elapsed_ms: 1,
+  user: "138***1234", success: true, step: 12000, cloud_step: 12000, device: "", elapsed_ms: 1,
   from_cache: false, message: "已校验",
   reading: { business_day: "2026-12-12", before: 8400, before_at: "2026-12-12 08:55:00", after_at: "2026-12-12 08:56:00" },
 };

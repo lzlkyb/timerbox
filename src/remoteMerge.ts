@@ -60,6 +60,7 @@ function keepEdits(mine: TaskConfig, remote: TaskConfig): TaskConfig {
       ...remote,
       name: mine.name,
       schedule: mine.schedule,
+      account_id: mine.account_id,
       min_step: mine.min_step,
       max_step: mine.max_step,
       verify: mine.verify,

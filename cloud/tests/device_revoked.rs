@@ -226,7 +226,7 @@ async fn meta_reports_invite_registration() {
     assert_eq!(body["built_at"], timerbox_cloud::version::BUILT_AT);
     assert_eq!(body["agentrouter_claim"], true);
     assert!(body.get("migrations").is_none());
-    assert_eq!(body["snapshot_schema"], json!(2));
+    assert_eq!(body["snapshot_schema"], json!(3));
     assert_eq!(body["registration"], json!("invite"));
     assert_eq!(body["service"], json!("timerbox-cloud"));
 }

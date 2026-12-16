@@ -39,15 +39,17 @@ export function useTaskActions({
   setPendingRun,
 }: Deps) {
   /** 保存配置。失败要回滚界面，否则显示与磁盘不一致 */
-  async function persist(next: AppConfig) {
+  async function persist(next: AppConfig): Promise<boolean> {
     const safe = normalizeConfig(next);
-    setCfg(safe);
     try {
       await api.saveConfig(safe);
+      setCfg(safe);
       await refreshStatus();
+      return true;
     } catch (e) {
       notify(`保存失败: ${e}`, "error");
       await loadAll();
+      return false;
     }
   }
 
@@ -70,13 +72,24 @@ export function useTaskActions({
     }));
   }
 
-  function commitCfg() {
-    // 这次提交会把整份配置存下去，之前记下的「还没提交」到此为止
-    unsaved.current.clear();
+  function commitCfg(taskDraft?: TaskConfig): Promise<boolean> {
+    if (taskDraft) {
+      const next = {
+        ...cfg,
+        tasks: cfg.tasks.map((task) => task.id === taskDraft.id ? taskDraft : task),
+      };
+      unsaved.current.delete(taskEdit(taskDraft.id));
+      return persist(next);
+    }
     // 用函数式读取最新状态：onBlur 与 onChange 可能在同一帧内连续触发
-    setCfg((cur) => {
-      persist(cur);
-      return cur;
+    return new Promise((resolve) => {
+      setCfg((cur) => {
+        void persist(cur).then((ok) => {
+          if (ok) unsaved.current.clear();
+          resolve(ok);
+        });
+        return cur;
+      });
     });
   }
 

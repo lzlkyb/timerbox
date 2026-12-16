@@ -175,7 +175,7 @@ pub(super) async fn api_snapshot(
     DeviceAuth(dev): DeviceAuth,
     axum::Json(req): axum::Json<SnapshotReq>,
 ) -> Response {
-    if req.schema > 2 {
+    if req.schema > crate::version::SNAPSHOT_SCHEMA {
         return (
             StatusCode::BAD_REQUEST,
             axum::Json(json!({"error": "桌面端版本太新，服务端还不认识这份快照"})),

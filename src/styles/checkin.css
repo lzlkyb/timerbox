@@ -88,18 +88,6 @@
 .field-row, .time-add-row, .toggle-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
 .field-row select { width: auto; }
-:where(.field input, .setting-unit input, .inline-pwd, select) {
-  min-width: 0;
-  width: 100%;
-  min-height: var(--control-height);
-  padding: 5px 9px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-sm);
-  color: var(--text);
-  background: var(--surface-1);
-  caret-color: var(--accent-ink);
-}
-input::placeholder { color: var(--text-3); opacity: 1; }
 .week-row, .time-chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .week-pill {
   min-width: 31px;

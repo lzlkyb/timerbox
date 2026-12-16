@@ -2,6 +2,7 @@ use super::*;
 
 fn account(user: &str, enabled: bool) -> Account {
     Account {
+        id: format!("acc-{user}"),
         user: user.into(),
         password: "pw".into(),
         enabled,
@@ -70,6 +71,7 @@ fn zepp_payload_carries_the_one_account_and_this_tasks_range() {
     cfg.tasks[0] = TaskConfig {
         cloud: true,
         spec: TaskSpec::ZeppStep {
+            account_id: "acc-a@b.c".into(),
             min_step: 7_000,
             max_step: 8_000,
             verify: false,
@@ -95,25 +97,45 @@ fn zepp_payload_carries_the_one_account_and_this_tasks_range() {
 }
 
 #[test]
-fn zepp_payload_refuses_anything_but_exactly_one_enabled_account() {
+fn zepp_payload_requires_the_bound_enabled_account() {
     let mut cfg = AppConfig::default();
     let err = zepp_payload(&cfg, &zepp_task(true)).unwrap_err();
-    assert!(err.contains("当前启用了 0 个"), "{err}");
+    assert!(err.contains("还没有绑定账号"), "{err}");
 
     cfg.accounts = vec![account("a@b.c", true), account("+8613800138000", true)];
-    let err = zepp_payload(&cfg, &zepp_task(true)).unwrap_err();
-    assert!(err.contains("当前启用了 2 个"), "{err}");
+    // 绑定的账号不存在
+    let mut missing = zepp_task(true);
+    missing.spec = TaskSpec::ZeppStep {
+        account_id: "acc-gone".into(),
+        min_step: 18_000,
+        max_step: 25_000,
+        verify: true,
+    };
+    let err = zepp_payload(&cfg, &missing).unwrap_err();
+    assert!(err.contains("已不存在"), "{err}");
 
-    // 一个启用的账号，但密码是空的：不能把登不上的账号传上去
-    cfg.accounts = vec![Account {
-        password: String::new(),
-        ..account("a@b.c", true)
-    }];
-    assert!(
-        zepp_payload(&cfg, &zepp_task(true))
-            .unwrap_err()
-            .contains("密码是空的")
-    );
+    // 绑定停用账号
+    cfg.accounts[1].enabled = false;
+    let mut disabled = zepp_task(true);
+    disabled.spec = TaskSpec::ZeppStep {
+        account_id: cfg.accounts[1].id.clone(),
+        min_step: 18_000,
+        max_step: 25_000,
+        verify: true,
+    };
+    let err = zepp_payload(&cfg, &disabled).unwrap_err();
+    assert!(err.contains("已停用"), "{err}");
+
+    // 密码是空的：不能把登不上的账号传上去
+    cfg.accounts[0].password = String::new();
+    let mut bound = zepp_task(true);
+    bound.spec = TaskSpec::ZeppStep {
+        account_id: cfg.accounts[0].id.clone(),
+        min_step: 18_000,
+        max_step: 25_000,
+        verify: true,
+    };
+    assert!(zepp_payload(&cfg, &bound).unwrap_err().contains("缺少密码"));
 }
 
 /// Cookie 头只带这个站点上还有效的 Cookie：过期的丢、别的域的丢、会话 Cookie 留。
@@ -217,7 +239,8 @@ fn unpairing_takes_every_delegated_task_back_and_collects_its_credentials() {
             },
         );
     }
-    let (keys, flipped) = take_back(&mut cfg);
+    let st = CloudState::default();
+    let (keys, flipped) = take_back(&mut cfg, &st);
     assert!(cfg.handoffs.is_empty());
     assert!(!cfg.tasks[0].enabled);
 
@@ -245,26 +268,64 @@ fn unpairing_takes_every_delegated_task_back_and_collects_its_credentials() {
         "断开之后没有任务留在云端"
     );
     // 再断一次：无事可做
-    assert_eq!(take_back(&mut cfg), (Vec::<CredentialKey>::new(), 0));
+    assert_eq!(
+        take_back(&mut cfg, &CloudState::default()),
+        (Vec::<CredentialKey>::new(), 0)
+    );
 }
 
-/// 凭据按「用途 + 主体」寻址：站点任务是授权引用，刷步固定一份。
+/// 凭据按「用途 + 主体」寻址：站点任务是授权引用；刷步旧云端共用 `default`，
+/// 新云端按任务绑定的账号 ID 分主体。
 #[test]
 fn credentials_are_addressed_by_kind_and_subject() {
+    let old = CloudState::default();
     assert_eq!(
-        CredentialKey::of(&zepp_task(false)),
+        CredentialKey::of(&zepp_task(false), &old),
         CredentialKey {
             kind: KIND_ZEPP,
             subject: "default".into()
         }
     );
     assert_eq!(
-        CredentialKey::of(&site_task("c1")),
+        CredentialKey::of(&site_task("c1"), &old),
         CredentialKey {
             kind: KIND_SITE,
             subject: "c1".into()
         }
     );
+
+    let mut bound = zepp_task(false);
+    if let TaskSpec::ZeppStep { account_id, .. } = &mut bound.spec {
+        *account_id = "acc-alice".into();
+    }
+    // 旧云端还不认账号主体
+    assert_eq!(
+        CredentialKey::of(&bound, &old),
+        CredentialKey {
+            kind: KIND_ZEPP,
+            subject: "default".into()
+        }
+    );
+    // 新云端且迁移完成：按绑定的账号分主体
+    let new = CloudState {
+        server_snapshot_schema: 3,
+        zepp_accounts_migrated: true,
+        ..CloudState::default()
+    };
+    assert_eq!(
+        CredentialKey::of(&bound, &new),
+        CredentialKey {
+            kind: KIND_ZEPP,
+            subject: "acc-alice".into()
+        }
+    );
+    // 新云端但还没迁移完：继续走旧的 default
+    let unmigrated = CloudState {
+        server_snapshot_schema: 3,
+        zepp_accounts_migrated: false,
+        ..CloudState::default()
+    };
+    assert_eq!(CredentialKey::of(&bound, &unmigrated).subject, "default");
 }
 
 /// 凭据按授权存，不按任务存：关掉其中一个任务时，同一授权下还有任务在用就不能删。
@@ -278,19 +339,60 @@ fn a_credential_stays_while_another_task_still_uses_it() {
     b.id = "site-checkin-2".into();
     b.cloud = true;
     cfg.tasks = vec![a, b];
-    let key = CredentialKey::of(&cfg.tasks[0]);
-    assert_eq!(key.tasks_using(&cfg), ["site-checkin", "site-checkin-2"]);
+    let st = CloudState::default();
+    let key = CredentialKey::of(&cfg.tasks[0], &st);
+    assert_eq!(
+        key.tasks_using(&cfg, &st),
+        ["site-checkin", "site-checkin-2"]
+    );
 
     cfg.tasks[1].cloud = false;
-    assert_eq!(key.tasks_using(&cfg), ["site-checkin"]);
+    assert_eq!(key.tasks_using(&cfg, &st), ["site-checkin"]);
 
     // 换了一个授权就是另一份凭据；没开云端执行的任务也不算在用
     let mut other = site_task("c2");
     other.cloud = true;
     cfg.tasks[1] = other;
-    assert_eq!(key.tasks_using(&cfg), ["site-checkin"]);
+    assert_eq!(key.tasks_using(&cfg, &st), ["site-checkin"]);
     cfg.tasks[1].cloud = false;
-    assert_eq!(key.tasks_using(&cfg), ["site-checkin"]);
+    assert_eq!(key.tasks_using(&cfg, &st), ["site-checkin"]);
+}
+
+/// 旧云端只认得一份 `default` 刷步凭据：多账号能力到位前只放行一条云端刷步任务。
+#[test]
+fn old_cloud_refuses_a_second_zepp_task_in_the_cloud() {
+    let cfg = AppConfig {
+        accounts: vec![account("a@b.c", true), account("c@d.e", true)],
+        tasks: vec![
+            zepp_task(true),
+            TaskConfig {
+                id: "zepp-step-2".into(),
+                ..zepp_task(true)
+            },
+        ],
+        ..AppConfig::default()
+    };
+    let old = CloudState {
+        server_snapshot_schema: 2,
+        ..CloudState::default()
+    };
+    let why = legacy_multi_zepp_blocker(&cfg, &cfg.tasks[1], &old).unwrap();
+    assert!(why.contains("升级云端"), "{why}");
+
+    let new = CloudState {
+        server_snapshot_schema: 3,
+        zepp_accounts_migrated: true,
+        ..CloudState::default()
+    };
+    assert_eq!(legacy_multi_zepp_blocker(&cfg, &cfg.tasks[1], &new), None);
+
+    // 只有一条云端刷步任务时旧云端可以正常开启
+    let mut single = cfg.clone();
+    single.tasks.truncate(1);
+    assert_eq!(
+        legacy_multi_zepp_blocker(&single, &single.tasks[0], &old),
+        None
+    );
 }
 
 /// 站点凭据在开浏览器之前先过一遍前提。这些用例都到不了浏览器那一步。

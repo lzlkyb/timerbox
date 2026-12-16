@@ -35,10 +35,17 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
             }
             let done = token.ends_with("good") && reads.lock().unwrap().iter().any(|s| s == token);
             let data = match site {
-                Site::Workbuddy => json!({"active":true,"today_checked_in":done}),
+                Site::Workbuddy | Site::WorkbuddyAi => {
+                    json!({"active":true,"today_checked_in":done})
+                }
                 Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
                 Site::Xingchi => json!({"enabled":true,"claimed_today":done}),
+                // 标准 New API：外层 `success`，状态在 `stats.checked_in_today` 下。
+                Site::Jianzhile => json!({"stats":{"checked_in_today":done}}),
             };
+            if site.is_newapi() {
+                return (StatusCode::OK, Json(json!({"success":true,"data":data})));
+            }
             (StatusCode::OK, Json(json!({"code":0,"data":data})))
         };
         let count = writes.clone();
@@ -49,11 +56,12 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
             Json(json!({"code":0,"data":{"credit":10,"amount":300.5}}))
         };
         app = match site {
-            Site::Workbuddy => app
+            Site::Workbuddy | Site::WorkbuddyAi => app
                 .route("/v2/billing/meter/checkin-activity-status", post(status))
                 .route("/v2/billing/meter/daily-checkin", post(claim)),
             Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
             Site::Xingchi => app.route("/api/v1/user/checkin", get(status).post(claim)),
+            Site::Jianzhile => app.route("/api/user/checkin", get(status).post(claim)),
         };
         for alias in ["good", "expired", "pending"] {
             let id = format!("{}-{alias}", site.id());
@@ -79,6 +87,7 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
                 cloud_capable: true,
                 updated_at: 0,
                 timezone: "Asia/Shanghai".into(),
+                zepp_account_id: None,
             });
         }
     }
@@ -107,6 +116,7 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
             cloud_capable: true,
             updated_at: 0,
             timezone: "Asia/Shanghai".into(),
+            zepp_account_id: None,
         });
     }
     // 临近日切时不安排跨日复查，第二个账号改为首次即到账。
@@ -404,6 +414,7 @@ async fn heartbeat_keeps_long_job_from_being_reclaimed_as_stale() {
         cloud_capable: true,
         updated_at: 0,
         timezone: "Asia/Shanghai".into(),
+        zepp_account_id: None,
     };
     // 站点读状态很慢：让作业跑超过一个心跳间隔；领取成功后状态翻成已签
     let signed = Arc::new(std::sync::atomic::AtomicBool::new(false));

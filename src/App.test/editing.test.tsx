@@ -41,13 +41,13 @@ describe("后台重新读配置时不抹掉没提交的输入", () => {
 
     expect(input('input[aria-label="任务名称"]').value).toBe("敲到一半的名字");
     // 开关不归这次编辑管：后端停用了它，界面上就是停用的
-    expect(input('input[aria-label="启用任务 敲到一半的名字"]').checked).toBe(false);
+    expect(input('input[aria-label="启用任务 刷步"]').checked).toBe(false);
   });
 
   it("密码敲到一半时后台重读配置：输入框不会被清空", async () => {
     // 密码不下发：后端读回来的永远是空串
     backend.config = config({
-      accounts: [{ user: "+8613800138000", password: "", enabled: true }],
+      accounts: [{ id: "acc-1", user: "+8613800138000", password: "", enabled: true }],
       tasks: [zepp, checkin],
     });
     await mount();

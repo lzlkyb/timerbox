@@ -55,7 +55,7 @@ it.each([
 
 it("旧云端刷步待核实在摘要、卡片及日志中均不计失败，也不提供重复执行", async () => {
   vi.setSystemTime(new Date(today + "T12:00:00"));
-  backend.config = config({ tasks: [{ ...zepp, cloud: true }], accounts: [{ user: "13800001234", password: "", enabled: true }] });
+  backend.config = config({ tasks: [{ ...zepp, cloud: true }], accounts: [{ id: "acc-1", user: "13800001234", password: "", enabled: true }] });
   backend.logs = [log];
   await mount();
   expect(summary()).toContain("待核实");

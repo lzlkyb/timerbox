@@ -111,7 +111,18 @@ mod tests {
     #[test]
     fn status_reports_scheduler_seconds_and_keeps_idle_labels() {
         let dir = std::env::temp_dir().join(format!("timerbox_status_{}", uuid::Uuid::new_v4()));
-        let mut cfg = AppConfig::default();
+        let mut cfg = AppConfig {
+            accounts: vec![crate::config::Account {
+                id: "acc-1".into(),
+                user: "a@b.c".into(),
+                password: "pw".into(),
+                enabled: true,
+            }],
+            ..AppConfig::default()
+        };
+        if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
+            *account_id = "acc-1".into();
+        }
         cfg.tasks[0].schedule.times = vec!["00:00".into()];
         let mut empty = cfg.tasks[0].clone();
         empty.id = "empty".into();

@@ -36,7 +36,7 @@ pub(super) async fn claim_due(pool: &SqlitePool, limit: usize) -> Result<Vec<Job
                AND c.kind=CASE t.kind WHEN 'site-checkin' THEN 'newapi-token'
                  WHEN 'zepp-step' THEN 'zepp-account' ELSE replace(t.kind,'-checkin','-access') END
                AND c.subject=CASE t.kind WHEN 'site-checkin' THEN coalesce(t.connection_local_id,t.local_id)
-                 WHEN 'zepp-step' THEN 'default' ELSE t.local_id END
+                 WHEN 'zepp-step' THEN coalesce(nullif(t.zepp_account_id,''),'default') ELSE t.local_id END
              WHERE j.status='queued' AND j.run_at<=? AND j.device_id IS NOT NULL
                AND (j.run_at,j.rowid)>(?,?)
              ORDER BY j.run_at, j.rowid LIMIT 64",

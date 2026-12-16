@@ -25,7 +25,13 @@ pub use persist::*;
 pub use rules::*;
 
 /// 当前配置格式版本。v1 没有这个字段（缺省 0）。
-pub const SCHEMA_VERSION: u32 = 2;
+/// v2：多任务与任务级时间表。v3：刷步任务绑定账号（账号有稳定 ID）。
+pub const SCHEMA_VERSION: u32 = 3;
+
+/// 账号的稳定标识：任务绑定与云端凭据主体都用它，不拿手机号/邮箱当标识。
+pub fn new_account_id() -> String {
+    format!("acc-{}", uuid::Uuid::new_v4().simple())
+}
 
 /// 单个执行写入的步数上限：超过这个值没有现实意义，也容易触发云端异常。
 pub const MAX_STEP_LIMIT: u32 = 100_000;
@@ -97,6 +103,9 @@ fn default_auth_state() -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Account {
+    /// 稳定标识（`acc-<uuid>`）。旧配置在 v3 迁移时补齐，之后改账号、密码、启停都不变。
+    #[serde(default)]
+    pub id: String,
     pub user: String,
     pub password: String,
     /// 是否启用该账号
@@ -149,8 +158,11 @@ impl Schedule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TaskSpec {
-    /// 刷步：往 Zepp Life 写当日步数
+    /// 刷步：往 Zepp Life 写当日步数（一条任务只操作绑定的那一个账号）
     ZeppStep {
+        /// 绑定的账号 ID；空串表示未绑定（旧配置迁移后没有可用账号时的状态）
+        #[serde(default)]
+        account_id: String,
         #[serde(default = "default_min")]
         min_step: u32,
         #[serde(default = "default_max")]
@@ -215,6 +227,7 @@ impl TaskSpec {
                 min_step,
                 max_step,
                 verify,
+                ..
             } => Some((*min_step, *max_step, *verify)),
             Self::SiteCheckin { .. } | Self::DailyCheckin { .. } | Self::ManualCheckin { .. } => {
                 None
@@ -270,6 +283,7 @@ impl TaskConfig {
             cloud: false,
             schedule: Schedule::default(),
             spec: TaskSpec::ZeppStep {
+                account_id: String::new(),
                 min_step: default_min(),
                 max_step: default_max(),
                 verify: true,
@@ -362,22 +376,54 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// 刷步任务绑定的账号：必须存在、启用且有密码。返回账号或给用户看的原因。
+    pub fn zepp_account_of<'a>(&'a self, account_id: &str) -> Result<&'a Account, String> {
+        let id = account_id.trim();
+        if id.is_empty() {
+            return Err("刷步任务还没有绑定账号，请先编辑任务选择账号".into());
+        }
+        let Some(account) = self.accounts.iter().find(|a| a.id == id) else {
+            return Err("刷步任务绑定的账号已不存在，请重新编辑任务选择账号".into());
+        };
+        if !account.enabled {
+            return Err(format!(
+                "刷步任务绑定的账号 {} 已停用",
+                mask_user(&account.user)
+            ));
+        }
+        if account.password.is_empty() {
+            return Err(format!(
+                "刷步任务绑定的账号 {} 缺少密码",
+                mask_user(&account.user)
+            ));
+        }
+        Ok(account)
+    }
+
     /// 这个任务此刻能不能由云端执行；不能时返回给用户看的原因。
     ///
     /// 开启云端执行（`cloud::creds::enable`）、保存配置（[`check_cloud`]）与云端快照
     /// （`cloud::sync::snapshot_json`）都只认这一处判断，规则不会各说各话：
     ///
-    /// - **刷步**：云端每个用户名下只放得下一份 Zepp 账号，所以必须恰好有一个启用的账号；
+    /// - **刷步**：任务必须绑定一个存在且启用的账号，且同一账号只能有一条云端刷步任务
+    ///   （云端凭据按账号主体存，里面带着这条任务的步数区间）；
     /// - **站点签到**：只认能靠接口完成并回查的站点，见 [`template_cloud_capable`]。
     ///
     /// 不看任务是否启用、授权是否还在：关着的任务照样可以留在云端执行计划里，
     /// 已经上云的站点任务在解除授权之前也仍然有效。
     pub fn cloud_blocker(&self, task: &TaskConfig) -> Option<String> {
         match &task.spec {
-            TaskSpec::ZeppStep { .. } => {
-                let enabled = self.accounts.iter().filter(|a| a.enabled).count();
-                (enabled != 1)
-                    .then(|| format!("云端刷步目前只支持单个启用的账号（当前启用了 {enabled} 个）"))
+            TaskSpec::ZeppStep { account_id, .. } => {
+                if let Err(reason) = self.zepp_account_of(account_id) {
+                    return Some(reason);
+                }
+                let id = account_id.trim();
+                let duplicate = self.tasks.iter().any(|other| {
+                    other.id != task.id
+                        && other.cloud
+                        && matches!(&other.spec, TaskSpec::ZeppStep { account_id: other_id, .. } if other_id.trim() == id)
+                });
+                duplicate.then(|| "这个账号已经有一条由云端执行的刷步任务".into())
             }
             TaskSpec::SiteCheckin { template, .. } => {
                 // 用户添加的站点模板存在这份配置里，所以要从配置解析，不能只查内置列表

@@ -22,6 +22,7 @@ pub mod http;
 pub mod ledger;
 pub mod models;
 pub mod newapi;
+pub mod newapi_login;
 pub mod notify;
 pub mod outbound;
 pub mod quota;
@@ -40,14 +41,17 @@ pub mod web_admin;
 pub mod web_exec;
 pub mod web_notify;
 pub mod web_register;
+pub mod workbuddy_login;
 pub mod workers;
 impl daily::Site {
     pub fn from_kind(kind: &str) -> Option<Self> {
         [
             Self::Workbuddy,
+            Self::WorkbuddyAi,
             Self::Xingchi,
             Self::Agentrouter,
             Self::AgentrouterClaim,
+            Self::Jianzhile,
         ]
         .into_iter()
         .find(|s| s.kind() == kind)
@@ -55,9 +59,11 @@ impl daily::Site {
     pub fn from_credential(kind: &str) -> Option<Self> {
         [
             Self::Workbuddy,
+            Self::WorkbuddyAi,
             Self::Xingchi,
             Self::Agentrouter,
             Self::AgentrouterClaim,
+            Self::Jianzhile,
         ]
         .into_iter()
         .find(|s| s.credential() == kind)

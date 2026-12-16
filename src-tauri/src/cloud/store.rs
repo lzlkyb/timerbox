@@ -107,11 +107,26 @@ pub struct CloudState {
     /// 云端那份还是旧的。只存掩码，凭据本身从不落盘到这个文件。
     #[serde(default)]
     pub cred_labels: BTreeMap<String, String>,
+    /// 最近一次从 `/api/meta` 看到的快照协议版本（0 = 还不知道）。
+    #[serde(default)]
+    pub server_snapshot_schema: u32,
+    /// 刷步凭据是否已经按账号主体（`zepp-account:<account_id>`）存好。
+    /// 新云端（schema ≥ 3）配对后首次同步会完成一次旧 `default` 迁移。
+    #[serde(default)]
+    pub zepp_accounts_migrated: bool,
+    /// 迁移完成后旧的 `zepp-account:default` 还没删掉，下次同步重试。
+    #[serde(default)]
+    pub zepp_default_pending_cleanup: bool,
 }
 
 impl CloudState {
     pub fn paired(&self) -> bool {
         !self.token.is_empty()
+    }
+
+    /// 云端已经支持刷步按账号存凭据，且这台设备的旧凭据已完成迁移。
+    pub fn supports_zepp_accounts(&self) -> bool {
+        self.server_snapshot_schema >= 3 && self.zepp_accounts_migrated
     }
 
     /// 从「现在」开始读云端执行记录：更早的不回放。

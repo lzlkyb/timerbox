@@ -17,6 +17,20 @@ pub fn sanitize(cfg: &mut AppConfig) -> Result<(), String> {
     }
     cfg.accounts.retain(|a| seen_users.insert(a.user.clone()));
 
+    // 账号 ID 是任务绑定与云端凭据主体的引用键：空的补发，重复的后到者换新。
+    let mut seen_account_ids = HashSet::new();
+    for a in &mut cfg.accounts {
+        a.id = a.id.trim().to_string();
+        if a.id.is_empty() || !seen_account_ids.insert(a.id.clone()) {
+            a.id = loop {
+                let id = new_account_id();
+                if seen_account_ids.insert(id.clone()) {
+                    break id;
+                }
+            };
+        }
+    }
+
     // 同一个 id 只保留第一个：id 是 marker/日志的主键，重复会让两边互相覆盖
     let mut seen_ids = HashSet::new();
     cfg.tasks.retain(|t| seen_ids.insert(t.id.clone()));
@@ -69,8 +83,12 @@ pub(super) fn sanitize_task(t: &mut TaskConfig) -> Result<(), String> {
 
     match &mut t.spec {
         TaskSpec::ZeppStep {
-            min_step, max_step, ..
+            account_id,
+            min_step,
+            max_step,
+            ..
         } => {
+            *account_id = account_id.trim().to_string();
             if *min_step > *max_step {
                 std::mem::swap(min_step, max_step);
             }
@@ -114,12 +132,43 @@ pub(super) fn sanitize_task(t: &mut TaskConfig) -> Result<(), String> {
 /// 若直接落盘，任何一次保存（改步数、改时间）都会把密码抹掉。
 pub fn merge_missing_passwords(target: &mut AppConfig, source: &AppConfig) {
     for a in &mut target.accounts {
-        if a.password.is_empty()
-            && let Some(prev) = source.accounts.iter().find(|x| x.user == a.user)
-        {
-            a.password.clone_from(&prev.password);
+        if a.password.is_empty() {
+            let user = crate::zepp::auth::normalize_user(a.user.trim());
+            if let Some(prev) = source
+                .accounts
+                .iter()
+                .find(|x| x.user == user || x.user == a.user)
+            {
+                a.password.clone_from(&prev.password);
+            }
         }
     }
+}
+
+/// 前端回传的账号如果没带 ID（旧前端或漏传），按账号名从旧配置里补回，
+/// 不能让它被当成新账号重新发一个 ID —— 那样绑定的任务和云端凭据都会对不上。
+pub fn merge_account_ids(target: &mut AppConfig, source: &AppConfig) {
+    for a in &mut target.accounts {
+        if a.id.trim().is_empty() {
+            let user = crate::zepp::auth::normalize_user(a.user.trim());
+            if let Some(prev) = source
+                .accounts
+                .iter()
+                .find(|x| x.user == user || x.user == a.user)
+            {
+                a.id.clone_from(&prev.id);
+            }
+        }
+    }
+}
+
+/// 拆分刷步任务时的显示名：原名后加脱敏账号，并保证不超过任务名的 100 字上限。
+/// 多个账号时名称要区分归属，但不能因为加了后缀就写出超长名称。
+pub fn zepp_split_name(base: &str, user: &str) -> String {
+    let suffix = format!(" · {}", mask_user(user));
+    let room = 100usize.saturating_sub(suffix.chars().count());
+    let prefix: String = base.chars().take(room).collect();
+    format!("{}{suffix}", prefix.trim_end())
 }
 
 /// 前端展示用：账号脱敏。按字符切，避免中文/emoji 落在字节边界外 panic。

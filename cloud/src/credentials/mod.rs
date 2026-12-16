@@ -15,15 +15,21 @@ use crate::models::TenantId;
 
 pub const KIND_NEWAPI: &str = "newapi-token";
 pub const KIND_ZEPP: &str = "zepp-account";
-/// Zepp 账号在每个租户下只有一份，主体固定
+/// Zepp 账号凭据的默认主体：旧任务（未绑定账号）与旧客户端都用它
 pub const ZEPP_SUBJECT: &str = "default";
 
 const MAX_PAYLOAD: usize = 8 * 1024;
 
 /// 一条云端任务对应哪份凭据：(凭据类型, 主体)。
-/// 站点签到按授权引用找，快照里没带授权引用的退回任务标识；刷步用租户下唯一的那份账号。
+/// 站点签到按授权引用找，快照里没带授权引用的退回任务标识；
+/// 刷步按任务绑定的账号找，未绑定或旧客户端退回 `default`。
 /// 执行器按它取凭据，吊销设备时也按它判断一份凭据还有没有人在用。
-pub fn key_for(kind: &str, connection: Option<&str>, task_local_id: &str) -> (String, String) {
+pub fn key_for(
+    kind: &str,
+    connection: Option<&str>,
+    task_local_id: &str,
+    zepp_account: Option<&str>,
+) -> (String, String) {
     if let Some(site) = daily::Site::from_kind(kind) {
         (site.credential().into(), task_local_id.into())
     } else if kind == "site-checkin" {
@@ -32,7 +38,11 @@ pub fn key_for(kind: &str, connection: Option<&str>, task_local_id: &str) -> (St
             connection.unwrap_or(task_local_id).to_string(),
         )
     } else {
-        (KIND_ZEPP.to_string(), ZEPP_SUBJECT.to_string())
+        let subject = zepp_account
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(ZEPP_SUBJECT);
+        (KIND_ZEPP.to_string(), subject.to_string())
     }
 }
 
@@ -96,26 +106,61 @@ pub fn validate(input: &CredentialInput) -> Result<(String, String)> {
     match input.kind.as_str() {
         kind if daily::Site::from_credential(kind).is_some() => {
             let site = daily::Site::from_credential(kind).unwrap();
-            if input.origin != site.origin()
-                || (site.is_agent()
-                    && input.payload["token"]
+            if input.origin != site.origin() {
+                bail!("后台签到授权格式或服务地址无效");
+            }
+            // WorkBuddy 两版的身份不止一个令牌：计费接口还要 `X-User-Id` 与 `X-Domain`，
+            // 只校验 token 会让一份「登不进去」的凭据被当成有效。手工填的旧格式
+            // （只有 token）仍然接受，只是执行时会被挡成 401 并提示重新登录。
+            let workbuddy_ok = |payload: &Value| {
+                let auth = daily::WorkbuddyAuth::from_payload(payload);
+                if !daily::valid(&auth.token) {
+                    return false;
+                }
+                // uid 与 domain 要么都没有（旧格式），要么都齐且形状合法。
+                let bare = auth.uid.is_empty() && auth.domain.is_empty();
+                let full = auth.uid.bytes().all(|b| b.is_ascii_digit())
+                    && !auth.uid.is_empty()
+                    && !auth.domain.is_empty()
+                    && auth.domain.len() <= 253
+                    && auth
+                        .domain
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+                bare || full
+            };
+            let valid = if site.is_workbuddy() {
+                workbuddy_ok(&input.payload)
+            } else if site.is_password() {
+                // 账号密码登录写入的新格式（含 strategy / login / user_id）先走这条：
+                // 它由桌面端刚刚登录换出来，形状由 `LoginAuth` 决定，不再按字段个数卡。
+                let auth = crate::newapi_login::LoginAuth::from_payload(&input.payload);
+                if input.payload.get("strategy").is_some() {
+                    auth.ready() && auth.login.chars().count() <= 128
+                } else {
+                    // 老格式：`{token:"uid:令牌"}`，领取类多一行密码。
+                    input.payload["token"]
                         .as_str()
                         .and_then(daily::agent::parts)
-                        .is_none())
-                || if site == daily::Site::AgentrouterClaim {
-                    obj.len() != 2
-                        || !obj
-                            .get("password")
-                            .and_then(Value::as_str)
-                            .is_some_and(daily::agent::valid_password)
-                } else {
-                    obj.len() != 1
+                        .is_some()
+                        && if site == daily::Site::AgentrouterClaim {
+                            obj.len() == 2
+                                && obj
+                                    .get("password")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(daily::agent::valid_password)
+                        } else {
+                            obj.len() == 1
+                        }
                 }
-                || !obj
-                    .get("token")
-                    .and_then(Value::as_str)
-                    .is_some_and(daily::valid)
-            {
+            } else {
+                obj.len() == 1
+                    && obj
+                        .get("token")
+                        .and_then(Value::as_str)
+                        .is_some_and(daily::valid)
+            };
+            if !valid {
                 bail!("后台签到授权格式或服务地址无效");
             }
         }
@@ -254,6 +299,47 @@ pub async fn upsert(
         device_id: Some(device),
         device: String::new(),
     })
+}
+
+/// 用续期后的身份覆盖已存的 WorkBuddy 凭据。
+///
+/// 只换密文与指纹，不动 `device_id` / `subject` / `label` / `account_key`：
+/// - 这是同一份授权的令牌轮换，不是换账号；
+/// - 指纹变了要更新（它按明文算），否则看板上「同一个账号」会认不出来。
+///
+/// 上游每次续期都会轮换 refreshToken，所以**失败也必须让调用方知道**：
+/// 存不回去意味着下次续期会用失效的令牌，用户下次就得重新登录。
+pub async fn rewrite_workbuddy(
+    pool: &SqlitePool,
+    keys: &Keyring,
+    tenant: TenantId,
+    device: i64,
+    kind: &str,
+    subject: &str,
+    auth: &daily::WorkbuddyAuth,
+) -> Result<()> {
+    let payload = serde_json::to_string(auth).context("续期后的凭据无法序列化")?;
+    let fp = keys.fingerprint(tenant, payload.as_bytes())?;
+    let version = crate::settings::current_key_version(pool).await?;
+    let sealed = keys.seal_at(tenant, version, &aad(kind, subject), payload.as_bytes())?;
+    let done = sqlx::query(
+        "UPDATE credentials SET ciphertext = ?, key_version = ?, fingerprint = ? \
+         WHERE tenant_id = ? AND device_id = ? AND kind = ? AND subject = ?",
+    )
+    .bind(sealed)
+    .bind(version)
+    .bind(fp)
+    .bind(tenant.0)
+    .bind(device)
+    .bind(kind)
+    .bind(subject)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if done == 0 {
+        bail!("凭据已被撤销，续期结果无处可存");
+    }
+    Ok(())
 }
 
 /// 看板用：这个账号下所有设备的凭据，带上设备名（人看得出是谁的）。

@@ -61,12 +61,20 @@ export function useSiteActions({
     }
     setNewCheckin(null);
     try {
-      const id = kind === "daily-checkin" && binding ? await api.bindDaily(binding, plan)
-        : kind === "manual-checkin" ? await api.addManualCheckin(site ?? "", plan) : await api.addTask("", kind, plan);
+      const ids =
+        kind === "daily-checkin" && binding ? [await api.bindDaily(binding, plan)]
+          : kind === "manual-checkin" ? [await api.addManualCheckin(site ?? "", plan)]
+            : kind === "zepp-step" && plan?.account_ids?.length
+              ? await api.addZeppTasks(plan.name ?? "", { schedule: plan.schedule, account_ids: plan.account_ids })
+              : [await api.addTask("", kind, plan)];
       await loadAll();
       setShowAddTask(false);
-      notify(kind === "daily-checkin" ? "账号授权已验证，任务已保存" : `已添加「${KIND_LABEL[kind]}」任务`);
-      return id;
+      notify(
+        kind === "daily-checkin" ? "账号授权已验证，任务已保存"
+          : kind === "zepp-step" && ids.length > 1 ? `已添加 ${ids.length} 条刷步任务，每个账号一条`
+            : `已添加「${KIND_LABEL[kind]}」任务`,
+      );
+      return ids[0];
     } catch (e) {
       notify(`添加任务失败: ${e}`, "error");
     }

@@ -108,8 +108,8 @@ pub(super) async fn run_task(
             detail: "这个作业没有设备归属（迁移前的旧数据），请让桌面端重新推一次快照".into(),
         });
     };
-    let task: Option<(String, String, Option<String>, bool)> = sqlx::query_as(
-        "SELECT kind, timezone, connection_local_id, enabled FROM tasks \
+    let task: Option<(String, String, Option<String>, bool, String)> = sqlx::query_as(
+        "SELECT kind, timezone, connection_local_id, enabled, zepp_account_id FROM tasks \
          WHERE tenant_id = ? AND device_id = ? AND local_id = ? AND executor = 'cloud'
            AND EXISTS (SELECT 1 FROM tenants WHERE id = tasks.tenant_id AND status = 'active')
            AND EXISTS (SELECT 1 FROM cloud_jobs WHERE id = ? AND attempts = ? AND status = 'running'
@@ -122,7 +122,7 @@ pub(super) async fn run_task(
     .bind(job.attempts)
     .fetch_optional(pool)
     .await?;
-    let Some((kind, timezone, connection, enabled)) = task else {
+    let Some((kind, timezone, connection, enabled, zepp_account)) = task else {
         return Ok(Verdict::Failed {
             detail: "任务已不在云端执行列表里".into(),
         });
@@ -139,8 +139,12 @@ pub(super) async fn run_task(
         });
     }
     let tenant = TenantId(job.tenant_id);
-    let (cred_kind, subject) =
-        credentials::key_for(&kind, connection.as_deref(), &job.task_local_id);
+    let (cred_kind, subject) = credentials::key_for(
+        &kind,
+        connection.as_deref(),
+        &job.task_local_id,
+        Some(&zepp_account),
+    );
     let opened = credentials::open(pool, keys, tenant, device_id, &cred_kind, &subject).await?;
     let Some(opened) = opened else {
         return Ok(Verdict::NeedsAuth {
@@ -158,6 +162,41 @@ pub(super) async fn run_task(
             return Ok(verdict);
         }
         let token = opened.payload["token"].as_str().unwrap_or_default();
+        // 账号密码型站点（AgentRouter / 简直了）：凭据里存的可能是长期令牌，
+        // 也可能只是加密保存的密码。后者每次执行前登录一次换短期令牌。
+        // 换出来的令牌只活在本次调用里，不回写凭据。
+        let login = crate::newapi_login::LoginAuth::from_payload(&opened.payload);
+        let owned;
+        let token = if login.strategy() == Some(crate::newapi_login::Strategy::Password) {
+            // 凭据整份已在 `credentials::open` 里解密，`secret` 就是明文密码。
+            // 它只在本次调用内使用，不回写、不进日志。
+            let client = http::client_for(site.origin(), false).await?.0;
+            match crate::newapi_login::refresh_by_password(
+                &client,
+                site,
+                &login.login,
+                &login.secret,
+            )
+            .await
+            {
+                Ok(fresh) => {
+                    owned = format!("{}:{fresh}", login.user_id);
+                    owned.as_str()
+                }
+                Err(e) => {
+                    tracing::warn!("账号 {device_id}:{subject} 登录失败: {e:#}");
+                    return Ok(Verdict::NeedsAuth {
+                        detail: "登录失败，请在桌面端更新这个账号的密码".into(),
+                    });
+                }
+            }
+        } else if login.user_id > 0 && !login.bearer().is_empty() {
+            // 新格式：令牌与 uid 分开存，拼成上游认的 `uid:令牌`。
+            owned = format!("{}:{}", login.user_id, login.bearer());
+            owned.as_str()
+        } else {
+            token
+        };
         let account = if site == crate::daily::Site::AgentrouterClaim {
             let Some((uid, _)) = crate::daily::agent::parts(token) else {
                 return Ok(Verdict::NeedsAuth {
@@ -168,13 +207,58 @@ pub(super) async fn run_task(
         } else {
             format!("{device_id}:{subject}")
         };
-        let password = opened.payload["password"].as_str().unwrap_or_default();
+        // 领取类要用站内密码登录。老格式存在 `password`，登录流程存在 `secret`，
+        // 两处都认，避免同一种凭据因为写入路径不同而在执行时取不到密码。
+        let password = ["password", "secret"]
+            .into_iter()
+            .filter_map(|key| opened.payload[key].as_str())
+            .find(|v| !v.is_empty())
+            .unwrap_or_default();
         #[cfg(test)]
         if let Some(origin) = &cfg.daily_mock {
             let api = crate::daily::Api::mock(site, token, origin);
             return run_daily(pool, tenant, &api, &account, password, job)
                 .await
                 .map(|v| with_account(v, &opened.label));
+        }
+        if site.is_workbuddy() {
+            // WorkBuddy 两版的身份不止一个令牌：计费接口还要 `X-User-Id` 与 `X-Domain`。
+            let mut auth = crate::daily::WorkbuddyAuth::from_payload(&opened.payload);
+            if auth.uid.is_empty() {
+                return Ok(Verdict::NeedsAuth {
+                    detail: "这个账号是旧版授权，缺少用户 ID，请在桌面端重新登录".into(),
+                });
+            }
+            // 令牌快到期就先续期。续期失败按「要重新登录」处理：拿过期令牌去撞 401
+            // 会把一次本可续期的情况误报成授权失效。
+            if auth.needs_refresh(Utc::now().timestamp()) {
+                let (client, _) = http::client_for(site.origin(), false).await?;
+                match crate::workbuddy_login::refresh(&client, site, &auth).await {
+                    Ok(next) => {
+                        // 上游轮换了 refreshToken，必须整份存回去，否则下次续期用旧的会失败。
+                        if let Err(e) = credentials::rewrite_workbuddy(
+                            pool, keys, tenant, device_id, &cred_kind, &subject, &next,
+                        )
+                        .await
+                        {
+                            tracing::warn!("账号 {device_id}:{subject} 续期结果存回失败: {e:#}");
+                        }
+                        auth = next;
+                    }
+                    Err(e) => {
+                        tracing::warn!("账号 {device_id}:{subject} 续期失败: {e:#}");
+                        return Ok(Verdict::NeedsAuth {
+                            detail: "登录已过期，请在桌面端重新登录 WorkBuddy".into(),
+                        });
+                    }
+                }
+            }
+            let (client, _) = http::client_for(site.origin(), false).await?;
+            // token 拷一份再传：`Api` 要同时持有 `&str` 与 `WorkbuddyAuth`（后者已被移入）。
+            let bearer = auth.token.clone();
+            let api = crate::daily::Api::with_auth(site, client, &bearer, auth);
+            let verdict = run_daily(pool, tenant, &api, &account, password, job).await?;
+            return Ok(with_account(verdict, &opened.label));
         }
         let (client, _) = http::client_for(site.origin(), false).await?;
         let api = crate::daily::Api::new(site, client, token);
@@ -233,7 +317,7 @@ pub(super) fn can_recheck(job: &Job, now: chrono::DateTime<Utc>) -> bool {
 async fn run_agent(
     pool: &SqlitePool,
     tenant: TenantId,
-    api: &crate::daily::Api<'_>,
+    api: &crate::daily::Api,
     account: &str,
     password: &str,
     job: &Job,
@@ -318,7 +402,7 @@ async fn run_agent(
 async fn run_daily(
     pool: &SqlitePool,
     tenant: TenantId,
-    api: &crate::daily::Api<'_>,
+    api: &crate::daily::Api,
     account: &str,
     password: &str,
     job: &Job,

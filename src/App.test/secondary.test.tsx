@@ -1,6 +1,6 @@
 import { act } from "react";
 import { expect, it, vi } from "vitest";
-import type { RunRecord } from "../api";
+import type { RunRecord, ZeppStepTask } from "../api";
 import LogsView from "../App/views/LogsView";
 import {
   argsOf, backend, calls, checkin, click, cloudState, config, connection, host, input,
@@ -122,6 +122,33 @@ it("外观偏好生效，通知测试和诊断仅响应主动点击", async () =
   expect(calls("export_diagnostics")).toHaveLength(0);
   await action("#view-settings", "导出诊断");
   expect(calls("export_diagnostics")).toHaveLength(1);
+});
+
+it("账号页只列出绑定到该账号的刷步任务，搜索也按绑定归属", async () => {
+  backend.config = config({
+    accounts: [
+      { id: "acc-1", user: "13800001111", password: "", enabled: true },
+      { id: "acc-2", user: "13900002222", password: "", enabled: true },
+    ],
+    tasks: [
+      { ...(zepp as ZeppStepTask), id: "za", name: "早间计划", account_id: "acc-1" },
+      { ...(zepp as ZeppStepTask), id: "zb", name: "晚间计划", account_id: "acc-2" },
+      { ...(zepp as ZeppStepTask), id: "zc", name: "未绑定计划", account_id: "" },
+    ],
+  });
+  await mount();
+  await click("账号");
+  const rows = () => [...host.querySelectorAll<HTMLElement>("#view-accounts .account")];
+  expect(rows()).toHaveLength(2);
+  expect(rows()[0].textContent).toContain("早间计划");
+  expect(rows()[0].textContent).not.toContain("晚间计划");
+  expect(rows()[1].textContent).toContain("晚间计划");
+  expect(rows()[1].textContent).not.toContain("早间计划");
+  expect(host.querySelector("#view-accounts")?.textContent).not.toContain("未绑定计划");
+
+  await type(input('#view-accounts input[type="search"]'), "晚间");
+  expect(rows()).toHaveLength(1);
+  expect(rows()[0].textContent).toContain("139***2222");
 });
 
 it("异机同 ID 的异常只关联来源设备，旧记录不猜，普通账号可回到云端计划", async () => {

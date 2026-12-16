@@ -7,6 +7,7 @@ function task(over: Partial<ZeppStepTask> = {}): ZeppStepTask {
     id: "zepp-step",
     name: "刷步",
     kind: "zepp-step",
+    account_id: "acc-1",
     enabled: true,
     cloud: false,
     schedule: { times: ["08:30"], weekdays: [], jitter_mins: 10 },

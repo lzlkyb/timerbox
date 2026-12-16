@@ -58,7 +58,7 @@
 .log-item:focus { background: var(--accent-soft); outline: 2px solid var(--accent-line); outline-offset: -2px; }
 
 .cloud-panel .cloud-input { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.cloud-panel .cloud-input input { min-width: 220px; }
+.cloud-panel .cloud-input input { min-width: 0; }
 .cloud-badge {
   padding: 3px 10px;
   border-radius: 999px;

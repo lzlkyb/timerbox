@@ -120,3 +120,24 @@ test('notification channels and site operations use working demo actions', () =>
     assert.match(t.document.querySelector('#app').textContent, /New API[\s\S]*已暂停/);
   } finally { t.dom.window.close(); }
 });
+
+test('account page searches linked accounts and adds a Zepp Life account', () => {
+  const t = start();
+  try {
+    t.click('go:0'); t.click('go:0:账号');
+    assert.match(t.document.querySelector('#app').textContent, /Zepp Life/);
+    for (const panel of t.document.querySelectorAll('.account-panel')) {
+      assert.ok(panel.querySelector('.account-items'), 'account rows use the inset content container');
+      for (const row of panel.querySelectorAll('.setting-row')) assert.ok(row.closest('.account-items'));
+    }
+    const search = t.document.querySelector('[data-account-search]');
+    search.value = 'AgentRouter'; search.dispatchEvent(new t.dom.window.Event('input', { bubbles: true }));
+    assert.match(t.document.querySelector('#app').textContent, /AgentRouter/);
+    assert.doesNotMatch(t.document.querySelector('#app').textContent, /lin@example.com/);
+    t.click('add');
+    t.document.querySelector('[name=label]').value = 'demo-zepp';
+    t.document.querySelector('[name=password]').value = 'demo-password';
+    t.submit();
+    assert.match(t.document.querySelector('#app').textContent, /Zepp Life · demo-zepp/);
+  } finally { t.dom.window.close(); }
+});

@@ -12,7 +12,7 @@ use tauri::{AppHandle, State};
 use super::exec::refresh_tray_title;
 use crate::app_state::AppState;
 use crate::checkin::template;
-use crate::config::{self, SITE_CHECKIN_ID, TaskConfig, TaskSpec};
+use crate::config::{self, SITE_CHECKIN_ID, TaskConfig, TaskSpec, ZEPP_STEP_ID};
 
 #[derive(serde::Deserialize)]
 pub struct TaskCreatePlan {
@@ -20,33 +20,48 @@ pub struct TaskCreatePlan {
     pub schedule: config::Schedule,
 }
 
+#[derive(serde::Deserialize)]
+pub struct ZeppTaskPlan {
+    pub schedule: config::Schedule,
+    pub account_ids: Vec<String>,
+}
+
+fn validate_schedule(schedule: &config::Schedule) -> Result<(), String> {
+    if schedule.times.is_empty()
+        || schedule.times.iter().any(|time| {
+            time.len() != 5
+                || time.as_bytes()[2] != b':'
+                || !time
+                    .bytes()
+                    .enumerate()
+                    .all(|(i, c)| i == 2 || c.is_ascii_digit())
+                || crate::scheduler::parse_hhmm(time).is_none()
+        })
+    {
+        return Err("请填写有效的执行时点，如 08:30".into());
+    }
+    if schedule.weekdays.is_empty() || schedule.weekdays.iter().any(|&day| day > 6) {
+        return Err("请至少选择一个有效星期".into());
+    }
+    if schedule.jitter_mins > config::MAX_JITTER_MINS {
+        return Err("随机延迟不能超过 30 分钟".into());
+    }
+    Ok(())
+}
+
+fn validate_task_name(name: &str) -> Result<(), String> {
+    if name.chars().count() > 100 || name.chars().any(char::is_control) {
+        return Err("任务名称不能超过 100 字或包含控制字符".into());
+    }
+    Ok(())
+}
+
 impl TaskCreatePlan {
     // 旧配置可以容错，新建时不能静默丢掉部分时点或改成每天执行。
     pub(super) fn validate(&self) -> Result<(), String> {
-        let schedule = &self.schedule;
-        if schedule.times.is_empty()
-            || schedule.times.iter().any(|time| {
-                time.len() != 5
-                    || time.as_bytes()[2] != b':'
-                    || !time
-                        .bytes()
-                        .enumerate()
-                        .all(|(i, c)| i == 2 || c.is_ascii_digit())
-                    || crate::scheduler::parse_hhmm(time).is_none()
-            })
-        {
-            return Err("请填写有效的执行时点，如 08:30".into());
-        }
-        if schedule.weekdays.is_empty() || schedule.weekdays.iter().any(|&day| day > 6) {
-            return Err("请至少选择一个有效星期".into());
-        }
-        if schedule.jitter_mins > config::MAX_JITTER_MINS {
-            return Err("随机延迟不能超过 30 分钟".into());
-        }
-        if let Some(name) = &self.name
-            && (name.chars().count() > 100 || name.chars().any(char::is_control))
-        {
-            return Err("任务名称不能超过 100 字或包含控制字符".into());
+        validate_schedule(&self.schedule)?;
+        if let Some(name) = &self.name {
+            validate_task_name(name)?;
         }
         Ok(())
     }
@@ -69,6 +84,94 @@ pub(super) fn new_task_id(base: &str) -> String {
     format!("{base}-{}", uuid::Uuid::new_v4().simple())
 }
 
+/// 新建刷步任务：界面上多选账号，保存时按账号拆成 N 条单账号任务。
+///
+/// 一条刷步任务只操作一个账号（本地与云端同一语义）。整批校验通过才一次性落盘，
+/// 任一账号不存在或已停用就整批拒绝。
+#[tauri::command]
+pub fn add_zepp_tasks(
+    app: AppHandle,
+    state: State<AppState>,
+    name: String,
+    plan: ZeppTaskPlan,
+) -> Result<Vec<String>, String> {
+    let ids = add_zepp_tasks_core(&state, &name, &plan)?;
+    refresh_tray_title(&app);
+    Ok(ids)
+}
+
+pub fn add_zepp_tasks_core(
+    state: &AppState,
+    name: &str,
+    plan: &ZeppTaskPlan,
+) -> Result<Vec<String>, String> {
+    let name = name.trim();
+    validate_task_name(name)?;
+    validate_schedule(&plan.schedule)?;
+    let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cfg = current.clone();
+    let mut chosen: Vec<(String, String)> = Vec::new();
+    for raw in &plan.account_ids {
+        let id = raw.trim();
+        if id.is_empty() {
+            return Err("请选择要绑定的账号".into());
+        }
+        if chosen.iter().any(|(existing, _)| existing == id) {
+            continue;
+        }
+        let Some(account) = cfg.accounts.iter().find(|a| a.id == id) else {
+            return Err("选择的账号不存在，请刷新后重试".into());
+        };
+        if !account.enabled {
+            return Err(format!(
+                "账号 {} 已停用，请先启用或改选其他账号",
+                config::mask_user(&account.user)
+            ));
+        }
+        if account.password.is_empty() {
+            return Err(format!(
+                "账号 {} 缺少密码，请先补上密码",
+                config::mask_user(&account.user)
+            ));
+        }
+        chosen.push((id.to_string(), account.user.clone()));
+    }
+    if chosen.is_empty() {
+        return Err("请至少选择一个账号".into());
+    }
+    let base = if name.is_empty() { "刷步" } else { name };
+    // 单选且用户自己起了名字：保留原名；多选或没起名：带上脱敏账号区分
+    let keep_name = chosen.len() == 1 && !name.is_empty();
+    let mut ids = Vec::new();
+    for (account_id, user) in &chosen {
+        let id = new_task_id(ZEPP_STEP_ID);
+        let shown = if keep_name {
+            base.to_string()
+        } else {
+            config::zepp_split_name(base, user)
+        };
+        cfg.tasks.push(TaskConfig {
+            id: id.clone(),
+            name: shown,
+            enabled: true,
+            cloud: false,
+            schedule: plan.schedule.clone(),
+            spec: TaskSpec::ZeppStep {
+                account_id: account_id.clone(),
+                min_step: 18000,
+                max_step: 25000,
+                verify: true,
+            },
+        });
+        ids.push(id);
+    }
+    config::sanitize(&mut cfg)?;
+    config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
+    state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+    *current = cfg;
+    Ok(ids)
+}
+
 /// 新增任务。目前只有「刷步」一种类型，id 由后端生成，避免前端塞重名 id。
 /// 站点签到任务走 [`add_checkin_task_core`]（需要模板与授权引用）。
 #[tauri::command]
@@ -86,47 +189,15 @@ pub fn add_task(
 
 /// `add_task` 的内核，抽出来是为了能在测试里直接跑（不依赖 AppHandle）。
 pub fn add_task_core(
-    state: &AppState,
-    name: &str,
+    _state: &AppState,
+    _name: &str,
     kind: &str,
-    plan: Option<&TaskCreatePlan>,
+    _plan: Option<&TaskCreatePlan>,
 ) -> Result<String, String> {
-    let spec = match kind {
-        "zepp-step" => TaskSpec::ZeppStep {
-            min_step: 18000,
-            max_step: 25000,
-            verify: true,
-        },
-        other => return Err(format!("未知任务类型: {other}")),
-    };
-    let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
-    let mut cfg = current.clone();
-    let id = new_task_id(spec.kind_id());
-    let shown = if name.trim().is_empty() {
-        format!("{} {}", spec.label(), cfg.tasks.len() + 1)
-    } else {
-        name.trim().to_string()
-    };
-    let mut task = TaskConfig {
-        id: id.clone(),
-        name: shown,
-        enabled: true,
-        cloud: false,
-        schedule: config::Schedule::default(),
-        spec,
-    };
-    if let Some(plan) = plan {
-        plan.validate()?;
-        plan.apply(&mut task);
+    match kind {
+        "zepp-step" => Err("新建刷步任务需要先选择要绑定的账号".into()),
+        other => Err(format!("未知任务类型: {other}")),
     }
-    cfg.tasks.push(task);
-    config::sanitize(&mut cfg)?;
-    config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
-    *current = cfg;
-    state
-        .sched
-        .update_tracks(crate::app_state::tracks_of(&current));
-    Ok(id)
 }
 
 /// 新增站点签到任务：固定模板 + 一个已绑定的站点授权。
@@ -176,12 +247,13 @@ pub fn add_checkin_task_core(
 pub fn remove_task(app: AppHandle, state: State<AppState>, task_id: String) -> Result<(), String> {
     // 删之前先看清它是不是由云端执行：任务一删就查不到了，服务器上的凭据却还在
     let delegated = {
+        let st = crate::cloud::store::load(&state.data_dir);
         let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.tasks
             .iter()
             .find(|t| t.id == task_id)
             .filter(|t| t.cloud)
-            .map(crate::cloud::creds::CredentialKey::of)
+            .map(|t| crate::cloud::creds::CredentialKey::of(t, &st))
     };
     remove_task_core(&state, &task_id)?;
     refresh_tray_title(&app);
@@ -233,29 +305,158 @@ mod tests {
         dir
     }
 
+    fn state_with_account(dir: &std::path::Path, enabled: bool) -> (AppState, String) {
+        let cfg = config::AppConfig {
+            accounts: vec![config::Account {
+                id: "acc-1".into(),
+                user: "13800138000".into(),
+                password: "pw".into(),
+                enabled,
+            }],
+            tasks: Vec::new(),
+            ..config::AppConfig::default()
+        };
+        config::save(dir, &cfg).unwrap();
+        (AppState::new(dir.to_path_buf(), cfg), "acc-1".into())
+    }
+
+    fn plan_for(account_ids: &[&str]) -> ZeppTaskPlan {
+        ZeppTaskPlan {
+            schedule: config::Schedule {
+                times: vec!["22:49".into(), "08:30".into(), "22:49".into()],
+                weekdays: vec![5, 1],
+                jitter_mins: 4,
+            },
+            account_ids: account_ids.iter().map(|id| id.to_string()).collect(),
+        }
+    }
+
     #[test]
     fn new_plan_is_saved_once_and_invalid_times_are_rejected_together() {
         let dir = fresh_dir("new-plan");
-        let state = AppState::new(dir.clone(), config::AppConfig::default());
-        let mut plan: TaskCreatePlan = serde_json::from_value(serde_json::json!({
-            "name": "  晚间  ",
-            "schedule": {"times": ["22:49", "08:30", "22:49"], "weekdays": [5, 1], "jitter_mins": 4}
-        }))
-        .unwrap();
-        let id = add_task_core(&state, "", "zepp-step", Some(&plan)).unwrap();
+        let (state, account) = state_with_account(&dir, true);
+        let mut plan = plan_for(&[&account]);
+        let ids = add_zepp_tasks_core(&state, "  晚间  ", &plan).unwrap();
+        assert_eq!(ids.len(), 1);
         let saved = config::load(&dir);
-        let task = saved.tasks.iter().find(|t| t.id == id).unwrap();
+        let task = saved.tasks.iter().find(|t| t.id == ids[0]).unwrap();
         assert_eq!(task.name, "晚间");
         assert!(!task.cloud);
         assert_eq!(task.schedule.times, ["08:30", "22:49"]);
         assert_eq!(task.schedule.weekdays, [1, 5]);
         assert_eq!(task.schedule.jitter_mins, 4);
+        assert!(
+            matches!(&task.spec, TaskSpec::ZeppStep { account_id, .. } if account_id == &account),
+            "单选任务应绑定选中的账号"
+        );
         for invalid in ["24:00", "23:60", "01:02:03", "", "-0:30"] {
             plan.schedule.times[0] = invalid.into();
-            assert!(add_task_core(&state, "", "zepp-step", Some(&plan)).is_err());
+            assert!(add_zepp_tasks_core(&state, "", &plan).is_err());
         }
         assert_eq!(config::load(&dir).tasks, saved.tasks);
         assert_eq!(state.config.lock().unwrap().tasks, saved.tasks);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 多选账号保存时拆成 N 条单账号任务：一条任务只跑一个账号，名字带上脱敏账号区分。
+    #[test]
+    fn multi_select_splits_into_one_task_per_account() {
+        let dir = fresh_dir("multi");
+        let cfg = config::AppConfig {
+            accounts: vec![
+                config::Account {
+                    id: "acc-a".into(),
+                    user: "13800138000".into(),
+                    password: "pw".into(),
+                    enabled: true,
+                },
+                config::Account {
+                    id: "acc-b".into(),
+                    user: "alice@example.com".into(),
+                    password: "pw".into(),
+                    enabled: true,
+                },
+            ],
+            tasks: Vec::new(),
+            ..config::AppConfig::default()
+        };
+        config::save(&dir, &cfg).unwrap();
+        let state = AppState::new(dir.clone(), cfg);
+        let ids =
+            add_zepp_tasks_core(&state, "刷步", &plan_for(&["acc-a", "acc-b", "acc-a"])).unwrap();
+        assert_eq!(ids.len(), 2, "同一个账号重复选择只建一条任务");
+        assert_ne!(ids[0], ids[1]);
+        let saved = config::load(&dir);
+        assert_eq!(saved.tasks.len(), 2);
+        for (id, account, shown) in [
+            (
+                &ids[0],
+                "acc-a",
+                format!("刷步 · {}", config::mask_user("13800138000")),
+            ),
+            (
+                &ids[1],
+                "acc-b",
+                format!("刷步 · {}", config::mask_user("alice@example.com")),
+            ),
+        ] {
+            let task = saved.tasks.iter().find(|t| &t.id == id).unwrap();
+            assert_eq!(task.name, shown);
+            assert!(ids[0].starts_with("zepp-step"));
+            assert!(matches!(
+                &task.spec,
+                TaskSpec::ZeppStep { account_id, min_step: 18000, max_step: 25000, verify: true }
+                    if account_id == account
+            ));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 任一账号不合法就整批拒绝，不留下半截任务。
+    #[test]
+    fn invalid_account_rejects_the_whole_batch_without_writing() {
+        let dir = fresh_dir("batch-invalid");
+        let cfg = config::AppConfig {
+            accounts: vec![
+                config::Account {
+                    id: "acc-ok".into(),
+                    user: "13800138000".into(),
+                    password: "pw".into(),
+                    enabled: true,
+                },
+                config::Account {
+                    id: "acc-off".into(),
+                    user: "alice@example.com".into(),
+                    password: "pw".into(),
+                    enabled: false,
+                },
+                config::Account {
+                    id: "acc-nopw".into(),
+                    user: "bob@example.com".into(),
+                    password: String::new(),
+                    enabled: true,
+                },
+            ],
+            tasks: Vec::new(),
+            ..config::AppConfig::default()
+        };
+        config::save(&dir, &cfg).unwrap();
+        let state = AppState::new(dir.clone(), cfg);
+
+        let err = add_zepp_tasks_core(&state, "", &plan_for(&[])).unwrap_err();
+        assert!(err.contains("至少选择一个账号"), "{err}");
+        let err = add_zepp_tasks_core(&state, "", &plan_for(&["  "])).unwrap_err();
+        assert!(err.contains("请选择要绑定"), "{err}");
+        for (ids, why) in [
+            (vec!["acc-ok", "acc-gone"], "不存在"),
+            (vec!["acc-ok", "acc-off"], "已停用"),
+            (vec!["acc-ok", "acc-nopw"], "缺少密码"),
+        ] {
+            let err = add_zepp_tasks_core(&state, "", &plan_for(&ids)).unwrap_err();
+            assert!(err.contains(why), "{err}");
+            assert!(config::load(&dir).tasks.is_empty(), "被拒绝的批次不能落盘");
+            assert!(state.config.lock().unwrap().tasks.is_empty());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -264,49 +465,64 @@ mod tests {
     #[test]
     fn add_task_does_not_self_deadlock() {
         let dir = fresh_dir("add-task");
-        let state = AppState::new(dir.clone(), crate::config::AppConfig::default());
-
+        let (state, account) = state_with_account(&dir, true);
+        let plan = plan_for(&[&account]);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let r = add_task_core(&state, "测试任务", "zepp-step", None);
+            let r = add_zepp_tasks_core(&state, "测试任务", &plan);
             let _ = tx.send(r);
         });
 
         let got = rx
             .recv_timeout(Duration::from_secs(5))
-            .expect("add_task 5 秒没返回：config 锁被自己二次加锁，界面会整窗卡死");
-        let id = got.expect("新增任务应当成功");
-        assert!(id.starts_with("zepp-step"), "任务 id 应以类型名开头: {id}");
+            .expect("add_zepp_tasks 5 秒没返回：config 锁被自己二次加锁，界面会整窗卡死");
+        let ids = got.expect("新增任务应当成功");
+        assert_eq!(ids.len(), 1);
+        assert!(
+            ids[0].starts_with("zepp-step"),
+            "任务 id 应以类型名开头: {ids:?}"
+        );
+
+        // 旧的 add_task 入口对刷步直接拒绝：不允许静默建出一条没绑账号的任务
+        let legacy_dir = fresh_dir("legacy-add");
+        let (state2, _) = state_with_account(&legacy_dir, true);
+        let err = add_task_core(&state2, "x", "zepp-step", None).unwrap_err();
+        assert!(err.contains("绑定"), "{err}");
 
         let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&legacy_dir);
     }
 
     #[test]
     fn recreated_tasks_never_inherit_a_deleted_cloud_identity() {
         let dir = fresh_dir("recreate");
-        let mut cfg = config::AppConfig::default();
-        cfg.tasks[0].cloud = true;
-        let legacy = cfg.tasks[0].id.clone();
-        cfg.handoffs.insert(
-            legacy.clone(),
-            config::Handoff {
-                id: "old".into(),
-                version: 1,
-                cloud: true,
-                pending: false,
-                last: Default::default(),
-                claim_day: None,
-            },
-        );
-        let state = AppState::new(dir.clone(), cfg);
-        remove_task_core(&state, &legacy).unwrap();
-        let first = add_task_core(&state, "同名", "zepp-step", None).unwrap();
+        let (state, account) = state_with_account(&dir, true);
+        let first = add_zepp_tasks_core(&state, "同名", &plan_for(&[&account])).unwrap()[0].clone();
+        {
+            let mut cfg = state.config.lock().unwrap();
+            cfg.tasks[0].cloud = true;
+            cfg.handoffs.insert(
+                first.clone(),
+                config::Handoff {
+                    id: "old".into(),
+                    version: 1,
+                    cloud: true,
+                    pending: false,
+                    last: Default::default(),
+                    claim_day: None,
+                },
+            );
+            config::save(&dir, &cfg).unwrap();
+        }
         remove_task_core(&state, &first).unwrap();
-        let second = add_task_core(&state, "同名", "zepp-step", None).unwrap();
-        assert_ne!(legacy, first);
-        assert_ne!(legacy, second);
+        let second =
+            add_zepp_tasks_core(&state, "同名", &plan_for(&[&account])).unwrap()[0].clone();
+        remove_task_core(&state, &second).unwrap();
+        let third = add_zepp_tasks_core(&state, "同名", &plan_for(&[&account])).unwrap()[0].clone();
         assert_ne!(first, second);
-        assert_eq!(config::load(&dir).tasks[0].id, second);
+        assert_ne!(first, third);
+        assert_ne!(second, third);
+        assert_eq!(config::load(&dir).tasks[0].id, third);
         assert_ne!(new_task_id(SITE_CHECKIN_ID), new_task_id(SITE_CHECKIN_ID));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -315,8 +531,9 @@ mod tests {
     #[test]
     fn remove_task_does_not_self_deadlock_and_takes_effect() {
         let dir = fresh_dir("rm-task");
-        let state = AppState::new(dir.clone(), crate::config::AppConfig::default());
-        let id = add_task_core(&state, "待删任务", "zepp-step", None).unwrap();
+        let (state, account) = state_with_account(&dir, true);
+        let id =
+            add_zepp_tasks_core(&state, "待删任务", &plan_for(&[&account])).unwrap()[0].clone();
 
         let handle = std::thread::spawn({
             let state = std::sync::Arc::new(state);
@@ -334,6 +551,7 @@ mod tests {
         }
         assert!(done, "remove_task 5 秒没返回：config 锁被自己二次加锁");
         handle.join().unwrap().expect("删除任务应当成功");
+        assert!(config::load(&dir).tasks.iter().all(|t| t.id != id));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

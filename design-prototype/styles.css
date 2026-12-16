@@ -227,6 +227,17 @@ td strong { font-weight: 650; }
 .connection-identity span { color: var(--muted); font-size: 10px; }
 .code-display { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 17px; border: 1px dashed var(--line-strong); border-radius: 12px; background: var(--surface-2); }
 .code-display strong { font: 700 23px/1 "Cascadia Mono", Consolas, monospace; letter-spacing: .11em; }
+.account-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:-7px 0 16px; color:var(--muted); font-size:11px; }
+.account-search { display:flex; align-items:center; gap:9px; width:min(420px,100%); min-height:37px; padding:0 11px; border:1px solid var(--line-strong); border-radius:9px; background:var(--surface); color:var(--muted); }
+.account-search svg { width:15px; height:15px; }
+.account-search input { width:100%; min-width:0; border:0; outline:0; background:transparent; color:var(--text); }
+.account-search input::placeholder { color:var(--muted); }
+.account-count { margin-left:auto; white-space:nowrap; }
+.account-panel .panel-head { padding-bottom:10px; }
+.account-items .setting-row { padding:13px 18px; }
+.account-items .setting-row:first-child { border-top:1px solid var(--line); }
+.account-panel .empty { padding:24px 16px; }
+@media(max-width:510px){.account-search{flex:1 1 100%;width:auto}.account-count{margin-left:0}.account-items .setting-row{grid-template-columns:minmax(0,1fr) auto;padding:12px}.account-items .setting-row .actions{justify-content:flex-end}}
 .code-display .subtle { margin-top: 7px; }
 .notice { display: flex; align-items: flex-start; gap: 9px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); color: var(--text-2); font-size: 11px; }
 .notice svg { width: 15px; height: 15px; margin-top: 1px; color: var(--accent-ink); }

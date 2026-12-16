@@ -9,10 +9,19 @@ fn entry(id: &str) -> Result<keyring::Entry, String> {
     }
     keyring::Entry::new("TimerBox.Daily", id).map_err(|_| "无法打开系统凭据存储".into())
 }
-fn load_token(id: &str) -> Result<String, String> {
+pub(crate) fn load_token(id: &str) -> Result<String, String> {
     entry(id)?
         .get_password()
         .map_err(|_| State::Auth.detail().into())
+}
+/// 把续期后的整份凭据写回系统凭据库。
+///
+/// 上游刷新时会轮换 refresh 令牌，旧的当场失效；不写回的话下一次续期必然失败，
+/// 用户会莫名其妙被要求重新登录。
+fn save_token(id: &str, value: &str) -> Result<(), String> {
+    entry(id)?
+        .set_password(value)
+        .map_err(|_| "无法保存到系统凭据管理器".to_string())
 }
 pub(crate) fn forget_daily(id: &str) -> Result<(), String> {
     match entry(id)?.delete_credential() {
@@ -29,11 +38,18 @@ pub(crate) fn daily_payload(
         return Err("授权仅可上传到 HTTPS 云端".into());
     }
     let saved = load_token(&task.id)?;
-    let payload = if site == Site::AgentrouterClaim {
-        let (token, password) = saved.split_once('\n').ok_or(daily::agent::AUTH)?;
-        json!({"token":token,"password":password})
-    } else {
-        json!({"token":saved})
+    // 登录流程存的是整段 JSON；手工填的老任务是一串裸令牌（AgentRouter 领取类
+    // 还多一行密码）。三种形态都要能上传，否则升级后老账号全部推不上去。
+    let as_json = serde_json::from_str::<Value>(&saved)
+        .ok()
+        .filter(Value::is_object);
+    let payload = match as_json {
+        Some(v) => v,
+        None if site == Site::AgentrouterClaim => {
+            let (token, password) = saved.split_once('\n').ok_or(daily::agent::AUTH)?;
+            json!({"token":token,"password":password})
+        }
+        None => json!({"token":saved}),
     };
     Ok((task.name.clone(), site.origin().into(), payload))
 }
@@ -57,8 +73,60 @@ fn proxy_client() -> Option<reqwest::Client> {
 }
 
 /// 令牌后台签到的客户端：默认直连（或环境变量代理），连接失败时用系统代理再试一次。
-fn api<'a>(site: Site, token: &'a str) -> Result<Api<'a>, String> {
+fn api(site: Site, token: &str) -> Result<Api, String> {
     let mut api = Api::new(site, client()?, token);
+    if let Some(fallback) = proxy_client() {
+        api = api.with_fallback(fallback);
+    }
+    Ok(api)
+}
+
+/// WorkBuddy 的凭据可能有两种形状：登录流程写入的整段 JSON，或手工填的裸令牌。
+/// 前者要连 uid / domain 一起给，否则计费接口会 401。
+///
+/// 这里也负责「快到期的先续一次」：手工绑定与后台执行都走这条，
+/// 用户不会因为令牌过期而被要求重新登录。
+pub(crate) async fn workbuddy_api(
+    site: Site,
+    saved: &str,
+    save_id: Option<&str>,
+) -> Result<Api, String> {
+    let mut auth = match serde_json::from_str::<Value>(saved) {
+        Ok(v) if v.is_object() => daily::WorkbuddyAuth::from_payload(&v),
+        _ => daily::WorkbuddyAuth {
+            token: saved.to_string(),
+            ..daily::WorkbuddyAuth::default()
+        },
+    };
+    if auth.token.is_empty() {
+        return Err(State::Auth.detail().into());
+    }
+    // 旧格式没有 uid，也没法续期：直接把原因说清楚，别让用户对着 401 猜。
+    if auth.uid.is_empty() && auth.refresh_token.is_empty() {
+        return Err("这个账号是旧版授权，缺少用户 ID，请改用「登录 WorkBuddy」重新授权".into());
+    }
+    let client = client()?;
+    if auth.needs_refresh(chrono::Utc::now().timestamp()) {
+        match crate::workbuddy_login::refresh(&client, site, &auth).await {
+            Ok(next) => auth = next,
+            Err(e) => return Err(format!("登录已过期，请重新登录：{e:#}")),
+        }
+        // 上游轮换了 refresh 令牌，必须整份写回，否则下一轮续期拿旧令牌会失败。
+        // 写回失败不拦住本次执行：手里这份新令牌还能用，但下次可能要重新登录。
+        if let Some(id) = save_id {
+            match serde_json::to_string(&auth) {
+                Ok(packed) => {
+                    if let Err(e) = save_token(id, &packed) {
+                        log::warn!("WorkBuddy 续期结果写回本机凭据失败: {e}");
+                    }
+                }
+                Err(_) => log::warn!("WorkBuddy 续期结果序列化失败，未写回凭据"),
+            }
+        }
+    }
+    // 令牌拷一份：`auth` 会被移进 `Api`，不能再从它上面借。
+    let bearer = auth.token.clone();
+    let mut api = Api::with_auth(site, client, &bearer, auth);
     if let Some(fallback) = proxy_client() {
         api = api.with_fallback(fallback);
     }
@@ -180,7 +248,13 @@ pub async fn bind_daily(
     } else {
         raw
     };
-    let status = api(site, token)?.status().await;
+    // WorkBuddy 两版要带 uid / domain，光有令牌打不通计费接口；
+    // 旧格式（只有令牌）在这里就会被明确拒绝，而不是等到执行时 401。
+    let status = if site.is_workbuddy() {
+        workbuddy_api(site, token, None).await?.status().await
+    } else {
+        api(site, token)?.status().await
+    };
     if !matches!(status, State::Ready | State::Signed) {
         return Err(status.detail().into());
     }
@@ -200,6 +274,113 @@ pub async fn bind_daily(
     .map_err(|_| "绑定失败")?
 }
 
+/// 账号密码绑定：用户只填账号和密码，其余由这里换出来。
+///
+/// 两种策略：
+/// - `token`：登录 → 申请用户级长期令牌 → 密码丢弃。系统凭据里只有令牌与 uid。
+/// - `password`：登录验证一次 → 把账号密码存进系统凭据（系统钥匙串本身就是加密的），
+///   每次执行前由云端或本机重新登录。
+///
+/// 两条路都会在写入前用真实接口自检一次，避免「绑上了但其实是坏凭据」，
+/// 那会在第一次执行时才发现，用户很难对应到是密码填错了。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn bind_daily_login(
+    app: AppHandle,
+    site: Site,
+    alias: String,
+    target: Option<String>,
+    login: String,
+    password: String,
+    strategy: String,
+    plan: Option<TaskCreatePlan>,
+) -> Result<String, String> {
+    if let Some(plan) = &plan {
+        if target.is_some() {
+            return Err("更新授权时不能替换原计划".into());
+        }
+        plan.validate()?;
+    }
+    if !site.is_password() {
+        return Err("这个站点暂不支持账号密码绑定".into());
+    }
+    let Some(strategy) = crate::newapi_login::Strategy::parse(&strategy) else {
+        return Err("请选择授权方式".into());
+    };
+    let login = login.trim().to_owned();
+    if login.is_empty() {
+        return Err("请填写账号".into());
+    }
+    if !daily::agent::valid_password(&password) {
+        return Err("密码格式不合法".into());
+    }
+
+    let client = client()?;
+    let auth = crate::newapi_login::bind(&client, site, &login, &password, strategy)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+
+    // 凭据整段存成 JSON：`daily_payload` 会把它原样当成对象上传，
+    // 执行器再按 `strategy` 决定要不要登录。
+    let mut payload = serde_json::to_value(&auth).map_err(|_| "凭据格式错误")?;
+    if strategy == crate::newapi_login::Strategy::Password {
+        payload["secret"] = Value::String(password.clone());
+    } else {
+        payload["secret"] = Value::String(String::new());
+    }
+    let packed = serde_json::to_string(&payload).map_err(|_| "凭据格式错误")?;
+
+    // 自检：用刚换到的身份查一次本人资料，确认 uid 与令牌对得上。
+    // 绑定时就验掉，否则要等到第一次执行才发现「密码填错了」。
+    let probe = if strategy == crate::newapi_login::Strategy::Password {
+        let fresh = crate::newapi_login::refresh_by_password(&client, site, &auth.login, &password)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        format!("{}:{fresh}", auth.user_id)
+    } else {
+        format!("{}:{}", auth.user_id, auth.bearer())
+    };
+    let status = api(site, &probe)?.status().await;
+    if !matches!(status, State::Ready | State::Signed) {
+        return Err(status.detail().into());
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        bind_daily_core(
+            &app,
+            site,
+            &alias,
+            target.as_deref(),
+            &packed,
+            plan.as_ref(),
+        )
+    })
+    .await
+    .map_err(|_| "绑定失败")?
+}
+
+/// 登录流程写入凭据：内容已经是整段 JSON（含 uid / domain / refreshToken），
+/// 不再做「裸令牌校验」——那份数据刚从服务端换回来，再打一次只读接口只会
+/// 让登录多等一个来回，且登录本身已证明凭据可用。
+///
+/// 与 [`bind_daily`] 共用同一套三段式写入（见 [`bind_daily_core`]）。
+pub(crate) fn bind_daily_auth(
+    app: &AppHandle,
+    site: Site,
+    alias: &str,
+    target: Option<&str>,
+    payload: &str,
+    plan: Option<&TaskCreatePlan>,
+) -> Result<String, String> {
+    if let Some(plan) = plan {
+        if target.is_some() {
+            return Err("更新授权时不能替换原计划".into());
+        }
+        plan.validate()?;
+    }
+    bind_daily_core(app, site, alias, target, payload, plan)
+}
+
 /// 凭据已写、配置没提交成功时把凭据退回去：新建任务就把这条删掉，更新授权就写回原来那份。
 fn restore_token(id: &str, previous: Option<&str>) {
     match previous {
@@ -212,6 +393,19 @@ fn restore_token(id: &str, previous: Option<&str>) {
             let _ = forget_daily(id);
         }
     }
+}
+
+/// 从凭据里取出站点账号的用户 ID：手写格式是 `用户ID:令牌`（领取类再跟一行密码），
+/// 登录流程写入的是整段 JSON。两种都要能认，否则同一个账号会被误判成换了人，
+/// 或者被重复绑到两条任务上（后一次登录还会把前一条的令牌轮换掉）。
+fn credential_uid(value: &str) -> Option<String> {
+    if let Ok(v) = serde_json::from_str::<Value>(value)
+        && v.is_object()
+    {
+        let id = crate::newapi_login::LoginAuth::from_payload(&v).user_id;
+        return (id > 0).then(|| id.to_string());
+    }
+    daily::agent::parts(value.lines().next().unwrap_or_default()).map(|p| p.0.to_owned())
 }
 
 /// 绑定授权主体。
@@ -256,21 +450,23 @@ fn bind_daily_core(
 
     // 第二段：锁外读写凭据
     // 防止误把同一份授权分配给两个定时任务。
-    let uid = |value: &str| {
-        daily::agent::parts(value.lines().next().unwrap_or_default()).map(|p| p.0.to_owned())
-    };
+    // 凭据有两种形态：手写的 `用户ID:令牌`（领取类再跟一行密码），以及登录流程
+    // 写入的整段 JSON。两种都要能取出用户 ID，否则同一个账号会被误判成换了人，
+    // 或者被重复绑到两条任务上（后一次登录还会把前一条的令牌轮换掉）。
+    let uid = credential_uid;
     for other in &others {
-        if load_token(other)
-            .is_ok_and(|saved| saved == token || (site.is_agent() && uid(&saved) == uid(token)))
-        {
+        if load_token(other).is_ok_and(|saved| {
+            saved == token
+                || (site.is_password() && uid(&saved).is_some() && uid(&saved) == uid(token))
+        }) {
             return Err("这个账号的授权已绑定，请选择对应任务更新".into());
         }
     }
     let previous = load_token(&id).ok();
-    if site.is_agent()
+    if site.is_password()
         && previous
             .as_deref()
-            .is_some_and(|old| uid(old) != uid(token))
+            .is_some_and(|old| matches!((uid(old), uid(token)), (Some(a), Some(b)) if a != b))
     {
         return Err("用户 ID 与原任务不同，请添加新账号".into());
     }
@@ -326,7 +522,7 @@ pub(crate) fn daily_result(
         template_id: site.kind().into(),
         template_version: 1,
         adapter_version: adapter.into(),
-        login_method: if site == Site::AgentrouterClaim {
+        login_method: if site == Site::AgentrouterClaim || site == Site::Jianzhile {
             "站内登录"
         } else {
             "访问令牌"
@@ -347,21 +543,53 @@ pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str
     let mut balance = crate::readings::BalanceReading::default();
     let outcome = match load_token(&task.id) {
         Err(reason) => CheckinOutcome::NeedsAuth { reason },
-        Ok(saved) => {
+        Ok(saved) => tauri::async_runtime::block_on(async {
             let (token, password) = saved.split_once('\n').unwrap_or((&saved, ""));
-            match api(site, token) {
-                Ok(api) => tauri::async_runtime::block_on(execute_daily(
-                    &api,
-                    password,
-                    &state.data_dir,
-                    &task.id,
-                    &day,
-                    &mut balance,
-                )),
-                Err(detail) => CheckinOutcome::Retryable { detail },
-            }
-        }
+            // 账号密码登录写入的凭据是整段 JSON，执行前要先按策略取出本次的令牌。
+            // 直接拿 JSON 当令牌发出去会被判成未登录，所以在这里统一解析。
+            let (token, password) = if site.is_password() {
+                match prepare_login(site, token, password).await {
+                    Ok(v) => v,
+                    Err(detail) => return CheckinOutcome::Retryable { detail },
+                }
+            } else {
+                (token.to_string(), password.to_string())
+            };
+            // WorkBuddy 的凭据可能是整段 JSON（登录流程写的），也可能是裸令牌（手工填的）。
+            // 走 `workbuddy_api` 由它统一辨认，并在快到期时先续一次。
+            let built = if site.is_workbuddy() {
+                workbuddy_api(site, &token, Some(&task.id)).await
+            } else {
+                api(site, &token)
+            };
+            let api = match built {
+                Ok(api) => api,
+                Err(detail) => return CheckinOutcome::Retryable { detail },
+            };
+            execute_daily(
+                &api,
+                &password,
+                &state.data_dir,
+                &task.id,
+                &day,
+                &mut balance,
+            )
+            .await
+        }),
     };
+    run_result(site, task, trigger, start, day, outcome, balance)
+}
+
+/// 把一次执行的结果收尾成 [`RunOutcome`]。抽出来是因为本机执行有多个提前返回的出口。
+fn run_result(
+    site: Site,
+    task: &TaskConfig,
+    trigger: &str,
+    start: Instant,
+    day: String,
+    outcome: CheckinOutcome,
+    balance: crate::readings::BalanceReading,
+) -> RunOutcome {
     let mut result = daily_result(
         site,
         &task.name,
@@ -374,8 +602,49 @@ pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str
     to_outcome(task, trigger, result, None)
 }
 
+/// 账号密码型站点在执行前取本次要用的 `(令牌, 密码)`。
+///
+/// 凭据可能是三种形态，逐个认：
+/// - 登录流程写的 JSON（含 `strategy` 与 `user_id`）：`token` 策略直接用换来的长期令牌，
+///   `password` 策略当场登录换一个短期令牌（只在本次用，不回写）；
+/// - 老格式的 `uid:令牌`（AgentRouter 手工填的）：原样用；
+/// - 老格式 `令牌\n密码`（AgentRouter 领取类）：拆成两半。
+///
+/// 出问题时返回给用户看的说明，由调用方收成 `CheckinOutcome`。
+async fn prepare_login(
+    site: Site,
+    saved: &str,
+    password: &str,
+) -> Result<(String, String), String> {
+    let auth = match serde_json::from_str::<Value>(saved) {
+        Ok(v) if v.is_object() => Some(crate::newapi_login::LoginAuth::from_payload(&v)),
+        _ => None,
+    };
+    let Some(auth) = auth else {
+        return Ok((saved.to_string(), password.to_string()));
+    };
+    match auth.strategy() {
+        Some(crate::newapi_login::Strategy::Password) => {
+            let client = client()?;
+            let fresh =
+                crate::newapi_login::refresh_by_password(&client, site, &auth.login, &auth.secret)
+                    .await
+                    .map_err(|e| format!("登录失败：{e:#}"))?;
+            Ok((format!("{}:{fresh}", auth.user_id), auth.secret))
+        }
+        _ => {
+            let token = if auth.user_id > 0 && !auth.bearer().is_empty() {
+                format!("{}:{}", auth.user_id, auth.bearer())
+            } else {
+                auth.bearer().to_string()
+            };
+            Ok((token, String::new()))
+        }
+    }
+}
+
 async fn execute_daily(
-    api: &Api<'_>,
+    api: &Api,
     password: &str,
     dir: &std::path::Path,
     id: &str,
@@ -495,6 +764,32 @@ mod tests {
     }
 
     #[test]
+    fn credential_uid_reads_both_formats() {
+        // 手写格式：`用户ID:令牌`，领取类再跟一行站内密码
+        assert_eq!(credential_uid("42:secret-token").as_deref(), Some("42"));
+        assert_eq!(
+            credential_uid("42:secret-token\nsite-password").as_deref(),
+            Some("42")
+        );
+        // 登录流程写入的 JSON：token / password 两种策略都要能取出 user_id
+        assert_eq!(
+            credential_uid(r#"{"strategy":"token","login":"a@b.c","token":"long","user_id":77}"#)
+                .as_deref(),
+            Some("77")
+        );
+        assert_eq!(
+            credential_uid(
+                r#"{"strategy":"password","login":"a@b.c","user_id":"78","secret":"pw"}"#
+            )
+            .as_deref(),
+            Some("78")
+        );
+        // 没有用户 ID 的凭据认不出来，不能拿去互相比较
+        assert_eq!(credential_uid("bare-token"), None);
+        assert_eq!(credential_uid(r#"{"token":"bare"}"#), None);
+    }
+
+    #[test]
     fn schedule_and_upgrade() {
         let mut cfg = AppConfig::default();
         for site in [Site::Workbuddy, Site::Xingchi] {
@@ -607,9 +902,12 @@ mod tests {
                     }
                     let signed = first && writes.contains(&true);
                     let data = match site {
-                        Site::Workbuddy => json!({"active":true,"today_checked_in":signed}),
+                        Site::Workbuddy | Site::WorkbuddyAi => {
+                            json!({"active":true,"today_checked_in":signed})
+                        }
                         Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
                         Site::Xingchi => json!({"enabled":true,"claimed_today":signed}),
+                        Site::Jianzhile => json!({"stats":{"checked_in_today":signed}}),
                     };
                     let data = if claim {
                         json!({"credit":10,"amount":300})

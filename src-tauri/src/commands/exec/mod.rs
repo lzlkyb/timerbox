@@ -21,6 +21,9 @@ pub use manual::*;
 #[path = "自动签到.rs"]
 mod automatic;
 pub use automatic::*;
+#[path = "workbuddy_login_cmds.rs"]
+mod workbuddy_login_cmds;
+pub use workbuddy_login_cmds::*;
 mod summary;
 
 pub use summary::*;
@@ -36,6 +39,7 @@ pub use recover::*;
 /// 调度/日志/UI/补跑/重试全都复用现成骨架。
 fn execute(spec: &TaskSpec, cfg: &AppConfig, data_dir: &std::path::Path) -> Vec<AccountResult> {
     let TaskSpec::ZeppStep {
+        account_id,
         min_step,
         max_step,
         verify,
@@ -43,8 +47,9 @@ fn execute(spec: &TaskSpec, cfg: &AppConfig, data_dir: &std::path::Path) -> Vec<
     else {
         return Vec::new();
     };
-    runner::run_all(
+    runner::run_bound(
         cfg,
+        account_id,
         StepParams {
             min_step: *min_step,
             max_step: *max_step,
@@ -125,11 +130,9 @@ pub fn trigger_task_with(
     );
 
     let mut outcome = match &task.spec {
-        TaskSpec::ZeppStep { .. } => {
-            // 「有没有可用的账号」按任务类型判断：刷步看 Zepp 账号，
-            // 签到看自己的站点授权 —— 只有站点账号的用户也应该能执行签到。
-            if cfg.accounts.iter().filter(|a| a.enabled).count() == 0 {
-                skip(app, &task.id, trigger, "没有启用的账号");
+        TaskSpec::ZeppStep { account_id, .. } => {
+            if let Err(reason) = cfg.zepp_account_of(account_id) {
+                skip(app, &task.id, trigger, &reason);
                 return RunSummary::empty();
             }
             run_zepp(&state, &cfg, &task, trigger)

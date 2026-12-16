@@ -23,7 +23,8 @@ pub fn before_unpair(app: &AppHandle) -> Result<(), String> {
         return Err("执行位置等待同步".into());
     }
     let mut next = current.clone();
-    take_back(&mut next);
+    let st = store::load(&state.data_dir);
+    take_back(&mut next, &st);
     config::save(&state.data_dir, &next).map_err(|e| e.to_string())?;
     *current = next;
     Ok(())
@@ -39,11 +40,12 @@ pub(super) fn take_cloud_tasks_back(
     app: &AppHandle,
 ) -> (Vec<CredentialKey>, usize, Option<String>) {
     let state = app.state::<AppState>();
+    let st = store::load(&state.data_dir);
     let (keys, flipped, unsaved) = {
         // 拿一次 guard，原地改，改完存；改完绝不回头再 lock 一次
         let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         let had_handoffs = !cfg.handoffs.is_empty();
-        let (keys, flipped) = take_back(&mut cfg);
+        let (keys, flipped) = take_back(&mut cfg, &st);
         if !had_handoffs && flipped == 0 {
             return (keys, 0, None);
         }
@@ -74,11 +76,11 @@ pub fn after_revoked(app: &AppHandle) -> (usize, Option<String>) {
 
 /// [`before_unpair`] 的配置部分：由云端执行的任务改回本地，收齐它们用到的凭据地址
 /// （同一份凭据只收一次）。返回 (凭据地址，改了几个任务)；没有任务是云端执行时都是空的。
-pub(super) fn take_back(cfg: &mut AppConfig) -> (Vec<CredentialKey>, usize) {
+pub(super) fn take_back(cfg: &mut AppConfig, st: &CloudState) -> (Vec<CredentialKey>, usize) {
     let mut keys: Vec<CredentialKey> = Vec::new();
     let mut flipped = 0;
     for t in cfg.tasks.iter_mut().filter(|t| t.cloud) {
-        let key = CredentialKey::of(t);
+        let key = CredentialKey::of(t, st);
         if !keys.contains(&key) {
             keys.push(key);
         }
@@ -175,10 +177,11 @@ pub fn after_bind(app: AppHandle, connection: String, replaced: Vec<String>) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let st = store::load(&state.data_dir);
         let Some(task) = cfg
             .tasks
             .iter()
-            .find(|t| t.cloud && CredentialKey::of(t) == current)
+            .find(|t| t.cloud && CredentialKey::of(t, &st) == current)
         else {
             return;
         };
@@ -218,7 +221,7 @@ pub fn reupload_all(app: &AppHandle) -> Result<usize, String> {
     let mut problems: Vec<String> = Vec::new();
     let mut seen: Vec<CredentialKey> = Vec::new();
     for task in cfg.tasks.iter().filter(|t| t.cloud) {
-        let key = CredentialKey::of(task);
+        let key = CredentialKey::of(task, &st);
         if seen.contains(&key) {
             continue;
         }
@@ -257,8 +260,9 @@ pub fn reupload_all(app: &AppHandle) -> Result<usize, String> {
 pub fn forget_if_unused(app: AppHandle, key: CredentialKey) {
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
+        let st = store::load(&state.data_dir);
         let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
-        if !key.tasks_using(&cfg).is_empty() {
+        if !key.tasks_using(&cfg, &st).is_empty() {
             return;
         }
         drop(cfg);

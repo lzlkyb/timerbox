@@ -1,4 +1,6 @@
 export interface Account {
+  /** 稳定标识：任务绑定与云端凭据主体都用它，改账号/密码/启停都不变 */
+  id: string;
   user: string;
   password: string;
   enabled: boolean;
@@ -17,10 +19,18 @@ export interface Schedule {
  * 任务类型的参数。`kind` 是判别字段（后端 `#[serde(tag = "kind")]`）。
  * 加新任务类型时在这里加一个成员，并在 TaskCard 里加一个参数编辑区。
  */
-export type DailySite = "workbuddy" | "xingchi" | "agentrouter" | "agentrouter-claim";
+export type DailySite = "workbuddy" | "workbuddy-ai" | "xingchi" | "agentrouter" | "agentrouter-claim" | "jianzhile";
 export interface DailyBinding { site: DailySite; accountId?: string; password?: string; target?: string; alias: string; token: string }
+/**
+ * 账号密码绑定的凭据策略。
+ * - `token`：登录一次换长期令牌，密码不留下（推荐）。
+ * - `password`：把账号密码存进系统凭据，每次执行前重新登录。
+ */
+export type LoginStrategy = "token" | "password";
+/** 支持账号密码直连的站点：登录接口没开人机验证的那几家。 */
+export const PASSWORD_SITES: DailySite[] = ["agentrouter", "agentrouter-claim", "jianzhile"];
 export type TaskSpec =
-  | { kind: "zepp-step"; min_step: number; max_step: number; verify: boolean }
+  | { kind: "zepp-step"; account_id: string; min_step: number; max_step: number; verify: boolean }
   | { kind: "site-checkin"; template: string; connection: string }
   | { kind: "daily-checkin"; site: DailySite }
   | { kind: "manual-checkin"; site: string; confirmed_day?: string | null };
@@ -53,7 +63,13 @@ export type TaskConfig = ZeppStepTask | SiteCheckinTask | ManualCheckinTask | (T
  * 签到任务的模板与授权引用不在其中：它们只经绑定、解绑命令变更。
  */
 export type TaskPatch = Partial<Pick<TaskBase, "name" | "enabled">> &
-  Partial<Pick<Extract<TaskSpec, { kind: "zepp-step" }>, "min_step" | "max_step" | "verify">>;
+  Partial<Pick<Extract<TaskSpec, { kind: "zepp-step" }>, "account_id" | "min_step" | "max_step" | "verify">>;
+
+/** 新建刷步任务：界面多选账号，保存时按账号拆成 N 条单账号任务 */
+export interface ZeppTaskPlan {
+  schedule: Schedule;
+  account_ids: string[];
+}
 
 /** 把平铺的 TaskConfig 收成带 kind 判别的 spec，便于按类型分支 */
 export function specOf(t: TaskConfig): TaskSpec {
@@ -64,7 +80,13 @@ export function specOf(t: TaskConfig): TaskSpec {
   if (t.kind === "manual-checkin") {
     return { kind: t.kind, site: t.site, confirmed_day: t.confirmed_day };
   }
-  return { kind: t.kind, min_step: t.min_step, max_step: t.max_step, verify: t.verify };
+  return {
+    kind: t.kind,
+    account_id: t.account_id,
+    min_step: t.min_step,
+    max_step: t.max_step,
+    verify: t.verify,
+  };
 }
 
 export interface AppConfig {

@@ -34,11 +34,13 @@ pub(super) fn sanitize_drops_only_invalid_times_and_dedups_accounts() {
     c.tasks[0].schedule.times = vec!["08:30".into(), "abc".into(), "08:30".into()];
     c.accounts = vec![
         Account {
+            id: "acc-1".into(),
             user: "13800138000".into(),
             password: "a".into(),
             enabled: true,
         },
         Account {
+            id: "acc-2".into(),
             user: "+8613800138000".into(),
             password: "b".into(),
             enabled: true,
@@ -91,11 +93,13 @@ pub(super) fn merge_missing_passwords_keeps_saved_secret() {
     let source = AppConfig {
         accounts: vec![
             Account {
+                id: "acc-1".into(),
                 user: "user1234@example.com".into(),
                 password: "saved-pwd".into(),
                 enabled: true,
             },
             Account {
+                id: "acc-2".into(),
                 user: "+8613800138000".into(),
                 password: "other-pwd".into(),
                 enabled: true,
@@ -106,11 +110,13 @@ pub(super) fn merge_missing_passwords_keeps_saved_secret() {
     let mut target = AppConfig {
         accounts: vec![
             Account {
+                id: "acc-1".into(),
                 user: "user1234@example.com".into(),
                 password: String::new(),
                 enabled: true,
             },
             Account {
+                id: "acc-2".into(),
                 user: "+8613800138000".into(),
                 password: "user-typed-new".into(),
                 enabled: true,
@@ -139,6 +145,7 @@ pub(super) fn merge_missing_passwords_ignores_unknown_account() {
     };
     let mut target = AppConfig {
         accounts: vec![Account {
+            id: "acc-1".into(),
             user: "new@x.com".into(),
             password: String::new(),
             enabled: true,

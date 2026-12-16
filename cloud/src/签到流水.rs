@@ -150,12 +150,12 @@ pub fn evidence(body: &Value, uid: &str, now: i64, balance: &mut BalanceReading)
     result
 }
 
-impl Api<'_> {
+impl Api {
     async fn read_agent(&self, path: &str) -> Result<Value, State> {
         if !self.site.is_agent() {
             return Err(State::Unknown);
         }
-        let (uid, token) = parts(self.token).ok_or(State::Auth)?;
+        let (uid, token) = parts(&self.token).ok_or(State::Auth)?;
         let get = |client: &reqwest::Client, path: &str| {
             client
                 .get(format!("{}{path}", self.origin))
@@ -201,7 +201,7 @@ impl Api<'_> {
         if today() != day {
             return Err(State::Unknown);
         }
-        let (uid, _) = parts(self.token).ok_or(State::Auth)?;
+        let (uid, _) = parts(&self.token).ok_or(State::Auth)?;
         let profile = self.read_agent("/api/user/self").await?;
         if profile["success"] != true || !same(&profile["data"]["id"], uid) {
             return Err(State::Auth);
@@ -258,7 +258,7 @@ impl Api<'_> {
         {
             return Err(State::Unknown);
         }
-        let (uid, _) = parts(self.token).ok_or(State::Auth)?;
+        let (uid, _) = parts(&self.token).ok_or(State::Auth)?;
         let start = chrono::Utc::now().timestamp();
         let response = self
             .client

@@ -2,10 +2,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
+  Account,
   AppConfig,
   AppCloudDashboard,
   CheckinResult,
   CloudState,
+  DailySite,
   ProbeReport,
   RunRecord,
   SiteCheckinTask,
@@ -44,6 +46,8 @@ export const tpl: SiteTemplate = {
   methods: [{ id: "github", label: "GitHub", verified: false }],
 };
 
+export const account: Account = { id: "acc-1", user: "13800001234", password: "", enabled: true };
+
 export const zepp: TaskConfig = {
   id: "zepp-step",
   name: "刷步",
@@ -51,6 +55,7 @@ export const zepp: TaskConfig = {
   cloud: false,
   schedule: { times: ["08:30"], weekdays: [1], jitter_mins: 0 },
   kind: "zepp-step",
+  account_id: account.id,
   min_step: 100,
   max_step: 200,
   verify: true,
@@ -80,7 +85,7 @@ export const connection: SiteConnection = {
 export function config(over: Partial<AppConfig> = {}): AppConfig {
   return {
     schema: 2,
-    accounts: [],
+    accounts: [account],
     tasks: [zepp],
     sleep_gap_secs: 15,
     autostart: true,
@@ -265,11 +270,34 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       return "今日尚未签到，未提交";
     case "bind_daily": {
       const id = "daily-" + backend.config.tasks.length;
-      backend.config.tasks.push({ id, kind: "daily-checkin", site: args.site === "agentrouter" || args.site === "agentrouter-claim" || args.site === "xingchi" ? args.site : "workbuddy", name: String(args.alias), enabled: true, cloud: false, schedule: checkin.schedule });
+      const known = ["agentrouter", "agentrouter-claim", "xingchi", "jianzhile"];
+      backend.config.tasks.push({ id, kind: "daily-checkin", site: known.includes(String(args.site)) ? (args.site as DailySite) : "workbuddy", name: String(args.alias), enabled: true, cloud: false, schedule: checkin.schedule });
+      return id;
+    }
+    // 账号密码绑定：后端登录换凭据后落盘，这里只造出任务
+    case "bind_daily_login": {
+      const id = "daily-" + backend.config.tasks.length;
+      const known = ["agentrouter", "agentrouter-claim", "jianzhile"];
+      const site: DailySite = known.includes(String(args.site)) ? (args.site as DailySite) : "workbuddy";
+      backend.config.tasks.push({ id, kind: "daily-checkin", site, name: String(args.alias), enabled: true, cloud: false, schedule: checkin.schedule });
       return id;
     }
     case "open_workbuddy":
       return null;
+    // WorkBuddy 官方登录：申请会话 → 轮询 → 落盘。这里模拟一次即成的登录。
+    case "start_workbuddy_login":
+      return { site: args.site, url: "https://www.workbuddy.ai/login?platform=workbuddy-ai&state=st-1", state: "st-1" };
+    case "poll_workbuddy_login":
+      return { status: "ready", name: "测试账号", email: "t@example.org", account_type: "personal", expires_at: 0 };
+    case "commit_workbuddy_login": {
+      const id = "daily-" + backend.config.tasks.length;
+      const site = args.site === "workbuddy-ai" ? "workbuddy-ai" : "workbuddy";
+      const plan = args.plan as { name?: string; schedule?: TaskConfig["schedule"] } | undefined;
+      backend.config.tasks.push({ id, kind: "daily-checkin", site, name: plan?.name ?? String(args.alias), enabled: true, cloud: false, schedule: plan?.schedule ?? checkin.schedule });
+      return id;
+    }
+    case "workbuddy_login_state":
+      return 7;
     case "add_manual_checkin":
       backend.config.tasks.push({
         id: "manual-1", kind: "manual-checkin", name: "签到提醒", site: String(args.site),
@@ -362,10 +390,20 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         ...backend.config,
         accounts: [
           ...backend.config.accounts,
-          { user: String(args.user), password: "", enabled: true },
+          { id: "acc-" + (backend.config.accounts.length + 1), user: String(args.user), password: "", enabled: true },
         ],
       };
       return null;
+    case "add_zepp_tasks": {
+      const plan = args.plan as { schedule: TaskConfig["schedule"]; account_ids: string[] };
+      const base = backend.config.tasks.length;
+      const ids = plan.account_ids.map((account_id, index) => {
+        const id = "zepp-step-" + (base + index + 1);
+        backend.config.tasks.push({ id, kind: "zepp-step", name: String(args.name), enabled: true, cloud: false, schedule: plan.schedule, account_id, min_step: 18000, max_step: 25000, verify: true });
+        return id;
+      });
+      return ids;
+    }
     case "remove_account":
       backend.config = {
         ...backend.config,

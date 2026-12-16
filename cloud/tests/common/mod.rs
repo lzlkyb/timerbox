@@ -271,6 +271,7 @@ pub fn snapshot_task(kind: &str, connection: Option<&str>) -> device::SnapshotTa
         cloud_capable: true,
         updated_at: 0,
         timezone: "Asia/Shanghai".into(),
+        zepp_account_id: None,
     }
 }
 

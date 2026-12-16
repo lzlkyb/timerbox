@@ -90,17 +90,29 @@ fn save_config_core(state: &AppState, mut cfg: AppConfig) -> Result<AppConfig, S
     for task in &mut cfg.tasks {
         let saved = old.tasks.iter().find(|t| t.id == task.id);
         match (saved.map(|t| &t.spec), &task.spec) {
-            (Some(config::TaskSpec::ZeppStep { .. }) | None, config::TaskSpec::ZeppStep { .. }) => {
+            (
+                Some(config::TaskSpec::ZeppStep {
+                    account_id: old_account,
+                    ..
+                }),
+                config::TaskSpec::ZeppStep { account_id, .. },
+            ) => {
+                // 云端凭据按账号主体存：云端任务换绑等于换了一份凭据，必须先切回本机
+                if saved.is_some_and(|t| t.cloud) && old_account.trim() != account_id.trim() {
+                    return Err("由云端执行的刷步任务不能直接换绑账号，请先切回本机再改".into());
+                }
             }
+            (None, config::TaskSpec::ZeppStep { .. }) => {}
             (Some(spec), _) if spec.kind_id() == task.spec.kind_id() => task.spec = spec.clone(),
             _ => return Err("任务类型或授权已变更，请刷新后重试".into()),
         }
     }
+    config::merge_account_ids(&mut cfg, &old);
+    // 前端拿不到密码（get_config 已清空），回传空串表示「不修改」。
+    // 必须在 sanitize 之前补回：云端刷步任务的账号检查会看密码，空密码会被误判成缺密码。
+    config::merge_missing_passwords(&mut cfg, &old);
     // 必须在补回之后才校验：查的是真正要落盘的那一份（比如账号变了、已上云的任务不再满足条件）
     config::sanitize(&mut cfg)?;
-    // 前端拿不到密码（get_config 已清空），回传空串表示「不修改」。
-    // 不补回旧值的话，任何一次保存（改步数、改时间）都会把密码抹成空。
-    config::merge_missing_passwords(&mut cfg, &old);
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
     *old = cfg.clone();
     state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
@@ -134,6 +146,7 @@ mod tests {
 
     fn account(user: &str) -> Account {
         Account {
+            id: format!("acc-{user}"),
             user: user.into(),
             password: "pw".into(),
             enabled: true,
@@ -149,6 +162,9 @@ mod tests {
             accounts: vec![account("a@b.c")],
             ..AppConfig::default()
         };
+        if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
+            *account_id = cfg.accounts[0].id.clone();
+        }
         cfg.tasks[0].cloud = true;
         let state = AppState::new(dir.clone(), cfg);
 
@@ -160,6 +176,12 @@ mod tests {
             id: "zepp-step-2".into(),
             name: "夹带的".into(),
             cloud: true,
+            spec: crate::config::TaskSpec::ZeppStep {
+                account_id: posted.accounts[0].id.clone(),
+                min_step: 18_000,
+                max_step: 25_000,
+                verify: true,
+            },
             ..TaskConfig::default_zepp_step()
         });
 
@@ -184,18 +206,74 @@ mod tests {
             accounts: vec![account("a@b.c")],
             ..AppConfig::default()
         };
+        if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
+            *account_id = cfg.accounts[0].id.clone();
+        }
         cfg.tasks[0].cloud = true;
         config::save(&dir, &cfg).unwrap();
         let state = AppState::new(dir.clone(), cfg);
 
+        // 停用绑定的账号：云端任务失去执行前提
         let mut posted = state.config.lock().unwrap().clone();
-        posted.accounts.push(account("+8613800138000"));
+        posted.accounts[0].enabled = false;
         let err = save_config_core(&state, posted).unwrap_err();
-        assert!(err.contains("云端刷步目前只支持单个启用的账号"), "{err}");
+        assert!(err.contains("已停用"), "{err}");
         assert!(err.contains("请先关闭"), "{err}");
         let on_disk = config::load(&dir);
-        assert_eq!(on_disk.accounts.len(), 1, "被拒绝的保存不能落盘");
+        assert!(on_disk.accounts[0].enabled, "被拒绝的保存不能落盘");
         assert!(on_disk.tasks[0].cloud);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 界面回传的配置里密码永远是空的（get_config 清空过）。保存已上云的刷步任务配置时
+    /// 不能因此被误判成「缺少密码」而拒绝保存。
+    #[test]
+    fn saving_with_cleared_passwords_keeps_a_cloud_zepp_task_valid() {
+        let dir = tmp();
+        let mut cfg = AppConfig {
+            accounts: vec![account("a@b.c")],
+            ..AppConfig::default()
+        };
+        if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
+            *account_id = cfg.accounts[0].id.clone();
+        }
+        cfg.tasks[0].cloud = true;
+        let state = AppState::new(dir.clone(), cfg);
+
+        let mut posted = state.config.lock().unwrap().clone();
+        for a in &mut posted.accounts {
+            a.password.clear();
+        }
+        posted.tasks[0].name = "改个名字".into();
+        let saved = save_config_core(&state, posted).unwrap();
+        assert_eq!(saved.tasks[0].name, "改个名字");
+        assert!(saved.tasks[0].cloud);
+        assert_eq!(saved.accounts[0].password, "pw", "密码从旧配置补回");
+        assert_eq!(config::load(&dir).accounts[0].password, "pw");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 云端刷步任务不能直接换绑账号：云端凭据按账号主体存，换绑等于换了一份凭据。
+    #[test]
+    fn a_cloud_zepp_task_cannot_be_rebound_to_another_account() {
+        let dir = tmp();
+        let mut cfg = AppConfig {
+            accounts: vec![account("a@b.c"), account("other@b.c")],
+            ..AppConfig::default()
+        };
+        if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
+            *account_id = cfg.accounts[0].id.clone();
+        }
+        cfg.tasks[0].cloud = true;
+        let state = AppState::new(dir.clone(), cfg);
+
+        let mut posted = state.config.lock().unwrap().clone();
+        let other_id = posted.accounts[1].id.clone();
+        if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut posted.tasks[0].spec {
+            *account_id = other_id;
+        }
+        let err = save_config_core(&state, posted).unwrap_err();
+        assert!(err.contains("不能直接换绑账号"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

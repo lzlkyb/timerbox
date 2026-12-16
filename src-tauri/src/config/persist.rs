@@ -104,8 +104,28 @@ pub fn load_reported(data_dir: &Path) -> (AppConfig, Vec<LoadNote>) {
     let path = data_file(data_dir);
     let mut notes = Vec::new();
     let live = match read_config(&path) {
-        ReadOutcome::Found(raw) => match decode(&raw) {
-            Some(cfg) => cfg,
+        ReadOutcome::Found(raw) => match decode_migrated(&raw) {
+            Some((cfg, migrated)) => {
+                if !migrated {
+                    cfg
+                } else if writes_blocked(&path) {
+                    // 只读模式下没法落盘：同样不采用会重生成 ID 的迁移结果
+                    decode_unmigrated(&raw).unwrap_or(cfg)
+                } else {
+                    // 迁移结果（账号稳定 ID、拆分出的任务）必须立刻落盘：
+                    // 否则每次启动都会重新生成 ID，云端凭据跟着对不上。
+                    match save(data_dir, &cfg) {
+                        Ok(()) => cfg,
+                        Err(e) => {
+                            log::warn!("配置迁移结果没能保存，本次不采用迁移结果: {e}");
+                            // 写盘失败时不采用迁移结果（v2 配置本身能按默认值读出来），
+                            // 避免运行中用的 ID 与磁盘上不一致。v1 没有任务列表，
+                            // 回退等于丢掉全部任务，那种情况仍保留内存里的迁移结果。
+                            decode_unmigrated(&raw).unwrap_or(cfg)
+                        }
+                    }
+                }
+            }
             None => {
                 notes.extend(quarantine(&path, "config").map(LoadNote::Corrupt));
                 AppConfig::default()
@@ -139,12 +159,40 @@ pub fn load_reported(data_dir: &Path) -> (AppConfig, Vec<LoadNote>) {
 
 /// 解密 → 旧格式迁移 → 反序列化。任何一步失败都返回 `None`。
 pub(super) fn decode(raw: &[u8]) -> Option<AppConfig> {
+    decode_migrated(raw).map(|(cfg, _)| cfg)
+}
+
+/// 与 [`decode`] 相同，另外告诉调用方这次是否发生了格式迁移（需要立即落盘）。
+pub(super) fn decode_migrated(raw: &[u8]) -> Option<(AppConfig, bool)> {
     let text = String::from_utf8_lossy(raw);
     store::decrypt(&text).ok().and_then(|plain| {
         let mut val: serde_json::Value = serde_json::from_slice(&plain).ok()?;
         migrate_legacy(&mut val);
-        serde_json::from_value::<AppConfig>(val).ok()
+        let migrated = migrate_v3(&mut val);
+        let cfg = serde_json::from_value::<AppConfig>(val).ok()?;
+        // v2 在迁移链上也会被顺手写回 schema=3，但只要没改内容就不必写盘
+        let changed = migrated || cfg.schema != original_schema(&plain);
+        Some((cfg, changed))
     })
+}
+
+fn original_schema(plain: &[u8]) -> u32 {
+    serde_json::from_slice::<serde_json::Value>(plain)
+        .ok()
+        .and_then(|v| v.get("schema").and_then(|s| s.as_u64()))
+        .unwrap_or(0) as u32
+}
+
+/// 只解 v2 配置本身（不迁移）。写盘失败时退回它，避免采用无法落盘的稳定 ID。
+/// v1 没有任务列表，回退会丢任务，所以只接受 schema == 2。
+fn decode_unmigrated(raw: &[u8]) -> Option<AppConfig> {
+    let text = String::from_utf8_lossy(raw);
+    let plain = store::decrypt(&text).ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&plain).ok()?;
+    if val.get("schema").and_then(|s| s.as_u64()) != Some(2) {
+        return None;
+    }
+    serde_json::from_value::<AppConfig>(val).ok()
 }
 
 /// 读配置文件的结果。「找不到」与「读不了」是两回事：找不到是全新安装，
@@ -242,7 +290,7 @@ pub(super) fn migrate_legacy(val: &mut serde_json::Value) {
         return;
     };
     let schema = obj.get("schema").and_then(|v| v.as_u64()).unwrap_or(0);
-    if schema >= u64::from(SCHEMA_VERSION) {
+    if schema >= 2 {
         return;
     }
 
@@ -268,6 +316,7 @@ pub(super) fn migrate_legacy(val: &mut serde_json::Value) {
             jitter_mins: jitter,
         },
         spec: TaskSpec::ZeppStep {
+            account_id: String::new(),
             min_step,
             max_step,
             verify,
@@ -285,7 +334,167 @@ pub(super) fn migrate_legacy(val: &mut serde_json::Value) {
             arr.push(v);
         }
     }
+    obj.insert("schema".into(), serde_json::json!(2));
+}
+
+/// v2 → v3：账号补稳定 ID；旧刷步任务绑定账号（多个启用账号时按账号拆成多条任务）。
+///
+/// 只在 `schema < 3` 时执行一次。拆分结果必须马上落盘（见 `load_reported`），
+/// 否则每次启动都会重新生成 ID。
+pub(super) fn migrate_v3(val: &mut serde_json::Value) -> bool {
+    let Some(obj) = val.as_object_mut() else {
+        return false;
+    };
+    let schema = obj.get("schema").and_then(|v| v.as_u64()).unwrap_or(0);
+    if schema >= u64::from(SCHEMA_VERSION) {
+        return false;
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    if let Some(accounts) = obj.get_mut("accounts").and_then(|v| v.as_array_mut()) {
+        for account in accounts.iter_mut() {
+            let Some(a) = account.as_object_mut() else {
+                continue;
+            };
+            let existing = a
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let id = if !existing.is_empty() && seen.insert(existing.clone()) {
+                existing
+            } else {
+                fresh_account_id(&mut seen)
+            };
+            a.insert("id".into(), serde_json::Value::String(id));
+        }
+    }
+    let enabled: Vec<(String, String)> = obj
+        .get("accounts")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|a| a.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true))
+                .filter_map(|a| {
+                    let id = a.get("id").and_then(|v| v.as_str())?.to_string();
+                    let user = a
+                        .get("user")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    Some((id, user))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut demoted: Vec<String> = Vec::new();
+    if let Some(tasks) = obj.get_mut("tasks").and_then(|v| v.as_array_mut()) {
+        let mut used_ids: HashSet<String> = tasks
+            .iter()
+            .filter_map(|t| t.get("id").and_then(|v| v.as_str()).map(str::to_string))
+            .collect();
+        let mut extra = Vec::new();
+        for task in tasks.iter_mut() {
+            if task.get("kind").and_then(|v| v.as_str()) != Some("zepp-step") {
+                continue;
+            }
+            let Some(t) = task.as_object_mut() else {
+                continue;
+            };
+            if t.get("account_id")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                continue;
+            }
+            match enabled.as_slice() {
+                [] => {
+                    t.insert(
+                        "account_id".into(),
+                        serde_json::Value::String(String::new()),
+                    );
+                }
+                [(id, _)] => {
+                    t.insert("account_id".into(), serde_json::Value::String(id.clone()));
+                }
+                many => {
+                    let base = t
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("刷步")
+                        .to_string();
+                    let named = |user: &str| zepp_split_name(&base, user);
+                    t.insert(
+                        "account_id".into(),
+                        serde_json::Value::String(many[0].0.clone()),
+                    );
+                    t.insert("name".into(), serde_json::Value::String(named(&many[0].1)));
+                    for (id, user) in &many[1..] {
+                        let mut copy = t.clone();
+                        let new_id = loop {
+                            let candidate = format!("zepp-step-{}", uuid::Uuid::new_v4().simple());
+                            if used_ids.insert(candidate.clone()) {
+                                break candidate;
+                            }
+                        };
+                        copy.insert("id".into(), serde_json::Value::String(new_id));
+                        copy.insert("account_id".into(), serde_json::Value::String(id.clone()));
+                        copy.insert("name".into(), serde_json::Value::String(named(user)));
+                        extra.push(serde_json::Value::Object(copy));
+                    }
+                }
+            }
+        }
+        tasks.extend(extra);
+
+        // v2 允许同一账号下开着多条云端刷步任务（共用同一份 default 凭据）；
+        // v3 云端凭据按账号主体存，一条账号只能对应一份凭据（含步数区间与回读开关）。
+        // 保留第一条云端任务，其余退回本机执行，否则迁移出的配置连保存校验都过不了。
+        let mut cloud_accounts: HashSet<String> = HashSet::new();
+        for task in tasks.iter_mut() {
+            let Some(t) = task.as_object_mut() else {
+                continue;
+            };
+            if t.get("kind").and_then(|v| v.as_str()) != Some("zepp-step")
+                || t.get("cloud").and_then(|v| v.as_bool()) != Some(true)
+            {
+                continue;
+            }
+            let account = t
+                .get("account_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if account.is_empty() || !cloud_accounts.insert(account) {
+                t.insert("cloud".into(), serde_json::Value::Bool(false));
+                if let Some(id) = t.get("id").and_then(|v| v.as_str()) {
+                    demoted.push(id.to_string());
+                }
+            }
+        }
+    }
+    if !demoted.is_empty()
+        && let Some(handoffs) = obj.get_mut("handoffs").and_then(|v| v.as_object_mut())
+    {
+        for id in demoted {
+            handoffs.remove(&id);
+        }
+    }
     obj.insert("schema".into(), serde_json::json!(SCHEMA_VERSION));
+    true
+}
+
+fn fresh_account_id(seen: &mut HashSet<String>) -> String {
+    loop {
+        let id = new_account_id();
+        if seen.insert(id.clone()) {
+            return id;
+        }
+    }
 }
 
 pub(super) fn take_str_list(

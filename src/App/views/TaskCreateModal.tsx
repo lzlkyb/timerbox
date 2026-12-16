@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import candidates from "../../../src-tauri/assets/sites/签到候选.json";
 import { Bell, ChevronDown, Clock3, Footprints, KeyRound, Monitor, X, CalendarCheck } from "lucide-react";
 import {
   KIND_LABEL,
+  PASSWORD_SITES,
+  api,
+  maskUser,
+  type Account,
   type DailyBinding,
   type DailySite,
+  type LoginStrategy,
   type Schedule,
   type SiteTemplate,
   type TaskConfig,
@@ -13,8 +18,10 @@ import {
 } from "../../api";
 import type { NewCheckin } from "../meta";
 import { useModalFocus } from "../../useModalFocus";
+import BaseDialog from "../../BaseDialog";
 import type { Notify } from "../useToast";
 import CheckinForm from "./CheckinForm";
+import WorkbuddyLogin from "./WorkbuddyLogin";
 
 import { TimeEditor } from "../../TimePicker";
 import { parseTimes, previewSchedule } from "../../timeEditor";
@@ -24,16 +31,21 @@ import "./TaskCreateModal.css";
 export interface TaskCreatePlan {
   name?: string;
   schedule: Schedule;
+  /** 仅新建刷步任务使用：界面多选的账号 ID，保存时按账号拆成 N 条任务 */
+  account_ids?: string[];
 }
 
 interface Props {
-  accountCount?: number;
+  /** 全部 Zepp Life 账号：刷步任务按账号绑定，多选时每个账号生成一条任务 */
+  accounts?: Account[];
   tasks: TaskConfig[];
   templates: SiteTemplate[];
   onTemplates: (list: SiteTemplate[]) => void;
   newCheckin: NewCheckin | null;
   onNewCheckin: (value: NewCheckin | null) => void;
   onAddTask: (kind: TaskKind, target?: string, binding?: DailyBinding, plan?: TaskCreatePlan) => Promise<string | undefined>;
+  /** 重新拉配置：WorkBuddy 登录在弹窗内部直接落盘，不走 onAddTask */
+  onReload: () => Promise<void>;
   onCreateCheckin: (plan?: TaskCreatePlan) => Promise<void>;
   onClose: () => void;
   onNotify: Notify;
@@ -85,8 +97,8 @@ function Preview({ schedule }: { schedule: Schedule }) {
 }
 
 export default function TaskCreateModal({
-  tasks, accountCount, templates, onTemplates, newCheckin, onNewCheckin,
-  onAddTask, onCreateCheckin, onClose, onNotify, checkinForm,
+  tasks, accounts = [], templates, onTemplates, newCheckin, onNewCheckin,
+  onAddTask, onReload, onCreateCheckin, onClose, onNotify, checkinForm,
 }: Props) {
   const [kind, setKind] = useState<TaskKind>(newCheckin ? "site-checkin" : "zepp-step");
   const [drafts, setDrafts] = useState<Partial<Record<TaskKind, ReturnType<typeof initialDraft>>>>({});
@@ -95,10 +107,49 @@ export default function TaskCreateModal({
   const [dailySite, setDailySite] = useState<DailySite>("workbuddy");
   const claim = dailySite === "agentrouter-claim";
   const agent = claim || dailySite === "agentrouter";
+  // 这几家的登录接口没开人机验证，用户只填账号密码就够了，不用去找访问令牌
+  const passwordSite = PASSWORD_SITES.includes(dailySite);
+  const [strategy, setStrategy] = useState<LoginStrategy>("token");
+  // WorkBuddy 两版共用登录流程，只是平台标识与计费域名不同
+  const workbuddy = dailySite === "workbuddy" || dailySite === "workbuddy-ai";
+  const workbuddySite = dailySite === "workbuddy-ai" ? "workbuddy-ai" : "workbuddy";
   const [target, setTarget] = useState("");
+  const [alias, setAlias] = useState("");
   const [busy, setBusy] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
-  useModalFocus(cardRef, onClose, busy, true);
+  const enabledZepp = accounts.filter((a) => a.enabled);
+  // 只有一个启用账号时默认勾上；多个账号默认不选，由用户明确挑要给谁建任务
+  const [picked, setPicked] = useState<string[]>(() =>
+    enabledZepp.length === 1 ? [enabledZepp[0].id] : [],
+  );
+  function togglePicked(id: string) {
+    setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [, setFormRevision] = useState(0);
+  // Only credentials are uncontrolled. Expanding advanced options must not count as editing.
+  const formSignature = () => JSON.stringify(Array.from(cardRef.current?.querySelectorAll<HTMLInputElement>('input[name="login"], input[name="password"], input[name="access"], input[name="accountId"]') ?? [])
+    .map((field) => [field.name, field.type === "password" ? field.value.length > 0 : field.value]));
+  const signature = () => JSON.stringify({ kind, drafts: Object.keys(KIND_LABEL).map((key) => drafts[key as TaskKind] ?? initialDraft(key as TaskKind)), manualSite, dailySite, strategy, target, alias, picked, newCheckin, fields: formSignature() });
+  const initialState = useRef<string | null>(null);
+  useLayoutEffect(() => { initialState.current = signature(); }, []);
+  const isDirty = () => initialState.current !== null && signature() !== initialState.current;
+  function requestClose() {
+    if (busy) return;
+    if (isDirty()) setConfirmLeave(true);
+    else onClose();
+  }
+  useModalFocus(cardRef, requestClose, busy, !confirmLeave);
+  useEffect(() => {
+    const guard = (event: BeforeUnloadEvent) => {
+      if (!isDirty()) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  });
 
   const draft = drafts[kind] ?? initialDraft(kind);
   function edit(patch: Partial<typeof draft>) {
@@ -106,10 +157,10 @@ export default function TaskCreateModal({
   }
   const { times } = parseTimes(draft.text);
   const schedule = { times, weekdays: draft.weekdays, jitter_mins: draft.jitter };
-  const accounts = tasks.filter(
+  const dailyTasks = tasks.filter(
     (t) => (t.kind === "daily-checkin" || t.kind === "manual-checkin") && t.site === dailySite,
   );
-  const current = kind === "daily-checkin" ? accounts.find((t) => t.id === target) : undefined;
+  const current = kind === "daily-checkin" ? dailyTasks.find((t) => t.id === target) : undefined;
   const original = tasks.find((t) => t.kind === "manual-checkin" && t.site === manualSite);
   const upgradeId = manualSite === "seekai" ? "seekai.daily-checkin" : manualSite === "jianzhile" ? "jianzhile.assisted" : null;
   const upgrade = templates.find((t) => t.id === upgradeId);
@@ -118,6 +169,7 @@ export default function TaskCreateModal({
   const binding = !!newCheckin?.task;
   const creating = !binding && !current && !upgrading;
   const blocked = busy || current?.cloud || (creating && !times.length) ||
+    (kind === "zepp-step" && picked.length === 0) ||
     (kind === "site-checkin" && !templates.some((t) => t.id === newCheckin?.template && t.methods.length));
 
   function choose(next: TaskKind) {
@@ -150,7 +202,22 @@ export default function TaskCreateModal({
       cardRef.current?.focus();
       return;
     }
-    const plan = { name: draft.name.trim() || undefined, schedule };
+    // WorkBuddy 的授权只能由上方登录面板完成：这里没有访问令牌字段，
+    // 继续往下走会取到空元素。给出明确指引，别让底部按钮变成一条死路。
+    if (kind === "daily-checkin" && workbuddy) {
+      onNotify(
+        current?.cloud
+          ? "请先将此账号切回本机再更新授权"
+          : "请点击上方的「登录 WorkBuddy」完成账号授权",
+        "error",
+      );
+      return;
+    }
+    const plan: TaskCreatePlan = {
+      name: draft.name.trim() || undefined,
+      schedule,
+      ...(kind === "zepp-step" ? { account_ids: picked } : {}),
+    };
     const form = event.currentTarget;
     setBusy(true);
     try {
@@ -159,6 +226,21 @@ export default function TaskCreateModal({
         else await onCreateCheckin(plan);
       } else if (kind === "daily-checkin") {
         const fields = new FormData(form);
+        if (passwordSite) {
+          // 账号密码直连：不经过「访问令牌」这个字段，登录与换令牌都在后端完成。
+          const login = String(fields.get("login") ?? "").trim();
+          const password = String(fields.get("password") ?? "");
+          const passwordField = form.elements.namedItem("password") as HTMLInputElement | null;
+          if (passwordField) passwordField.value = "";
+          if (!login) return onNotify("请填写账号", "error");
+          if (!password) return onNotify("请填写密码", "error");
+          await api.bindDailyLogin({ site: dailySite, alias, target: current?.id, login, password, strategy }, plan);
+          // 命令内部已落盘，这里只刷新列表
+          await onReload();
+          onNotify(strategy === "password" ? "账号已保存，执行前会自动登录" : "账号已保存，密码不会留在本机");
+          onClose();
+          return;
+        }
         const token = String(fields.get("access") ?? "").trim();
         (form.elements.namedItem("access") as HTMLInputElement).value = "";
         const passwordField = form.elements.namedItem("password") as HTMLInputElement | null;
@@ -172,13 +254,15 @@ export default function TaskCreateModal({
       } else {
         await onAddTask(kind, kind === "manual-checkin" ? manualSite : undefined, undefined, plan);
       }
+    } catch (e) {
+      onNotify(e instanceof Error ? e.message : String(e), "error");
     } finally {
       setBusy(false);
     }
   }
 
   const action = {
-    "zepp-step": "创建任务",
+    "zepp-step": picked.length > 1 ? `创建 ${picked.length} 条任务` : "创建任务",
     "manual-checkin": upgrading ? "绑定账号并升级原提醒" : "创建提醒",
     "site-checkin": binding ? "绑定账号" : "绑定账号并创建",
     "daily-checkin": current?.kind === "manual-checkin" ? "验证并升级提醒" : current ? "验证并更新授权" : "验证并创建任务",
@@ -186,17 +270,18 @@ export default function TaskCreateModal({
 
   // 计划页入场动画的 transform 会让 fixed 遮罩跟着列表滚动并被裁掉。
   return createPortal(
-    <div className="modal-overlay create-overlay" onClick={() => !busy && onClose()}>
+    <>
+    <div className="modal-overlay create-overlay" onClick={requestClose}>
       <div className="modal-card create-card" ref={cardRef} role="dialog" aria-modal="true"
         aria-labelledby="task-create-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
         <div className="modal-head">
           <h2 id="task-create-title">{binding ? "绑定站点账号" : "新建任务"}</h2>
           {creating && <span className="create-local"><Monitor size={15} aria-hidden="true" />本地执行</span>}
-          <button type="button" className="icon-btn" onClick={onClose} disabled={busy} aria-label="关闭">
+          <button type="button" className="icon-btn" onClick={requestClose} disabled={busy} aria-label="关闭">
             <X size={18} aria-hidden="true" />
           </button>
         </div>
-        <form ref={checkinForm} className={binding ? "create-form checkin-form" : "create-form"} onSubmit={submit}>
+        <form ref={checkinForm} className={binding ? "create-form checkin-form" : "create-form"} onSubmit={submit} onChangeCapture={() => setFormRevision((revision) => revision + 1)}>
           <div className="modal-body">
             <fieldset disabled={busy}>
               {!binding && (
@@ -211,40 +296,98 @@ export default function TaskCreateModal({
                   })}
                 </div>
               )}
-              {kind === "zepp-step" && (
-                <p className="hint">{accountCount === 0 ? "还没有启用的 Zepp Life 账号。创建后，请在「账号」中添加或启用账号。"
-                  : `使用已启用的${accountCount ? ` ${accountCount} 个` : ""} Zepp Life 账号同步步数。`}</p>
-              )}
+              {kind === "zepp-step" && (enabledZepp.length === 0 ? (
+                <p className="hint">还没有启用的 Zepp Life 账号。请先到「账号」页添加并启用账号，再回来创建刷步任务。</p>
+              ) : (
+                <div className="field">
+                  <span>执行账号{enabledZepp.length > 1 ? "（可多选，每个账号生成一条任务）" : ""}</span>
+                  <div className="account-picks" role="group" aria-label="执行账号">
+                    {enabledZepp.map((account) => (
+                      <label key={account.id} className="account-pick">
+                        <input
+                          type="checkbox"
+                          checked={picked.includes(account.id)}
+                          onChange={() => togglePicked(account.id)}
+                        />
+                        <span>{maskUser(account.user)}</span>
+                      </label>
+                    ))}
+                  </div>
+                  {picked.length > 1 && (
+                    <p className="hint">将按所选账号分别创建任务，名称自动带上脱敏账号；之后可以单独调整每条任务的时间和步数。</p>
+                  )}
+                </div>
+              ))}
               {kind === "daily-checkin" && <div className="checkin-form">
                 <label className="field"><span>签到平台</span>
                   <select value={dailySite} onChange={(e) => { setDailySite(e.target.value as DailySite); setTarget(""); }}>
-                    <option value="workbuddy">WorkBuddy</option><option value="xingchi">星驰 API</option>
+                    <option value="workbuddy">WorkBuddy</option>
+                    <option value="workbuddy-ai">WorkBuddy 国际版</option>
+                    <option value="xingchi">星驰 API</option>
                     <option value="agentrouter-claim">AgentRouter · 自动领取</option>
                     <option value="agentrouter">AgentRouter · 只核验到账</option>
+                    <option value="jianzhile">简直了</option>
                   </select>
                 </label>
                 <label className="field"><span>账号任务</span>
                   <select value={current?.id ?? ""} onChange={(e) => setTarget(e.target.value)}>
                     <option value="">添加新账号</option>
-                    {accounts.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.kind === "manual-checkin" ? "升级提醒" : "更新授权"}</option>)}
+                    {dailyTasks.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.kind === "manual-checkin" ? "升级提醒" : "更新授权"}</option>)}
                   </select>
                 </label>
                 {current?.cloud ? <p className="hint">{agent ? "请先将此账号切回本机再更新授权。切回后当前版本无法再次开启云端执行。" : "请先将此账号切回本机，更新授权后再切回云端。"}</p> : <>
                   {current?.kind !== "daily-checkin" && <label className="field"><span>账号昵称</span>
-                    <input key={dailySite + target} name="alias" placeholder="例如 主号" required maxLength={24} />
+                    <input key={dailySite + target} name="alias" placeholder="例如 主号" required maxLength={24}
+                      value={alias} onChange={(event) => setAlias(event.target.value)} />
                   </label>}
-                  {agent && <label className="field"><span>AgentRouter 用户 ID</span>
-                    <input key={target} name="accountId" inputMode="numeric" pattern="[1-9][0-9]*" required maxLength={20} />
-                  </label>}
-                  <label className="field"><span>{agent ? "个人访问令牌" : dailySite === "workbuddy" ? "WorkBuddy 访问令牌" : "星驰面板访问令牌"}</span>
-                    <input key={dailySite + target} name="access" type="password" required autoComplete="off" maxLength={4096} />
-                  </label>
-                  {claim ? <>
-                    <label className="field"><span>AgentRouter 站内密码</span>
-                      <input key={target} name="password" type="password" required autoComplete="off" maxLength={512} />
+                  {/* WorkBuddy 用官方登录流程：用户不需要知道「访问令牌」是什么，*/
+                  /* 计费接口还必须有 uid 与 domain，手填一个令牌根本拿不到 */}
+                  {workbuddy ? <WorkbuddyLogin
+                    site={workbuddySite}
+                    alias={alias}
+                    target={target || undefined}
+                    plan={creating ? { name: draft.name.trim() || undefined, schedule } : undefined}
+                    notify={onNotify}
+                    onDone={() => {
+                      // 凭据与任务已在命令内部落盘，这里只负责刷新列表并收尾
+                      void onReload().then(() => {
+                        onNotify("WorkBuddy 账号已保存，后续会自动续期");
+                        onClose();
+                      });
+                    }}
+                  /> : passwordSite ? <>
+                    {/* 账号密码直连：这几家的登录接口没有开人机验证，
+                        后端登录一次就能换到长期凭据，用户不必去找「访问令牌」 */}
+                    <label className="field"><span>站点账号</span>
+                      <input key={dailySite + target} name="login" required autoComplete="username" maxLength={128}
+                        placeholder="邮箱或用户名" />
                     </label>
-                    <p className="hint">先核对流水，未到账时自动登录领取。凭据保存在本机。</p>
-                  </> : <p className="hint">{dailySite === "agentrouter" ? "仅查询本人账号的余额与今日签到流水，不登录、不领取。需要站点允许查询个人流水的访问令牌，不能使用模型密钥。" : "仅使用本人获准用于签到的令牌。"}先只读验证，保存到系统凭据库。{agent ? "新任务仅在本机执行。" : "切换云端时才会上传，"}过期需重新授权。</p>}
+                    <label className="field"><span>站点密码</span>
+                      <input key={"pw" + target} name="password" type="password" required autoComplete="current-password" maxLength={512} />
+                    </label>
+                    <label className="field"><span>授权方式</span>
+                      <select name="strategy" value={strategy} onChange={(event) => setStrategy(event.target.value as LoginStrategy)}>
+                        <option value="token">换长期令牌（推荐，密码不留存）</option>
+                        <option value="password">保存密码（每次执行前登录）</option>
+                      </select>
+                    </label>
+                    <p className="hint">{strategy === "token"
+                      ? "登录一次换一个可吊销的长期令牌，密码用完即弃，本机和云端都不保存密码。"
+                      : "账号密码会存在系统凭据库（云端执行时加密存储），每次执行前登录一次。适合站点不提供长期令牌的情况。"}
+                      {dailySite === "jianzhile"
+                        ? "到点自动签到，已签过会跳过。"
+                        : claim ? "领取时会核对流水，未到账才自动登录。" : "只读取余额与今日签到流水，不领取。"}</p>
+                  </> : <>
+                    <label className="field"><span>{agent ? "个人访问令牌" : "星驰面板访问令牌"}</span>
+                      <input key={dailySite + target} name="access" type="password" required autoComplete="off" maxLength={4096} />
+                    </label>
+                    {claim ? <>
+                      <label className="field"><span>AgentRouter 站内密码</span>
+                        <input key={target} name="password" type="password" required autoComplete="off" maxLength={512} />
+                      </label>
+                      <p className="hint">先核对流水，未到账时自动登录领取。凭据保存在本机。</p>
+                    </> : <p className="hint">{dailySite === "agentrouter" ? "仅查询本人账号的余额与今日签到流水，不登录、不领取。需要站点允许查询个人流水的访问令牌，不能使用模型密钥。" : "仅使用本人获准用于签到的令牌。"}先只读验证，保存到系统凭据库。{agent ? "新任务仅在本机执行。" : "切换云端时才会上传，"}过期需重新授权。</p>}
+                  </>}
                 </>}
               </div>}
               {kind === "manual-checkin" && <div className="checkin-form">
@@ -298,7 +441,16 @@ export default function TaskCreateModal({
           </div>
         </form>
       </div>
-    </div>,
+    </div>
+    {confirmLeave && <BaseDialog className="task-unsaved-dialog" aria-label="尚有未保存的新任务" onDismiss={() => setConfirmLeave(false)}>
+      <h2>尚有未保存的新任务</h2>
+      <p>关闭后，已填写的内容将被清除。</p>
+      <div className="modal-actions">
+        <button type="button" className="btn btn-ghost" onClick={onClose}>放弃创建</button>
+        <button type="button" className="btn btn-primary" onClick={() => setConfirmLeave(false)}>继续编辑</button>
+      </div>
+    </BaseDialog>}
+    </>,
     document.querySelector(".app") ?? document.body,
   );
 }

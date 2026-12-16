@@ -41,6 +41,7 @@ export function normalizeConfig(input: AppConfig): AppConfig {
     return {
       ...t,
       schedule,
+      account_id: t.account_id ?? "",
       // 区间反向不是错误输入，是「用户先填大后填小」，静默交换比报错友好
       min_step: Math.min(a, b),
       max_step: Math.max(a, b),

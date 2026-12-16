@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CalendarClock, Search, KeyRound, Play, Plus, Trash2 } from "lucide-react";
 import {
+  type Account,
   type AppConfig,
   type DailyBinding,
   type LastRun,
@@ -14,7 +15,7 @@ import {
   type TaskKind,
   type TaskPatch,
 } from "../../api";
-import { taskCanRun, checkinAuth, siteVerification } from "../../checkin";
+import { taskCanRun, checkinAuth, siteVerification, zeppAccountLabel, zeppAccountState, zeppResultAccount } from "../../checkin";
 import ScheduleOverview from "../../ScheduleOverview";
 import { latestRuns } from "../../执行明细";
 import TaskCard from "../../TaskCard";
@@ -32,7 +33,7 @@ type Filter = typeof filters[number][0];
 
 interface Props {
   focusTask: { id?: string; cloud?: boolean } | null;
-  accountLabel: string;
+  accounts: Account[];
   active: boolean;
   tasks: AppConfig["tasks"];
   handoffs?: AppConfig["handoffs"];
@@ -43,7 +44,6 @@ interface Props {
   onViewLog: (id: string) => void;
   running: boolean;
   runningTaskId?: string | null;
-  accountCount: number;
   templates: SiteTemplate[];
   onTemplates: (list: SiteTemplate[]) => void;
   showAddTask: boolean;
@@ -52,13 +52,15 @@ interface Props {
   newCheckin: NewCheckin | null;
   onNewCheckin: (value: NewCheckin | null) => void;
   onAddTask: (kind: TaskKind, target?: string, binding?: DailyBinding, plan?: TaskCreatePlan) => Promise<string | undefined>;
+  /** 重新拉一遍配置：登录流程在弹窗内部直接落盘，父组件需要显式刷新 */
+  onReload: () => Promise<void>;
   onConfirmManual: (id: string, day: string) => Promise<void>;
   onCreateCheckin: (plan?: TaskCreatePlan) => Promise<void>;
   checkinForm: React.RefObject<HTMLFormElement | null>;
   onRunAll: (ids: string[]) => void;
   onCancelBind: () => void;
   onChangeTask: (id: string, patch: TaskPatch) => void;
-  onCommit: () => void;
+  onCommit: (taskDraft?: TaskConfig) => Promise<boolean>;
   onChangeSchedule: (id: string, patch: Partial<Schedule>) => void;
   onRun: (task: TaskConfig) => Promise<void>;
   onRemove: (task: TaskConfig) => void;
@@ -76,7 +78,7 @@ interface Props {
 
 /** 任务计划：新建任务弹窗、任务卡列表、以及「有授权但没任务在用」的站点账号 */
 export default function PlanView({
-  focusTask, accountLabel,
+  focusTask, accounts,
   active,
   tasks,
   handoffs,
@@ -87,7 +89,6 @@ export default function PlanView({
   onViewLog,
   running,
   runningTaskId = null,
-  accountCount,
   templates,
   onTemplates,
   showAddTask,
@@ -96,6 +97,7 @@ export default function PlanView({
   newCheckin,
   onNewCheckin,
   onAddTask,
+  onReload,
   onConfirmManual,
   onCreateCheckin,
   checkinForm,
@@ -143,15 +145,18 @@ export default function PlanView({
   const localRows = tasks.map(task => {
     const snapshot = task.cloud ? cloudData.get(taskKey(device, task.id)) : undefined;
     const site = task.kind === "site-checkin" ? checkinAuth(task, connections) : null;
-    const account = site && site.state !== "unbound" ? site.connection.account_label : task.kind === "zepp-step" ? accountLabel : "";
+    const account = site && site.state !== "unbound" ? site.connection.account_label
+      : task.kind === "zepp-step" ? zeppAccountLabel(task, accounts) : "";
     const { pending } = siteVerification(task, site);
-    const runnable = !handoffs?.[task.id]?.pending && !pending && taskCanRun(task, accountCount, connections);
+    const runnable = !handoffs?.[task.id]?.pending && !pending && taskCanRun(task, accounts, connections);
+    const zeppBlocked = task.kind === "zepp-step" && zeppAccountState(task, accounts)?.state !== "bound";
+    const resultAccount = task.kind === "zepp-step" ? zeppResultAccount(task, accounts) : account;
     const result = taskResult(task, byTask.get(task.id), snapshot,
-      task.kind === "daily-checkin" ? task.name : task.kind === "zepp-step" && accountCount !== 1 ? undefined : account,
+      task.kind === "daily-checkin" ? task.name : resultAccount,
       task.kind === "daily-checkin" ? dailyDay : day);
     const problem = !!handoffs?.[task.id]?.pending || (site && site.state !== "bound") || (task.enabled && (
       pending ||
-      (task.kind === "manual-checkin" && task.confirmed_day !== day) || (task.kind === "zepp-step" && !accountCount) ||
+      (task.kind === "manual-checkin" && task.confirmed_day !== day) || zeppBlocked ||
       statusOf.get(task.id)?.has_retry || result.attention));
     return { task, snapshot, result, runnable, cloud: task.cloud, enabled: task.enabled, problem, matches: match(task.name + " " + account) };
   });
@@ -280,7 +285,8 @@ export default function PlanView({
               receipt={receipt(taskKey(null, task.id))}
               task={task}
               onDrawerChange={open => setEditing(open ? task.id : null)}
-              accountLabel={accountLabel}
+              accounts={accounts}
+              tasks={tasks}
               snapshot={snapshot}
               resultState={result}
               record={byTask.get(task.id)}
@@ -289,7 +295,6 @@ export default function PlanView({
               status={statusOf.get(task.id)}
               running={running}
               runningTaskId={runningTaskId}
-              accountCount={accountCount}
               connections={connections}
               templates={templates}
               binding={status?.binding != null}
@@ -370,13 +375,14 @@ export default function PlanView({
 
       {showAddTask && (
         <TaskCreateModal
-          accountCount={accountCount}
+          accounts={accounts}
           tasks={tasks}
           templates={templates}
           onTemplates={onTemplates}
           newCheckin={newCheckin}
           onNewCheckin={onNewCheckin}
           onAddTask={onAddTask}
+          onReload={onReload}
           onCreateCheckin={onCreateCheckin}
           onClose={onCloseAddTask}
           onNotify={onNotify}

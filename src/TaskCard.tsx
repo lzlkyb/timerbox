@@ -1,8 +1,8 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import candidates from "../src-tauri/assets/sites/签到候选.json";
-import { useRef, useState } from "react";
-import { Bell, ChevronDown, CircleAlert, CircleCheck, Cloud, Ellipsis, Footprints, Gift, History, KeyRound, Monitor, Play, Trash2 } from "lucide-react";
-import TimePicker from "./TimePicker";
+import { useEffect, useRef, useState } from "react";
+import { Bell, Check, ChevronDown, CircleAlert, CircleCheck, Cloud, Ellipsis, Footprints, Gift, History, KeyRound, Monitor, Play, Trash2 } from "lucide-react";
+import { TimeEditor } from "./TimePicker";
 import CloudField from "./TaskCard/CloudField";
 import ZeppFields from "./TaskCard/ZeppFields";
 import IntervalFill from "./TaskCard/IntervalFill";
@@ -11,6 +11,8 @@ import type { CloudCtl } from "./App/useCloud";
 import {
   api,
   KIND_LABEL,
+  maskUser,
+  type Account,
   type Schedule,
   type RunRecord,
   type SiteCheckinTask,
@@ -19,12 +21,14 @@ import {
   type TaskConfig,
   type TaskPatch,
   type TaskStatus,
-  specOf,
 } from "./api";
-import { checkinDetail, checkinTone, cloudBlockReason, checkinAuth, runBlockReason, siteVerification, taskCanRun } from "./checkin";
+import { checkinDetail, checkinTone, cloudBlockReason, checkinAuth, runBlockReason, siteVerification, taskCanRun, zeppAccountLabel, zeppResultAccount } from "./checkin";
 import PlanDrawer from "./TaskCard/PlanDrawer";
+import BaseDialog from "./BaseDialog";
 import Receipt, { type ReceiptControl } from "./TaskCard/任务回执";
 import { displayTime, nextCloudTime, taskResult, type CloudSnapshot } from "./planState";
+import { parseTimes } from "./timeEditor";
+import { STEP_LIMIT } from "./normalize";
 import { balanceText, stepText, uncertainStep } from "./执行明细";
 import { useTwoStep } from "./useTwoStep";
 import { useLocalDay } from "./useNow";
@@ -37,7 +41,10 @@ interface Props {
   onDrawerChange?: (open: boolean) => void;
   task: TaskConfig;
   snapshot?: CloudSnapshot;
-  accountLabel?: string;
+  /** 全部 Zepp Life 账号：刷步任务按绑定的账号 ID 展示与校验 */
+  accounts: Account[];
+  /** 全部任务：云端刷步同一账号只能有一条，判定时要看别的任务 */
+  tasks?: TaskConfig[];
   record?: RunRecord;
   resultState?: ReturnType<typeof taskResult>;
   onViewLog?: (id: string) => void;
@@ -45,14 +52,13 @@ interface Props {
   running: boolean;
   /** 正在执行的任务 id：只有这一张卡显示转圈，其余禁用并说明原因 */
   runningTaskId?: string | null;
-  accountCount: number;
   /** 站点授权与模板：签到任务据此显示绑定状态 */
   connections?: SiteConnection[];
   templates?: SiteTemplate[];
   /** 有账号绑定正在进行。同一时刻只允许一个，其余的绑定按钮先停下 */
   binding?: boolean;
   onChange: (patch: TaskPatch) => void;
-  onCommit: () => void;
+  onCommit: (taskDraft?: TaskConfig) => Promise<boolean>;
   onChangeSchedule: (patch: Partial<Schedule>) => void;
   onRun: () => void | Promise<void>;
   onConfirmManual?: (id: string, day: string) => Promise<void>;
@@ -79,18 +85,17 @@ export default function TaskCard({
   record,
   resultState,
   snapshot,
-  accountLabel,
+  accounts,
+  tasks = [],
   onViewLog,
   status,
   running,
   runningTaskId = null,
-  accountCount,
   connections = [],
   templates = [],
   binding = false,
   onChange,
   onCommit,
-  onChangeSchedule,
   onRun,
   onConfirmManual,
   onRemove,
@@ -103,6 +108,45 @@ export default function TaskCard({
   onNotify,
 }: Props) {
   const [open, showDrawer] = useState(false);
+  const [draft, setDraft] = useState<TaskConfig>(() => structuredClone(task));
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const [timeDraft, setTimeDraft] = useState<string | null>(null);
+  const baseline = useRef(JSON.stringify(task));
+  const baselineTask = useRef(structuredClone(task));
+  const editedFields = useRef(new Set<string>());
+  const dirty = JSON.stringify(draft) !== baseline.current || timeDraft !== null;
+  useEffect(() => {
+    const warnBeforeClose = (event: BeforeUnloadEvent) => {
+      if (!open || !dirty) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnBeforeClose);
+    return () => window.removeEventListener("beforeunload", warnBeforeClose);
+  }, [dirty, open]);
+  useEffect(() => {
+    if (!open || JSON.stringify(task) === JSON.stringify(baselineTask.current)) return;
+    const previous = baselineTask.current;
+    const nextDraft = structuredClone(draft);
+    const nextBaseline = structuredClone(task);
+    for (const key of Object.keys(task) as Array<keyof TaskConfig>) {
+      if (key === "schedule") continue;
+      if (!editedFields.current.has(key) && JSON.stringify(draft[key]) === JSON.stringify(previous[key])) {
+        (nextDraft as unknown as Record<string, unknown>)[key] = task[key];
+      }
+    }
+    for (const key of Object.keys(task.schedule) as Array<keyof Schedule>) {
+      if (!editedFields.current.has(`schedule.${key}`) && JSON.stringify(draft.schedule[key]) === JSON.stringify(previous.schedule[key])) {
+        (nextDraft.schedule as unknown as Record<string, unknown>)[key] = task.schedule[key];
+      }
+    }
+    baselineTask.current = nextBaseline;
+    baseline.current = JSON.stringify(nextBaseline);
+    setDraft(nextDraft);
+  }, [draft, open, task]);
   const scheduleField = useRef<HTMLDivElement>(null);
   function showSchedule() {
     setOpen(true);
@@ -110,8 +154,75 @@ export default function TaskCard({
     requestAnimationFrame(() => scheduleField.current?.scrollIntoView?.({ block: "center" }));
   }
   function setOpen(value: boolean) {
+    if (value) {
+      const fresh = structuredClone(task);
+      setDraft(fresh);
+      baseline.current = JSON.stringify(fresh);
+      baselineTask.current = structuredClone(fresh);
+      editedFields.current.clear();
+      setTimeDraft(null);
+      setSaveError(null);
+      setSaved(false);
+      setConfirmLeave(false);
+    }
     showDrawer(value);
     onDrawerChange?.(value);
+  }
+  function dismissDrawer() {
+    if (saving) return;
+    if (dirty) setConfirmLeave(true);
+    else setOpen(false);
+  }
+  function patchDraft(patch: TaskPatch) {
+    Object.keys(patch).forEach((key) => editedFields.current.add(key));
+    setDraft((current) => ({ ...current, ...patch }));
+    setSaved(false);
+    setSaveError(null);
+  }
+  function patchDraftSchedule(patch: Partial<Schedule>) {
+    Object.keys(patch).forEach((key) => editedFields.current.add(`schedule.${key}`));
+    setDraft((current) => ({ ...current, schedule: { ...current.schedule, ...patch } }));
+    setSaved(false);
+    setSaveError(null);
+  }
+  async function saveDraft(closeAfterSave = false) {
+    if (saving || !dirty || blocked) return;
+    setConfirmLeave(false);
+    const parsedTimes = timeDraft === null ? { times: draft.schedule.times, error: null } : parseTimes(timeDraft);
+    if (!draft.name.trim()) { setSaveError("请填写任务名称"); return; }
+    if (parsedTimes.error) { setSaveError("请检查执行时点格式"); return; }
+    if (!parsedTimes.times.length) { setSaveError("请至少设置一个执行时点"); return; }
+    if (!draft.schedule.weekdays.length) { setSaveError("请至少选择一天"); return; }
+    if (draft.kind === "zepp-step" && (!Number.isFinite(draft.min_step) || !Number.isFinite(draft.max_step) || draft.min_step < 0 || draft.max_step > STEP_LIMIT || draft.min_step > draft.max_step)) {
+      setSaveError("步数范围需在 0–100000 之间，最小值不能大于最大值"); return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const savedDraft = { ...draft, name: draft.name.trim(), schedule: { ...draft.schedule, times: parsedTimes.times } };
+      const ok = await onCommit(savedDraft);
+      if (!ok) { setSaveError("保存失败，修改仍然保留，请重试。"); return; }
+      setDraft(savedDraft);
+      setTimeDraft(null);
+      baseline.current = JSON.stringify(savedDraft);
+      baselineTask.current = structuredClone(savedDraft);
+      editedFields.current.clear();
+      setSaved(true);
+      if (closeAfterSave) setOpen(false);
+    } catch {
+      setSaveError("保存失败，修改仍然保留，请重试。");
+    } finally {
+      setSaving(false);
+    }
+  }
+  function discardDraft() {
+    setDraft(structuredClone(task));
+    setTimeDraft(null);
+    baseline.current = JSON.stringify(task);
+    baselineTask.current = structuredClone(task);
+    editedFields.current.clear();
+    setConfirmLeave(false);
+    setOpen(false);
   }
   const [intervalHours, setIntervalHours] = useState(4);
   /** 解除授权的两段式确认：解绑会连同浏览器里的登录会话一起删掉 */
@@ -121,7 +232,6 @@ export default function TaskCard({
   /** 上一次开关没成时后端给的原因。留在卡片上，不像 toast 那样一闪而过 */
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [locationAction, setLocationAction] = useState<LocationAction | null>(null);
-  const spec = specOf(task);
   const manual = task.kind === "manual-checkin" ? task : null;
   const target = manual && candidates.find((s) => s.id === manual.site);
   const day = useLocalDay(task.kind === "daily-checkin" ? "Asia/Shanghai" : undefined);
@@ -173,11 +283,13 @@ export default function TaskCard({
   const methodLabel = bound
     ? (site?.methods.find((m) => m.id === bound.login_method)?.label ?? bound.login_method)
     : "";
-  // 刷步看有没有启用的 Zepp 账号，签到看站点授权是否可用
-  const canRun = task.cloud ? task.enabled : taskCanRun(task, accountCount, connections);
+  // 刷步看绑定的账号是否可用，签到看站点授权是否可用
+  const zeppLabel = task.kind === "zepp-step" ? zeppAccountLabel(task, accounts) : "";
+  const zeppResult = task.kind === "zepp-step" ? zeppResultAccount(task, accounts) : undefined;
+  const canRun = task.cloud ? task.enabled : taskCanRun(task, accounts, connections);
   const blockReason = task.cloud
     ? task.enabled ? null : "任务已暂停"
-    : runBlockReason(task, accountCount, connections);
+    : runBlockReason(task, accounts, connections);
   const needsAuth = auth !== null && auth.state !== "bound";
   const cloudOn = task.cloud;
   const claiming = task.kind === "daily-checkin" && task.site === "agentrouter-claim";
@@ -186,7 +298,7 @@ export default function TaskCard({
   const progress = bound?.verification?.first_day
     ? "已验证 1 天 · 重启 TimerBox 后请在另一天再执行一次"
     : "待验证 · 请先单独执行，跨日并重启验证后开始定时";
-  const cloudReason = cloudBlockReason(task, accountCount, templates) ??
+  const cloudReason = cloudBlockReason(task, accounts, tasks, templates) ??
     (!cloudOn && needsAuth ? "请先绑定有效的站点账号，再切换到云端" : pending ? "请先在本机完成两个签到日和重启验证" : null);
   // AgentRouter 暂停新增云端任务，已托管的任务仍要能切回本地。
   const hideCloud = !cloudOn && (claiming || auditing || checkin?.template === "agentrouter.daily-login");
@@ -230,24 +342,9 @@ export default function TaskCard({
     try { await onRun(); } finally { setSending(false); }
   }
 
-  /** 时间点由 TimePicker 直接给出合法值，这里只负责落库，不再做字符串解析 */
+  /** 时间点由 TimePicker 直接给出合法值，先写入抽屉草稿，用户确认后再落盘。 */
   function setTimes(times: string[]) {
-    onChangeSchedule({ times });
-    onCommit();
-  }
-
-  function toggleWeekday(d: number) {
-    const has = task.schedule.weekdays.includes(d);
-    const next = has
-      ? task.schedule.weekdays.filter((x) => x !== d)
-      : [...task.schedule.weekdays, d].sort((a, b) => a - b);
-    // 一天都不选等于永不执行，前端先拦一次给出明确提示（后端还会兜底成每天）
-    if (next.length === 0) {
-      onNotify("至少要选一天，否则不会自动执行", "error");
-      return;
-    }
-    onChangeSchedule({ weekdays: next });
-    onCommit();
+    patchDraftSchedule({ times });
   }
 
   function fillInterval() {
@@ -270,7 +367,7 @@ export default function TaskCard({
   const timeText = task.schedule.times.join(" / ");
   const { previousAccount, accountChanged, info, useCloudResult, summary, attention, uncertain: pendingResult } =
     resultState ?? taskResult(task, record, snapshot, task.kind === "daily-checkin" ? task.name :
-      task.kind === "zepp-step" && accountCount === 1 ? accountLabel : bound?.account_label, day);
+      task.kind === "zepp-step" ? zeppResult : bound?.account_label, day);
   const isRunning = running && runningTaskId === task.id;
 
   const cloudPending = task.cloud && (info.busy || sending);
@@ -290,7 +387,7 @@ export default function TaskCard({
   const resultTime = useCloudResult ? displayTime(info.at) : record?.time.slice(5, 16);
   const context = useCloudResult ? info.retry : rest.join(" · ");
   const shortTime = task.schedule.times.length > 1 ? task.schedule.times.length + " 个时点" : timeText;
-  const account = bound?.account_label || target?.label || (task.kind === "zepp-step" && accountLabel) || siteLabel || (claiming ? "自动领取" : auditing ? "只核验到账" : KIND_LABEL[task.kind]);
+  const account = bound?.account_label || target?.label || (task.kind === "zepp-step" ? zeppLabel : "") || siteLabel || (claiming ? "自动领取" : auditing ? "只核验到账" : KIND_LABEL[task.kind]);
 
   const result = (open || receipt?.selected) && <div className="drawer-result">
     <strong className={tone}>{notice || (record && record.results.length > 1 ? summary : headline)}</strong>
@@ -408,17 +505,17 @@ export default function TaskCard({
         {result}
       </Receipt>}
       {open && !locationAction && (
-        <PlanDrawer title="任务详情" close={() => setOpen(false)}>
+        <PlanDrawer title="任务详情" close={dismissDrawer}>
           <h3>{task.name}</h3>
           {bound?.verification?.verified_day && !needsAuth && <p className="hint">{siteLabel} · 本机已验证 · {bound.verification.verified_day}</p>}
           <p className="hint">{KIND_LABEL[task.kind]} · {account} · {cloudOn ? "云端执行" : "本地执行"}</p>
           {result}
           {cloudError && <p className="hint task-cloud-error">{cloudError}</p>}
-          <fieldset disabled={blocked} className="task-body">
+          <fieldset disabled={blocked || saving} className="task-body">
           <div className="drawer-actions">
             <label className="switch">
-              <input type="checkbox" role="switch" aria-label={"启用任务 " + task.name} checked={task.enabled}
-                onChange={e => { onChange({ enabled: e.target.checked }); onCommit(); }} />
+              <input type="checkbox" role="switch" aria-label={"启用任务 " + task.name} checked={draft.enabled}
+                onChange={e => patchDraft({ enabled: e.target.checked })} />
               <span className="track" />
             </label>
             <span>{task.enabled ? "启用计划" : "已暂停"}</span>
@@ -428,15 +525,16 @@ export default function TaskCard({
           </div>
           {removeArmed && <p className="hint">再次点击将删除「{task.name}」及其计划。</p>}
           <label className="field"><span>任务名称</span>
-            <input className="drawer-name" value={task.name} aria-label="任务名称" onChange={e => onChange({ name: e.target.value })} onBlur={onCommit} />
+            <input className="drawer-name" value={draft.name} aria-label="任务名称" maxLength={100} onChange={e => patchDraft({ name: e.target.value })} />
           </label>
-          <p className="hint">{weekdayText} · {jitterText} · {task.cloud ? (snapshot?.task?.timezone || "云端时区待同步") : status?.next_run || next}</p>
+          <p className="hint">{draft.schedule.weekdays.length === 7 ? "每天" : draft.schedule.weekdays.map((d) => `周${WEEK_LABELS[d]}`).join("、")} · {draft.schedule.jitter_mins > 0 ? `+0~${draft.schedule.jitter_mins} 分` : "准点"} · {task.cloud ? (snapshot?.task?.timezone || "云端时区待同步") : status?.next_run || next}</p>
           <div className="field" ref={scheduleField}>
             <span>执行时间</span>
-            <TimePicker
-              times={task.schedule.times}
-              onChange={setTimes}
-              onNotify={onNotify}
+            <TimeEditor
+              required
+              value={timeDraft ?? draft.schedule.times.join(" ")}
+              onInput={(value) => { setTimeDraft(value); setSaved(false); setSaveError(null); }}
+              onChange={(times) => { patchDraftSchedule({ times }); setTimeDraft(null); }}
             />
           </div>
 
@@ -447,8 +545,13 @@ export default function TaskCard({
                 <button
                   key={d}
                   className="week-pill"
-                  aria-pressed={task.schedule.weekdays.includes(d)}
-                  onClick={() => toggleWeekday(d)}
+                  aria-pressed={draft.schedule.weekdays.includes(d)}
+                  onClick={() => {
+                    const current = draft.schedule.weekdays;
+                    const next = current.includes(d) ? current.filter((x) => x !== d) : [...current, d].sort((a, b) => a - b);
+                    if (!next.length) { onNotify("至少要选一天，否则不会自动执行", "error"); return; }
+                    patchDraftSchedule({ weekdays: next });
+                  }}
                   title={`周${label}`}
                 >
                   {label}
@@ -534,13 +637,36 @@ export default function TaskCard({
             onFill={fillInterval}
           />
 
-          {spec.kind === "zepp-step" && (
+          {task.kind === "zepp-step" && (
+            <label className="field">
+              <span>执行账号</span>
+              <select
+                className="drawer-account"
+                aria-label="执行账号"
+                value={draft.kind === "zepp-step" ? draft.account_id : task.account_id}
+                disabled={task.cloud}
+                onChange={(e) => patchDraft({ account_id: e.target.value })}
+              >
+                {draft.kind === "zepp-step" && (!draft.account_id || !accounts.some((a) => a.id === draft.account_id)) && (
+                  <option value="">{draft.account_id ? "账号已不存在，请重新选择" : "请选择账号"}</option>
+                )}
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {maskUser(a.user)}{a.enabled ? "" : "（已停用）"}
+                  </option>
+                ))}
+              </select>
+              {task.cloud && <span className="hint">由云端执行的任务不能直接换绑账号，请先切回本机再改。</span>}
+            </label>
+          )}
+
+          {draft.kind === "zepp-step" && (
             <ZeppFields
-              spec={spec}
-              schedule={task.schedule}
-              onChange={onChange}
-              onChangeSchedule={onChangeSchedule}
-              onCommit={onCommit}
+              spec={draft}
+              schedule={draft.schedule}
+              onChange={patchDraft}
+              onChangeSchedule={patchDraftSchedule}
+              onCommit={() => {}}
             />
           )}
 
@@ -551,8 +677,25 @@ export default function TaskCard({
             </p>
           )}
           </fieldset>
+          {saveError && <p className="hint task-save-error" role="alert">{saveError}</p>}
+          <div className="task-save-bar">
+            <span role="status" className={saved && !dirty ? "task-save-status is-saved" : "task-save-status"}>
+              {saving ? "正在保存…" : dirty ? "有未保存的修改" : saved ? <><Check size={14} aria-hidden="true" /> 已保存</> : "已保存"}
+            </span>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={saving} onClick={dismissDrawer}>{dirty ? "取消" : "关闭"}</button>
+            <button type="button" className="btn btn-primary btn-sm" disabled={saving || !dirty || blocked} onClick={() => void saveDraft()}>{saving ? "保存中…" : "保存修改"}</button>
+          </div>
         </PlanDrawer>
       )}
+      {confirmLeave && <BaseDialog className="task-unsaved-dialog" aria-label="尚有未保存的修改" onDismiss={() => setConfirmLeave(false)} blocked={saving}>
+        <h2>尚有未保存的修改</h2>
+        <p>保存后，新的设置才会生效。</p>
+        <div className="modal-actions">
+          <button type="button" className="btn btn-ghost" disabled={saving} onClick={() => setConfirmLeave(false)}>继续编辑</button>
+          <button type="button" className="btn btn-ghost" disabled={saving} onClick={discardDraft}>放弃修改</button>
+          <button type="button" className="btn btn-primary" disabled={saving || blocked} onClick={() => void saveDraft(true)}>保存并关闭</button>
+        </div>
+      </BaseDialog>}
 
       {locationAction && (
         <LocationDialog

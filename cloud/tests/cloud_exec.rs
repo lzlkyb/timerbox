@@ -174,3 +174,77 @@ async fn zepp_refuses_the_fake_device_id() {
     assert!(detail.contains("假设备"), "实际：{detail}");
     assert_eq!(shared.lock().unwrap().steps, None, "假设备 ID 不应该被提交");
 }
+
+#[tokio::test]
+async fn zepp_tasks_use_the_account_they_bind() {
+    let mut t = setup().await;
+    let shared: Shared = Arc::new(Mutex::new(Mock::default()));
+    let origin = spawn(upstream(shared.clone())).await;
+    t.cfg.zepp = ZeppEndpoints {
+        api_user: origin.clone(),
+        account: origin.clone(),
+        mifit: origin,
+    };
+    let dev = cloud_device(&t, "zepp-step", None).await;
+    let mut first = snapshot_task("zepp-step", None);
+    first.local_id = "zepp-a".into();
+    first.name = "账号 A".into();
+    first.zepp_account_id = Some("acc-a".into());
+    let mut second = snapshot_task("zepp-step", None);
+    second.local_id = "zepp-b".into();
+    second.name = "账号 B".into();
+    second.zepp_account_id = Some("acc-b".into());
+    device::replace_snapshot(&t.pool, &dev, &[first, second])
+        .await
+        .unwrap();
+    for (subject, user, step) in [
+        ("acc-a", "a@example.com", 3000),
+        ("acc-b", "b@example.com", 9000),
+    ] {
+        credentials::upsert(
+            &t.pool,
+            &t.keys,
+            t.tenant,
+            dev.device_id,
+            "测试机",
+            &credentials::CredentialInput {
+                kind: credentials::KIND_ZEPP.into(),
+                subject: subject.into(),
+                label: user.into(),
+                origin: String::new(),
+                payload: json!({
+                    "username": user,
+                    "password": "pw",
+                    "min_step": step,
+                    "max_step": step,
+                    "verify": true
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT task_local_id, account, outcome FROM runs WHERE tenant_id = ? ORDER BY task_local_id",
+    )
+    .bind(t.tenant.0)
+    .fetch_all(&t.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "zepp-a".to_string(),
+                "a@example.com".to_string(),
+                "checked-in".to_string()
+            ),
+            (
+                "zepp-b".to_string(),
+                "b@example.com".to_string(),
+                "checked-in".to_string()
+            ),
+        ]
+    );
+}

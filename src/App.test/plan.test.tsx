@@ -37,7 +37,7 @@ it("单一时点能定位被搜索隐藏的任务，修改筛选后收起回执"
 });
 
 it("按账号和待处理筛选，改名中保留面板，离线也能预览并仅执行确认过的本机任务", async () => {
-  backend.config = config({ tasks: [zepp, checkin], site_connections: [connection] });
+  backend.config = config({ accounts: [], tasks: [zepp, checkin], site_connections: [connection] });
   mocks.invoke.mockImplementation((name, args) => name === "preview_run_now" ? Promise.resolve([checkin.id]) : answer(name, args));
   await mount();
   const search = input(".task-search input");
@@ -49,13 +49,89 @@ it("按账号和待处理筛选，改名中保留面板，离线也能预览并�
   await type(input(".drawer-name"), "更新后的计划");
   expect(input(".drawer-name").value).toBe("更新后的计划");
   await press(host.querySelector(".drawer-title button"), "关闭");
-  expect(host.querySelector(".task-name")).toBeNull();
+  expect(host.textContent).toContain("尚有未保存的修改");
+  await click("放弃修改");
+  expect(host.querySelector(".plan-drawer")).toBeNull();
   await click("执行本机任务");
   expect(host.querySelector("dialog")?.textContent).toContain(checkin.name);
   expect(calls("run_now")).toHaveLength(0);
   await click("确认执行 1 项");
   expect(argsOf("run_now")).toEqual({ taskIds: [checkin.id] });
   expect(calls("get_app_cloud_dashboard")).toHaveLength(0);
+});
+
+it("任务草稿只在明确保存后写入，并显示已保存状态", async () => {
+  backend.config = config({ tasks: [zepp] });
+  await mount();
+  await press(host.querySelector(".expand-task"), "打开任务编辑");
+  await type(input(".drawer-name"), "改名草稿");
+  expect(calls("save_config")).toHaveLength(0);
+  await click("保存修改");
+  expect(argsOf("save_config").cfg).toMatchObject({ tasks: [{ id: zepp.id, name: "改名草稿" }] });
+  expect(host.querySelector(".task-save-status")?.textContent).toContain("已保存");
+});
+
+it("执行时点输入尚未点应用时也会纳入保存和退出提示", async () => {
+  backend.config = config({ tasks: [zepp] });
+  await mount();
+  await press(host.querySelector(".expand-task"), "打开任务编辑");
+  const timeInput = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="执行时点"]')!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  await act(async () => {
+    setter.call(timeInput, "08:30 19:45");
+    timeInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect([...host.querySelectorAll<HTMLButtonElement>("button")].find((candidate) => candidate.textContent?.trim() === "保存修改")?.disabled).toBe(false);
+  await click("保存修改");
+  expect(argsOf("save_config").cfg).toMatchObject({ tasks: [{ id: zepp.id, schedule: { times: ["08:30", "19:45"] } }] });
+});
+
+it("任务保存失败时保留草稿，允许再次保存", async () => {
+  backend.config = config({ tasks: [zepp] });
+  let attempts = 0;
+  mocks.invoke.mockImplementation((name, args) => {
+    if (name === "save_config" && attempts++ === 0) return Promise.reject("磁盘不可写");
+    return answer(name, args);
+  });
+  await mount();
+  await press(host.querySelector(".expand-task"), "打开任务编辑");
+  await type(input(".drawer-name"), "保留的草稿");
+  await click("保存修改");
+  expect(host.querySelector("[role=alert]")?.textContent).toContain("修改仍然保留");
+  expect(input(".drawer-name").value).toBe("保留的草稿");
+  await click("保存修改");
+  expect(host.querySelector(".task-save-status")?.textContent).toContain("已保存");
+});
+
+it("保存完成前保留列表原值并阻止重复提交", async () => {
+  backend.config = config({ tasks: [zepp] });
+  let finish!: () => void;
+  mocks.invoke.mockImplementation((name, args) => name === "save_config"
+    ? new Promise<void>((resolve) => { finish = resolve; }) : answer(name, args));
+  await mount();
+  await press(host.querySelector(".expand-task"), "打开任务编辑");
+  await type(input(".drawer-name"), "完成后才生效");
+  await click("保存修改");
+  expect(host.querySelector(".task-name")?.textContent).toBe(zepp.name);
+  expect(host.querySelector(".task-save-status")?.textContent).toContain("正在保存");
+  await click("保存中…");
+  expect(calls("save_config")).toHaveLength(1);
+  await act(async () => { finish(); });
+  expect(host.querySelector(".task-name")?.textContent).toBe("完成后才生效");
+  expect(host.querySelector(".task-save-status")?.textContent).toContain("已保存");
+});
+
+it("保存并关闭遇到校验错误时返回编辑区展示原因", async () => {
+  backend.config = config({ tasks: [zepp] });
+  await mount();
+  await press(host.querySelector(".expand-task"), "打开任务编辑");
+  await type(input(".drawer-name"), " ");
+  await press(host.querySelector(".drawer-title button"), "关闭");
+  await click("保存并关闭");
+  expect(host.querySelector(".task-unsaved-dialog")).toBeNull();
+  expect(host.querySelector(".task-save-error")?.textContent).toContain("请填写任务名称");
+  expect(host.querySelector(".plan-drawer")).not.toBeNull();
+  expect(calls("save_config")).toHaveLength(0);
 });
 
 const email = "a@example.com";
