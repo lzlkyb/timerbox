@@ -280,3 +280,19 @@ fn biz_key_roundtrip_through_string() {
         Some("agentrouter-checkin")
     );
 }
+
+/// 重开当天后，同一个手动实例键（同一秒的时间戳）必须能重新占用。
+#[test]
+fn reopen_clears_the_instance_entry_of_that_day() {
+    let mut l = Ledger::default();
+    let k = key("2026-12-11");
+    let instance = "t|manual-1";
+    claim(&mut l, &k, instance, "定时", 1);
+    mark_submitted(&mut l, &k, instance, 2);
+    settle(&mut l, &k, instance, &ok(), 3);
+    assert!(l.instances.contains_key(instance));
+
+    reopen(&mut l, &k);
+    assert!(!l.instances.contains_key(instance));
+    assert_eq!(claim(&mut l, &k, instance, "手动", 3), Permit::Fresh);
+}

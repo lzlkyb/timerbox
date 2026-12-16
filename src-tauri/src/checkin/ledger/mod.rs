@@ -275,9 +275,14 @@ pub fn resolve(l: &mut Ledger, key: &BizKey, outcome: &CheckinOutcome, now: i64)
 }
 
 /// 仅供测试模拟跨日，生产环境不因一次阴性回读重开当天。
+///
+/// 同时清掉这一天对应的实例登记：手动执行的实例键按秒取时间戳，同一秒内
+/// 重开后再跑会撞上旧实例而被判成「同一计划实例已经执行过」。
 #[cfg(test)]
 pub fn reopen(l: &mut Ledger, key: &BizKey) {
-    l.days.remove(&key.key());
+    if let Some(entry) = l.days.remove(&key.key()) {
+        l.instances.remove(&entry.instance);
+    }
 }
 
 /// 仍需要人去站点核对的登记：结论是「待核实」，且用户还没确认过。
