@@ -1,6 +1,6 @@
 [package]
 name = "timerbox"
-version = "0.2.7"
+version = "0.3.0"
 description = "本地定时任务工具（TimerBox）"
 authors = ["TimerBox"]
 edition = "2024"
