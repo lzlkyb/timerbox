@@ -234,6 +234,16 @@ fn parse_auth(site: Site, data: &Value, now: i64) -> Result<WorkbuddyAuth> {
 /// 只读：不落盘、不改凭据。调用方在拿到 [`LoginDone`] 之后再统一保存。
 pub async fn poll(client: &reqwest::Client, site: Site, state: &str) -> Result<Poll> {
     let origin = login_origin(site).context("这个站点不支持登录")?;
+    poll_at(client, site, state, origin).await
+}
+
+/// [`poll`] 的实际实现，origin 可注入。
+///
+/// 分开的理由：`poll` 里「上游返回账号信息 → 解析 uid」这段是本模块唯一一条
+/// **失败过**的路径（uid 曾被误判成必须是纯数字，导致所有账号都加不进来），
+/// 而在此之前它没有任何测试真的跑过一遍 —— 只测了 URL 校验、过期时间这些旁支。
+/// 起一个真的 HTTP 服务把这条路径走完，才能挡住同类回归。
+async fn poll_at(client: &reqwest::Client, site: Site, state: &str, origin: &str) -> Result<Poll> {
     let now = chrono::Utc::now().timestamp();
     let body: Value = client
         .get(format!("{origin}/v2/plugin/auth/token"))
@@ -283,8 +293,8 @@ pub async fn poll(client: &reqwest::Client, site: Site, state: &str) -> Result<P
     }
     let acc = account.get("data").context("登录服务没有返回账号信息")?;
     let uid = text_field(acc, "uid");
-    if uid.is_empty() || !uid.bytes().all(|b| b.is_ascii_digit()) {
-        bail!("账号信息里没有可用的用户 ID");
+    if !crate::daily::valid_uid(&uid) {
+        bail!("账号信息里的用户 ID 格式不正确（uid={uid:?}）");
     }
     auth.uid = uid;
     auth.enterprise_id = text_field(acc, "enterpriseId");
@@ -384,6 +394,119 @@ pub async fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 把 `poll_at` 跑通的假上游：`auth/token` 直接发令牌，`login/account` 回账号。
+    ///
+    /// 这是本模块**唯一一条真正走完登录成功路径**的测试。在此之前，uid 被写成
+    /// 「必须是纯数字」，而四个已有测试没有一个会执行到那段代码 —— 于是 bug
+    /// 一路进了发布版，用户点「登录」只能看到「账号信息里没有可用的用户 ID」。
+    async fn fake_upstream(account: Value) -> String {
+        use axum::extract::State;
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use std::sync::Arc;
+
+        let app = Router::new()
+            .route(
+                "/v2/plugin/auth/token",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "code": 0,
+                        "data": {
+                            "accessToken": "access-token",
+                            "refreshToken": "refresh-token",
+                            "domain": "www.workbuddy.cn",
+                            "expiresIn": 3600,
+                            "refreshExpiresIn": 86400,
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/v2/plugin/login/account",
+                get(
+                    |State(acc): State<Arc<Value>>, headers: axum::http::HeaderMap| async move {
+                        // 取账号信息必须带 Bearer，否则说明调用顺序坏了
+                        assert_eq!(headers["authorization"], "Bearer access-token");
+                        Json(acc.as_ref().clone())
+                    },
+                ),
+            )
+            .with_state(Arc::new(account));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        origin
+    }
+
+    /// 真实 uid 是 UUID，登录必须成功。
+    ///
+    /// 取值来自官方桌面端 `~/.workbuddy/auth/workbuddy-desktop.info` 的
+    /// `account.uid`，不是编出来的。曾经这里要求纯数字，于是所有正常账号都
+    /// 在登录最后一步失败。
+    #[tokio::test]
+    async fn login_succeeds_with_uuid_uid() {
+        let origin = fake_upstream(serde_json::json!({
+            "code": 0,
+            "data": {
+                "uid": "2d708ec3-d2a7-4c37-8d8f-02b44bd868c1",
+                "nickname": "阿岩",
+                "email": "me@example.org",
+                "type": "personal",
+            }
+        }))
+        .await;
+        let poll = poll_at(&reqwest::Client::new(), Site::Workbuddy, "st", &origin)
+            .await
+            .expect("UUID 形态的 uid 必须被接受");
+        let Poll::Done(done) = poll else {
+            panic!("上游已返回账号信息，不该是 Pending");
+        };
+        assert_eq!(done.auth.uid, "2d708ec3-d2a7-4c37-8d8f-02b44bd868c1");
+        assert_eq!(done.auth.token, "access-token");
+        assert_eq!(done.auth.refresh_token, "refresh-token");
+        assert_eq!(done.auth.domain, "www.workbuddy.cn");
+        assert_eq!(done.name, "阿岩");
+        assert_eq!(done.account_type, "personal");
+    }
+
+    /// 数字 uid 仍然要能用（早期手工填的旧凭据走的是这条）。
+    #[tokio::test]
+    async fn login_still_accepts_numeric_uid() {
+        let origin = fake_upstream(serde_json::json!({
+            "code": 0,
+            "data": {"uid": "330100630898", "type": "personal"}
+        }))
+        .await;
+        let poll = poll_at(&reqwest::Client::new(), Site::Workbuddy, "st", &origin)
+            .await
+            .expect("数字 uid 必须继续可用");
+        assert_eq!(poll_uid(poll), "330100630898");
+    }
+
+    /// 真的缺 uid 时才报错，且错误要说清是格式问题。
+    #[tokio::test]
+    async fn missing_uid_is_reported() {
+        let origin = fake_upstream(serde_json::json!({
+            "code": 0,
+            "data": {"type": "personal"}
+        }))
+        .await;
+        let err = poll_at(&reqwest::Client::new(), Site::Workbuddy, "st", &origin)
+            .await
+            .expect_err("没有 uid 必须失败");
+        assert!(
+            format!("{err:#}").contains("用户 ID"),
+            "错误提示要指向用户 ID，实际是：{err:#}"
+        );
+    }
+
+    fn poll_uid(poll: Poll) -> String {
+        match poll {
+            Poll::Done(done) => done.auth.uid,
+            Poll::Pending => panic!("不该是 Pending"),
+        }
+    }
 
     #[test]
     fn url_must_match_state_and_platform() {

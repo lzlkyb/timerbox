@@ -260,6 +260,52 @@ pub(super) async fn run_task(
             let verdict = run_daily(pool, tenant, &api, &account, password, job).await?;
             return Ok(with_account(verdict, &opened.label));
         }
+        if site == crate::daily::Site::Xingchi {
+            // 星驰是 sub2api：access_token 是短期 JWT，靠滚动 refresh_token 续命。
+            // **没有长期访问令牌**，所以「用户手填一个令牌」这种授权必然过期 ——
+            // 这里必须每次执行前续一次，否则第二天开始每天都会 401。
+            let mut auth = crate::xingchi_login::XingchiAuth::from_payload(&opened.payload);
+            if auth.refreshable() {
+                if auth.needs_refresh(Utc::now().timestamp()) {
+                    let (client, _) = http::client_for(site.origin(), false).await?;
+                    match crate::xingchi_login::renew(&client, site, &auth).await {
+                        Ok(next) => {
+                            // refresh_token 每次轮换，整份写回，否则下一次续期必然失败。
+                            if let Err(e) = credentials::rewrite_xingchi(
+                                pool, keys, tenant, device_id, &cred_kind, &subject, &next,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    "账号 {device_id}:{subject} 星驰续期结果存回失败: {e:#}"
+                                );
+                                return Ok(Verdict::NeedsAuth {
+                                    detail: "星驰授权续期后无法保存，请在桌面端重新授权".into(),
+                                });
+                            }
+                            auth = next;
+                        }
+                        Err(e) => {
+                            tracing::warn!("账号 {device_id}:{subject} 星驰续期失败: {e:#}");
+                            return Ok(Verdict::NeedsAuth {
+                                detail: "星驰授权已过期，请在桌面端重新授权".into(),
+                            });
+                        }
+                    }
+                }
+            } else if crate::daily::valid(opened.payload["token"].as_str().unwrap_or_default()) {
+                // 老格式：只有手填的 access_token。它一定会过期，但此刻还能用，
+                // 就照常用；等它失效时下面的 401 会给出「重新授权」的提示。
+                tracing::info!(
+                    "账号 {device_id}:{subject} 的星驰凭据没有续期令牌，过期后需重新授权"
+                );
+            }
+            let token = auth.token.clone();
+            let (client, _) = http::client_for(site.origin(), false).await?;
+            let api = crate::daily::Api::new(site, client, &token);
+            let verdict = run_daily(pool, tenant, &api, &account, password, job).await?;
+            return Ok(with_account(verdict, &opened.label));
+        }
         let (client, _) = http::client_for(site.origin(), false).await?;
         let api = crate::daily::Api::new(site, client, token);
         let verdict = run_daily(pool, tenant, &api, &account, password, job).await?;

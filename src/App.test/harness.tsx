@@ -285,6 +285,12 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       backend.config.tasks.push({ id, kind: "daily-checkin", site, name: String(args.alias), enabled: true, cloud: false, schedule: checkin.schedule });
       return id;
     }
+    // 星驰授权：贴续期令牌，后端续出双令牌后落盘
+    case "bind_xingchi_login": {
+      const id = "daily-" + backend.config.tasks.length;
+      backend.config.tasks.push({ id, kind: "daily-checkin", site: "xingchi", name: String(args.alias), enabled: true, cloud: false, schedule: checkin.schedule });
+      return id;
+    }
     case "open_workbuddy":
       return null;
     // WorkBuddy 官方登录：申请会话 → 轮询 → 落盘。这里模拟一次即成的登录。

@@ -205,6 +205,26 @@ impl CloudClient {
         self.delete(&path).map(|_| ())
     }
 
+    /// 取回本设备那份凭据的明文。
+    ///
+    /// 只在「任务从云端切回本机」时用。上游续期会轮换令牌（星驰的 `refresh_token`
+    /// 一用即作废），云端跑过之后服务器上那份才是有效的，本机那份已经废了 ——
+    /// 不取回来，切回本机第一次签到就 401，用户会以为授权丢了。
+    ///
+    /// 云端只对**本设备**、**后台签到类**凭据开这个口子，其它一律 404/403。
+    pub fn read_credential(&self, kind: &str, subject: &str) -> Result<Value, String> {
+        let path = format!(
+            "/api/device/credentials/{}/{}",
+            path_segment(kind),
+            path_segment(subject)
+        );
+        let v = self.get(&path)?;
+        v.get("payload")
+            .cloned()
+            .filter(Value::is_object)
+            .ok_or_else(|| "云端返回的凭据缺少内容".into())
+    }
+
     /// 云端执行的结果：`created_at` 晚于 `since`（Unix 秒）的运行，从旧到新、
     /// 一页最多 200 条。攒得比一页多时，游标挪到这批的最后一条，下一轮接着取。
     /// 每项是 `{id, task_local_id, outcome, created_at}`，不带任何凭据。

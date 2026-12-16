@@ -1,7 +1,11 @@
 # TimerBox 云端更新记录
 
-## 未发布
+## 0.4.0
 
+- 新增设备端凭据回读接口 `GET /api/device/credentials/{kind}/{subject}`：只对**本设备**、**后台签到类**凭据开放，返回解密后的载荷，并记 `credential.read` 审计（不记内容）。用途是任务从云端切回本机时接回被续期轮换过的令牌 —— 星驰的 `refresh_token` 一用即作废，不取回来本机那份已失效，切回后第一次签到必然 401。站点会话类（浏览器 Cookie）不在可回读范围内，直接 403；跨设备/跨租户一律 404，不区分「不存在」与「不是你的」。
+- 修复星驰 API 授权必然过期的问题：它是 sub2api（不是 New API），**没有长期访问令牌**，只有短期 `access_token` + 滚动 `refresh_token`。原先让用户手填「面板访问令牌」，绑定那一刻验证能过，几小时后签到必然 401。现在改为收一次续期令牌，执行前自动续期（`POST /api/v1/auth/refresh`，请求体 `{"refresh_token"}`），续期后整份写回凭据（上游会轮换 refresh 令牌）。
+- 修复 WorkBuddy 与星驰的 uid 校验：WorkBuddy 的 `uid` 是 UUID 形态（`2d708ec3-…`），早期按 `New-Api-User` 的经验要求纯数字，导致所有正常账号登录成功后都报「没有可用的用户 ID」，一个账号也加不进来。
+- 星驰凭据校验接受双令牌（`token` + `refresh_token` + `expires_at` + `login`），只有 `token` 的旧格式继续放行，过期后提示重新授权。
 - 新增桌面 App 管理员 JSON 接口 `/api/app/admin/*`：管理概览、生成邀请码、租户封禁/解封、注册方式、站点配额与密钥轮换，与网页管理端共用同一套校验、审计与权限规则。
 - `/api/app/dashboard` 增加可选字段 `admin_api: true`，供新客户端判断是否展示管理入口；旧客户端忽略该字段，不改 API 版本与快照协议，无数据库迁移。
 

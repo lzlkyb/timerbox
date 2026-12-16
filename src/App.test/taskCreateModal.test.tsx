@@ -133,7 +133,7 @@ describe("新建任务弹窗", () => {
       resolveBind = resolve;
     });
     mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
-      if (name === "bind_daily") await pending;
+      if (name === "bind_xingchi_login") await pending;
       return answer(name, args);
     });
 
@@ -147,7 +147,7 @@ describe("新建任务弹窗", () => {
       siteSelect.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await type(input('input[name="alias"]'), "主号");
-    await type(input('input[name="access"]'), "token-1");
+    await type(input('input[name="access"]'), "refresh-token-1");
     await click("验证并创建任务");
 
     expect(dialog()).not.toBeNull();

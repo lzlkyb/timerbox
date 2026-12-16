@@ -125,3 +125,76 @@ fn legacy_agentrouter_payload_still_accepted() {
     next.origin = daily::Site::Agentrouter.origin().into();
     validate(&next).expect("老格式应当继续可用");
 }
+
+/// 守卫：WorkBuddy 登录写入的 uid 是 UUID，凭据校验必须放行。
+///
+/// 这里曾在 `is_ascii_digit()` 上多卡一道，于是登录明明成功、账号却一个也存不进来
+/// （报「没有可用的用户 ID」）。这个测试同时锁住「UUID 通过」和「残缺格式拒绝」。
+#[test]
+fn workbuddy_uid_may_be_a_uuid() {
+    let kind = daily::Site::Workbuddy.credential();
+    let origin = daily::Site::Workbuddy.origin();
+    let payload = |uid: &str, domain: &str| {
+        serde_json::json!({
+            "token": "access-token",
+            "refresh_token": "refresh-token",
+            "uid": uid,
+            "domain": domain,
+        })
+    };
+    for uid in ["2d708ec3-d2a7-4c37-8d8f-02b44bd868c1", "330100630898"] {
+        let mut next = input(kind, payload(uid, "www.workbuddy.cn"));
+        next.origin = origin.into();
+        validate(&next).unwrap_or_else(|e| panic!("uid={uid} 应当被接受: {e}"));
+    }
+    // 缺 domain、uid 带空白/非法字符都要拒
+    for (uid, domain) in [
+        ("2d708ec3-d2a7-4c37-8d8f-02b44bd868c1", ""),
+        ("bad uid", "www.workbuddy.cn"),
+        ("", "www.workbuddy.cn"),
+    ] {
+        let mut next = input(kind, payload(uid, domain));
+        next.origin = origin.into();
+        assert!(
+            validate(&next).is_err(),
+            "uid={uid:?} domain={domain:?} 应当被拒绝"
+        );
+    }
+}
+
+/// 守卫：星驰是 sub2api，凭据必须是「双令牌」，只认 `{token}` 会把它挡在门外。
+///
+/// 星驰没有 New API 那种长期访问令牌，只有短期 access_token + 滚动 refresh_token。
+/// 如果校验只接受单字段 `{token}`，用户把续期令牌填对了也会被报「格式无效」，
+/// 「存不进去」和「签到失败」会看起来像两个无关的故障。
+#[test]
+fn xingchi_accepts_rotating_refresh_token() {
+    let kind = daily::Site::Xingchi.credential();
+    let origin = daily::Site::Xingchi.origin();
+    let check = |payload: serde_json::Value| {
+        let mut next = input(kind, payload);
+        next.origin = origin.into();
+        validate(&next)
+    };
+    // 新格式：access_token + refresh_token（access 可以暂时为空，等第一次续期填上）
+    check(serde_json::json!({
+        "token": "access-token",
+        "refresh_token": "refresh-token",
+        "expires_at": 1_800_000_000_i64,
+        "login": "me@example.org",
+    }))
+    .expect("双令牌凭据必须被接受");
+    check(serde_json::json!({
+        "token": "",
+        "refresh_token": "refresh-token",
+        "expires_at": 0,
+    }))
+    .expect("只有续期令牌也应被接受：第一次执行前续期就会把 access 填上");
+    // 老格式：单个手填访问令牌，继续放行（过期后走「重新授权」提示）
+    check(serde_json::json!({"token": "hand-filled-token"})).expect("老格式必须继续可用");
+    // 空的续期令牌不算「有续期能力」，不能放进来
+    check(serde_json::json!({"token": "a", "refresh_token": ""}))
+        .expect_err("空的 refresh_token 不该被当成双令牌");
+    check(serde_json::json!({"token": "a", "refresh_token": "refresh with space"}))
+        .expect_err("续期令牌含空白必须拒绝");
+}

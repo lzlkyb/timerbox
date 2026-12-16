@@ -320,3 +320,143 @@ async fn a_device_only_sees_its_own_execution_records() {
     assert_eq!(runs.as_array().map(Vec::len), Some(1));
     assert_eq!(runs[0]["id"], "run-a");
 }
+
+/// 守卫：轮换后的凭据能被本设备取回，别的设备/租户取不到。
+///
+/// 这条能力是给「任务切回本机」用的。星驰的 `refresh_token` 在云端续期时会被
+/// 轮换，本机那份随即作废 —— 不把最新的取回来，用户切回本机后第一次签到必然 401，
+/// 而界面上看起来只是「授权莫名其妙没了」。
+///
+/// 同时它开了一个「明文出云端」的口子，所以这里的边界断言比功能断言更重要：
+/// 跨设备必须 404、跨租户必须 404、站点会话类必须 403。
+#[tokio::test]
+async fn device_reads_back_its_own_rotated_credential_only() {
+    let t = setup().await;
+    let (_a, token_a) = pair(&t, "A").await;
+    let (_b, token_b) = pair(&t, "B").await;
+
+    // A 上传一份星驰凭据（双令牌形态，和续期后落库的形状一致）
+    let payload = json!({
+        "token": "access-new",
+        "refresh_token": "rt_rotated_123",
+        "expires_at": 1_800_000_000_i64,
+        "login": "me@example.org",
+    });
+    let res = send_device(
+        &t,
+        &token_a,
+        Request::builder()
+            .method("POST")
+            .uri("/api/device/credentials")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "kind": "xingchi-access",
+                    "subject": "task-xc",
+                    "label": "星驰 · 主号",
+                    "origin": "https://api.xingchiapi.com",
+                    "payload": payload,
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "上传应成功: {}",
+        body_json(res).await
+    );
+
+    // A 读自己那份：能拿到轮换后的完整载荷
+    let read = |token: &str| {
+        Request::builder()
+            .uri("/api/device/credentials/xingchi-access/task-xc")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let res = send(&t.app, read(&token_a)).await;
+    assert_eq!(res.status(), StatusCode::OK, "本设备必须能读回");
+    let body = body_json(res).await;
+    assert_eq!(body["payload"]["refresh_token"], "rt_rotated_123");
+    assert_eq!(body["payload"]["expires_at"], 1_800_000_000_i64);
+    assert_eq!(body["origin"], "https://api.xingchiapi.com");
+
+    // B 读同一份：必须 404（不能区分「不存在」和「不是你的」）
+    let res = send(&t.app, read(&token_b)).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::NOT_FOUND,
+        "另一台设备绝不能读到别人的凭据"
+    );
+    let body = body_json(res).await;
+    assert!(
+        !body.to_string().contains("rt_rotated_123"),
+        "拒绝的响应里更不能漏出令牌"
+    );
+
+    // 站点会话类一律不允许回读：那份是在浏览器里养出来的，导出等于交出会话
+    let res = send_device(
+        &t,
+        &token_a,
+        Request::builder()
+            .method("POST")
+            .uri("/api/device/credentials")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "kind": credentials::KIND_NEWAPI,
+                    "subject": "conn-1",
+                    "label": "站点",
+                    "origin": "https://127.0.0.1:1",
+                    "payload": {"token": "t", "user_id": 7},
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    // 上传可能因额度/校验被拒，被拒就不必再测回读
+    if res.status() == StatusCode::OK {
+        let res = send(
+            &t.app,
+            Request::builder()
+                .uri(format!(
+                    "/api/device/credentials/{}/conn-1",
+                    credentials::KIND_NEWAPI
+                ))
+                .header(header::AUTHORIZATION, format!("Bearer {token_a}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            res.status(),
+            StatusCode::FORBIDDEN,
+            "站点会话不在可回读范围内"
+        );
+    }
+
+    // 审计要留痕：谁取走了哪一份
+    let (actor, action): (String, String) = sqlx::query_as(
+        "SELECT actor, action FROM audit WHERE tenant_id = ? AND action = 'credential.read' \
+         ORDER BY at DESC LIMIT 1",
+    )
+    .bind(t.tenant.0)
+    .fetch_one(&t.pool)
+    .await
+    .expect("回读必须留下审计记录");
+    assert_eq!(action, "credential.read");
+    assert!(!actor.is_empty());
+    // 审计里不能有令牌本体
+    let detail: String = sqlx::query_scalar(
+        "SELECT detail FROM audit WHERE tenant_id = ? AND action = 'credential.read'",
+    )
+    .bind(t.tenant.0)
+    .fetch_one(&t.pool)
+    .await
+    .unwrap();
+    assert!(!detail.contains("rt_rotated_123"), "审计详情不能记令牌");
+}

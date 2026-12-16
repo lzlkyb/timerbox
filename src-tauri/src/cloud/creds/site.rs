@@ -332,10 +332,71 @@ pub(crate) fn require_handoff(state: &AppState) -> Result<(), String> {
 pub fn disable(app: &AppHandle, task_id: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
     require_handoff(&state)?;
+    // 先在本机把云端最新的那份凭据接回来，再改配置。
+    //
+    // 顺序不能反：一旦标成本机执行，调度随时可能触发一次，而那时本机手上还是
+    // 上传时的旧令牌。上游续期会轮换令牌（星驰的 refresh_token 一用即作废），
+    // 云端跑过的天数越多，本机这份越必然是废的 —— 直接切回来就是「授权莫名失效」。
+    //
+    // 接不回来**不拦切换**：用户可能就是想切回来重新授权，硬拦着等于把人锁在云端。
+    // 但要把话讲清楚，别让他第二天早上才发现授权是坏的。
+    let warning = restore_daily_from_cloud(&state, task_id).err();
     set_cloud(&state, task_id, false)?;
     sync::push(app)
         .map(|_| ())
-        .map_err(|e| format!("等待同步，稍后自动重试。{e}"))
+        .map_err(|e| format!("等待同步，稍后自动重试。{e}"))?;
+    match warning {
+        Some(w) => Err(format!("已切回本机，但授权需要重新确认：{w}")),
+        None => Ok(()),
+    }
+}
+
+/// 把云端那份（可能已被续期轮换过的）后台签到凭据取回本机。
+///
+/// 只对后台签到任务生效：星驰/WorkBuddy 这类靠滚动令牌续命的站点，令牌是**一次性**
+/// 的，云端用掉之后本机那份即失效。站点会话类（浏览器 Cookie）不在此列 —— 那份
+/// 云端本来也不回读，且切回本机时浏览器会话仍在本地。
+///
+/// 返回 `Err` 表示「没能接回」，由调用方决定怎么提示（不阻断切换）。
+fn restore_daily_from_cloud(state: &AppState, task_id: &str) -> Result<(), String> {
+    let cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(task) = cfg.tasks.iter().find(|t| t.id == task_id) else {
+        return Ok(());
+    };
+    let TaskSpec::DailyCheckin { site } = &task.spec else {
+        return Ok(());
+    };
+    if !task.cloud {
+        return Ok(());
+    }
+    let st = store::load(&state.data_dir);
+    if !st.paired() {
+        return Ok(());
+    }
+    // 云端没存过这份（比如刚建的任务还没上传），就没什么可接的
+    let key = CredentialKey::of(task, &st);
+    let client = CloudClient::new(&st.server_origin(), &st.token)?;
+    let payload = match client.read_credential(key.kind, &key.subject) {
+        Ok(v) => v,
+        Err(e) => {
+            // 404 是正常情况：云端确实没有这份凭据
+            log::info!("切回本机时没取到云端凭据（{task_id}）：{e}");
+            return Err(format!("云端没有可接回的授权（{e}）"));
+        }
+    };
+    // 形状不对就不要往回写：宁可让执行时报「需要重新授权」，也不能把坏数据
+    // 写进系统凭据管理器，那样连原始内容都找不回来。
+    if crate::commands::daily_payload_check(*site, &payload).is_err() {
+        return Err("云端凭据格式不正确，请重新授权".into());
+    }
+    let packed = serde_json::to_string(&payload).map_err(|_| "云端凭据无法序列化")?;
+    crate::commands::store_daily_token(task_id, &packed)?;
+    log::info!("已把云端最新凭据接回本机（{task_id}）");
+    Ok(())
 }
 
 pub(crate) fn revoke_unused(app: &AppHandle, key: &CredentialKey) -> Result<(), String> {

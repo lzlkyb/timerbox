@@ -35,6 +35,11 @@ export interface TaskCreatePlan {
   account_ids?: string[];
 }
 
+export interface TaskCreatePreset {
+  kind: TaskKind;
+  dailySite?: DailySite;
+}
+
 interface Props {
   /** 全部 Zepp Life 账号：刷步任务按账号绑定，多选时每个账号生成一条任务 */
   accounts?: Account[];
@@ -50,6 +55,7 @@ interface Props {
   onClose: () => void;
   onNotify: Notify;
   checkinForm: React.RefObject<HTMLFormElement | null>;
+  preset?: TaskCreatePreset | null;
 }
 
 /** 模板健康度提示：只有 `pending` 以上才说话，已验证的站点不需要解释 */
@@ -98,17 +104,20 @@ function Preview({ schedule }: { schedule: Schedule }) {
 
 export default function TaskCreateModal({
   tasks, accounts = [], templates, onTemplates, newCheckin, onNewCheckin,
-  onAddTask, onReload, onCreateCheckin, onClose, onNotify, checkinForm,
+  onAddTask, onReload, onCreateCheckin, onClose, onNotify, checkinForm, preset,
 }: Props) {
-  const [kind, setKind] = useState<TaskKind>(newCheckin ? "site-checkin" : "zepp-step");
+  const [kind, setKind] = useState<TaskKind>(newCheckin ? "site-checkin" : preset?.kind ?? "zepp-step");
   const [drafts, setDrafts] = useState<Partial<Record<TaskKind, ReturnType<typeof initialDraft>>>>({});
   const [advanced, setAdvanced] = useState(false);
   const [manualSite, setManualSite] = useState(candidates[0].id);
-  const [dailySite, setDailySite] = useState<DailySite>("workbuddy");
+  const [dailySite, setDailySite] = useState<DailySite>(preset?.dailySite ?? "workbuddy");
   const claim = dailySite === "agentrouter-claim";
   const agent = claim || dailySite === "agentrouter";
   // 这几家的登录接口没开人机验证，用户只填账号密码就够了，不用去找访问令牌
   const passwordSite = PASSWORD_SITES.includes(dailySite);
+  // 星驰是 sub2api：没有长期令牌，只有短期 access_token + 滚动 refresh_token，
+  // 所以它的授权走一条独立路径（贴续期令牌），而不是「手填访问令牌」。
+  const xingchi = dailySite === "xingchi";
   const [strategy, setStrategy] = useState<LoginStrategy>("token");
   // WorkBuddy 两版共用登录流程，只是平台标识与计费域名不同
   const workbuddy = dailySite === "workbuddy" || dailySite === "workbuddy-ai";
@@ -245,6 +254,15 @@ export default function TaskCreateModal({
         (form.elements.namedItem("access") as HTMLInputElement).value = "";
         const passwordField = form.elements.namedItem("password") as HTMLInputElement | null;
         if (passwordField) passwordField.value = "";
+        if (xingchi) {
+          // 星驰：贴进来的是续期令牌，后端续一次换双令牌并自检今日状态。
+          if (!token) return onNotify("请填写星驰的续期令牌", "error");
+          await api.bindXingchiLogin({ alias, target: current?.id, refreshToken: token }, plan);
+          await onReload();
+          onNotify("星驰已授权，之后签到时自动续期");
+          onClose();
+          return;
+        }
         if (!token) return onNotify("请填写访问令牌", "error");
         const auth = { site: dailySite, alias: String(fields.get("alias") ?? "").trim(), target: current?.id, token,
           ...(claim && { password: String(fields.get("password") ?? "") }),
@@ -377,6 +395,22 @@ export default function TaskCreateModal({
                       {dailySite === "jianzhile"
                         ? "到点自动签到，已签过会跳过。"
                         : claim ? "领取时会核对流水，未到账才自动登录。" : "只读取余额与今日签到流水，不领取。"}</p>
+                  </> : xingchi ? <>
+                    {/* 星驰是 sub2api：没有「长期访问令牌」，只有短期 access_token
+                        与滚动 refresh_token。让用户贴 access_token 等于让他贴一个
+                        几小时后就死的东西 —— 第二天签到必然失败。这里收续期令牌，
+                        后端续一次换出双令牌，之后每次执行前自动续。 */}
+                    <label className="field"><span>星驰续期令牌</span>
+                      <input key={dailySite + target} name="access" type="password" required
+                        autoComplete="off" maxLength={4096} placeholder="从浏览器本地存储里复制 refresh_token 的值" />
+                    </label>
+                    <p className="hint">
+                      星驰的登录要过人机验证，只能手动登录一次。请在浏览器里登录星驰后，
+                      打开开发者工具 → Application → Local Storage → 选中星驰域名 →
+                      复制 <code>refresh_token</code> 的值贴到上面。
+                      之后签到时自动续期，不用再管。
+                    </p>
+                    <p className="hint">续期令牌会保存在系统凭据库；切到云端执行时加密上传。到期或失效时会提示重新授权。</p>
                   </> : <>
                     <label className="field"><span>{agent ? "个人访问令牌" : "星驰面板访问令牌"}</span>
                       <input key={dailySite + target} name="access" type="password" required autoComplete="off" maxLength={4096} />

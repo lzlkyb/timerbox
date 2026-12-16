@@ -40,6 +40,9 @@ pub mod window_guard;
 /// WorkBuddy 官方登录与续期。与云端共用同一份实现，避免两端协议漂移。
 #[path = "../../cloud/src/workbuddy_login.rs"]
 pub mod workbuddy_login;
+/// 星驰（sub2api）双令牌续期。同样与云端共用。
+#[path = "../../cloud/src/xingchi_login.rs"]
+pub mod xingchi_login;
 pub mod zepp;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -385,6 +388,7 @@ pub fn run() {
             commands::open_workbuddy,
             commands::bind_daily,
             commands::bind_daily_login,
+            commands::bind_xingchi_login,
             commands::start_workbuddy_login,
             commands::poll_workbuddy_login,
             commands::commit_workbuddy_login,

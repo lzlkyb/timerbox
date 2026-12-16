@@ -110,6 +110,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+# 只给测试用。`cloud/src/workbuddy_login.rs` 与 `xingchi_login.rs` 通过 `#[path]`
+# 共享到桌面端，它们的测试会起一个真的 HTTP 上游来验证请求形状；少了 axum，
+# 桌面端 `cargo test`/`clippy --all-targets` 会直接编译不过。放在 dev-dependencies
+# 里不会进发布产物。
+[dev-dependencies]
+axum = "0.8"
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

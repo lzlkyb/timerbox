@@ -43,6 +43,16 @@ export const api = {
     plan?: TaskCreatePlan,
   ) => invoke<string>("bind_daily_login", { ...args, plan }),
   /**
+   * 星驰授权：贴一次续期令牌（refresh_token），后端续出双令牌并落盘。
+   *
+   * 星驰是 sub2api，没有「长期访问令牌」，只有短期 access_token + 滚动 refresh_token。
+   * 让用户贴 access_token 会导致绑定能过、第二天签到必然 401，所以单独一个入口。
+   */
+  bindXingchiLogin: (
+    args: { alias: string; target?: string; refreshToken: string },
+    plan?: TaskCreatePlan,
+  ) => invoke<string>("bind_xingchi_login", { ...args, plan }),
+  /**
    * WorkBuddy 登录：申请会话并打开系统浏览器。
    * 返回 `state` 与要展示的地址，之后用 `pollWorkbuddyLogin` 等结果。
    */

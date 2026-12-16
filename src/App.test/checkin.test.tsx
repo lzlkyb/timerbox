@@ -501,7 +501,7 @@ describe("WorkBuddy 后台签到", () => {
     expect(backend.config.tasks[0]).toMatchObject({ name: "早上签到", schedule: { times: ["09:00"] } });
   });
 
-  it("国际版走另一个平台标识，星驰仍然手工填令牌", async () => {
+  it("国际版走另一个平台标识，星驰改为贴续期令牌", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
@@ -512,9 +512,31 @@ describe("WorkBuddy 后台签到", () => {
     expect(argsOf("start_workbuddy_login")).toEqual({ site: "workbuddy-ai" });
 
     await act(async () => { select.value = "xingchi"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-    // 星驰没有登录流程，仍然是令牌输入
-    expect(host.querySelector('input[name="access"]')).not.toBeNull();
-    expect(host.textContent).toContain("星驰面板访问令牌");
+    // 星驰是 sub2api：没有长期访问令牌，只有短期 access_token + 滚动 refresh_token。
+    // 让用户贴 access_token 会导致「绑定能过、第二天签到必挂」，所以必须收续期令牌。
+    const field = host.querySelector('input[name="access"]');
+    expect(field).not.toBeNull();
+    expect(host.textContent).toContain("星驰续期令牌");
+    expect(host.textContent).toContain("refresh_token");
+    expect(host.textContent).not.toContain("星驰面板访问令牌");
+  });
+
+  it("星驰提交走续期令牌命令，不再走手填令牌那条路", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { select.value = "xingchi"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await type(input('input[name="alias"]'), "主号");
+    await type(input('input[name="access"]'), "refresh-token-abc");
+    await click("验证并创建任务");
+
+    const args = argsOf("bind_xingchi_login");
+    expect(args).toMatchObject({ alias: "主号", refreshToken: "refresh-token-abc" });
+    // 老的 bind_daily 不该被调用：它只认 access_token，会把星驰授权做成短命的
+    expect(calls("bind_daily")).toHaveLength(0);
+    expect(backend.config.tasks[0]).toMatchObject({ kind: "daily-checkin", site: "xingchi" });
   });
 });
 

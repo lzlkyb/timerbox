@@ -118,9 +118,9 @@ pub fn validate(input: &CredentialInput) -> Result<(String, String)> {
                     return false;
                 }
                 // uid 与 domain 要么都没有（旧格式），要么都齐且形状合法。
+                // uid 不是数字：WorkBuddy 的账号标识是 UUID（见 `daily::valid_uid`）。
                 let bare = auth.uid.is_empty() && auth.domain.is_empty();
-                let full = auth.uid.bytes().all(|b| b.is_ascii_digit())
-                    && !auth.uid.is_empty()
+                let full = daily::valid_uid(&auth.uid)
                     && !auth.domain.is_empty()
                     && auth.domain.len() <= 253
                     && auth
@@ -152,6 +152,25 @@ pub fn validate(input: &CredentialInput) -> Result<(String, String)> {
                         } else {
                             obj.len() == 1
                         }
+                }
+            } else if site == daily::Site::Xingchi {
+                // 星驰是 sub2api：只有短期 access_token + 滚动 refresh_token，
+                // 没有「长期访问令牌」。所以新格式必须认双令牌 —— 只认 `{token}`
+                // 会让带续期令牌的凭据被判成格式非法，用户明明填对了也存不进去。
+                //
+                // 老格式（只有一个手填 access_token）继续放行：它在过期后会走
+                // 「需要重新授权」的提示，不应该因为格式被静默拒绝。
+                let auth = crate::xingchi_login::XingchiAuth::from_payload(&input.payload);
+                if obj.get("refresh_token").is_some() {
+                    auth.refreshable()
+                        && (auth.token.is_empty() || daily::valid(&auth.token))
+                        && auth.login.chars().count() <= 128
+                } else {
+                    obj.len() == 1
+                        && obj
+                            .get("token")
+                            .and_then(Value::as_str)
+                            .is_some_and(daily::valid)
                 }
             } else {
                 obj.len() == 1
@@ -317,6 +336,32 @@ pub async fn rewrite_workbuddy(
     kind: &str,
     subject: &str,
     auth: &daily::WorkbuddyAuth,
+) -> Result<()> {
+    rewrite_auth(pool, keys, tenant, device, kind, subject, auth).await
+}
+
+/// 与 [`rewrite_workbuddy`] 同理，用于星驰的双令牌凭据。
+pub async fn rewrite_xingchi(
+    pool: &SqlitePool,
+    keys: &Keyring,
+    tenant: TenantId,
+    device: i64,
+    kind: &str,
+    subject: &str,
+    auth: &crate::xingchi_login::XingchiAuth,
+) -> Result<()> {
+    rewrite_auth(pool, keys, tenant, device, kind, subject, auth).await
+}
+
+/// 令牌轮换的共用实现：两种凭据只差序列化出来的 JSON，落库动作完全一样。
+async fn rewrite_auth<T: serde::Serialize>(
+    pool: &SqlitePool,
+    keys: &Keyring,
+    tenant: TenantId,
+    device: i64,
+    kind: &str,
+    subject: &str,
+    auth: &T,
 ) -> Result<()> {
     let payload = serde_json::to_string(auth).context("续期后的凭据无法序列化")?;
     let fp = keys.fingerprint(tenant, payload.as_bytes())?;

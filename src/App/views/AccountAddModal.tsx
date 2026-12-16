@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { ArrowLeft, CalendarCheck, Footprints, KeyRound, Monitor, X } from "lucide-react";
 import { useModalFocus } from "../../useModalFocus";
+import type { DailySite } from "../../api";
 
 interface Props {
   user: string;
@@ -10,6 +11,8 @@ interface Props {
   /** 提交保存；成功后由调用方关闭弹窗，失败时留在弹窗内重试 */
   onAdd: () => Promise<void> | void;
   onClose: () => void;
+  onAddDaily: (site: DailySite) => void;
+  onAddWebsite: () => void;
 }
 
 /** 添加 Zepp Life 账号：字段少，放进小弹窗，不再占用账号列表顶部 */
@@ -20,7 +23,10 @@ export default function AccountAddModal({
   onPassword,
   onAdd,
   onClose,
+  onAddDaily,
+  onAddWebsite,
 }: Props) {
+  const [step, setStep] = useState<"choose" | "zepp">("choose");
   const [busy, setBusy] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
@@ -57,14 +63,36 @@ export default function AccountAddModal({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="modal-head">
-          <h2 id="account-add-title">添加账号</h2>
+          <h2 id="account-add-title">{step === "choose" ? "添加哪类账号？" : "添加 Zepp Life 账号"}</h2>
           {!busy && (
             <button type="button" className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
               <X size={18} aria-hidden="true" />
             </button>
           )}
         </div>
-        <form className="modal-body account-add-form" onSubmit={(event) => void submit(event)}>
+        {step === "choose" ? <div className="modal-body account-add-choices">
+          <p className="account-add-intro">选择要使用的平台。账号信息只在对应流程中填写。</p>
+          <button type="button" className="account-add-choice" onClick={() => setStep("zepp")}>
+            <span className="account-add-icon"><Footprints size={18} aria-hidden="true" /></span>
+            <span><strong>Zepp Life 刷步账号</strong><small>单独保存账号，用于创建刷步任务。</small></span>
+          </button>
+          <div className="account-add-group-label">签到平台账号</div>
+          <div className="account-add-platforms">
+            <button type="button" onClick={() => onAddDaily("workbuddy")}><strong>WorkBuddy</strong><small>账号登录</small></button>
+            <button type="button" onClick={() => onAddDaily("workbuddy-ai")}><strong>WorkBuddy 国际版</strong><small>账号登录</small></button>
+            <button type="button" onClick={() => onAddDaily("xingchi")}><strong>星驰 API</strong><small>续期令牌，一次授权长期自动</small></button>
+            <button type="button" onClick={() => onAddDaily("agentrouter-claim")}><strong>AgentRouter</strong><small>自动领取并核对</small></button>
+            <button type="button" onClick={() => onAddDaily("agentrouter")}><strong>AgentRouter</strong><small>只核验到账</small></button>
+            <button type="button" onClick={() => onAddDaily("jianzhile")}><strong>简直了</strong><small>账号登录</small></button>
+          </div>
+          <p className="account-add-hint"><CalendarCheck size={15} aria-hidden="true" />签到平台授权时会同时设置签到任务。</p>
+          <button type="button" className="account-add-choice" onClick={onAddWebsite}>
+            <span className="account-add-icon"><KeyRound size={18} aria-hidden="true" /></span>
+            <span><strong>网站授权</strong><small>登录网站并绑定或创建对应任务。</small></span>
+            <Monitor size={16} aria-hidden="true" />
+          </button>
+        </div> : <form className="modal-body account-add-form" onSubmit={(event) => void submit(event)}>
+          <button type="button" className="account-add-back" onClick={() => setStep("choose")}><ArrowLeft size={15} aria-hidden="true" />返回账号类型</button>
           <label className="field">
             <span>邮箱或手机号</span>
             <input
@@ -92,7 +120,7 @@ export default function AccountAddModal({
               {busy ? "保存中…" : "保存账号"}
             </button>
           </div>
-        </form>
+        </form>}
       </div>
     </div>
   );

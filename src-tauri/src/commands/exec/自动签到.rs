@@ -23,6 +23,58 @@ fn save_token(id: &str, value: &str) -> Result<(), String> {
         .set_password(value)
         .map_err(|_| "无法保存到系统凭据管理器".to_string())
 }
+
+/// 供「任务从云端切回本机」时写回凭据用（见 `cloud::creds::disable`）。
+///
+/// 单独开一个入口而不是把 `save_token` 直接暴露：写系统凭据库是敏感动作，
+/// 想让它被谁调用一眼可见。
+pub(crate) fn store_daily_token(id: &str, value: &str) -> Result<(), String> {
+    save_token(id, value)
+}
+
+/// 校验一份「从云端取回来」的后台签到凭据能不能用。
+///
+/// 只做形状检查，不联网：切回本机这个动作不该因为站点暂时打不开就失败。
+/// 形状不对时必须拦住 —— 坏数据一旦写进系统凭据库，原始内容就找不回来了。
+///
+/// 口径与云端 `credentials::validate` 的签到分支保持一致（那边是权威实现，
+/// 这边是本地兜底，因为桌面端没有把云端 crate 作为依赖）。
+pub(crate) fn daily_payload_check(site: Site, payload: &Value) -> Result<(), String> {
+    let Some(obj) = payload.as_object().filter(|o| !o.is_empty()) else {
+        return Err("云端凭据为空".into());
+    };
+    let text = |key: &str| obj.get(key).and_then(Value::as_str).map(str::trim);
+    let ok = match site {
+        Site::Xingchi => {
+            // 双令牌：access 可以暂时为空（绑定时只贴了续期令牌，等第一次续期才填上），
+            // 所以「空串」和「没有这个字段」都要当成「还没有 access」，
+            // 不能因为 access 是空串就把整份凭据判死。
+            let refresh = text("refresh_token").is_some_and(daily::valid);
+            let access = text("token").filter(|t| !t.is_empty());
+            let access_ok = access.is_none_or(daily::valid);
+            if refresh {
+                access_ok
+            } else {
+                // 老格式：只有一个手填的 access_token，且必须真的有值
+                access.is_some() && obj.len() == 1
+            }
+        }
+        Site::Workbuddy | Site::WorkbuddyAi => {
+            // 必须带 uid 与 domain，光有令牌打不通计费接口
+            text("token").is_some_and(daily::valid)
+                && text("uid").is_some_and(daily::valid_uid)
+                && text("domain").is_some_and(|d| !d.is_empty())
+        }
+        _ => obj
+            .get("token")
+            .and_then(Value::as_str)
+            .is_some_and(daily::valid),
+    };
+    if !ok {
+        return Err("云端凭据格式不正确".into());
+    }
+    Ok(())
+}
 pub(crate) fn forget_daily(id: &str) -> Result<(), String> {
     match entry(id)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -133,6 +185,53 @@ pub(crate) async fn workbuddy_api(
     Ok(api)
 }
 
+/// 星驰的客户端：凭据是 sub2api 的双令牌，access_token 短期有效，执行前要续期。
+///
+/// 与 [`workbuddy_api`] 同构：都负责「快到期先续一次」并把轮换后的令牌写回。
+/// 区别只在协议 —— 星驰没有长期访问令牌，所以「手填一个令牌」注定会过期；
+/// 有 refresh_token 时这里能把授权一直维持下去。
+pub(crate) async fn xingchi_api(
+    site: Site,
+    saved: &str,
+    save_id: Option<&str>,
+) -> Result<Api, String> {
+    let mut auth = match serde_json::from_str::<Value>(saved) {
+        Ok(v) if v.is_object() => crate::xingchi_login::XingchiAuth::from_payload(&v),
+        _ => crate::xingchi_login::XingchiAuth {
+            token: saved.to_string(),
+            ..crate::xingchi_login::XingchiAuth::default()
+        },
+    };
+    let client = client()?;
+    if auth.refreshable() {
+        if auth.needs_refresh(chrono::Utc::now().timestamp()) {
+            match crate::xingchi_login::renew(&client, site, &auth).await {
+                Ok(next) => auth = next,
+                Err(e) => return Err(format!("星驰授权已过期，请重新授权：{e:#}")),
+            }
+            // refresh_token 每次轮换，必须整份写回；写回失败不拦本次执行，
+            // 但下次续期会用到已作废的令牌，所以留一条日志。
+            if let Some(id) = save_id {
+                match serde_json::to_string(&auth) {
+                    Ok(packed) => {
+                        if let Err(e) = save_token(id, &packed) {
+                            log::warn!("星驰续期结果写回本机凭据失败: {e}");
+                        }
+                    }
+                    Err(_) => log::warn!("星驰续期结果序列化失败，未写回凭据"),
+                }
+            }
+        }
+    } else if !daily::valid(&auth.token) {
+        return Err("星驰凭据不可用，请在桌面端重新授权".into());
+    }
+    let mut api = Api::new(site, client, &auth.token);
+    if let Some(fallback) = proxy_client() {
+        api = api.with_fallback(fallback);
+    }
+    Ok(api)
+}
+
 // 保留旧提醒的计划和暂停状态。只有用户主动绑定后才升级。
 //
 // `new_id` 由调用方预先生成：绑定要分「锁内校验 → 锁外写凭据 → 锁内提交」三段，
@@ -219,6 +318,64 @@ fn prepare(
     Ok(id)
 }
 
+/// 星驰授权：用户贴一次「续期令牌」，其余全自动。
+///
+/// 星驰是 sub2api，**没有长期访问令牌**。面板里能拿到的是短命 access_token
+/// （几小时就过期）和滚动 refresh_token。如果让用户贴 access_token，绑定那一刻
+/// 验证能过，第二天签到必然 401 —— 这正是「授权总是不好使」的根因。
+///
+/// 所以这里收的是 refresh_token：立刻续一次换出 access_token，验证能读到今日状态，
+/// 再把「双令牌 + 到期时间」整份存起来。之后每次执行前自动续期。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn bind_xingchi_login(
+    app: AppHandle,
+    alias: String,
+    target: Option<String>,
+    refresh_token: String,
+    plan: Option<TaskCreatePlan>,
+) -> Result<String, String> {
+    if let Some(plan) = &plan {
+        if target.is_some() {
+            return Err("更新授权时不能替换原计划".into());
+        }
+        plan.validate()?;
+    }
+    let site = Site::Xingchi;
+    let mut auth = crate::xingchi_login::XingchiAuth {
+        token: String::new(),
+        refresh_token: refresh_token.trim().to_string(),
+        expires_at: 0,
+        login: String::new(),
+    };
+    if !auth.refreshable() {
+        return Err("请填写星驰的续期令牌（refresh_token），不是访问令牌".into());
+    }
+    let client = client()?;
+    // 绑定时就续一次：既验证令牌有效，也顺手拿到 access_token。
+    auth = crate::xingchi_login::renew(&client, site, &auth)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    // 自检：确认这份授权真能读到今日签到状态，而不是等到第一次执行才发现不行。
+    let status = api(site, &auth.token)?.status().await;
+    if !matches!(status, State::Ready | State::Signed) {
+        return Err(status.detail().into());
+    }
+    let packed = serde_json::to_string(&auth).map_err(|_| "凭据格式错误")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        bind_daily_core(
+            &app,
+            site,
+            &alias,
+            target.as_deref(),
+            &packed,
+            plan.as_ref(),
+        )
+    })
+    .await
+    .map_err(|_| "绑定失败")?
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn bind_daily(
@@ -248,6 +405,12 @@ pub async fn bind_daily(
     } else {
         raw
     };
+    // 星驰没有长期访问令牌。这个入口只可能来自还没升级的旧客户端 —— 新界面走
+    // `bind_xingchi_login` 收续期令牌。这里不硬拒：旧令牌此刻可能还有效，
+    // 拦下来等于让老用户连绑都绑不上；让它绑上，等过期时执行器会明确提示重新授权。
+    if site == Site::Xingchi {
+        log::warn!("收到星驰的裸令牌绑定（旧客户端路径），该凭据过期后需重新授权");
+    }
     // WorkBuddy 两版要带 uid / domain，光有令牌打不通计费接口；
     // 旧格式（只有令牌）在这里就会被明确拒绝，而不是等到执行时 401。
     let status = if site.is_workbuddy() {
@@ -398,12 +561,20 @@ fn restore_token(id: &str, previous: Option<&str>) {
 /// 从凭据里取出站点账号的用户 ID：手写格式是 `用户ID:令牌`（领取类再跟一行密码），
 /// 登录流程写入的是整段 JSON。两种都要能认，否则同一个账号会被误判成换了人，
 /// 或者被重复绑到两条任务上（后一次登录还会把前一条的令牌轮换掉）。
+///
+/// 星驰没有用户 id（sub2api 的 refresh 不返回身份），用 `login`（邮箱/用户名）
+/// 当身份键。这条不能省：refresh_token 每次轮换，同一账号绑成两条任务会让它们
+/// 互相作废对方的令牌，表现就是「昨天还好，今天两条全挂」。
 fn credential_uid(value: &str) -> Option<String> {
     if let Ok(v) = serde_json::from_str::<Value>(value)
         && v.is_object()
     {
         let id = crate::newapi_login::LoginAuth::from_payload(&v).user_id;
-        return (id > 0).then(|| id.to_string());
+        if id > 0 {
+            return Some(id.to_string());
+        }
+        let login = crate::xingchi_login::XingchiAuth::from_payload(&v).login;
+        return (!login.is_empty()).then_some(login);
     }
     daily::agent::parts(value.lines().next().unwrap_or_default()).map(|p| p.0.to_owned())
 }
@@ -557,8 +728,11 @@ pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str
             };
             // WorkBuddy 的凭据可能是整段 JSON（登录流程写的），也可能是裸令牌（手工填的）。
             // 走 `workbuddy_api` 由它统一辨认，并在快到期时先续一次。
+            // 星驰同理：sub2api 的 access_token 短期有效，必须靠 refresh_token 续期。
             let built = if site.is_workbuddy() {
                 workbuddy_api(site, &token, Some(&task.id)).await
+            } else if site == Site::Xingchi {
+                xingchi_api(site, &token, Some(&task.id)).await
             } else {
                 api(site, &token)
             };
@@ -942,5 +1116,63 @@ mod tests {
             assert_eq!(server.join().unwrap(), [true, false]);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 守卫：从云端接回来的凭据必须先过形状检查，再写进系统凭据库。
+    ///
+    /// 背景：星驰的 `refresh_token` 在云端续期时会被轮换，任务切回本机时必须
+    /// 把云端那份取回来。但如果取回来的是坏数据（云端版本不一致、字段漂移、
+    /// 被人改过），**写进系统凭据库就等于把原始内容弄丢了** —— 用户连「重新粘贴
+    /// 一次」的依据都没有。所以进库前必须拦。
+    #[test]
+    fn cloud_payload_is_checked_before_writing_back() {
+        // 星驰双令牌：合格
+        daily_payload_check(
+            Site::Xingchi,
+            &json!({"token":"access","refresh_token":"rt_1","expires_at":1_800_000_000_i64,
+                    "login":"me@example.org"}),
+        )
+        .expect("双令牌必须通过");
+        // 只有续期令牌也可以：第一次执行前会续期填上 access
+        daily_payload_check(Site::Xingchi, &json!({"token":"","refresh_token":"rt_1"}))
+            .expect("只带续期令牌也应通过");
+        // 老格式（单个手填 access_token）继续放行
+        daily_payload_check(Site::Xingchi, &json!({"token":"hand-filled"}))
+            .expect("老格式必须还能用");
+
+        // 空对象、空串、缺字段都要拒
+        for bad in [
+            json!({}),
+            json!({"token":""}),
+            json!({"refresh_token":""}),
+            json!({"refresh_token":"has space"}),
+            json!(null),
+            json!("不是对象"),
+        ] {
+            assert!(
+                daily_payload_check(Site::Xingchi, &bad).is_err(),
+                "这个必须被拒: {bad}"
+            );
+        }
+
+        // WorkBuddy：光有令牌不够，uid 与 domain 缺一不可（否则计费接口 401）
+        daily_payload_check(
+            Site::Workbuddy,
+            &json!({"token":"t","uid":"2d708ec3-d2a7-4c37-8d8f-02b44bd868c1",
+                    "domain":"workbuddy.cn"}),
+        )
+        .expect("完整 WorkBuddy 凭据必须通过");
+        assert!(
+            daily_payload_check(Site::Workbuddy, &json!({"token":"t"})).is_err(),
+            "缺 uid/domain 的 WorkBuddy 凭据不能进库"
+        );
+        assert!(
+            daily_payload_check(
+                Site::Workbuddy,
+                &json!({"token":"t","uid":"","domain":"workbuddy.cn"})
+            )
+            .is_err(),
+            "uid 为空必须拒绝"
+        );
     }
 }

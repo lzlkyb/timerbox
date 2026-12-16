@@ -260,6 +260,23 @@ pub fn valid(token: &str) -> bool {
     !token.is_empty() && token.len() <= 4096 && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// WorkBuddy 账号标识（`X-User-Id`）。
+///
+/// **不是数字。** 国内版实测是 UUID 形态（`2d708ec3-d2a7-4c37-8d8f-02b44bd868c1`），
+/// 官方桌面端自己也是这么存的（`~/.workbuddy/auth/workbuddy-desktop.info` 的
+/// `account.uid`）。早期这里按 `New-Api-User` 的经验要求纯数字，于是所有正常账号
+/// 登录成功后都被判成「没有可用的用户 ID」，账号一个也加不进来。
+///
+/// 真正该卡的是「能不能安全地放进 HTTP 头」：非空、不过长、无空白与控制字符。
+/// 字母、数字、`-`、`_` 覆盖了 UUID 与带前缀的账号标识。
+pub fn valid_uid(uid: &str) -> bool {
+    !uid.is_empty()
+        && uid.len() <= 128
+        && uid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 pub struct Api {
     pub site: Site,
     client: Client,
@@ -477,6 +494,71 @@ fn receipt(site: Site, body: &Value) -> BalanceReading {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// 守卫：WorkBuddy 的 uid 是 UUID，不是数字。
+    ///
+    /// 曾经按 New-Api-User 的经验要求纯数字，导致所有正常账号登录后都报
+    /// 「账号信息里没有可用的用户 ID」，一个账号也加不进来。这条测试锁住
+    /// 「UUID 必须通过、带空白或路径字符必须拒绝」。
+    #[test]
+    fn workbuddy_uid_accepts_uuid_not_only_digits() {
+        // 官方桌面端 `account.uid` 的真实形态
+        assert!(valid_uid("2d708ec3-d2a7-4c37-8d8f-02b44bd868c1"));
+        // 数字仍然通过（早期手工填的旧凭据）
+        assert!(valid_uid("330100630898"));
+        // 空、空白、控制字符、路径字符都要拒：前者是缺字段，后者会被拼进 HTTP 头
+        assert!(!valid_uid(""));
+        assert!(!valid_uid(" 12"));
+        assert!(!valid_uid("12\n"));
+        assert!(!valid_uid("../../evil"));
+        assert!(!valid_uid(&"1".repeat(129)));
+    }
+
+    /// 星驰（sub2api）真实响应的回归锁。
+    ///
+    /// 下列 JSON 是 2026-12-16 在真实账号上抓到的原文，不是照文档编的。
+    /// 之前这些字段只存在于推断里，字段名一漂移，用户看到的就是「每天签到失败」
+    /// 而没有任何指向性 —— 所以把真实报文钉在这里。
+    #[test]
+    fn xingchi_real_responses() {
+        // GET /api/v1/user/checkin（未签到）
+        let ready = json!({
+            "code": 0, "message": "success",
+            "data": {"enabled": true, "amount": 300, "claimed_today": false,
+                     "today": "2026-12-16", "last_checkin_date": "2026-12-15",
+                     "total_count": 10, "total_amount": 3000}
+        });
+        let today = "2026-12-16";
+        // 复用 parse 的日期一致性判定：today 与当天不符时必须是 Unknown
+        assert_eq!(parse(Site::Xingchi, &ready), State::Ready);
+
+        // POST 成功：data.amount 是本次奖励，状态挂在 data.status 下
+        let claimed = json!({
+            "code": 0, "message": "success",
+            "data": {"amount": 300, "new_balance": 3292.0557516,
+                     "status": {"enabled": true, "amount": 300, "claimed_today": true,
+                                "today": "2026-12-16", "last_checkin_date": "2026-12-16",
+                                "total_count": 11, "total_amount": 3300,
+                                "next_claim_at": "2026-12-17T00:00:00+08:00"}}
+        });
+        // 注意：parse 看的是顶层 data，不是 data.status —— 顶层没有 claimed_today，
+        // 所以 POST 的返回**不能**直接当状态用，必须回查 GET（submit_once 正是这么做的）。
+        assert_eq!(parse(Site::Xingchi, &claimed), State::Unknown);
+        let r = receipt(Site::Xingchi, &claimed).reward.expect("应记到 300");
+        assert_eq!(r.amount.as_u64(), Some(300));
+
+        // 重复领取：HTTP 409 + reason，不能算成一次成功领取
+        let dup = json!({"code": 409, "message": "already checked in today",
+                         "reason": "CHECKIN_ALREADY_CLAIMED"});
+        assert!(receipt(Site::Xingchi, &dup).reward.is_none());
+        let _ = today;
+
+        // 跨天：服务端 today 不是今天时不能凭旧报文判 Ready/Signed
+        let stale = json!({"code": 0, "data": {"enabled": true, "claimed_today": false,
+                                               "today": "2000-01-01"}});
+        assert_eq!(parse(Site::Xingchi, &stale), State::Unknown);
+    }
+
     #[test]
     fn only_confirmed_claim_fields_count() {
         let delayed = receipt(

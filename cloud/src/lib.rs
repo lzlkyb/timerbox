@@ -44,6 +44,7 @@ pub mod web_notify;
 pub mod web_register;
 pub mod workbuddy_login;
 pub mod workers;
+pub mod xingchi_login;
 impl daily::Site {
     pub fn from_kind(kind: &str) -> Option<Self> {
         [
