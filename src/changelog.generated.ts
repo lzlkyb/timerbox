@@ -23,6 +23,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.2.7",
+    date: "2026-12-16",
+    summary: "自动升级后的配置检查更准确，升级到新版本后刷步任务仍按绑定的账号照常执行。",
+    items: [
+      { category: "修复", title: "升级后刷步账号不丢", text: "自动升级到新版本时，刷步任务绑定的执行账号会被正确保留并继续按时运行。" },
+    ],
+  },
+  {
     version: "0.2.6",
     date: "2026-12-16",
     summary: "云端刷步可以每个账号单独建任务，后台签到也改成登录一次就自动续期。",
