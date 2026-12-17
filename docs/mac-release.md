@@ -1,6 +1,8 @@
 # macOS 发布
 
-macOS 版和 Windows 走同一条 tag 触发的流水线。**当前使用 ad-hoc 签名，不做 Apple Developer 签名与公证。**
+macOS 版和 Windows 走同一条 tag 触发的流水线，但**默认不发**：发版时会询问是否包含 macOS，
+选是则同一次构建一起打 mac 包；没选则在已有 tag 上用 `npm run release:mac -- --tag vX.Y.Z`
+单独补发。**当前使用 ad-hoc 签名，不做 Apple Developer 签名与公证。**
 
 ---
 
@@ -43,17 +45,31 @@ xattr -dr com.apple.quarantine /Applications/TimerBox.app
 
 ## 二、发版时发生什么
 
-打 `v*` tag 后：
+打 `v*` tag 后（默认只发 Windows）：
 
 ```
-preflight（20 秒，配置类错误在这里就断）
+preflight（20 秒，读 tag 注解里有没有 macos=true）
   ├── release-windows  →  NSIS exe + sig + updater.json（只含 windows 条目）
-  └── release-macos    →  universal .app（ad-hoc）+ .app.tar.gz + sig
+  └── release-macos    →  仅 macos=true 时跑：universal .app（ad-hoc）+ .app.tar.gz + sig
                           →  校验更新签名密钥 → 构建 → verify-mac-release
         ↓
 publish（ubuntu）
-  合并两份清单 → 生成 Gitee 镜像清单 → 三平台齐全校验 → 发 Release → 同步 Gitee
+  [mac 时] 合并两份清单 → 生成 Gitee 镜像清单 → 校验（默认仅 windows，mac 时三平台）→ 发 Release → 同步 Gitee
 ```
+
+补发 macOS（不改已有 Windows 附件）：
+
+```bash
+npm run release:mac -- --tag v0.3.2
+# = gh workflow run build.yml --ref v0.3.2 -f macos=true
+```
+
+`release-macos` 在 tag 上构建，`publish-macos` 取回该 tag 已有 Release 的 Windows 产物与清单，
+与本次 mac 清单合并、校验三平台齐全后上传 mac 包（4 个附件）并同步 Gitee 清单。
+
+> mac 默认不发时，清单里没有 `darwin-*` 条目。新版客户端（`is_platform_missing`）把这
+> 当成「当前平台暂无更新」；**v0.3.1 及更早的 mac 客户端**仍会显示「检查更新失败」，
+> 等下一次带修复的 mac 版本发布后恢复。
 
 mac job 的关键步骤：
 

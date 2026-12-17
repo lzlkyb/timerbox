@@ -11,6 +11,13 @@
  *   npm run release -- --patch --yes        # 非交互：自动确认 commit / tag / push
  *   npm run release -- --patch --skip-tests # 跳过门禁（不推荐）
  *
+ * macOS（默认不发）：
+ *   npm run release -- --patch              # 只发 Windows（默认）
+ *   npm run release -- --patch --mac        # 同时发 macOS
+ *   npm run release -- --patch --no-mac     # 不询问，明确只发 Windows
+ *   非交互（--yes / 管道）默认不发 macOS。要单独补发 macOS：
+ *   npm run release:mac -- --tag v0.3.2
+ *
  * 强制更新（默认关闭）：
  *   npm run release -- --patch --force              # min = 本次版本
  *   npm run release -- --patch --force --min 0.3.0  # 只锁 < 0.3.0
@@ -43,6 +50,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { validateChangelog } from "./check-release-notes.mjs";
 import { problemsWith } from "./check-cloud-origin.mjs";
+import { releaseTagMessage } from "./release-scope.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CARGO = path.join(root, "src-tauri", "Cargo.toml");
@@ -65,6 +73,11 @@ const DRY_RUN = hasFlag("--dry-run");
 const YES = hasFlag("--yes");
 const SKIP_TESTS = hasFlag("--skip-tests");
 const FORCE = hasFlag("--force");
+const INCLUDE_MAC_ARG = hasFlag("--mac");
+const EXCLUDE_MAC_ARG = hasFlag("--no-mac");
+if (INCLUDE_MAC_ARG && EXCLUDE_MAC_ARG) {
+  fail("--mac 与 --no-mac 不能同时用。");
+}
 const FORCE_MIN = opt("--min");
 const FORCE_GRACE = opt("--grace");
 const FORCE_MESSAGE = opt("--message");
@@ -329,6 +342,21 @@ async function main() {
   }
   console.log(`  ✅ ${verdict.items} 条，摘要 ${verdict.summary.length} 字`);
 
+  // macOS 默认不发：交互发版时问一句，非交互 / --yes 默认不发，--mac 强制带上。
+  let includeMacos = false;
+  if (INCLUDE_MAC_ARG) {
+    includeMacos = true;
+  } else if (!EXCLUDE_MAC_ARG && !DRY_RUN) {
+    const answer = await ask(
+      "这次一起发 macOS 版吗？（y/N，之后也可用 npm run release:mac 单独补发）",
+      "n",
+    );
+    includeMacos = /^y(es)?$/i.test(answer.trim());
+  }
+  console.log(
+    `  本次平台：${includeMacos ? "Windows + macOS" : "仅 Windows（macOS 默认不发，可之后单独补发）"}`,
+  );
+
   const date = today();
   const summary = summaryOf(source);
   const promoted = promoteUnreleased(source, next, date);
@@ -389,7 +417,8 @@ async function main() {
   // CI 的 tag 触发条件永远不满足，构建压根不会开始。0.2.3 实测踩过：
   // 打完 push 完两个远端都查不到 refs/tags/v0.2.3。
   // 显式推 refs/tags 而不是依赖 --follow-tags，也不让「tag 类型对不对」决定成败。
-  run("git", ["tag", "-a", `v${next}`, "-m", `v${next}`]);
+  // tag 注解正文带上是否发 macOS 的标记，CI 的 preflight 读它决定要不要跑打包。
+  run("git", ["tag", "-a", `v${next}`, "-m", releaseTagMessage(next, includeMacos)]);
 
   // 门禁已经在本机跑过 clippy + cargo test：把提交与 tag 的签名记账，
   // 紧接着的两次 git push 就命中快通道，不再重复跑 5~6 分钟。
@@ -412,7 +441,12 @@ async function main() {
     run("git", ["push", remote, "master"]);
     run("git", ["push", remote, `refs/tags/v${next}`]);
   }
-  console.log(`\n\x1b[32m✅ v${next} 已发版。\x1b[0m CI 会构建安装包并生成 updater.json。`);
+  console.log(
+    `\n\x1b[32m✅ v${next} 已发版（${includeMacos ? "Windows + macOS" : "仅 Windows"}）。\x1b[0m CI 会构建安装包并生成 updater.json。`,
+  );
+  if (!includeMacos) {
+    console.log(`   macOS 版按需单独补发：npm run release:mac -- --tag v${next}`);
+  }
 }
 
 // 只在直接运行时执行主流程：被测试 import 时不能改文件、不能跑 git。

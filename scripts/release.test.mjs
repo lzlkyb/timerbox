@@ -213,3 +213,19 @@ test("策略真实验签在 check job 做，不在打包 job 里重跑 cargo tes
     "打包 job 不该再跑策略验签的 cargo test：改成在 check 里零成本验",
   );
 });
+
+// macOS 版默认不发：交互询问的默认答案必须是「否」（--yes / 管道直接返回 fallback），
+// 否则无人值守发版会自动触发 14 分钟的 mac 构建。
+test("macOS 默认不发：询问默认值为 n，--mac 强制带上，--no-mac 跳过询问", async () => {
+  const source = await fs.readFile(new URL("./release.mjs", import.meta.url), "utf8");
+  assert.ok(
+    /这次一起发 macOS 版吗[\s\S]{0,120}"n",\s*\)/.test(source),
+    "询问 macOS 的默认答案必须是 n",
+  );
+  assert.ok(source.includes('hasFlag("--mac")'), "需要 --mac 显式选择同时发 macOS");
+  assert.ok(source.includes('hasFlag("--no-mac")'), "需要 --no-mac 跳过询问");
+  assert.ok(
+    source.includes("releaseTagMessage(next, includeMacos)"),
+    "tag 注解必须带上是否发 macOS 的标记供 CI preflight 读取",
+  );
+});

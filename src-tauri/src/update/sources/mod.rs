@@ -116,6 +116,17 @@ fn manifest_endpoints(app: &tauri::AppHandle) -> Result<(Vec<Url>, bool), String
         .map_err(|e| format!("更新源配置无效: {e}"))
 }
 
+/// 清单是健康的，只是没有当前平台的条目。
+///
+/// macOS 版默认不发（见 scripts/release-scope.mjs）：某次发版清单里只有
+/// `windows-x86_64`，mac 客户端读同一份清单会拿到 `TargetNotFound(s)`。
+/// 这不是「清单写坏了」，是「这个平台这次没有新包」—— 按无更新处理，
+/// 否则 mac 用户的关于页会一直显示「检查更新失败」。
+pub fn is_platform_missing(err: &tauri_plugin_updater::Error) -> bool {
+    use tauri_plugin_updater::Error;
+    matches!(err, Error::TargetNotFound(_) | Error::TargetsNotFound(_))
+}
+
 /// 错误分类：前端据此决定「重试」还是「提示配置问题」。
 ///
 /// 变体名按 `tauri-plugin-updater 2.10` 的实际定义写，不要凭印象——
@@ -181,8 +192,11 @@ async fn check_all_inner(
         .map(|endpoint| {
             let app = app.clone();
             async move {
-                let u = updater(&app, Some(endpoint), verify_current).map_err(|e| (e, "config"))?;
-                u.check().await.map_err(|e| (e.to_string(), classify(&e)))
+                let u = updater(&app, Some(endpoint), verify_current)
+                    .map_err(|e| (e, "config", false))?;
+                u.check()
+                    .await
+                    .map_err(|e| (e.to_string(), classify(&e), is_platform_missing(&e)))
             }
         })
         .collect();
@@ -200,9 +214,14 @@ async fn check_all_inner(
             }
             // 成功但没有新版本：这个源是健康的，不算失败
             Ok(None) => any_ok = true,
-            Err(e) => {
+            // 清单健康，只是没有当前平台的条目（macOS 默认不发时就是这样）：
+            // 对这个平台而言就是「没有更新」，不算检查失败
+            Err((_, _, true)) => {
+                any_ok = true;
+            }
+            Err((message, kind, false)) => {
                 if last_error.is_none() {
-                    last_error = Some(e);
+                    last_error = Some((message, kind));
                 }
             }
         }

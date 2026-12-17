@@ -160,3 +160,24 @@ fn signed_version_binding_stays_enabled() {
         "requireSignedVersion 必须保持开启：否则签名里的版本校验形同虚设"
     );
 }
+
+/// macOS 版默认不发：新清单里只有 windows-x86_64 条目，mac 客户端读同一份清单
+/// 会拿到 TargetNotFound(s)。那是「这个平台这次没有新包」，不是清单写坏了 ——
+/// 必须按无更新处理，否则 mac 用户的关于页会一直显示「检查更新失败」。
+#[test]
+fn missing_platform_entry_is_not_a_broken_manifest() {
+    use tauri_plugin_updater::Error;
+    assert!(is_platform_missing(&Error::TargetNotFound(
+        "darwin-aarch64".into()
+    )));
+    assert!(is_platform_missing(&Error::TargetsNotFound(vec![
+        "darwin-aarch64".into()
+    ])));
+    assert!(!is_platform_missing(&Error::EmptyEndpoints));
+    assert!(!is_platform_missing(&Error::UnsupportedArch));
+    // 仍然是 manifest 分类，供「清单真的坏了」的其它地方继续区分
+    assert_eq!(
+        classify(&Error::TargetNotFound("darwin-aarch64".into())),
+        "manifest"
+    );
+}
