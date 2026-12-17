@@ -150,3 +150,66 @@ test("发版 tag 必须是 annotated，且显式推送 refs/tags", async () => {
     .filter((line) => line.includes("--follow-tags"));
   assert.deepEqual(followTagCalls, [], "不要再用 --follow-tags：它对 lightweight tag 静默无效");
 });
+
+// 发版脚本自己跑过 clippy + cargo test 后，把提交与 tag 的签名记进
+// .git/timerbox-prepush-verified；紧接着两次 git push 命中 pre-push 快通道。
+// 签名算法必须与 .githooks/pre-push 的 `git hash-object --stdin` 完全一致，
+// 否则记了也不算数（推上去又全量跑 5~6 分钟），这里用已知值钉住。
+test("pre-push 快通道签名：与 git hash-object 对同一组 sha 输出一致", async () => {
+  const { prepushSignature } = await import("./release.mjs");
+  assert.equal(
+    prepushSignature(["45efb5908ee88089ecfc520a85a6062ea9bb9a14"]),
+    "8aa4ba39e070b61cf5f104e29eb5fa7f33da825f",
+  );
+  assert.equal(
+    prepushSignature(["43597aea34bef88d92bb590083f06f74fa254873"]),
+    "7e4202b00802c6b35c170a5b857920680cf2e0af",
+  );
+  // 输入顺序不影响结果（pre-push 里是 sort -u 后的列表）
+  assert.equal(
+    prepushSignature(["a".repeat(40), "b".repeat(40)]),
+    prepushSignature(["b".repeat(40), "a".repeat(40)]),
+  );
+});
+
+test("发版脚本在打 tag 之后记账，且 dry-run / 跳过门禁时不做", async () => {
+  const source = await fs.readFile(new URL("./release.mjs", import.meta.url), "utf8");
+  assert.ok(source.includes("timerbox-prepush-verified"), "必须写进 pre-push 读的那个文件");
+  assert.ok(
+    /if \(!SKIP_TESTS\) \{[\s\S]{0,400}recordPrePushVerified/.test(source),
+    "只有真正跑过门禁才记账：--skip-tests / dry-run 不能给提交背书",
+  );
+  // 必须在 tag 之后、push 之前（从调用点开始找，函数定义在文件前面）
+  const tagAt = source.indexOf('run("git", ["tag", "-a"');
+  const callAt = source.indexOf("recordPrePushVerified(shas)", tagAt);
+  const pushAt = source.indexOf('run("git", ["push"', tagAt);
+  assert.ok(tagAt > 0 && callAt > tagAt && callAt < pushAt, "记账顺序应为 tag → 记账 → push");
+});
+
+// v0.3.1 实测：把「策略真实验签」放在 Windows 打包 job 里跑 cargo test，
+// 打包机缓存是 release 形态，要冷编译 debug 测试目标，白花约 4 分钟。
+// 现在改为在 check job（tag 时）先生成策略，随后的 Rust 测试自然做真实验签。
+test("策略真实验签在 check job 做，不在打包 job 里重跑 cargo test", async () => {
+  const workflow = await fs.readFile(
+    new URL("../.github/workflows/build.yml", import.meta.url),
+    "utf8",
+  );
+  const jobBlock = (name) => {
+    const re = new RegExp("^  " + name + ":\s*$", "m");
+    const start = workflow.search(re);
+    assert.notEqual(start, -1, "找不到 job " + name);
+    const rest = workflow.slice(start + 1);
+    const next = rest.search(/^  [a-zA-Z0-9_-]+:\s*$/m);
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+  const check = jobBlock("check");
+  const windows = jobBlock("release-windows");
+  assert.ok(
+    check.includes("generate-update-policy.mjs") && check.includes("cargo test"),
+    "check job 必须先（仅 tag）生成策略，再由 cargo test 真实验签",
+  );
+  assert.ok(
+    !windows.includes("generated_policy_fixture_verifies_when_present"),
+    "打包 job 不该再跑策略验签的 cargo test：改成在 check 里零成本验",
+  );
+});

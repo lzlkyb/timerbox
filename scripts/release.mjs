@@ -39,6 +39,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { validateChangelog } from "./check-release-notes.mjs";
 import { problemsWith } from "./check-cloud-origin.mjs";
@@ -117,6 +118,43 @@ function cargoVersion() {
   const match = /^version\s*=\s*"([^"]+)"/m.exec(readText(CARGO));
   if (!match) fail("Cargo.toml 里找不到 version 字段");
   return match[1];
+}
+
+/**
+ * pre-push 快通道的签名：与 `.githooks/pre-push` 里的
+ *   printf '%s\n' "$SHAS" | git hash-object --stdin
+ * 完全一致（SHAS 是去重、排序后的本地 sha 列表）。
+ * 这里直接算 git blob 的 sha1，避免再 spawn 一次 git。
+ */
+export function prepushSignature(shas) {
+  const text = [...new Set(shas)].sort().map((sha) => `${sha}\n`).join("");
+  const bytes = Buffer.from(text, "utf8");
+  return crypto.createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+/**
+ * 把「这组提交已经在本机验过」记进 .git/timerbox-prepush-verified，
+ * 让 release.mjs 之后的两次 push 直接走快通道，不再重复跑 clippy 与 cargo test。
+ * 记录格式与 pre-push 读写的一致：每行一个签名，最多留 20 行。
+ */
+function recordPrePushVerified(shas) {
+  try {
+    const gitDir = execFileSync("git", ["rev-parse", "--git-dir"], {
+      cwd: root,
+      encoding: "utf8",
+    }).trim();
+    const file = path.resolve(root, gitDir, "timerbox-prepush-verified");
+    const sig = prepushSignature(shas);
+    const previous = fs.existsSync(file)
+      ? fs.readFileSync(file, "utf8").split("\n").filter((line) => line && line !== sig)
+      : [];
+    const lines = [sig, ...previous].slice(0, 20);
+    fs.writeFileSync(file, `${lines.join("\n")}\n`, "utf8");
+    console.log(`  ⚡ 已记账：这组提交本机已验过（${shas.join(" / ")}）`);
+  } catch (error) {
+    // 记账只是优化：失败就退回正常门禁，不影响发版
+    console.warn(`  ⚠ 未能写入 pre-push 快通道记录：${error.message}`);
+  }
 }
 
 export function bumpVersion(current, type, next) {
@@ -352,6 +390,14 @@ async function main() {
   // 打完 push 完两个远端都查不到 refs/tags/v0.2.3。
   // 显式推 refs/tags 而不是依赖 --follow-tags，也不让「tag 类型对不对」决定成败。
   run("git", ["tag", "-a", `v${next}`, "-m", `v${next}`]);
+
+  // 门禁已经在本机跑过 clippy + cargo test：把提交与 tag 的签名记账，
+  // 紧接着的两次 git push 就命中快通道，不再重复跑 5~6 分钟。
+  if (!SKIP_TESTS) {
+    const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    const tag = execFileSync("git", ["rev-parse", `v${next}`], { cwd: root, encoding: "utf8" }).trim();
+    for (const shas of [[commit], [tag], [commit, tag]]) recordPrePushVerified(shas);
+  }
 
   const push = await ask(`推送到两个远端并推送 tag v${next}？（y/N）`, "y");
   if (push.toLowerCase() !== "y") {

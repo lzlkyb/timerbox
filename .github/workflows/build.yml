@@ -134,6 +134,22 @@ jobs:
       - name: 更新历史生成物最新
         run: node scripts/gen-changelog.mjs --check
 
+      # 仅发版：用真实私钥生成强制更新策略，下面「Rust 测试」里的
+      # generated_policy_fixture_verifies_when_present 会拿客户端公钥真实验签。
+      # 放在这里而不是打包机：check 已经编译好 debug 测试二进制，跑一条测试几乎
+      # 零成本；Windows 打包机的缓存是 release 形态，冷编译测试目标要多花约 4 分钟。
+      - name: 生成强制更新策略（仅发版，供真实验签）
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          node scripts/generate-update-policy.mjs
+          # 让后面的 Rust 测试必须找到这份夹具并验签通过：
+          # 生成步骤被误删时门禁会红，而不是静默跳过
+          echo "TIMERBOX_REQUIRE_POLICY_FIXTURE=1" >> "$GITHUB_ENV"
+
       - name: clippy（零警告）
         run: cargo clippy --all-targets -- -D warnings
         working-directory: src-tauri
@@ -387,12 +403,6 @@ jobs:
             Where-Object { $_.Name -notlike "*.sig" } | Select-Object -First 1
           if (-not $installer) { throw "NSIS 安装包不存在，冒烟无从做起" }
           .github/scripts/windows-release-smoke.ps1 -Installer $installer.FullName -Version $version
-
-      - name: 验证发布策略的真实签名
-        env:
-          TIMERBOX_REQUIRE_POLICY_FIXTURE: "1"
-        run: cargo test generated_policy_fixture_verifies_when_present -- --nocapture
-        working-directory: src-tauri
 
       - name: 客户端更新通道端到端冒烟（回环服务器，不安装）
         run: node scripts/verify-update-channel.mjs

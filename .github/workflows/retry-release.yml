@@ -1,0 +1,53 @@
+name: retry-release
+
+# macOS runner 容量不足时，GitHub 会把排队中的打包 job 取消（2026-12-16 v0.3.0、
+# 2026-12-17 v0.3.1 两次都是这样，白等 15 分钟后要人工 rerun）。这里在 build
+# 工作流结束后自动检查：只有「job 被取消（cancelled）、没有任何 job 失败（failure）」
+# 才重跑失败/取消的 job，最多 3 次尝试，避免真失败被反复重跑。
+#
+# 该工作流自身必须留在默认分支上，workflow_run 事件才会对 tag 触发的 build 生效。
+
+on:
+  workflow_run:
+    workflows: ["build"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    name: 自动重跑被容量取消的发布构建
+    if: >
+      github.event.workflow_run.conclusion == 'failure' &&
+      startsWith(github.event.workflow_run.head_branch, 'v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 检查失败类型并重跑
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          attempt="${ATTEMPT:-1}"
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100")
+          failed=$(printf '%s' "$jobs" | jq '[.jobs[] | select(.conclusion == "failure")] | length')
+          cancelled=$(printf '%s' "$jobs" | jq '[.jobs[] | select(.conclusion == "cancelled")] | length')
+          echo "失败 job 数=$failed，被取消 job 数=$cancelled"
+          out=$(node scripts/retry-release.mjs --failed "$failed" --cancelled "$cancelled" --attempt "$attempt")
+          echo "$out"
+          if printf '%s' "$out" | grep -q '^action=rerun$'; then
+            gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
+            echo "已触发第 $((attempt + 1)) 次尝试"
+          fi

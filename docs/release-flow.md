@@ -50,7 +50,9 @@ npm run release -- --patch --force --min 0.2.3   # 强制更新
 脚本回归 → fmt → tsc → vitest → clippy → cargo test。
 
 **快通道**：发版要推两个远端（origin、gitee），推的是同一组提交。第一次跑过 clippy 与
-cargo test 之后，第二次只跑前八项（约 1 分钟），省 5~6 分钟。
+cargo test 之后，第二次只跑前八项（约 1 分钟），省 5~6 分钟。`release.mjs` 自己跑完门禁后
+会把本次提交与 tag 的签名记进 `.git/timerbox-prepush-verified`，所以发版脚本的两次 push
+直接走快通道，不会在推之前再白跑一遍。
 
 只看两个条件：**同一组 sha** + **已跟踪文件没有未提交改动**。工作区脏时 `cargo test`
 验的是脏状态，不能给提交背书，自动退回全量。未跟踪文件（草稿、临时产物）不阻塞。
@@ -109,6 +111,12 @@ cargo test 之后，第二次只跑前八项（约 1 分钟），省 5~6 分钟�
 假绿误导了整整一轮。国内用户的第 1 更新源读到旧清单会判「已是最新」而不报错，必须红。
 
 未配置 `GITEE_TOKEN` 时打印 warning 并跳过（这是「没开这个能力」，不是「失败」）。
+
+### retry-release（仅默认分支）
+
+`build` 结束后自动检查：只有「零 failure + 有 cancelled」的运行才重跑被取消的 job，
+最多 3 次尝试（判定在 `scripts/retry-release.mjs`，有单测）。macOS runner 容量不足
+把打包 job 取消时不至于白等 15 分钟再人工 rerun。
 
 ### warm-windows / warm-macos
 
