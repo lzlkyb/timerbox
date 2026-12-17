@@ -27,6 +27,7 @@
  *   node scripts/generate-updater-json.mjs --target universal-apple-darwin --out dist/updater-darwin.json
  *   node scripts/generate-updater-json.mjs --merge dist/updater.json
  *   node scripts/generate-updater-json.mjs --combine dist/updater.json dist/updater-darwin.json --out dist/updater.json
+ *   node scripts/generate-updater-json.mjs --allow-empty-notes   # 仅本地调试
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -51,9 +52,9 @@ function fail(message) {
 }
 
 /** 版本号从 tauri.conf.json 读，那里是打包真正用的值 */
-function readVersion() {
+function readVersion(base) {
   const conf = JSON.parse(
-    readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8"),
+    readFileSync(join(base, "src-tauri", "tauri.conf.json"), "utf8"),
   );
   return conf.version;
 }
@@ -65,6 +66,8 @@ function parseArgs(argv) {
     if (flag === "--target") args.target = argv[++i];
     else if (flag === "--out") args.out = argv[++i];
     else if (flag === "--merge") args.merge = argv[++i];
+    else if (flag === "--root") args.root = argv[++i];
+    else if (flag === "--allow-empty-notes") args.allowEmptyNotes = true;
     else if (flag === "--combine") {
       while (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
         args.combines.push(argv[++i]);
@@ -73,6 +76,26 @@ function parseArgs(argv) {
     } else fail(`未知参数：${flag}`);
   }
   return args;
+}
+
+/**
+ * 读 `dist/update-notes.txt`；空说明直接抛错。
+ *
+ * v0.3.1 踩过：构建会跑 `npm run build`（vite build 默认清空 dist/），
+ * 如果 release-notes.mjs 写在 tauri build 之前，update-notes.txt 会被
+ * 无声删掉，清单里 notes 为空，用户更新时只看到「本次更新暂无说明」。
+ * 所以缺文件/空内容必须让发版失败，而不是打个 ⚠️ 继续。
+ */
+export function readReleaseNotes(notesFile, { allowEmpty = false } = {}) {
+  const notes = existsSync(notesFile) ? readFileSync(notesFile, "utf8").trim() : "";
+  if (!notes && !allowEmpty) {
+    throw new Error(
+      "没有 dist/update-notes.txt（或内容为空），拒绝生成说明为空的更新清单。\n" +
+        "   先跑 node scripts/release-notes.mjs —— 必须放在 tauri build 之后，Vite 会清空 dist/。\n" +
+        "   本地调试确需空说明时再加 --allow-empty-notes。",
+    );
+  }
+  return notes;
 }
 
 /**
@@ -208,14 +231,16 @@ export function combineManifests(manifests) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
-  const version = readVersion();
+  const base = args.root ? resolve(args.root) : root;
+  const allowEmptyNotes = Boolean(args.allowEmptyNotes);
+  const version = readVersion(base);
   const tag = `v${version}`;
-  const outPath = resolve(root, args.out || "dist/updater.json");
+  const outPath = resolve(base, args.out || "dist/updater.json");
 
   // ---- 纯合并模式：不碰产物目录（CI 的 publish job 在 ubuntu 上就是这种）----
   if (args.combines.length) {
     const manifests = args.combines.map((file) => {
-      const path = resolve(root, file);
+      const path = resolve(base, file);
       if (!existsSync(path)) fail(`找不到清单 ${path}`);
       return JSON.parse(readFileSync(path, "utf8"));
     });
@@ -225,6 +250,12 @@ function main() {
     } catch (error) {
       fail(error.message);
     }
+    if (!combined.notes?.trim() && !allowEmptyNotes) {
+      fail(
+        "合并后的清单没有任何更新说明（各份清单 notes 均为空），拒绝写出。\n" +
+          "   检查各构建 job 是否在 tauri build 之后跑了 release-notes.mjs。",
+      );
+    }
     mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, `${JSON.stringify(combined, null, 2)}\n`, "utf8");
     console.log(`✅ 已合并 ${manifests.length} 份清单 → ${outPath}`);
@@ -233,8 +264,8 @@ function main() {
   }
 
   const bundleDir = args.target
-    ? join(root, "src-tauri", "target", args.target, "release", "bundle")
-    : join(root, "src-tauri", "target", "release", "bundle");
+    ? join(base, "src-tauri", "target", args.target, "release", "bundle")
+    : join(base, "src-tauri", "target", "release", "bundle");
 
   const artifacts = detectArtifacts(bundleDir);
   if (artifacts.length === 0) {
@@ -263,7 +294,7 @@ function main() {
   // 合并：保留其它平台已有的条目，只覆盖本次构建的平台
   let merged = platforms;
   if (args.merge) {
-    const path = resolve(root, args.merge);
+    const path = resolve(base, args.merge);
     if (existsSync(path)) {
       const prev = JSON.parse(readFileSync(path, "utf8"));
       merged = { ...(prev.platforms ?? {}), ...platforms };
@@ -273,11 +304,13 @@ function main() {
 
   // 用户向文案只来自 release-notes.mjs 抽好的 CHANGELOG 小节。以前这里还退回
   // 环境变量（CI 里就是 commit message），等于给开发日志留了道后门；已切断。
-  // 真缺了宁可留空（客户端显示「本次更新暂无说明」），也不拿提交标题充数。
-  const notesFile = join(root, "dist", "update-notes.txt");
-  const notes = existsSync(notesFile) ? readFileSync(notesFile, "utf8").trim() : "";
-  if (!notes) {
-    console.warn("⚠️ 没有 dist/update-notes.txt，清单里的说明会为空。先跑 release-notes.mjs。");
+  // 缺文件/空内容直接失败，不拿提交标题充数，也不让空说明流到用户面前。
+  const notesFile = join(base, "dist", "update-notes.txt");
+  let notes;
+  try {
+    notes = readReleaseNotes(notesFile, { allowEmpty: allowEmptyNotes });
+  } catch (error) {
+    fail(error.message);
   }
 
   const manifest = {

@@ -381,11 +381,7 @@ jobs:
 
       - run: npm ci
 
-      # 用户向说明的校验在 preflight 已经做过（同一份脚本、同一段），这里只负责
-      # 生成：Release 正文与更新弹框共用这一份，不再从 commit 列表兜底。
-      - name: 抽取用户向更新说明
-        run: node scripts/release-notes.mjs
-
+      # 用户向说明的校验在 preflight 已经做过（同一份脚本、同一段）。
       - name: 构建安装包（含更新签名）
         env:
           # 私钥与密码存 GitHub Secrets，绝不能进仓库
@@ -395,6 +391,12 @@ jobs:
           # 这里再传一次 —— 两个平台的产物都要带，否则那半边用户连不上。
           TIMERBOX_CLOUD_ORIGIN: ${{ vars.TIMERBOX_CLOUD_ORIGIN }}
         run: npx tauri build
+
+      # 必须放在 tauri build 之后：构建会跑 `npm run build`（tsc && vite build），
+      # Vite 默认清空 dist/，先写好的 update-notes.txt 会被删掉，updater.json
+      # 的说明就变成空的（v0.3.1 踩过，用户看到「本次更新暂无说明」）。
+      - name: 抽取用户向更新说明
+        run: node scripts/release-notes.mjs
 
       - name: 生成 updater.json
         run: node scripts/generate-updater-json.mjs
@@ -507,9 +509,6 @@ jobs:
 
       - run: npm ci
 
-      - name: 抽取用户向更新说明
-        run: node scripts/release-notes.mjs
-
       # 一次构建两个架构：universal 包里两个 slice 都在，用户在 Intel 上也能跑。
       #
       # 不传任何 APPLE_* 变量 —— 传了反而可能让 tauri 走进真签名分支。
@@ -523,6 +522,11 @@ jobs:
           # 否则同一次发版里 mac 用户与 Windows 用户连的是两台服务器
           TIMERBOX_CLOUD_ORIGIN: ${{ vars.TIMERBOX_CLOUD_ORIGIN }}
         run: npx tauri build --target universal-apple-darwin --bundles app
+
+      # 必须放在 tauri build 之后：Vite 构建会清空 dist/，会把先写的
+      # update-notes.txt 一起删掉（同 Windows job，v0.3.1 踩过）。
+      - name: 抽取用户向更新说明
+        run: node scripts/release-notes.mjs
 
       # --target 让脚本去 universal 目录找产物；架构由 lipo 读出来，
       # universal 会写 darwin-aarch64 与 darwin-x86_64 两条。
