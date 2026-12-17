@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, RefreshCw } from "lucide-react";
+import { Activity, Check, Copy, Gauge, RefreshCw, ServerCog, Users } from "lucide-react";
 import { api, type CloudAdminInvite, type CloudAdminOverview, type CloudAdminTenant } from "../../api";
 import ConfirmDialog from "../../ConfirmDialog";
 
@@ -10,7 +10,7 @@ const REGISTRATION_LABELS: Record<string, string> = {
 };
 
 function time(ts: number) {
-  return new Date(ts * 1000).toLocaleString();
+  return new Date(ts * 1000).toLocaleString(undefined, { timeZone: "UTC" }) + " UTC";
 }
 
 function registrationLabel(mode: string) {
@@ -21,6 +21,14 @@ interface Notice {
   kind: "success" | "error";
   text: string;
 }
+
+type AdminSection = "overview" | "users" | "platform" | "audit";
+const ADMIN_SECTIONS: { id: AdminSection; label: string; icon: typeof Users }[] = [
+  { id: "overview", label: "运营概览", icon: Gauge },
+  { id: "users", label: "用户与邀请", icon: Users },
+  { id: "platform", label: "平台设置", icon: ServerCog },
+  { id: "audit", label: "安全审计", icon: Activity },
+];
 
 /** 云端管理员分区：租户与邀请、注册方式、站点配额、密钥轮换、最近审计。 */
 export default function CloudAdminView() {
@@ -37,7 +45,12 @@ export default function CloudAdminView() {
   const [site, setSite] = useState("");
   const [dailyCap, setDailyCap] = useState("200");
   const [siteStatus, setSiteStatus] = useState("open");
+  const [section, setSection] = useState<AdminSection>("overview");
+  const [tenantQuery, setTenantQuery] = useState("");
   const seq = useRef(0);
+  const visibleTenants = (overview?.tenants ?? []).filter((tenant) =>
+    (tenant.email + " " + tenant.id + " " + (tenant.is_admin ? "管理员" : "用户")).toLocaleLowerCase().includes(tenantQuery.trim().toLocaleLowerCase()),
+  );
 
   const load = useCallback(async () => {
     const id = ++seq.current;
@@ -158,33 +171,46 @@ export default function CloudAdminView() {
 
   return (
     <div className="cloud-admin">
+      <nav className="cloud-admin-nav" aria-label="管理页面" role="tablist">
+        {ADMIN_SECTIONS.map(({ id, label, icon: Icon }) => <button key={id} type="button" role="tab"
+          aria-selected={section === id} aria-controls={"cloud-admin-" + id} onClick={() => setSection(id)}>
+          <Icon size={15} aria-hidden="true" />{label}
+          {id === "users" && overview && <span>{overview.tenants.length}</span>}
+          {id === "audit" && overview && <span>{overview.audit.length}</span>}
+        </button>)}
+      </nav>
       {notice && (
-        <p className={"cloud-msg cloud-msg-" + notice.kind} role="status">
+        <p className={"cloud-msg cloud-msg-" + notice.kind} role={notice.kind === "error" ? "alert" : "status"}>
           {notice.text}
         </p>
       )}
       {error && <p className="secondary-alert" role="alert">{error}</p>}
       {loading && !overview && <div className="panel cloud-center-empty">正在读取管理信息…</div>}
+      {error && !overview && !loading && <button className="btn btn-primary btn-sm" type="button" onClick={() => void load()}>重试读取管理信息</button>}
       {overview && (
         <>
-          {overview.stats && <section className="cloud-admin-overview" aria-label="云端运营指标">
+          {section === "overview" && <section className="cloud-admin-overview" id="cloud-admin-overview" role="tabpanel" aria-label="云端运营概览">
+            <div className="cloud-admin-section-head"><div><p className="cloud-admin-eyebrow">运营状态</p><h2>服务运行情况</h2><p>先处理异常，再查看用户、配额和系统变更。</p></div>
+              <button className="btn btn-ghost btn-sm" type="button" onClick={() => void load()} disabled={loading || !!busy}><RefreshCw size={14} aria-hidden="true" />{loading ? "刷新中…" : "刷新数据"}</button>
+            </div>
+            {overview.stats && <>
             <div className="cloud-admin-kpis">
-              <article><strong>{overview.stats.tenants}</strong><span>注册用户 · {overview.stats.active_tenants} 正常</span></article>
-              <article><strong>{overview.stats.new_tenants_7d}</strong><span>近 7 天新增</span></article>
-              <article><strong>{overview.stats.active_devices_24h} / {overview.stats.devices}</strong><span>近 24 小时在线设备</span></article>
-              <article><strong>{overview.stats.cloud_tasks}</strong><span>启用云端任务</span></article>
-              <article><strong>{overview.stats.runs_today}</strong><span>今日执行</span></article>
-              <article><strong>{overview.stats.runs_7d}</strong><span>近 7 天执行</span></article>
-              <article><strong>{overview.stats.failed_runs_7d}</strong><span>近 7 天失败</span></article>
-              <article><strong>{overview.stats.attention_runs_7d}</strong><span>近 7 天需处理</span></article>
+              <article className="is-primary"><strong>{overview.stats.tenants}<small> / {overview.stats.active_tenants}</small></strong><span>注册用户 · 正常</span></article>
+              <article><strong>{overview.stats.active_devices_24h}<small> / {overview.stats.devices}</small></strong><span>24 小时在线设备</span></article>
+              <article><strong>{overview.stats.cloud_tasks}</strong><span>启用的云端任务</span></article>
+              <article><strong>{overview.stats.runs_today}</strong><span>今日执行记录</span></article>
+              <article><strong>{overview.stats.new_tenants_7d}</strong><span>近 7 天新增用户</span></article>
+              <article><strong>{overview.stats.runs_7d}</strong><span>近 7 天执行记录</span></article>
+              <article className={overview.stats.failed_runs_7d ? "is-danger" : "is-quiet"}><strong>{overview.stats.failed_runs_7d}</strong><span>近 7 天失败</span></article>
+              <article className={overview.stats.attention_runs_7d || overview.stats.due_jobs || overview.stats.failed_notifications ? "is-danger" : "is-quiet"}><strong>{overview.stats.attention_runs_7d + overview.stats.due_jobs + overview.stats.failed_notifications}</strong><span>需要处理 · 执行 / 队列 / 通知</span></article>
             </div>
             <div className="cloud-admin-trends">
-              <section><h3>每日执行 · 14 天</h3>{(overview.trends ?? []).map((day) => {
+              <section className="cloud-admin-chart"><div className="cloud-admin-subhead"><div><h3>每日执行 · 14 天</h3><p>按服务端日期统计</p></div><b>{overview.stats.successful_runs_7d}<small> 次成功 / 7 天</small></b></div><div role="list" aria-label="每日执行趋势">{(overview.trends ?? []).map((day) => {
                 const max = Math.max(1, ...(overview.trends ?? []).map((item) => item.runs));
-                return <div className="cloud-admin-trend-row" key={day.day} title={`${day.runs} 次 · 成功 ${day.successful_runs} · 失败 ${day.failed_runs}`}>
+                return <div className="cloud-admin-trend-row" role="listitem" aria-label={day.day + "：共 " + day.runs + " 次，成功 " + day.successful_runs + " 次，失败 " + day.failed_runs + " 次"} key={day.day} title={`${day.runs} 次 · 成功 ${day.successful_runs} · 失败 ${day.failed_runs}`}>
                   <time>{day.day.slice(5)}</time><i><b style={{ width: `${day.runs * 100 / max}%` }} /></i><span>{day.runs}</span>
                 </div>;
-              })}</section>
+              })}</div></section>
               <aside><h3>需要关注</h3>
                 <p>{overview.stats.due_jobs ? `${overview.stats.due_jobs} 个到期作业积压，最久 ${overview.stats.oldest_due_seconds} 秒` : "没有到期作业积压"}</p>
                 <p>{overview.stats.failed_notifications} 条通知投递失败</p>
@@ -196,10 +222,12 @@ export default function CloudAdminView() {
               <strong>{worker.name}</strong><span>{worker.up ? "运行中" : "异常或尚未启动"}</span>
               <small>重启 {worker.restarts} · 错误 {worker.errors}{worker.last_poll_seconds == null ? " · 暂无轮询记录" : ` · 上次轮询 ${worker.last_poll_seconds} 秒前`}</small>
             </div>)}</section>}
+          </>}
           </section>}
+          {section === "users" && <section id="cloud-admin-users" role="tabpanel" aria-label="用户与邀请">
           <div className="panel cloud-list cloud-admin-panel">
-            <h2>
-              租户与邀请
+            <div className="cloud-admin-panel-head">
+              <div><p className="cloud-admin-eyebrow">账户运营</p><h2>租户与邀请</h2><p>管理注册用户、邀请入口和账号状态。</p></div>
               <button
                 className="btn btn-ghost btn-sm"
                 type="button"
@@ -208,7 +236,7 @@ export default function CloudAdminView() {
               >
                 <RefreshCw size={14} aria-hidden="true" />刷新管理
               </button>
-            </h2>
+            </div>
             <div className="cloud-admin-invite">
               <button
                 className="btn btn-primary btn-sm"
@@ -230,8 +258,22 @@ export default function CloudAdminView() {
                 </div>
               )}
             </div>
+            <div className="cloud-admin-list-tools">
+              <label className="cloud-admin-search">
+                <span>搜索用户</span>
+                <input
+                  type="search"
+                  value={tenantQuery}
+                  onChange={(event) => setTenantQuery(event.target.value)}
+                  placeholder="邮箱、编号或角色"
+                  aria-label="搜索用户"
+                />
+              </label>
+              <span className="cloud-admin-count">{visibleTenants.length} / {overview.tenants.length} 个用户</span>
+            </div>
             {overview.tenants.length === 0 && <p className="cloud-center-empty">还没有租户。</p>}
-            {overview.tenants.map((tenant) => (
+            {overview.tenants.length > 0 && visibleTenants.length === 0 && <p className="cloud-center-empty">没有匹配的用户。</p>}
+            {visibleTenants.map((tenant) => (
               <div className="cloud-list-row" key={tenant.id}>
                 <div>
                   <strong>{tenant.email}</strong>
@@ -259,9 +301,11 @@ export default function CloudAdminView() {
               </div>
             ))}
           </div>
+          </section>}
 
+          {section === "platform" && <section id="cloud-admin-platform" className="cloud-admin-platform" role="tabpanel" aria-label="平台设置">
           <div className="panel cloud-list cloud-admin-panel">
-            <h2>注册方式</h2>
+            <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">访问控制</p><h2>注册方式</h2><p>决定新用户如何进入云端服务。</p></div></div>
             <p className="cloud-admin-hint">
               当前：{registrationLabel(overview.registration)}。开放注册需要先配置系统发信邮箱。
             </p>
@@ -367,9 +411,11 @@ export default function CloudAdminView() {
               {busy === "rotate" ? "轮换中…" : "轮换密钥"}
             </button>
           </div>
+          </section>}
 
+          {section === "audit" && <section id="cloud-admin-audit" role="tabpanel" aria-label="安全审计">
           <div className="panel cloud-list cloud-admin-panel">
-            <h2>最近审计</h2>
+            <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">变更记录</p><h2>最近审计</h2><p>查看管理员对注册、租户、站点和密钥做过的操作。</p></div></div>
             {overview.audit.length === 0 && <p className="cloud-center-empty">还没有记录。</p>}
             {overview.audit.map((row, index) => (
               <div className="cloud-list-row" key={`${row.at}-${index}`}>
@@ -384,6 +430,7 @@ export default function CloudAdminView() {
               </div>
             ))}
           </div>
+          </section>}
         </>
       )}
 
