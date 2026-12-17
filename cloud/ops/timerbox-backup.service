@@ -7,6 +7,7 @@ Type=oneshot
 User=10001
 Group=10001
 WorkingDirectory=/opt/timerbox
+EnvironmentFile=/etc/timerbox/backup.env
 ExecStart=/bin/sh /opt/timerbox/backup.sh
 TimeoutStartSec=15min
 NoNewPrivileges=yes

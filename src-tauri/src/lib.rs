@@ -11,6 +11,7 @@ pub mod commands;
 pub mod config;
 #[path = "../../cloud/src/后台签到.rs"]
 mod daily;
+pub mod daily_store;
 pub mod diag;
 pub mod logger;
 pub mod mac_window;
@@ -393,6 +394,10 @@ pub fn run() {
             commands::poll_workbuddy_login,
             commands::commit_workbuddy_login,
             commands::workbuddy_login_state,
+            commands::start_xingchi_login,
+            commands::poll_xingchi_login,
+            commands::commit_xingchi_login,
+            commands::cancel_xingchi_login,
             commands::remove_task,
             commands::list_checkin_templates,
             commands::probe_site,
@@ -405,6 +410,8 @@ pub fn run() {
             commands::acknowledge_checkin,
             commands::get_cloud_state,
             commands::cloud_login,
+            commands::cloud_register_code,
+            commands::cloud_register,
             commands::cloud_connect_device,
             commands::cloud_logout,
             commands::get_app_cloud_dashboard,

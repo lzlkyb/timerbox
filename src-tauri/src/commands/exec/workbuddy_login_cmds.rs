@@ -1,16 +1,16 @@
 //! WorkBuddy 登录与续期命令。
 //!
 //! 用户不该去浏览器里翻访问令牌。这里按官方桌面端的方式走：
-//! 申请 state → 交给系统浏览器打开登录页 → 后台轮询直到用户登完 → 存进系统凭据库。
+//! 申请 state → 交给系统浏览器打开登录页 → 后台轮询直到用户登完 → 存进本机加密凭据文件。
 //!
 //! 为什么用系统浏览器而不是内嵌窗口：
 //! - 登录页里还有 Keycloak iframe、企业微信扫码等入口，内嵌窗口要逐个适配；
 //! - 系统浏览器是用户已登录的真实环境，不用处理 UA / 三方 Cookie；
 //! - 我们不需要接管任何回调 —— 判定归服务端，靠 state 轮询，没有任何 code 要换。
 //!
-//! 凭据落点：与手工令牌共用同一个 keyring 条目（`TimerBox.Daily` / 任务 id），
-//! 内容是整段 JSON。这样「换授权」「撤销」这些既有路径一行都不用改，也不会出现
-//! 「登录存一份、手工存一份」两个真相。
+//! 凭据落点：与手工令牌共用同一份本机加密存储（`daily_store`，键是任务 id），
+//! 内容是整段 JSON。整份授权约 6.5 KB，超过 Windows 凭据管理器的单条上限，
+//! 所以不能放进系统凭据库。
 
 use super::*;
 use crate::commands::TaskCreatePlan;
@@ -153,8 +153,9 @@ pub async fn commit_workbuddy_login(
 ///
 /// 返回剩余天数；`None` 表示不知道（旧版手工令牌）。
 #[tauri::command]
-pub fn workbuddy_login_state(task_id: String) -> Result<Option<i64>, String> {
-    let Ok(saved) = load_token(&task_id) else {
+pub fn workbuddy_login_state(app: AppHandle, task_id: String) -> Result<Option<i64>, String> {
+    let state = app.state::<AppState>();
+    let Ok(saved) = load_token(&state.data_dir, &task_id) else {
         return Ok(None);
     };
     let Ok(auth) = serde_json::from_str::<WorkbuddyAuth>(&saved) else {

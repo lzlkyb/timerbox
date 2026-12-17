@@ -18,7 +18,10 @@ pub(super) fn sanitize_swaps_reversed_range_and_clamps() {
     *max_step = 25_000;
     sanitize(&mut c).unwrap();
     assert_eq!(c.sleep_gap_secs, MAX_GAP_SECS);
-    assert_eq!(c.tasks[0].spec.step_range(), Some((25_000, 30_000, true)));
+    assert_eq!(
+        c.tasks[0].spec.step_range(),
+        Some((25_000, 30_000, true, true))
+    );
 }
 
 #[test]

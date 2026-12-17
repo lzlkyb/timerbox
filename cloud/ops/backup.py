@@ -1,10 +1,12 @@
 """Host-side SQLite online backup and isolated restore drill for TimerBox."""
 
 import argparse
+import base64
 import filecmp
 import gzip
 import hashlib
 import os
+import secrets
 import re
 import shutil
 import sqlite3
@@ -19,7 +21,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "data" / "timerbox.db"
 LOCAL = ROOT / "backups"
-ARCHIVE = re.compile(r"timerbox-[0-9]{8}-[0-9]{6}(?:-[0-9]{6}-([a-f0-9]{64}))?\.db\.gz")
+ARCHIVE = re.compile(r"timerbox-[0-9]{8}-[0-9]{6}(?:-[0-9]{6}-([a-f0-9]{64}))?\.db\.gz(?:\.enc)?")
+ENCRYPTED_SUFFIX = ".enc"
+ENCRYPTED_MAGIC = b"TBK1"
 CORE = ("tenants", "devices", "tasks", "credentials", "runs", "channels", "cloud_jobs")
 CHUNK = 1024 * 1024
 
@@ -37,13 +41,69 @@ def snapshot(dest):
             src.backup(dst, pages=256, progress=progress)
 
 
+def backup_key():
+    raw = os.environ.get("TIMERBOX_BACKUP_KEY", "")
+    try:
+        key = base64.b64decode(raw, validate=True)
+    except (ValueError, base64.binascii.Error) as error:
+        raise ValueError("TIMERBOX_BACKUP_KEY 必须是 32 字节密钥的 Base64") from error
+    if len(key) != 32:
+        raise ValueError("TIMERBOX_BACKUP_KEY 必须解码为 32 字节")
+    return key
+
+
+def encrypt_gzip(source, dest):
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    nonce = secrets.token_bytes(12)
+    encryptor = Cipher(algorithms.AES(backup_key()), modes.GCM(nonce)).encryptor()
+    with source.open("rb") as src, dest.open("xb") as out:
+        out.write(ENCRYPTED_MAGIC + nonce)
+        while block := src.read(CHUNK):
+            out.write(encryptor.update(block))
+        out.write(encryptor.finalize())
+        out.write(encryptor.tag)
+
+
+def decrypt_gzip(source, dest):
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    size = source.stat().st_size
+    with source.open("rb") as src:
+        header = src.read(16)
+        if len(header) != 16 or header[:4] != ENCRYPTED_MAGIC or size < 32:
+            raise ValueError("加密备份格式不正确")
+        src.seek(-16, os.SEEK_END)
+        tag = src.read(16)
+        src.seek(16)
+        decryptor = Cipher(algorithms.AES(backup_key()), modes.GCM(header[4:], tag)).decryptor()
+        remaining = size - 32
+        try:
+            with dest.open("xb") as out:
+                while remaining:
+                    block = src.read(min(CHUNK, remaining))
+                    if not block:
+                        raise ValueError("加密备份被截断")
+                    remaining -= len(block)
+                    out.write(decryptor.update(block))
+                out.write(decryptor.finalize())
+        except InvalidTag as error:
+            dest.unlink(missing_ok=True)
+            raise ValueError("备份认证失败：密钥不匹配或文件已损坏") from error
+
+
 def drill(archive, parent=None):
     match = ARCHIVE.fullmatch(archive.name)
     if not match:
         raise ValueError("请保留 TimerBox 原始备份文件名")
     with tempfile.TemporaryDirectory(prefix=".restore-", dir=parent) as work:
         restored = Path(work) / "timerbox.db"
-        with gzip.open(archive, "rb") as src, restored.open("xb") as dst:
+        packed = archive
+        if archive.name.endswith(ENCRYPTED_SUFFIX):
+            packed = Path(work) / "snapshot.gz"
+            decrypt_gzip(archive, packed)
+        with gzip.open(packed, "rb") as src, restored.open("xb") as dst:
             shutil.copyfileobj(src, dst, CHUNK)
         if match[1]:
             digest = hashlib.sha256()
@@ -99,7 +159,10 @@ def backup(mirror):
                 dst.write(block)
         db.unlink()
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        staged = packed.rename(Path(work) / f"timerbox-{stamp}-{digest.hexdigest()}.db.gz")
+        encrypted = Path(work) / f"timerbox-{stamp}-{digest.hexdigest()}.db.gz.enc"
+        encrypt_gzip(packed, encrypted)
+        packed.unlink()
+        staged = encrypted
         drill(staged, work)
         local = publish(staged, LOCAL)
 

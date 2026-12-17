@@ -30,6 +30,35 @@
   {% endif %}
 
   <section class="panel">
+    <h2>账号安全</h2>
+    <p class="muted small">改自己的密码要验证当前密码；改完所有网页会话立即失效，包括这次登录。忘记密码时用提前生成的恢复码，在登录页重置——系统没有配置发信邮箱，不会发邮件链接。</p>
+    {% if !new_recovery.is_empty() %}
+    <div class="codebox">
+      <b>{{ new_recovery }}</b>
+      <p class="muted small">恢复码只显示这一次，请离线保存。只用于重置管理员密码，用掉即作废。</p>
+    </div>
+    {% endif %}
+    <form method="post" action="/admin/account/password" class="inline-form">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <label>当前密码
+        <input type="password" name="old_password" required autocomplete="current-password">
+      </label>
+      <label>新密码
+        <input type="password" name="new_password" minlength="10" maxlength="200" required autocomplete="new-password">
+      </label>
+      <button type="submit">修改密码</button>
+    </form>
+    <form method="post" action="/admin/account/recovery">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <details class="confirm-action confirm-action-neutral">
+        <summary>生成新的恢复码</summary>
+        <p>旧恢复码会立即作废，新码只显示一次。</p>
+        <button type="submit">确认生成</button>
+      </details>
+    </form>
+  </section>
+
+  <section class="panel">
     <h2>注册方式</h2>
     <p class="muted small">当前：{{ registration }}。开放注册需要先配置系统发信邮箱，新用户默认是 free 套餐（任务、凭据、每日云端执行都有配额）。</p>
     <form method="post" action="/admin/registration" class="inline-form">

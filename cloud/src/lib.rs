@@ -29,6 +29,7 @@ pub mod outbound;
 pub mod quota;
 #[path = "执行读数.rs"]
 pub mod readings;
+pub mod registration;
 pub mod repo;
 pub mod retention;
 pub mod rotation;

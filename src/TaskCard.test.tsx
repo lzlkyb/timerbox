@@ -39,6 +39,7 @@ const zeppTask: TaskConfig = {
   min_step: 0,
   max_step: 10000,
   verify: true,
+  auto_bind: true,
 };
 
 function account(over: Partial<Account> = {}): Account {
@@ -292,6 +293,30 @@ describe("刷步任务卡", () => {
     expect(button("保存修改")?.disabled).toBe(false);
     await click("保存修改");
     expect(onCommit).toHaveBeenCalledWith(expect.objectContaining({ account_id: "acc-2" }));
+  });
+
+  it("新账号首次刷步会自动绑定测试设备，可在编辑里关掉", async () => {
+    const onChange = vi.fn();
+    const onCommit = vi.fn(async () => true);
+    await mount(zeppTask, [], false, { onChange, onCommit });
+    await expand();
+    const toggle = host.querySelector<HTMLInputElement>('input[aria-label="自动绑定测试设备"]');
+    expect(toggle, "编辑抽屉里应有自动绑定测试设备的开关").not.toBeNull();
+    expect(toggle!.checked).toBe(true);
+    expect(host.textContent).toContain("否则微信运动不会同步");
+    await act(async () => { toggle!.click(); });
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="自动绑定测试设备"]')!.checked).toBe(false);
+    await click("保存修改");
+    expect(onCommit).toHaveBeenCalledWith(expect.objectContaining({ auto_bind: false }));
+  });
+
+  it("关闭自动绑定后卡片上仍显示为关闭", async () => {
+    await mount({ ...zeppTask, auto_bind: false });
+    await expand();
+    const toggle = host.querySelector<HTMLInputElement>('input[aria-label="自动绑定测试设备"]')!;
+    expect(toggle.checked).toBe(false);
+    expect(host.querySelector(".muted")?.textContent).toBeDefined();
+    expect(host.textContent).toContain("已关闭");
   });
 
   it("云端任务不能直接换绑账号", async () => {

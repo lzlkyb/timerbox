@@ -64,6 +64,7 @@ function keepEdits(mine: TaskConfig, remote: TaskConfig): TaskConfig {
       min_step: mine.min_step,
       max_step: mine.max_step,
       verify: mine.verify,
+      auto_bind: mine.auto_bind ?? true,
     };
   }
   return { ...remote, name: mine.name, schedule: mine.schedule };

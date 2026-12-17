@@ -27,6 +27,16 @@ export interface CloudCtl {
    */
   retryCreds: () => Promise<void>;
   login: (email: string, password: string) => Promise<CloudState>;
+  /** 请求发送注册验证码，返回服务器提示语 */
+  sendRegisterCode: (email: string) => Promise<string>;
+  /** 邮箱验证码注册并登录；成功后的状态与 login 同形 */
+  register: (
+    email: string,
+    code: string,
+    password: string,
+    passwordConfirm: string,
+    terms: boolean,
+  ) => Promise<CloudState>;
   connectDevice: () => Promise<CloudState>;
   logout: () => Promise<void>;
   /** 后端状态变了（比如被吊销）：重读一遍 */
@@ -260,6 +270,43 @@ export function useCloud(): CloudCtl {
     }
   }
 
+  async function sendRegisterCode(email: string): Promise<string> {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const message = await api.cloudRegisterCode(email);
+      setMsg({ kind: "success", text: message });
+      return message;
+    } catch (e) {
+      setMsg({ kind: "error", text: String(e) });
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function register(
+    email: string,
+    code: string,
+    password: string,
+    passwordConfirm: string,
+    terms: boolean,
+  ): Promise<CloudState> {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const s = await api.cloudRegister({ email, code, password, passwordConfirm, terms });
+      setCloud(s);
+      setMsg({ kind: "success", text: s.paired ? "已注册并连接这台设备" : "已注册并登录云端账号" });
+      return s;
+    } catch (e) {
+      setMsg({ kind: "error", text: String(e) });
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function connectDevice(): Promise<CloudState> {
     setBusy(true);
     setMsg(null);
@@ -311,6 +358,8 @@ export function useCloud(): CloudCtl {
     sync,
     retryCreds,
     login,
+    sendRegisterCode,
+    register,
     connectDevice,
     logout,
     reload,

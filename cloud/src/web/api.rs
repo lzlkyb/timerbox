@@ -56,9 +56,14 @@ pub(super) async fn api_runs(
 
 // ---------- 设备：配对、快照、心跳、命令 ----------
 
-pub(super) async fn api_meta() -> impl IntoResponse {
+pub(super) async fn api_meta(State(state): State<AppState>) -> impl IntoResponse {
     let mut meta = crate::version::metadata();
     meta["agentrouter_claim"] = json!(true);
-    meta["registration"] = json!("invite");
+    // 桌面端据此决定要不要显示「注册新账号」；旧服务端没有 register_open，按关闭处理。
+    let mode = crate::settings::registration_mode(&state.pool, &state.config.registration_default)
+        .await
+        .unwrap_or_else(|_| "invite".to_string());
+    meta["registration"] = json!(mode);
+    meta["register_open"] = json!(mode == "open");
     axum::Json(meta)
 }

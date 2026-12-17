@@ -15,12 +15,12 @@ use axum::extract::{Form, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use rand::Rng;
 use serde::Deserialize;
 
 use crate::auth;
+use crate::registration;
 use crate::state::AppState;
-use crate::web::{AppError, Csrf, IsInsecure, notice};
+use crate::web::{AppError, ClientIp, Csrf, IsInsecure, notice};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -65,19 +65,13 @@ fn view(
     }
 }
 
-async fn open(state: &AppState) -> bool {
-    crate::settings::registration_mode(&state.pool, &state.config.registration_default)
-        .await
-        .is_ok_and(|m| m == "open")
-}
-
 async fn register_form(
     State(state): State<AppState>,
     IsInsecure(insecure): IsInsecure,
     Csrf(csrf): Csrf,
     axum::extract::Query(q): axum::extract::Query<CodeQuery>,
 ) -> Response {
-    if !open(&state).await {
+    if !registration::is_open(&state).await {
         return notice("现在没有开放注册。需要账号请联系管理员索取邀请。").into_response();
     }
     view(
@@ -105,6 +99,7 @@ struct SendCodeForm {
 
 async fn send_code(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     IsInsecure(insecure): IsInsecure,
     Csrf(csrf): Csrf,
     Form(form): Form<SendCodeForm>,
@@ -112,29 +107,24 @@ async fn send_code(
     if form.csrf != csrf {
         return Ok((StatusCode::BAD_REQUEST, "页面已过期，请刷新后重试").into_response());
     }
-    if !open(&state).await {
-        return Ok(notice("现在没有开放注册").into_response());
-    }
-    let email = auth::normalize_email(&form.email);
-    if !auth::valid_email(&email) {
-        return Ok(view(
+    match registration::send_code(&state, ip, &form.email).await {
+        Ok(()) => Ok(view(
             csrf,
             form.email,
             String::new(),
-            "邮箱格式不对".into(),
             String::new(),
+            "如果这个邮箱可以注册，验证码已经发出，10 分钟内有效。".into(),
             insecure,
-        ));
-    }
-    if !state.login_failures.allowed(&format!("code:{email}")) {
-        return Ok((
-            StatusCode::TOO_MANY_REQUESTS,
+        )),
+        Err(registration::CodeError::Closed) => Ok(notice("现在没有开放注册").into_response()),
+        Err(e) => Ok((
+            e.status(),
             axum::response::Html(
                 RegisterView {
                     csrf,
-                    email,
+                    email: form.email,
                     code: String::new(),
-                    error: "验证码发得太频繁，请 15 分钟后再试".into(),
+                    error: e.message(),
                     message: String::new(),
                     insecure,
                 }
@@ -142,71 +132,8 @@ async fn send_code(
                 .unwrap_or_default(),
             ),
         )
-            .into_response());
+            .into_response()),
     }
-    let now = chrono::Utc::now().timestamp();
-    let (sent_hour,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM email_codes WHERE created_at > ?")
-            .bind(now - 3600)
-            .fetch_one(&state.pool)
-            .await?;
-    if sent_hour >= 30 {
-        tracing::warn!("注册验证码一小时发送量达到上限");
-        return Ok(view(
-            csrf,
-            email,
-            String::new(),
-            "验证码发送太频繁，请稍后再试".into(),
-            String::new(),
-            insecure,
-        ));
-    }
-    let taken: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM tenants WHERE email = ?")
-        .bind(&email)
-        .fetch_optional(&state.pool)
-        .await?;
-    if taken.is_none() {
-        let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000u32));
-        sqlx::query(
-            "INSERT INTO email_codes (email, code_hash, expires_at, created_at, attempts) \
-             VALUES (?, ?, ?, ?, 0) \
-             ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, \
-               expires_at = excluded.expires_at, created_at = excluded.created_at, attempts = 0",
-        )
-        .bind(&email)
-        .bind(auth::token_hash(&code))
-        .bind(now + 600)
-        .bind(now)
-        .execute(&state.pool)
-        .await?;
-        let body = format!(
-            "你的注册验证码是 {code}，10 分钟内有效。\n\n如果不是你本人操作，忽略这封邮件即可。"
-        );
-        match crate::notify::send_system_mail(&state.config, &email, "TimerBox 注册验证码", &body)
-            .await
-        {
-            Ok(()) => state.login_failures.note_failure(&format!("code:{email}")),
-            Err(e) => {
-                tracing::error!("注册验证码发送失败: {e:#}");
-                return Ok(view(
-                    csrf,
-                    email,
-                    String::new(),
-                    "验证码没能发出去，请稍后再试或联系管理员".into(),
-                    String::new(),
-                    insecure,
-                ));
-            }
-        }
-    }
-    Ok(view(
-        csrf,
-        email,
-        String::new(),
-        String::new(),
-        "如果这个邮箱可以注册，验证码已经发出，10 分钟内有效。".into(),
-        insecure,
-    ))
 }
 
 #[derive(Deserialize)]
@@ -232,92 +159,34 @@ async fn register(
     if form.csrf != csrf {
         return Ok((StatusCode::BAD_REQUEST, "页面已过期，请刷新后重试").into_response());
     }
-    if !open(&state).await {
-        return Ok(notice("现在没有开放注册").into_response());
-    }
     let email = auth::normalize_email(&form.email);
-    let fail = |error: String| {
-        view(
-            csrf.clone(),
-            email.clone(),
-            String::new(),
-            error,
-            String::new(),
-            insecure,
-        )
+    let tenant = match registration::register_account(
+        &state,
+        &form.email,
+        &form.code,
+        &form.password,
+        &form.password_confirm,
+        form.terms.as_deref() == Some("on"),
+    )
+    .await
+    {
+        Ok(t) => t,
+        Err(registration::RegisterError::Closed) => {
+            return Ok(notice("现在没有开放注册").into_response());
+        }
+        Err(e) => {
+            return Ok(view(
+                csrf,
+                email,
+                String::new(),
+                e.message(),
+                String::new(),
+                insecure,
+            ));
+        }
     };
-    if form.terms.as_deref() != Some("on") {
-        return Ok(fail("请先阅读并同意服务条款与隐私说明".into()));
-    }
-    if !auth::valid_email(&email) {
-        return Ok(fail("邮箱格式不对".into()));
-    }
-    if let Err(e) = auth::valid_password(&form.password) {
-        return Ok(fail(e.to_string()));
-    }
-    // 确认密码只用来防手滑：不回显、不落库、不进审计。
-    if form.password_confirm.is_empty() {
-        return Ok(fail("请再输入一次密码".into()));
-    }
-    if form.password != form.password_confirm {
-        return Ok(fail("两次输入的密码不一致".into()));
-    }
-    let now = chrono::Utc::now().timestamp();
-    let row: Option<(String, i64, i64)> =
-        sqlx::query_as("SELECT code_hash, expires_at, attempts FROM email_codes WHERE email = ?")
-            .bind(&email)
-            .fetch_optional(&state.pool)
-            .await?;
-    let Some((hash, expires_at, attempts)) = row else {
-        return Ok(fail("请先获取邮箱验证码".into()));
-    };
-    if expires_at < now {
-        sqlx::query("DELETE FROM email_codes WHERE email = ?")
-            .bind(&email)
-            .execute(&state.pool)
-            .await?;
-        return Ok(fail("验证码已过期，请重新获取".into()));
-    }
-    if hash != auth::token_hash(form.code.trim()) {
-        sqlx::query("DELETE FROM email_codes WHERE email = ? AND attempts >= 4")
-            .bind(&email)
-            .execute(&state.pool)
-            .await?;
-        sqlx::query("UPDATE email_codes SET attempts = attempts + 1 WHERE email = ?")
-            .bind(&email)
-            .execute(&state.pool)
-            .await?;
-        let left = 4i64 - attempts;
-        return Ok(fail(if left <= 0 {
-            "验证码错误次数太多，已作废，请重新获取".into()
-        } else {
-            format!("验证码不对（还可以再试 {left} 次）")
-        }));
-    }
-
-    let tenant =
-        match auth::create_tenant_with_plan(&state.pool, &email, &form.password, false, "free")
-            .await
-        {
-            Ok(t) => t,
-            Err(e) => return Ok(fail(e.to_string())),
-        };
-    sqlx::query("DELETE FROM email_codes WHERE email = ?")
-        .bind(&email)
-        .execute(&state.pool)
-        .await?;
-    state.login_failures.clear(&format!("code:{email}"));
     let csrf_token = auth::random_token(16);
     let token = auth::create_session(&state.pool, tenant, &csrf_token).await?;
-    crate::audit::record(
-        &state.pool,
-        Some(tenant),
-        &email,
-        "tenant.register",
-        "邮箱验证后自助注册（free 套餐）",
-    )
-    .await?;
-    tracing::info!("自助注册成功: {email}");
     Ok(crate::web::redirect_with_cookie(
         "/",
         auth::cookie_header(

@@ -72,14 +72,14 @@ describe("新建任务弹窗", () => {
     await click("后台自动签到");
     const selects = [...host.querySelectorAll<HTMLSelectElement>(".checkin-form select")];
     await act(async () => {
-      selects[0].value = "xingchi";
+      selects[0].value = "agentrouter";
       selects[0].dispatchEvent(new Event("change", { bubbles: true }));
     });
-    await type(input('input[name="access"]'), "test-only-token");
+    await type(input('input[name="alias"]'), "主号");
     await escapeKey();
     expect(host.querySelector(".task-unsaved-dialog")).not.toBeNull();
     await click("继续编辑");
-    expect(input('input[name="access"]').value).toBe("test-only-token");
+    expect(input('input[name="alias"]').value).toBe("主号");
   });
 
   it("点「新建任务」打开模态弹窗，焦点落在弹窗上", async () => {
@@ -133,21 +133,23 @@ describe("新建任务弹窗", () => {
       resolveBind = resolve;
     });
     mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
-      if (name === "bind_xingchi_login") await pending;
+      if (name === "bind_daily_login") await pending;
       return answer(name, args);
     });
 
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    // 用星驰：WorkBuddy 已改走登录流程，这里要测的是「提交中锁住弹窗」
+    // 用账号密码直连（AgentRouter）：WorkBuddy 与星驰都改走一键登录流程，
+    // 这里要测的是「提交中锁住弹窗」
     const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
     await act(async () => {
-      siteSelect.value = "xingchi";
+      siteSelect.value = "agentrouter";
       siteSelect.dispatchEvent(new Event("change", { bubbles: true }));
     });
     await type(input('input[name="alias"]'), "主号");
-    await type(input('input[name="access"]'), "refresh-token-1");
+    await type(input('input[name="login"]'), "me@example.org");
+    await type(input('input[name="password"]'), "pw-1");
     await click("验证并创建任务");
 
     expect(dialog()).not.toBeNull();

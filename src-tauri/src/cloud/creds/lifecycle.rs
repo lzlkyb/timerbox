@@ -233,7 +233,7 @@ pub fn reupload_all(app: &AppHandle) -> Result<usize, String> {
             }),
             TaskSpec::SiteCheckin { .. } => export_site(&state, &cfg, task),
             TaskSpec::DailyCheckin { site } => {
-                crate::commands::daily_payload(*site, task, &st.server_origin())
+                crate::commands::daily_payload(&state.data_dir, *site, task, &st.server_origin())
             }
             TaskSpec::ManualCheckin { .. } => continue,
         };

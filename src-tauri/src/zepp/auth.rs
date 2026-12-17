@@ -170,10 +170,14 @@ pub fn grant_login_tokens(access_token: &str, device_id: &str, is_phone: bool) -
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow!("缺少 app_token"))?
         .to_string();
-    let user_id = info
-        .get("user_id")
-        .map(|v| v.to_string())
-        .ok_or_else(|| anyhow!("缺少 user_id"))?;
+    let user_id = match info.get("user_id") {
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::String(s)) => s.trim().trim_matches('"').to_string(),
+        _ => return Err(anyhow!("缺少 user_id")),
+    };
+    if user_id.is_empty() {
+        return Err(anyhow!("缺少 user_id"));
+    }
 
     Ok(Tokens {
         login_token,

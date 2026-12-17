@@ -216,6 +216,18 @@ describe("添加账号弹窗", () => {
     expect(again[1].value).toBe("");
   });
 
+  it("添加 Zepp 账号时说明：用 Zepp Life 账号，首次刷步自动绑测试设备，不用去第三方网站", async () => {
+    await mount();
+    await click("账号");
+    await click("添加账号");
+    await press(host.querySelector<HTMLButtonElement>(".account-add-choice"), "Zepp Life 刷步账号");
+    const dialog = host.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("不是小米账号");
+    expect(dialog.textContent).toContain("第三方接入");
+    expect(dialog.textContent).toContain("自动绑定一个虚拟测试设备");
+    expect(dialog.textContent).toContain("不需要再去第三方网站");
+  });
+
   it("提交成功后弹窗关闭，账号出现在列表里", async () => {
     await mount();
     await click("账号");

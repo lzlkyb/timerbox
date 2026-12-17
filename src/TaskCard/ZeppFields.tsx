@@ -50,6 +50,26 @@ export default function ZeppFields({
               </label>
 
               <div className="field">
+                <span>自动绑定测试设备</span>
+                <div className="toggle-row">
+                  <label className="switch">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label="自动绑定测试设备"
+                      checked={spec.auto_bind ?? true}
+                      onChange={(e) => {
+                        onChange({ auto_bind: e.target.checked });
+                        onCommit();
+                      }}
+                    />
+                    <span className="track" />
+                  </label>
+                  <span className="muted">{(spec.auto_bind ?? true) ? "已开启" : "已关闭"}</span>
+                </div>
+              </div>
+
+              <div className="field">
                 <span>写入后回读校验</span>
                 <div className="toggle-row">
                   <label className="switch">
@@ -108,6 +128,9 @@ export default function ZeppFields({
 
               <p className="hint">
                 步数区间按执行时间折算，22:00 后使用完整区间。
+              </p>
+              <p className="hint">
+                从未绑定过设备的账号，第一次刷步会自动绑定一个虚拟测试设备（小米手环 2），否则微信运动不会同步。关闭后这类账号只会报「未绑定任何设备」。
               </p>
             </>
           )}

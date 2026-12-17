@@ -158,6 +158,17 @@
 .secondary-access :is(form, .cloud-login-field, input) { min-width: 0; }
 .secondary-access .cloud-error { margin: 0; }
 .secondary-access .cloud-access-actions { flex-wrap: wrap; }
+.secondary-access .cloud-msg { margin: 0; }
+.secondary-access .cloud-code-row { display: flex; align-items: flex-end; gap: 8px; }
+.secondary-access .cloud-code-row .cloud-login-field { flex: 1; }
+.secondary-access .cloud-code-row .btn { flex: none; white-space: nowrap; }
+.secondary-access .cloud-register-hint { margin: 0; color: var(--text-3); font-size: var(--fs-sm); }
+.secondary-access .cloud-terms { display: flex; align-items: flex-start; gap: 8px; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+.secondary-access .cloud-terms input { flex: none; width: auto; margin-top: 3px; }
+.secondary-access .cloud-terms-doc { color: var(--text-3); font-size: var(--fs-sm); line-height: 1.6; }
+.secondary-access .cloud-terms-doc summary { cursor: pointer; color: var(--text-2); }
+.secondary-access .cloud-terms-doc p { margin: 6px 0 0; }
+.secondary-access .cloud-mode-toggle { width: 100%; margin-top: 10px; justify-content: center; }
 
 @media (max-width: 960px) {
   .log-filters { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 155px auto; }

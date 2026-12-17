@@ -80,9 +80,9 @@ export default function AccountAddModal({
           <div className="account-add-platforms">
             <button type="button" onClick={() => onAddDaily("workbuddy")}><strong>WorkBuddy</strong><small>账号登录</small></button>
             <button type="button" onClick={() => onAddDaily("workbuddy-ai")}><strong>WorkBuddy 国际版</strong><small>账号登录</small></button>
-            <button type="button" onClick={() => onAddDaily("xingchi")}><strong>星驰 API</strong><small>续期令牌，一次授权长期自动</small></button>
-            <button type="button" onClick={() => onAddDaily("agentrouter-claim")}><strong>AgentRouter</strong><small>自动领取并核对</small></button>
-            <button type="button" onClick={() => onAddDaily("agentrouter")}><strong>AgentRouter</strong><small>只核验到账</small></button>
+            <button type="button" onClick={() => onAddDaily("xingchi")}><strong>星驰 API</strong><small>登录一次，长期自动续期</small></button>
+            <button type="button" onClick={() => onAddDaily("agentrouter-claim")}><strong>AgentRouter · 自动领取</strong><small>自动领取并核对到账</small></button>
+            <button type="button" onClick={() => onAddDaily("agentrouter")}><strong>AgentRouter · 仅核验</strong><small>只检查到账状态，不自动领取</small></button>
             <button type="button" onClick={() => onAddDaily("jianzhile")}><strong>简直了</strong><small>账号登录</small></button>
           </div>
           <p className="account-add-hint"><CalendarCheck size={15} aria-hidden="true" />签到平台授权时会同时设置签到任务。</p>
@@ -96,6 +96,8 @@ export default function AccountAddModal({
           <label className="field">
             <span>邮箱或手机号</span>
             <input
+              required
+              id="account-add-user"
               autoComplete="username"
               value={user}
               disabled={busy}
@@ -105,13 +107,18 @@ export default function AccountAddModal({
           <label className="field">
             <span>Zepp Life 密码</span>
             <input
+              required
+              id="account-add-password"
               type="password"
-              autoComplete="new-password"
+              autoComplete="current-password"
               value={password}
               disabled={busy}
               onChange={(event) => onPassword(event.target.value)}
             />
           </label>
+          <p className="hint">
+            请用 Zepp Life App 注册的账号（不是小米账号）。首次使用请在 App 里「我的 → 第三方接入」绑定微信运动；从未绑定过设备的账号第一次刷步时软件会自动绑定一个虚拟测试设备，不需要再去第三方网站。
+          </p>
           <div className="modal-actions">
             <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
               取消

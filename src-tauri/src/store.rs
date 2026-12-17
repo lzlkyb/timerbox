@@ -6,10 +6,11 @@
 //!
 //! 旧版本写下的 AES-128-CBC 文件仍能读（[`decrypt`] 按前缀自动识别），
 //! 下次保存时升级成新格式。旧密钥 `APP_KEY` 只为兼容存量文件保留，
-//! 不再用于任何新数据。系统凭据库确实不可用时，[`encrypt`] 会退回旧格式
-//! 并打一条警告，保证软件仍可用、存量数据不丢。
+//! 不再用于任何新数据。系统凭据库不可用时，新数据不落盘；旧格式只用于解密和迁移。
 
-use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+#[cfg(test)]
+use aes::cipher::BlockEncryptMut;
+use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Result, anyhow};
@@ -17,6 +18,7 @@ use base64::Engine;
 use rand::RngCore;
 use std::sync::OnceLock;
 
+#[cfg(test)]
 type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 
@@ -34,12 +36,12 @@ const VAULT_ID: &str = "local-data-key";
 
 static LOCAL_KEY: OnceLock<Option<[u8; 32]>> = OnceLock::new();
 
-/// 取设备本地密钥；凭据库读不到就缓存为 None，本次运行统一退回旧格式。
+/// 取设备本地密钥；凭据库不可用时拒绝写入新凭据。
 fn local_key() -> Option<[u8; 32]> {
     *LOCAL_KEY.get_or_init(|| match load_or_create_key() {
         Ok(key) => Some(key),
         Err(e) => {
-            log::warn!("系统凭据库不可用，本地数据暂时沿用旧加密格式: {e}");
+            log::warn!("系统凭据库不可用，本地数据无法安全保存: {e}");
             None
         }
     })
@@ -63,11 +65,9 @@ fn load_or_create_key() -> Result<[u8; 32], String> {
 
 /// 明文 -> `v2:` + base64(12 字节 nonce || AES-256-GCM 密文与 tag)。
 ///
-/// 系统凭据库不可用时退回旧 CBC 格式（见模块文档）。
+/// 系统凭据库不可用时拒绝保存，避免继续生成可被固定密钥解开的新密文。
 pub fn encrypt(plain: &[u8]) -> Result<String> {
-    let Some(key) = local_key() else {
-        return encrypt_legacy(plain);
-    };
+    let key = local_key().ok_or_else(|| anyhow!("系统凭据库不可用，无法安全保存本地数据"))?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| anyhow!("本地密钥初始化失败"))?;
     let mut nonce = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce);
@@ -108,6 +108,7 @@ fn decrypt_v2(body: &str) -> Result<Vec<u8>> {
 }
 
 /// 旧格式：base64(IV || 密文)，AES-128-CBC + PKCS7，无认证。
+#[cfg(test)]
 fn encrypt_legacy(plain: &[u8]) -> Result<String> {
     let mut iv = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut iv);

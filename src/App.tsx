@@ -283,7 +283,10 @@ export default function App() {
             newCheckin={newCheckin}
             onNewCheckin={setNewCheckin}
             onAddTask={site.addTask}
-            onReload={async () => { await data.refreshConfig(); }}
+            onReload={async () => {
+              const refreshed = await data.refreshConfig();
+              if (!refreshed) throw new Error("配置刷新失败，请稍后重试");
+            }}
             onConfirmManual={async (id, day) => {
               await api.confirmManualCheckin(id, day);
               await data.refreshConfig();

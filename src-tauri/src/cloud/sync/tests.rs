@@ -19,6 +19,7 @@ fn cfg() -> AppConfig {
                     min_step: 100,
                     max_step: 200,
                     verify: true,
+                    auto_bind: true,
                 },
             },
             TaskConfig {
@@ -428,6 +429,7 @@ fn zepp_account_id_is_sent_only_when_the_cloud_supports_it() {
         min_step: 100,
         max_step: 200,
         verify: true,
+        auto_bind: true,
     };
     let unbound = snapshot_with_capability(&c, false, true);
     assert!(

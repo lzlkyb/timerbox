@@ -4,9 +4,10 @@ use super::*;
 pub(super) fn defaults_are_reasonable() {
     let c = AppConfig::default();
     assert_eq!(c.tasks.len(), 1);
-    let (lo, hi, verify) = c.tasks[0].spec.step_range().unwrap();
+    let (lo, hi, verify, auto_bind) = c.tasks[0].spec.step_range().unwrap();
     assert_eq!((lo, hi), (18000, 25000));
     assert!(verify);
+    assert!(auto_bind, "默认开启自动绑设备");
     assert!(c.autostart);
     assert_eq!(c.tasks[0].schedule.times.len(), 3);
 }

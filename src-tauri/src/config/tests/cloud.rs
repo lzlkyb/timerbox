@@ -155,6 +155,7 @@ pub(super) fn zepp_needs_a_bound_enabled_account_and_one_cloud_task_per_account(
         min_step: 18_000,
         max_step: 25_000,
         verify: true,
+        auto_bind: true,
     };
     assert_eq!(cfg.cloud_blocker(&cfg.tasks[0]), None);
     // 同一账号再来一条云端刷步任务：拒绝
@@ -190,6 +191,7 @@ pub(super) fn saving_refuses_to_keep_a_task_in_the_cloud_once_its_precondition_b
         min_step: 18_000,
         max_step: 25_000,
         verify: true,
+        auto_bind: true,
     };
     cfg.tasks[0].cloud = true;
     sanitize(&mut cfg).expect("绑定的账号启用且有密码 + 云端刷步：合法");

@@ -320,6 +320,7 @@ pub(super) fn migrate_legacy(val: &mut serde_json::Value) {
             min_step,
             max_step,
             verify,
+            auto_bind: true,
         },
     };
     let tasks = obj

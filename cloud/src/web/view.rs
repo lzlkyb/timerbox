@@ -12,6 +12,14 @@ pub(super) struct LoginView {
 }
 
 #[derive(Template)]
+#[template(path = "forgot.html")]
+pub(super) struct ForgotView {
+    pub(super) csrf: String,
+    pub(super) email: String,
+    pub(super) error: String,
+}
+
+#[derive(Template)]
 #[template(path = "join.html")]
 pub(super) struct JoinView {
     pub(super) csrf: String,
@@ -119,6 +127,8 @@ pub(super) struct AdminView {
     pub(super) workers: Vec<crate::workers::WorkerSnapshot>,
     pub(super) new_code: String,
     pub(super) new_code_url: String,
+    /// 给用户重置后的临时密码，只在本次响应里显示一次；普通改密为空。
+    pub(super) new_password: String,
     pub(super) error: String,
 }
 

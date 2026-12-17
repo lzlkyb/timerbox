@@ -538,3 +538,227 @@ async fn web_admin_ops_keep_working_after_shared_logic_extraction() {
         .unwrap();
     assert_eq!(count.0, 0, "非法站点不应落库");
 }
+
+#[tokio::test]
+async fn admin_can_set_or_reset_user_password_but_not_its_own() {
+    let t = setup().await;
+    let admin = auth::create_tenant(&t.pool, "admin@example.com", "password-123", true)
+        .await
+        .unwrap();
+    let user = auth::create_tenant(&t.pool, "user@example.com", "password-123", false)
+        .await
+        .unwrap();
+    let (admin_token, _) = app_login(&t.app, "admin@example.com", "password-123").await;
+    let (old_session, _) = app_login(&t.app, "user@example.com", "password-123").await;
+
+    // 指定新密码：不回显明文，旧会话失效，只有新密码能登录
+    let res = send(
+        &t.app,
+        api(
+            "POST",
+            &format!("/api/app/admin/tenants/{}/password", user.0),
+            Some(&admin_token),
+            Some(json!({"mode": "set", "password": "new-password-123"})),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    assert_eq!(body["ok"], true);
+    assert!(body["temporary_password"].is_null(), "set 模式不该回显密码");
+    assert_eq!(
+        send(&t.app, api("GET", "/api/app/me", Some(&old_session), None))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED,
+        "改密必须吊销旧会话"
+    );
+    assert!(
+        auth::login_tenant(&t.pool, "user@example.com", "password-123")
+            .await
+            .unwrap()
+            .is_none(),
+        "旧密码不该还能登录"
+    );
+    assert!(
+        auth::login_tenant(&t.pool, "user@example.com", "new-password-123")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // 重置：服务端生成临时密码，只在这一次响应里返回
+    let res = send(
+        &t.app,
+        api(
+            "POST",
+            &format!("/api/app/admin/tenants/{}/password", user.0),
+            Some(&admin_token),
+            Some(json!({"mode": "reset", "password": ""})),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let temp = body["temporary_password"]
+        .as_str()
+        .expect("reset 模式应回显临时密码")
+        .to_string();
+    assert!(temp.len() >= 10);
+    assert!(
+        auth::login_tenant(&t.pool, "user@example.com", &temp)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // 管理员账号受保护：只能走「账号安全」里验旧密码的流程
+    let res = send(
+        &t.app,
+        api(
+            "POST",
+            &format!("/api/app/admin/tenants/{}/password", admin.0),
+            Some(&admin_token),
+            Some(json!({"mode": "reset"})),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    // 普通用户不能拿自己的 token 改别人密码
+    let (user_token, _) = app_login(&t.app, "user@example.com", &temp).await;
+    let res = send(
+        &t.app,
+        api(
+            "POST",
+            &format!("/api/app/admin/tenants/{}/password", admin.0),
+            Some(&user_token),
+            Some(json!({"mode": "reset"})),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // 审计只记动作，不记任何明文密码
+    let details: Vec<(String,)> = sqlx::query_as("SELECT detail FROM audit")
+        .fetch_all(&t.pool)
+        .await
+        .unwrap();
+    let raw = format!("{details:?}");
+    for secret in ["new-password-123", &temp] {
+        assert!(!raw.contains(secret), "审计里不该出现密码明文");
+    }
+}
+
+#[tokio::test]
+async fn admin_own_password_change_and_recovery_code_reset() {
+    let t = setup().await;
+    let admin = auth::create_tenant(&t.pool, "admin@example.com", "password-123", true)
+        .await
+        .unwrap();
+    let (token, _) = app_login(&t.app, "admin@example.com", "password-123").await;
+
+    // 旧密码错了要拒绝，且不能把会话弄坏
+    let res = send(
+        &t.app,
+        api(
+            "POST",
+            "/api/app/admin/account/password",
+            Some(&token),
+            Some(json!({"old_password": "wrong-password", "new_password": "brand-new-password"})),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(res).await["error"], "当前密码不正确");
+
+    // 正确旧密码：改完所有会话失效
+    let res = send(
+        &t.app,
+        api(
+            "POST",
+            "/api/app/admin/account/password",
+            Some(&token),
+            Some(json!({"old_password": "password-123", "new_password": "brand-new-password"})),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["session_expired"], true);
+    assert_eq!(
+        send(&t.app, api("GET", "/api/app/me", Some(&token), None))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(
+        auth::login_tenant(&t.pool, "admin@example.com", "brand-new-password")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // 线上没配 SMTP：恢复码由管理员在运维页生成，服务端只存 hash
+    let state = AppState::new(t.pool.clone(), Keyring::new([7u8; 32]), t.cfg.clone());
+    let code = timerbox_cloud::admin::generate_recovery_code(&state, admin, "admin@example.com")
+        .await
+        .unwrap();
+    let stored: (String,) = sqlx::query_as("SELECT value FROM settings WHERE key = ?")
+        .bind(settings::ADMIN_RECOVERY_HASH)
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_ne!(stored.0, code, "库里只能存 hash");
+    assert_eq!(stored.0, auth::token_hash(&code));
+
+    // 走 /forgot 用恢复码重置
+    let res = send(
+        &t.app,
+        Request::builder()
+            .uri("/forgot")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let csrf = cookie_value(&res, "tb_csrf").unwrap();
+    let submit = |body: String, csrf: String| {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/forgot")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, format!("tb_csrf={csrf}"))
+            .body(Body::from(body))
+            .unwrap();
+        send(&t.app, req)
+    };
+    let res = submit(
+        format!(
+            "email=admin%40example.com&code={code}&password=recovered-password-123&_csrf={csrf}"
+        ),
+        csrf.clone(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(body_text(res).await.contains("密码已重置"));
+    assert!(
+        auth::login_tenant(&t.pool, "admin@example.com", "recovered-password-123")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // 恢复码用掉即作废，错误邮箱也不能重置
+    let res = submit(
+        format!("email=admin%40example.com&code={code}&password=another-password-123&_csrf={csrf}"),
+        csrf.clone(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(body_text(res).await.contains("邮箱或恢复码不正确"));
+    assert!(
+        auth::login_tenant(&t.pool, "admin@example.com", "another-password-123")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

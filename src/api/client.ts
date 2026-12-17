@@ -53,6 +53,27 @@ export const api = {
     plan?: TaskCreatePlan,
   ) => invoke<string>("bind_xingchi_login", { ...args, plan }),
   /**
+   * 星驰授权窗口：应用打开隔离的有头浏览器登录页，用户在窗口里登录一次。
+   * 返回 `state`，之后用 `pollXingchiLogin` 等结果。
+   */
+  startXingchiLogin: () => invoke<{ state: string }>("start_xingchi_login"),
+  /** 轮询一次星驰登录结果。`status` 为 `pending` 时前端隔两秒再问 */
+  pollXingchiLogin: (state: string) =>
+    invoke<
+      | { status: "pending" }
+      | { status: "ready"; login: string; expires_at: number }
+      | { status: "failed"; reason: string }
+    >("poll_xingchi_login", { state }),
+  /** 星驰登录成功后落盘：建任务或更新已有账号的授权 */
+  commitXingchiLogin: (args: {
+    state: string;
+    alias: string;
+    target?: string;
+    plan?: TaskCreatePlan;
+  }) => invoke<string>("commit_xingchi_login", args),
+  /** 取消星驰登录：关闭授权窗口并清理临时浏览器配置 */
+  cancelXingchiLogin: () => invoke<void>("cancel_xingchi_login"),
+  /**
    * WorkBuddy 登录：申请会话并打开系统浏览器。
    * 返回 `state` 与要展示的地址，之后用 `pollWorkbuddyLogin` 等结果。
    */
@@ -125,6 +146,24 @@ export const api = {
   getCloudState: () => invoke<CloudState>("get_cloud_state"),
   cloudLogin: (email: string, password: string) =>
     invoke<CloudState>("cloud_login", { email, password }),
+  /** 请求发送注册验证码；返回服务器的提示语（不泄露邮箱是否已注册） */
+  cloudRegisterCode: (email: string) =>
+    invoke<string>("cloud_register_code", { email }),
+  /** 邮箱验证码注册并登录云端账号（成功后自动连接本设备） */
+  cloudRegister: (payload: {
+    email: string;
+    code: string;
+    password: string;
+    passwordConfirm: string;
+    terms: boolean;
+  }) =>
+    invoke<CloudState>("cloud_register", {
+      email: payload.email,
+      code: payload.code,
+      password: payload.password,
+      passwordConfirm: payload.passwordConfirm,
+      terms: payload.terms,
+    }),
   cloudConnectDevice: () => invoke<CloudState>("cloud_connect_device"),
   cloudLogout: () => invoke<CloudState>("cloud_logout"),
   getAppCloudDashboard: () => invoke<AppCloudDashboard>("get_app_cloud_dashboard"),

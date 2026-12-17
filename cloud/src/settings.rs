@@ -5,6 +5,8 @@ use sqlx::SqlitePool;
 
 pub const REGISTRATION: &str = "registration"; // invite | open | closed
 pub const KEY_VERSION: &str = "credential_key_version";
+/// 管理员恢复码的哈希（不是码本身）。生成时覆盖，用掉或重新生成即作废。
+pub const ADMIN_RECOVERY_HASH: &str = "admin_recovery_hash";
 
 pub async fn get(pool: &SqlitePool, key: &str) -> Result<Option<String>> {
     let row: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = ?")

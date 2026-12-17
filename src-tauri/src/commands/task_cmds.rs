@@ -161,6 +161,7 @@ pub fn add_zepp_tasks_core(
                 min_step: 18000,
                 max_step: 25000,
                 verify: true,
+                auto_bind: true,
             },
         });
         ids.push(id);
@@ -280,7 +281,7 @@ pub fn remove_task_core(state: &AppState, task_id: &str) -> Result<(), String> {
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
     state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
-    if daily && let Err(error) = super::forget_daily(task_id) {
+    if daily && let Err(error) = super::forget_daily(&state.data_dir, task_id) {
         // 本机凭据清理失败也要继续撤销远端任务。
         log::warn!("{error}");
     }
@@ -405,7 +406,7 @@ mod tests {
             assert!(ids[0].starts_with("zepp-step"));
             assert!(matches!(
                 &task.spec,
-                TaskSpec::ZeppStep { account_id, min_step: 18000, max_step: 25000, verify: true }
+                TaskSpec::ZeppStep { account_id, min_step: 18000, max_step: 25000, verify: true, auto_bind: true }
                     if account_id == account
             ));
         }

@@ -289,7 +289,7 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
         }
         TaskSpec::SiteCheckin { .. } => export_site(&state, &cfg, task)?,
         TaskSpec::DailyCheckin { site } => {
-            crate::commands::daily_payload(*site, task, &st.server_origin())?
+            crate::commands::daily_payload(&state.data_dir, *site, task, &st.server_origin())?
         }
         TaskSpec::ManualCheckin { .. } => return Err("人工签到提醒只能在本地执行".into()),
     };
@@ -329,8 +329,50 @@ pub(crate) fn require_handoff(state: &AppState) -> Result<(), String> {
     CloudClient::new(&st.server_origin(), &st.token)?.require_handoff()
 }
 
+/// 云端连接不可用时，只把指定任务切回本机；其它任务仍需保留自己的交接记录。
+fn switch_to_local_offline(next: &mut config::AppConfig, task_id: &str) -> Result<(), String> {
+    let task = next
+        .tasks
+        .iter_mut()
+        .find(|task| task.id == task_id)
+        .ok_or("任务不存在")?;
+    if task.cloud {
+        task.cloud = false;
+        if next.handoffs.remove(task_id).is_some() {
+            // 云端无法确认在途运行是否完成，先保持暂停，避免本机重复执行。
+            task.enabled = false;
+        }
+    }
+    Ok(())
+}
+
 pub fn disable(app: &AppHandle, task_id: &str) -> Result<(), String> {
     let state = app.state::<AppState>();
+    let st = store::load(&state.data_dir);
+    if !st.paired() {
+        // Revoked or signed-out devices cannot request a server handoff.
+        // Persist the local fallback so the task can resume after restart.
+        let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = cfg.clone();
+        let was_cloud = next
+            .tasks
+            .iter()
+            .find(|task| task.id == task_id)
+            .ok_or("任务不存在")?
+            .cloud;
+        switch_to_local_offline(&mut next, task_id)?;
+        if was_cloud {
+            config::save(&state.data_dir, &next)
+                .map_err(|e| format!("保存本地执行位置失败：{e}"))?;
+            state
+                .sched
+                .update_tracks(crate::app_state::tracks_of(&next));
+            *cfg = next;
+            drop(cfg);
+            refresh_tray_title(app);
+        }
+        return Err("已在本机切回执行；云端连接不可用，无法核实最后一次交接结果，请先检查执行日志再启用任务。".into());
+    }
     require_handoff(&state)?;
     // 先在本机把云端最新的那份凭据接回来，再改配置。
     //
@@ -348,6 +390,46 @@ pub fn disable(app: &AppHandle, task_id: &str) -> Result<(), String> {
     match warning {
         Some(w) => Err(format!("已切回本机，但授权需要重新确认：{w}")),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_switch_removes_only_the_selected_task_handoff() {
+        let mut first = config::TaskConfig::default_zepp_step();
+        first.id = "first".into();
+        first.cloud = true;
+        let mut second = config::TaskConfig::default_zepp_step();
+        second.id = "second".into();
+        second.cloud = true;
+        let mut cfg = config::AppConfig {
+            tasks: vec![first, second],
+            ..Default::default()
+        };
+        for id in ["first", "second"] {
+            cfg.handoffs.insert(
+                id.into(),
+                config::Handoff {
+                    id: format!("handoff-{id}"),
+                    version: 1,
+                    pending: true,
+                    cloud: true,
+                    last: Default::default(),
+                    claim_day: None,
+                },
+            );
+        }
+
+        switch_to_local_offline(&mut cfg, "first").unwrap();
+
+        assert!(!cfg.tasks[0].cloud);
+        assert!(!cfg.tasks[0].enabled);
+        assert!(!cfg.handoffs.contains_key("first"));
+        assert!(cfg.tasks[1].cloud);
+        assert!(cfg.handoffs.contains_key("second"));
     }
 }
 
@@ -389,12 +471,12 @@ fn restore_daily_from_cloud(state: &AppState, task_id: &str) -> Result<(), Strin
         }
     };
     // 形状不对就不要往回写：宁可让执行时报「需要重新授权」，也不能把坏数据
-    // 写进系统凭据管理器，那样连原始内容都找不回来。
+    // 写进本机凭据，那样连原始内容都找不回来。
     if crate::commands::daily_payload_check(*site, &payload).is_err() {
         return Err("云端凭据格式不正确，请重新授权".into());
     }
     let packed = serde_json::to_string(&payload).map_err(|_| "云端凭据无法序列化")?;
-    crate::commands::store_daily_token(task_id, &packed)?;
+    crate::commands::store_daily_token(&state.data_dir, task_id, &packed)?;
     log::info!("已把云端最新凭据接回本机（{task_id}）");
     Ok(())
 }

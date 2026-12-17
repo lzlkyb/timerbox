@@ -45,6 +45,8 @@ export function normalizeConfig(input: AppConfig): AppConfig {
       // 区间反向不是错误输入，是「用户先填大后填小」，静默交换比报错友好
       min_step: Math.min(a, b),
       max_step: Math.max(a, b),
+      // 旧配置没有这个字段：默认开启（与后端 serde default 一致）
+      auto_bind: t.auto_bind ?? true,
     };
   });
   return {

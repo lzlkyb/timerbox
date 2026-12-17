@@ -392,6 +392,8 @@ pub struct LoginFailures {
     inner: std::sync::Mutex<HashMap<String, FailWindow>>,
 }
 
+const MAX_TRACKED_FAILURES: usize = 16_384;
+
 #[derive(Clone, Copy)]
 struct FailWindow {
     count: u32,
@@ -421,6 +423,19 @@ impl LoginFailures {
     pub fn note_failure(&self, key: &str) {
         let now = Utc::now().timestamp();
         let mut m = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // Login keys include attacker-controlled email addresses and source IPs.
+        // Bound this process-local cache so unique-key traffic cannot grow it forever.
+        if !m.contains_key(key) && m.len() >= MAX_TRACKED_FAILURES {
+            m.retain(|_, w| now - w.first < FAIL_WINDOW_SECS);
+            if m.len() >= MAX_TRACKED_FAILURES
+                && let Some(oldest) = m
+                    .iter()
+                    .min_by_key(|(_, window)| window.first)
+                    .map(|(key, _)| key.clone())
+            {
+                m.remove(&oldest);
+            }
+        }
         let w = m.entry(key.to_string()).or_insert(FailWindow {
             count: 0,
             first: now,

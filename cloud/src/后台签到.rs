@@ -522,13 +522,15 @@ mod tests {
     #[test]
     fn xingchi_real_responses() {
         // GET /api/v1/user/checkin（未签到）
+        // 报文里的 today 必须用当天日期：parse 会核对它和今天是否一致，
+        // 写死某一天的话，第二天这条测试就会因为「跨天」判 Unknown。
+        let day = today();
         let ready = json!({
             "code": 0, "message": "success",
             "data": {"enabled": true, "amount": 300, "claimed_today": false,
-                     "today": "2026-12-16", "last_checkin_date": "2026-12-15",
+                     "today": day, "last_checkin_date": "2026-12-15",
                      "total_count": 10, "total_amount": 3000}
         });
-        let today = "2026-12-16";
         // 复用 parse 的日期一致性判定：today 与当天不符时必须是 Unknown
         assert_eq!(parse(Site::Xingchi, &ready), State::Ready);
 
@@ -551,7 +553,6 @@ mod tests {
         let dup = json!({"code": 409, "message": "already checked in today",
                          "reason": "CHECKIN_ALREADY_CLAIMED"});
         assert!(receipt(Site::Xingchi, &dup).reward.is_none());
-        let _ = today;
 
         // 跨天：服务端 today 不是今天时不能凭旧报文判 Ready/Signed
         let stale = json!({"code": 0, "data": {"enabled": true, "claimed_today": false,

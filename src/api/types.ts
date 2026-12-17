@@ -30,7 +30,7 @@ export type LoginStrategy = "token" | "password";
 /** 支持账号密码直连的站点：登录接口没开人机验证的那几家。 */
 export const PASSWORD_SITES: DailySite[] = ["agentrouter", "agentrouter-claim", "jianzhile"];
 export type TaskSpec =
-  | { kind: "zepp-step"; account_id: string; min_step: number; max_step: number; verify: boolean }
+  | { kind: "zepp-step"; account_id: string; min_step: number; max_step: number; verify: boolean; auto_bind?: boolean }
   | { kind: "site-checkin"; template: string; connection: string }
   | { kind: "daily-checkin"; site: DailySite }
   | { kind: "manual-checkin"; site: string; confirmed_day?: string | null };
@@ -63,7 +63,7 @@ export type TaskConfig = ZeppStepTask | SiteCheckinTask | ManualCheckinTask | (T
  * 签到任务的模板与授权引用不在其中：它们只经绑定、解绑命令变更。
  */
 export type TaskPatch = Partial<Pick<TaskBase, "name" | "enabled">> &
-  Partial<Pick<Extract<TaskSpec, { kind: "zepp-step" }>, "account_id" | "min_step" | "max_step" | "verify">>;
+  Partial<Pick<Extract<TaskSpec, { kind: "zepp-step" }>, "account_id" | "min_step" | "max_step" | "verify" | "auto_bind">>;
 
 /** 新建刷步任务：界面多选账号，保存时按账号拆成 N 条单账号任务 */
 export interface ZeppTaskPlan {
@@ -86,6 +86,7 @@ export function specOf(t: TaskConfig): TaskSpec {
     min_step: t.min_step,
     max_step: t.max_step,
     verify: t.verify,
+    auto_bind: t.auto_bind ?? true,
   };
 }
 
@@ -362,7 +363,9 @@ export interface CloudMeta {
   api_version: number;
   /** 老服务未声明快照协议时，桌面端返回 0。 */
   snapshot_schema?: number;
-  registration: "invite" | "open";
+  registration: "invite" | "open" | "closed";
+  /** 云端当前是否开放自助注册。旧服务端没有这个字段，按未开放处理。 */
+  register_open?: boolean;
   revision?: string | null;
   built_at?: string | null;
 }

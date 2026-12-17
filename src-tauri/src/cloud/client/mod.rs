@@ -135,6 +135,37 @@ impl CloudClient {
         serde_json::from_value(v).map_err(|e| format!("登录响应不正确: {e}"))
     }
 
+    /// 请求发送注册验证码。返回服务器给的提示语（不泄露邮箱是否已注册）。
+    pub fn app_register_code(&self, email: &str) -> Result<String, String> {
+        let v = self.post("/api/app/register/code", &json!({"email": email}))?;
+        Ok(v["message"]
+            .as_str()
+            .unwrap_or("如果这个邮箱可以注册，验证码已经发出，10 分钟内有效。")
+            .to_string())
+    }
+
+    /// 用邮箱验证码注册并建个人会话。云端建号后返回的令牌与登录同形。
+    pub fn app_register(
+        &self,
+        email: &str,
+        code: &str,
+        password: &str,
+        password_confirm: &str,
+        terms: bool,
+    ) -> Result<AppSession, String> {
+        let v = self.post(
+            "/api/app/register",
+            &json!({
+                "email": email,
+                "code": code,
+                "password": password,
+                "password_confirm": password_confirm,
+                "terms": terms,
+            }),
+        )?;
+        serde_json::from_value(v).map_err(|e| format!("注册响应不正确: {e}"))
+    }
+
     pub fn app_register_device(&self, name: &str) -> Result<AppDevice, String> {
         let v = self.post("/api/app/devices", &json!({"name": name}))?;
         serde_json::from_value(v).map_err(|e| format!("设备连接响应不正确: {e}"))

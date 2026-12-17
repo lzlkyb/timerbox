@@ -58,6 +58,8 @@ pub struct StepParams {
     pub min_step: u32,
     pub max_step: u32,
     pub verify: bool,
+    /// 账号从未绑定过设备时，自动绑定一个虚拟测试设备再提交（否则微信/支付宝不同步）
+    pub auto_bind: bool,
 }
 
 /// 对单个账号刷一次。优先用缓存 token，失效则完整登录重试一次。
@@ -73,13 +75,32 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
     let mut app_token = String::new();
     let mut user_id = String::new();
     let mut dev: Option<device::Device> = None;
-    if let Some(c) = &cached
-        && let Ok(Some(d)) = device::get_bound_device(&c.app_token, &c.user_id)
-    {
-        app_token = c.app_token.clone();
-        user_id = c.user_id.clone();
-        dev = Some(d);
-        from_cache = true;
+    let mut auto_bound = false;
+    if let Some(c) = &cached {
+        match device::ensure_bound_device(&c.app_token, &c.user_id, p.auto_bind) {
+            Ok(Some(e)) => {
+                app_token = c.app_token.clone();
+                // 历史缓存里 user_id 可能带 JSON 引号，提交与查询都用去掉引号的纯 ID
+                user_id = c.user_id.trim().trim_matches('"').to_string();
+                auto_bound = e.auto_bound;
+                dev = Some(e.device);
+                from_cache = true;
+            }
+            Ok(None) => {
+                return fail(
+                    &masked,
+                    started,
+                    "账号未绑定任何设备，且已关闭自动绑定测试设备",
+                    from_cache,
+                );
+            }
+            // 绑定失败不重试：不能因为缓存路径出错就重新登录再绑一次
+            Err(e) if device::is_bind_failure(&e) => {
+                return fail(&masked, started, &e.to_string(), from_cache);
+            }
+            // token 失效或查询失败：清缓存走完整登录
+            Err(_) => {}
+        }
     }
 
     // 第二路：缓存不可用则完整登录
@@ -89,18 +110,26 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
             Ok(t) => {
                 app_token = t.app_token;
                 user_id = t.user_id;
-                match device::get_bound_device(&app_token, &user_id) {
-                    Ok(Some(d)) => dev = Some(d),
-                    Ok(None) => {
-                        return fail(&masked, started, "账号未绑定任何设备", from_cache);
+                match device::ensure_bound_device(&app_token, &user_id, p.auto_bind) {
+                    Ok(Some(e)) => {
+                        auto_bound = e.auto_bound;
+                        dev = Some(e.device);
                     }
-                    Err(e) => {
+                    Ok(None) => {
                         return fail(
                             &masked,
                             started,
-                            &format!("查询设备失败: {}", e),
+                            "账号未绑定任何设备，且已关闭自动绑定测试设备",
                             from_cache,
                         );
+                    }
+                    Err(e) => {
+                        let message = if device::is_bind_failure(&e) {
+                            e.to_string()
+                        } else {
+                            format!("查询设备失败: {e}")
+                        };
+                        return fail(&masked, started, &message, from_cache);
                     }
                 }
             }
@@ -147,6 +176,7 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
             user_id: &user_id,
             dev: &dev,
             from_cache,
+            auto_bound,
             note: "",
         },
         p,
@@ -164,6 +194,8 @@ struct Written<'a> {
     user_id: &'a str,
     dev: &'a device::Device,
     from_cache: bool,
+    /// 本次是不是刚自动绑定了虚拟测试设备（只在首次刷步发生）
+    auto_bound: bool,
     /// 接在文案末尾（重试那一路写「重新登录重试」）
     note: &'a str,
 }
@@ -234,6 +266,11 @@ fn submitted(
         })
     });
     let masked = config::mask_user(&w.account.user);
+    let mut note = String::new();
+    if w.auto_bound {
+        note.push_str(" · 已自动绑定测试设备");
+    }
+    note.push_str(w.note);
     let mut result = after_submit(
         &masked,
         started,
@@ -241,7 +278,7 @@ fn submitted(
         &w.dev.display_name,
         w.from_cache,
         readback,
-        w.note,
+        &note,
     );
     let mut reading = w.reading;
     reading.after_at = p.verify.then(beijing_now);
@@ -309,11 +346,22 @@ fn retry_fresh(
         Ok(t) => t,
         Err(e) => return fail(masked, started, &format!("重新登录失败: {}", e), false),
     };
-    let dev = match device::get_bound_device(&t.app_token, &t.user_id) {
-        Ok(Some(d)) => d,
-        Ok(None) => return fail(masked, started, "账号未绑定任何设备", false),
+    let ensured = match device::ensure_bound_device(&t.app_token, &t.user_id, p.auto_bind) {
+        Ok(Some(e)) => e,
+        Ok(None) => {
+            return fail(
+                masked,
+                started,
+                "账号未绑定任何设备，且已关闭自动绑定测试设备",
+                false,
+            );
+        }
+        Err(e) if device::is_bind_failure(&e) => {
+            return fail(masked, started, &e.to_string(), false);
+        }
         Err(e) => return fail(masked, started, &format!("查询设备失败: {}", e), false),
     };
+    let dev = ensured.device;
     let (step, reading) = pick_step(lo, hi, p.verify, &t.app_token, &t.user_id);
     if let Err(e) = submit::post_step(step, &t.app_token, &t.user_id, &dev.device_id) {
         return AccountResult {
@@ -332,6 +380,7 @@ fn retry_fresh(
             user_id: &t.user_id,
             dev: &dev,
             from_cache: false,
+            auto_bound: ensured.auto_bound,
             note: " · 重新登录重试",
         },
         p,

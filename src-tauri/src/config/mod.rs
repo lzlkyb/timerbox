@@ -170,6 +170,10 @@ pub enum TaskSpec {
         /// 是否写入云端后回读校验
         #[serde(default = "default_true")]
         verify: bool,
+        /// 账号从未绑定过设备时，自动绑定一个虚拟测试设备再提交。
+        /// 华米会拦截无设备账号向微信/支付宝的同步，关闭后这类账号只会报「未绑定任何设备」。
+        #[serde(default = "default_true")]
+        auto_bind: bool,
     },
     /// 站点签到：按模板到指定站点，用已绑定的站点授权完成签到。
     ///
@@ -193,12 +197,12 @@ pub enum TaskSpec {
     },
 }
 
-/// 刷步任务的步数区间与回读开关：`(最小, 最大, 是否回读)`。
+/// 刷步任务的步数区间、回读与自动绑设备开关：`(最小, 最大, 是否回读, 是否自动绑设备)`。
 ///
 /// 云端刷步的凭据里带着这一组值（见 `cloud::creds::zepp_payload`），所以保存配置时
 /// 要比较它改没改，改了就得把新的那份重新传给云端。与 `runner::StepParams`（一次执行
 /// 实际写入的步数）不是一回事。
-pub type StepRange = (u32, u32, bool);
+pub type StepRange = (u32, u32, bool, bool);
 
 impl TaskSpec {
     /// 面向用户的类型名，用于日志/任务列表展示。
@@ -227,8 +231,9 @@ impl TaskSpec {
                 min_step,
                 max_step,
                 verify,
+                auto_bind,
                 ..
-            } => Some((*min_step, *max_step, *verify)),
+            } => Some((*min_step, *max_step, *verify, *auto_bind)),
             Self::SiteCheckin { .. } | Self::DailyCheckin { .. } | Self::ManualCheckin { .. } => {
                 None
             }
@@ -287,6 +292,7 @@ impl TaskConfig {
                 min_step: default_min(),
                 max_step: default_max(),
                 verify: true,
+                auto_bind: true,
             },
         }
     }

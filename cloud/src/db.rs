@@ -58,6 +58,7 @@ mod tests {
             "claims",
             "runs",
             "channels",
+            "registration_mail_sends",
         ] {
             let got: (i64,) = sqlx::query_as(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",

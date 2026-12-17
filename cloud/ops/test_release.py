@@ -1,6 +1,7 @@
 """Temporary SQLite deployment, local backup script and simulated Docker/HTTP."""
 
 import json
+import base64
 import os
 import shutil
 import sqlite3
@@ -30,6 +31,9 @@ class ReleaseTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.env = self.root / ".env"
         self.env.write_bytes(BASE)
+        self.backup_env = patch.dict(os.environ, {"TIMERBOX_BACKUP_KEY": base64.b64encode(b"B" * 32).decode()})
+        self.backup_env.start()
+        self.addCleanup(self.backup_env.stop)
         self.db = self.root / "data/timerbox.db"
         self.db.parent.mkdir()
         (self.root / "ops").mkdir()
@@ -83,7 +87,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(args[-1], "app")
             self.assertIn("--no-build", args)
             self.assertEqual(args[args.index("--pull") + 1], "never")
-            self.assertTrue(list((self.root / "backups").glob("*.db.gz")))
+            self.assertTrue(list((self.root / "backups").glob("*.db.gz.enc")))
             self.active = self.tags[image]
             self.starts.append(self.active)
             if self.active == C and self.migrate:

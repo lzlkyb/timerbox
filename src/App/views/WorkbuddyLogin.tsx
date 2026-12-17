@@ -1,40 +1,60 @@
-import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, ExternalLink, Loader2, LogIn } from "lucide-react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { ExternalLink, Loader2, LogIn } from "lucide-react";
 import { api } from "../../api";
 import type { TaskCreatePlan } from "./TaskCreateModal";
 
 interface Props {
   site: "workbuddy" | "workbuddy-ai";
-  /** 昵称；登录成功后用来建任务或更新授权 */
+  /** 昵称；留空时登录成功后用账号昵称或邮箱 */
   alias: string;
   /** 已存在的账号任务 id，登录流程里表示「换授权」 */
   target?: string;
   /** 新建任务时用户填的名称与执行时点；更新授权时不传（保留原计划） */
   plan?: TaskCreatePlan;
-  /** 登录成功、凭据已落盘 */
+  /** 登录成功、凭据已落盘并建好任务 / 更新好授权 */
   onDone: (taskId: string) => void;
   notify: (message: string, level?: "info" | "error") => void;
+  /** 登录面板自己的按钮是否显示；弹窗底部主按钮接管时隐藏，避免两个入口 */
+  showTrigger?: boolean;
+  /** 正在等待登录 / 保存：由调用方据此停住自己的主按钮 */
+  onBusy?: (busy: boolean) => void;
+}
+
+export interface WorkbuddyLoginHandle {
+  /** 由底部主按钮触发：打开浏览器并开始等待登录结果 */
+  start: () => void;
 }
 
 type Phase =
   | { kind: "idle" }
   | { kind: "waiting"; state: string; url: string }
-  | { kind: "ready"; state: string; name: string; email: string }
-  | { kind: "saving"; state: string };
+  | { kind: "saving"; state: string }
+  | { kind: "failed"; state: string; name: string; email: string; message: string };
+
+/** 账号昵称上限与后端 `display_name` 校验保持一致（24 字） */
+function clipAlias(value: string): string {
+  return Array.from(value.trim()).slice(0, 24).join("");
+}
 
 /**
  * WorkBuddy 登录面板。
  *
  * 用户不该去浏览器里翻访问令牌 —— 这里复刻官方桌面端的做法：申请会话、打开系统
- * 浏览器、后台轮询。用户全程只输自己的账号密码，看不到任何令牌。
+ * 浏览器、后台轮询。登录成功后直接保存并建好任务（或更新授权），不需要再点确认。
  *
  * 轮询在前端做而不是后端：后端一旦起定时器，窗口关掉、用户取消都没法立刻停，
  * `state` 会一直悬着；这里组件卸载就自动停。
  */
-export default function WorkbuddyLogin({ site, alias, target, plan, onDone, notify }: Props) {
+const WorkbuddyLogin = forwardRef<WorkbuddyLoginHandle, Props>(function WorkbuddyLogin(
+  { site, alias, target, plan, onDone, notify, showTrigger = true, onBusy },
+  ref,
+) {
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [url, setUrl] = useState("");
   const cancelled = useRef(false);
+  const starting = useRef(false);
+  // 已经尝试过自动保存的登录会话（state）：失败后不再无限重试，改为展示重试按钮
+  const attempted = useRef<string | null>(null);
 
   useEffect(() => {
     cancelled.current = false;
@@ -42,6 +62,50 @@ export default function WorkbuddyLogin({ site, alias, target, plan, onDone, noti
       cancelled.current = true;
     };
   }, []);
+
+  useEffect(() => {
+    onBusy?.(phase.kind === "waiting" || phase.kind === "saving");
+  }, [phase.kind, onBusy]);
+
+  // 组件卸载（例如中途切换了签到平台）时把调用方的主按钮解除锁定
+  useEffect(() => () => onBusy?.(false), [onBusy]);
+
+  async function start() {
+    if (starting.current) return;
+    starting.current = true;
+    try {
+      const started = await api.startWorkbuddyLogin(site);
+      if (cancelled.current) return;
+      setUrl(started.url);
+      setPhase({ kind: "waiting", state: started.state, url: started.url });
+    } catch (error) {
+      if (!cancelled.current) notify(String(error), "error");
+    } finally {
+      starting.current = false;
+    }
+  }
+
+  useImperativeHandle(ref, () => ({ start: () => void start() }));
+
+  async function commit(state: string, name: string, email: string) {
+    setPhase({ kind: "saving", state });
+    try {
+      const taskId = await api.commitWorkbuddyLogin({
+        site,
+        state,
+        // 更新已有账号时昵称留空沿用原名，不因重新登录改掉用户起的名字
+        alias: clipAlias(alias) || (target ? "" : clipAlias(name) || clipAlias(email) || "主号"),
+        target,
+        plan,
+      });
+      if (!cancelled.current) onDone(taskId);
+    } catch (error) {
+      if (cancelled.current) return;
+      const message = String(error);
+      setPhase({ kind: "failed", state, name, email, message });
+      notify(message, "error");
+    }
+  }
 
   // 登录中：每 2 秒问一次，最多 5 分钟（与 state 的有效期对齐）
   useEffect(() => {
@@ -62,7 +126,11 @@ export default function WorkbuddyLogin({ site, alias, target, plan, onDone, noti
         const result = await api.pollWorkbuddyLogin(site, state);
         if (stopped || cancelled.current) return;
         if (result.status === "ready") {
-          setPhase({ kind: "ready", state, name: result.name, email: result.email });
+          // 登录已完成：直接保存并收尾，用户不用再点一次确认
+          if (attempted.current !== state) {
+            attempted.current = state;
+            void commit(state, result.name, result.email);
+          }
           return;
         }
         if (result.status === "failed") {
@@ -83,50 +151,33 @@ export default function WorkbuddyLogin({ site, alias, target, plan, onDone, noti
       stopped = true;
       window.clearTimeout(timer);
     };
-    // notify 由调用方保证引用稳定；换 state 才是要重开轮询的信号
+    // notify / commit 由调用方保证引用稳定；换 state 才是要重开轮询的信号
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, site]);
 
-  async function start() {
-    try {
-      const started = await api.startWorkbuddyLogin(site);
-      setUrl(started.url);
-      setPhase({ kind: "waiting", state: started.state, url: started.url });
-    } catch (error) {
-      notify(String(error), "error");
-    }
-  }
-
-  async function commit() {
-    if (phase.kind !== "ready") return;
-    const state = phase.state;
-    setPhase({ kind: "saving", state });
-    try {
-      const taskId = await api.commitWorkbuddyLogin({
-        site,
-        state,
-        alias: alias.trim() || phase.name || phase.email || "主号",
-        target,
-        plan,
-      });
-      onDone(taskId);
-    } catch (error) {
-      setPhase({ kind: "ready", state, name: phase.name, email: phase.email });
-      notify(String(error), "error");
-    }
-  }
-
-  if (phase.kind === "ready" || phase.kind === "saving") {
-    const saving = phase.kind === "saving";
+  if (phase.kind === "saving") {
     return (
-      <div className="wb-login wb-login-done" role="status">
+      <div className="wb-login wb-login-waiting" role="status">
         <p className="wb-login-title">
-          <CheckCircle2 size={16} aria-hidden="true" />
-          已登录{phase.kind === "ready" ? `：${phase.name || phase.email}` : ""}
+          <Loader2 size={16} className="wb-spin" aria-hidden="true" />
+          已登录，正在保存账号…
         </p>
+      </div>
+    );
+  }
+
+  if (phase.kind === "failed") {
+    return (
+      <div className="wb-login wb-login-waiting" role="alert">
+        <p className="wb-login-title">已登录，但账号保存失败</p>
+        <p className="hint" role="alert">{phase.message}</p>
         <div className="modal-actions">
-          <button type="button" className="btn btn-primary" onClick={() => void commit()} disabled={saving}>
-            {saving ? "保存中…" : target ? "更新这个账号" : "保存账号"}
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => void commit(phase.state, phase.name, phase.email)}
+          >
+            重试保存
           </button>
         </div>
       </div>
@@ -140,7 +191,7 @@ export default function WorkbuddyLogin({ site, alias, target, plan, onDone, noti
           <Loader2 size={16} className="wb-spin" aria-hidden="true" />
           已打开浏览器，请在那里登录
         </p>
-        <p className="hint">登录完成后这里会自动继续；没弹出窗口就手动打开：</p>
+        <p className="hint">登录完成后这里会自动保存；没弹出窗口就手动打开：</p>
         <div className="wb-login-url">
           <code title={url}>{url}</code>
           <button
@@ -164,14 +215,18 @@ export default function WorkbuddyLogin({ site, alias, target, plan, onDone, noti
 
   return (
     <div className="wb-login">
-      <button type="button" className="btn btn-primary wb-login-btn" onClick={() => void start()}>
-        <LogIn size={16} aria-hidden="true" />
-        登录 WorkBuddy
-      </button>
+      {showTrigger && (
+        <button type="button" className="btn btn-primary wb-login-btn" onClick={() => void start()}>
+          <LogIn size={16} aria-hidden="true" />
+          {target ? "重新登录并更新" : "登录 WorkBuddy"}
+        </button>
+      )}
       <p className="hint">
         用你自己的 WorkBuddy 账号在浏览器里登录一次即可，不需要填写访问令牌。
-        令牌只保存在本机系统凭据库，到期会自动续期。
+        登录完成后会自动{target ? "更新这个账号的授权" : "保存并创建任务"}；令牌只加密保存在本机，到期会自动续期。
       </p>
     </div>
   );
-}
+});
+
+export default WorkbuddyLogin;

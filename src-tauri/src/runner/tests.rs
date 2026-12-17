@@ -26,6 +26,7 @@ fn run_bound_only_runs_the_bound_enabled_account() {
         min_step: 100,
         max_step: 200,
         verify: false,
+        auto_bind: true,
     };
     assert!(run_bound(&cfg, "acc-off", p, &dir).is_empty());
     assert!(run_bound(&cfg, "acc-gone", p, &dir).is_empty());
@@ -126,4 +127,56 @@ fn a_readback_that_never_matches_is_a_mismatch() {
     });
     assert_eq!(r, Readback::Mismatch(3_000));
     assert_eq!(reads, READBACK_ATTEMPTS);
+}
+
+/// 首次自动绑定虚拟设备：成功回执要明确说出来，用户才知道为什么新账号这次能同步。
+#[test]
+fn auto_bound_device_is_called_out_in_the_message() {
+    let account = Account {
+        id: "acc-1".into(),
+        user: "new@example.com".into(),
+        password: "pw".into(),
+        enabled: true,
+    };
+    let dev = device::Device {
+        device_id: "DAA1D0C6E83F0273".into(),
+        display_name: "小米手环 2".into(),
+        device_type: 0,
+    };
+    let mut tokens = TokenMap::new();
+    let p = StepParams {
+        min_step: 100,
+        max_step: 200,
+        verify: false,
+        auto_bind: true,
+    };
+    let r = submitted(
+        Written {
+            account: &account,
+            step: 150,
+            reading: StepReading {
+                business_day: "2026-12-17".into(),
+                ..Default::default()
+            },
+            app_token: "t",
+            user_id: "42",
+            dev: &dev,
+            from_cache: false,
+            auto_bound: true,
+            note: "",
+        },
+        p,
+        &mut tokens,
+        Instant::now(),
+    );
+    assert!(r.success, "{}", r.message);
+    assert!(
+        r.message.contains("已自动绑定测试设备"),
+        "实际：{}",
+        r.message
+    );
+    // 账号缓存记的是虚拟设备的 ID 与名称，后续直接用
+    let cached = tokens.get("new@example.com").unwrap();
+    assert_eq!(cached.device_id, "DAA1D0C6E83F0273");
+    assert_eq!(cached.device_name, "小米手环 2");
 }

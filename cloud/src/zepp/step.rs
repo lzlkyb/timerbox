@@ -34,6 +34,39 @@ pub(super) fn pick_device(body: &Value) -> Result<Option<(String, String)>> {
     )))
 }
 
+/// 虚拟设备 ID 与 MAC 由 userId 的 MD5 派生（与桌面端、常见第三方站点一致）。
+/// 同一账号每次得到同一个 ID，重试不会绑出一堆设备。
+pub(super) fn virtual_device_for(user_id: &str) -> (String, String) {
+    use md5::{Digest, Md5};
+    // 万一 user_id 带了引号（旧缓存/上游字符串形态），去掉再派生，避免得到另一个设备 ID
+    let user_id = user_id.trim().trim_matches('"');
+    let digest = Md5::digest(user_id.as_bytes());
+    let hash = hex::encode_upper(digest);
+    let device_id = format!("DA{}", &hash[..14]);
+    let mac = (0..6)
+        .map(|i| hash[i * 2..i * 2 + 2].to_string())
+        .collect::<Vec<_>>()
+        .join(":");
+    (device_id, mac)
+}
+
+/// 先用已绑定设备；一个设备都没有且允许时，自动绑定一个虚拟测试设备并回读确认已启用。
+/// 返回 `(device_id, display_name, auto_bound)`。`auto_bind=false` 或绑定失败时不会用模板假 ID 凑数。
+pub(super) async fn ensure_bound_device(
+    ep: &ZeppEndpoints,
+    tokens: &Tokens,
+    auto_bind: bool,
+) -> Result<Option<(String, String, bool)>> {
+    if let Some((id, name)) = get_bound_device(ep, tokens).await? {
+        return Ok(Some((id, name, false)));
+    }
+    if !auto_bind {
+        return Ok(None);
+    }
+    let device = bind_virtual_device(ep, tokens).await?;
+    Ok(Some((device.0, device.1, true)))
+}
+
 pub(super) async fn get_bound_device(
     ep: &ZeppEndpoints,
     tokens: &Tokens,
@@ -65,6 +98,76 @@ pub(super) async fn get_bound_device(
         .send()
         .await?;
     pick_device(&resp.json().await.context("设备列表响应不是 JSON")?)
+}
+
+/// 给没有设备的账号绑定一个虚拟测试设备（小米手环 2），并回读确认已启用。
+/// 绑定失败不重试：反复提交只会增加账号异常的风险。
+pub(super) async fn bind_virtual_device(
+    ep: &ZeppEndpoints,
+    tokens: &Tokens,
+) -> Result<(String, String)> {
+    let (device_id, mac) = virtual_device_for(&tokens.user_id);
+    let display_name = "小米手环 2";
+    let resp = client()
+        .post(format!("{}/users/{}/devices", ep.mifit, tokens.user_id))
+        .header("apptoken", tokens.app_token.as_str())
+        .header("appplatform", "android_phone")
+        .header("appname", "com.xiaomi.hm.health")
+        .header("User-Agent", UA_MIFIT)
+        .json(&json!({
+            "deviceId": device_id,
+            "deviceType": 0,
+            "deviceSource": 24,
+            "macAddress": mac,
+            "displayName": display_name,
+            "activeStatus": 1,
+            "bindingStatus": 1,
+            "priority": 1,
+        }))
+        .send()
+        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(anyhow!(
+            "添加测试设备失败：HTTP {} {}",
+            status.as_u16(),
+            body.chars().take(200).collect::<String>()
+        ));
+    }
+
+    // 回读确认：服务端已启用这个设备才允许继续上传
+    let list = client()
+        .get(format!("{}/users/{}/devices", ep.mifit, tokens.user_id))
+        .query(&[("enable", "true")])
+        .header("apptoken", tokens.app_token.as_str())
+        .header("User-Agent", UA_MIFIT)
+        .send()
+        .await?;
+    if !list.status().is_success() {
+        return Err(anyhow!(
+            "测试设备未被服务端确认启用（查询返回 HTTP {}）",
+            list.status().as_u16()
+        ));
+    }
+    let body: Value = list.json().await.context("设备列表响应不是 JSON")?;
+    let active = body["items"].as_array().is_some_and(|items| {
+        items.iter().any(|it| {
+            let id = it["deviceId"]
+                .as_str()
+                .map(|s| s.replace(':', "").to_uppercase());
+            let enabled = match it.get("activeStatus") {
+                Some(Value::Bool(b)) => *b,
+                Some(Value::Number(n)) => n.as_i64() == Some(1),
+                _ => false,
+            };
+            id.as_deref() == Some(device_id.as_str()) && enabled
+        })
+    });
+    if !active {
+        return Err(anyhow!("测试设备未被服务端确认启用，已停止上传"));
+    }
+    Ok((device_id, display_name.to_string()))
 }
 
 /// 替换模板里的三个锚点：日期、步数、设备 ID。模板是 URL 编码后的字符串，锚点也是编码形式。

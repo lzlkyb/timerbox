@@ -32,6 +32,17 @@ fn fake_device_id_is_refused() {
 }
 
 #[test]
+fn virtual_device_is_derived_from_user_id() {
+    // 与桌面端同一算法：md5("42") = a1d0c6e83f027327d8461063f4ac58a6
+    let (id, mac) = virtual_device_for("42");
+    assert_eq!(id, "DAA1D0C6E83F0273");
+    assert_eq!(mac, "A1:D0:C6:E8:3F:02");
+    assert_eq!(virtual_device_for("42"), (id.clone(), mac.clone()));
+    // 带引号的旧写法视为同一个用户，不能派生出另一个设备 ID
+    assert_eq!(virtual_device_for("\"42\""), (id, mac));
+}
+
+#[test]
 fn login_encryption_matches_the_fixed_constants() {
     // 与桌面端同一组密钥/IV，同一段明文必须得到同一串密文
     let ct = encrypt_login(b"a=1&b=2").unwrap();

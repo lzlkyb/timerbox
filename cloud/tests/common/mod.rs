@@ -43,6 +43,12 @@ pub struct Mock {
     pub steps_by_user: std::collections::HashMap<String, u64>,
     /// 登录时分配的 Zepp 用户 ID；首个是 42，之后每个账号递增。
     pub next_user_id: u64,
+    /// 模拟「从未绑定过任何设备」的新账号：设备列表为空
+    pub no_device: bool,
+    /// 已为这个账号绑定了虚拟设备
+    pub bound: bool,
+    /// 收到过几次绑定虚拟设备的 POST
+    pub binds: u32,
 }
 
 pub type Shared = Arc<Mutex<Mock>>;
@@ -54,6 +60,10 @@ pub fn upstream(shared: Shared) -> Router {
         .route("/v2/registrations/tokens", post(zp_code))
         .route("/v2/client/login", post(zp_login))
         .route("/v1/device/lists.json", get(zp_devices))
+        .route(
+            "/users/{id}/devices",
+            get(zp_user_devices).post(zp_bind_device),
+        )
         .route("/v1/data/band_data.json", get(zp_read).post(zp_write))
         .with_state(shared)
 }
@@ -129,11 +139,50 @@ pub async fn zp_login(State(m): State<Shared>) -> Json<Value> {
 }
 
 pub async fn zp_devices(State(m): State<Shared>) -> Json<Value> {
-    let fake = m.lock().unwrap().fake_device;
+    let g = m.lock().unwrap();
+    if g.no_device {
+        return Json(json!({"code": 1, "data": []}));
+    }
+    let deviceid = if g.bound {
+        "DAA1D0C6E83F0273"
+    } else if g.fake_device {
+        "DA932FFFFE8816E7"
+    } else {
+        "aa:bb:cc:dd:ee:ff:11"
+    };
+    let display = if g.bound { "小米手环 2" } else { "手环" };
     Json(json!({"code": 1, "data": [{
         "device_type": 0,
-        "deviceid": if fake { "DA932FFFFE8816E7" } else { "aa:bb:cc:dd:ee:ff:11" },
-        "displayName": "手环"
+        "deviceid": deviceid,
+        "displayName": display
+    }]}))
+}
+
+/// 绑定虚拟设备：只接受带 apptoken 的 POST，记一次绑定
+pub async fn zp_bind_device(
+    State(m): State<Shared>,
+    axum::extract::Path(_id): axum::extract::Path<String>,
+    axum::extract::Json(body): axum::extract::Json<Value>,
+) -> Json<Value> {
+    let mut g = m.lock().unwrap();
+    g.binds += 1;
+    assert_eq!(body["deviceType"], 0, "必须是手环类型: {body}");
+    if body["deviceId"].as_str() == Some("DAA1D0C6E83F0273") || g.no_device {
+        g.bound = true;
+    }
+    Json(json!({"code": 1}))
+}
+
+/// 回读已启用的设备
+pub async fn zp_user_devices(State(m): State<Shared>) -> Json<Value> {
+    let g = m.lock().unwrap();
+    if !g.bound {
+        return Json(json!({"items": []}));
+    }
+    Json(json!({"items": [{
+        "deviceId": "DAA1D0C6E83F0273",
+        "activeStatus": 1,
+        "priority": 1
     }]}))
 }
 

@@ -111,6 +111,52 @@ pub(super) async fn logout(
     ))
 }
 
+// ---------- 忘记管理员密码 ----------
+
+pub(super) async fn forgot_form(Csrf(csrf): Csrf) -> Result<Html<String>, AppError> {
+    let view = ForgotView {
+        csrf,
+        email: String::new(),
+        error: String::new(),
+    };
+    Ok(Html(view.render()?))
+}
+
+#[derive(Deserialize)]
+pub(super) struct ForgotForm {
+    #[serde(rename = "_csrf")]
+    csrf: String,
+    email: String,
+    code: String,
+    password: String,
+}
+
+/// 用管理员恢复码重置密码。邮箱或码错了回同一句话，不透露账号是否存在。
+pub(super) async fn forgot_submit(
+    State(state): State<AppState>,
+    Csrf(csrf): Csrf,
+    Form(form): Form<ForgotForm>,
+) -> Result<Response, AppError> {
+    if form.csrf != csrf {
+        return Ok((StatusCode::BAD_REQUEST, "页面已过期，请刷新后重试").into_response());
+    }
+    match crate::admin::reset_admin_password(&state, &form.email, &form.code, &form.password).await
+    {
+        Ok(()) => Ok(notice(
+            "密码已重置，请用新密码登录；原来的登录会话已全部失效。",
+        )),
+        Err(crate::admin::OpError::Invalid(msg)) => {
+            let view = ForgotView {
+                csrf,
+                email: form.email,
+                error: msg,
+            };
+            Ok(Html(view.render()?).into_response())
+        }
+        Err(e) => Err(AppError(e.into_anyhow())),
+    }
+}
+
 // ---------- 邀请注册 ----------
 
 pub(super) async fn join_form(

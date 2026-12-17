@@ -107,7 +107,8 @@ export default function AccountsView({
           </button>}
           {expiredSites.length > 0 && <small className="account-issue-count">· {expiredSites.length}</small>}
           <span className="account-summary">{visibleEnabledAccounts} 个已启用 · {visibleAccounts.length} 个刷步账号</span>
-          {term && !visibleDaily.length && !visibleSites.length && (onlyExpired || !visibleAccounts.length) && <small role="status">没有匹配的账号</small>}
+          {term && !visibleDaily.length && !visibleSites.length && !visibleAccounts.length && <small role="status">没有匹配的账号</small>}
+          {term && !visibleDaily.length && !visibleSites.length && !visibleAccounts.length && <button className="btn btn-ghost btn-sm" type="button" onClick={() => { setQuery(""); setIssuesOnly(false); }}>清除搜索</button>}
         </div>}
         {expiredSites.length > 0 && (
           <div className="secondary-alert">

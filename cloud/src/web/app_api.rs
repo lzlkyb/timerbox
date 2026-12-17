@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 pub(super) fn routes() -> axum::Router<AppState> {
     axum::Router::new()
         .route("/api/app/login", post(login))
+        .route("/api/app/register/code", post(register_code))
+        .route("/api/app/register", post(register))
         .route("/api/app/logout", post(logout))
         .route("/api/app/me", get(me))
         .route("/api/app/dashboard", get(dashboard))
@@ -96,23 +98,10 @@ async fn login(
             if let Some(key) = ip_key.as_deref() {
                 state.login_failures.clear(key);
             }
-            let token = match auth::create_session(&state.pool, tenant, &auth::random_token(16))
-                .await
-            {
-                Ok(token) => token,
-                Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "创建登录会话失败"),
-            };
-            let row = match auth::session(&state.pool, &token).await {
-                Ok(Some(row)) => row,
-                _ => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取登录会话失败"),
-            };
-            axum::Json(json!({
-                "token": token,
-                "email": row.email,
-                "is_admin": row.is_admin,
-                "expires_at": Utc::now().timestamp() + auth::SESSION_SECS,
-            }))
-            .into_response()
+            match start_session(&state, tenant).await {
+                Ok(response) => response,
+                Err(message) => json_error(StatusCode::INTERNAL_SERVER_ERROR, message),
+            }
         }
         Ok(None) => {
             state.login_failures.note_failure(&email);
@@ -122,6 +111,78 @@ async fn login(
             json_error(StatusCode::UNAUTHORIZED, "邮箱或密码不对")
         }
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "登录服务暂不可用"),
+    }
+}
+
+/// 建个人会话并返回与登录同形的响应体。登录与自助注册共用。
+async fn start_session(state: &AppState, tenant: TenantId) -> Result<Response, &'static str> {
+    let token = auth::create_session(&state.pool, tenant, &auth::random_token(16))
+        .await
+        .map_err(|_| "创建登录会话失败")?;
+    let row = auth::session(&state.pool, &token)
+        .await
+        .map_err(|_| "读取登录会话失败")?
+        .ok_or("读取登录会话失败")?;
+    Ok(axum::Json(json!({
+        "token": token,
+        "email": row.email,
+        "is_admin": row.is_admin,
+        "expires_at": Utc::now().timestamp() + auth::SESSION_SECS,
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct RegisterCodeRequest {
+    email: String,
+}
+
+async fn register_code(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    axum::Json(req): axum::Json<RegisterCodeRequest>,
+) -> Response {
+    match crate::registration::send_code(&state, ip, &req.email).await {
+        Ok(()) => axum::Json(json!({
+            "ok": true,
+            "message": "如果这个邮箱可以注册，验证码已经发出，10 分钟内有效。",
+        }))
+        .into_response(),
+        Err(e) => json_error(e.status(), &e.message()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RegisterRequest {
+    email: String,
+    code: String,
+    password: String,
+    #[serde(default)]
+    password_confirm: String,
+    #[serde(default)]
+    terms: bool,
+}
+
+async fn register(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<RegisterRequest>,
+) -> Response {
+    let tenant = match crate::registration::register_account(
+        &state,
+        &req.email,
+        &req.code,
+        &req.password,
+        &req.password_confirm,
+        req.terms,
+    )
+    .await
+    {
+        Ok(tenant) => tenant,
+        Err(e) => return json_error(e.status(), &e.message()),
+    };
+    match start_session(&state, tenant).await {
+        Ok(response) => response,
+        Err(message) => json_error(StatusCode::INTERNAL_SERVER_ERROR, message),
     }
 }
 

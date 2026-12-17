@@ -21,7 +21,8 @@ import { useModalFocus } from "../../useModalFocus";
 import BaseDialog from "../../BaseDialog";
 import type { Notify } from "../useToast";
 import CheckinForm from "./CheckinForm";
-import WorkbuddyLogin from "./WorkbuddyLogin";
+import WorkbuddyLogin, { type WorkbuddyLoginHandle } from "./WorkbuddyLogin";
+import XingchiLogin, { type XingchiLoginHandle } from "./XingchiLogin";
 
 import { TimeEditor } from "../../TimePicker";
 import { parseTimes, previewSchedule } from "../../timeEditor";
@@ -115,8 +116,8 @@ export default function TaskCreateModal({
   const agent = claim || dailySite === "agentrouter";
   // 这几家的登录接口没开人机验证，用户只填账号密码就够了，不用去找访问令牌
   const passwordSite = PASSWORD_SITES.includes(dailySite);
-  // 星驰是 sub2api：没有长期令牌，只有短期 access_token + 滚动 refresh_token，
-  // 所以它的授权走一条独立路径（贴续期令牌），而不是「手填访问令牌」。
+  // 星驰是 sub2api：没有长期访问令牌，登录又挂着人机验证，只能应用内开授权窗口
+  // 让用户登录一次，再由程序自己取回续期令牌（与 WorkBuddy 同构的登录流程）。
   const xingchi = dailySite === "xingchi";
   const [strategy, setStrategy] = useState<LoginStrategy>("token");
   // WorkBuddy 两版共用登录流程，只是平台标识与计费域名不同
@@ -125,6 +126,10 @@ export default function TaskCreateModal({
   const [target, setTarget] = useState("");
   const [alias, setAlias] = useState("");
   const [busy, setBusy] = useState(false);
+  // 登录面板正在等待浏览器登录 / 保存：底部主按钮随之停住
+  const [wbBusy, setWbBusy] = useState(false);
+  const wbRef = useRef<WorkbuddyLoginHandle>(null);
+  const xcRef = useRef<XingchiLoginHandle>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const enabledZepp = accounts.filter((a) => a.enabled);
   // 只有一个启用账号时默认勾上；多个账号默认不选，由用户明确挑要给谁建任务
@@ -177,7 +182,12 @@ export default function TaskCreateModal({
   const upgrading = kind === "manual-checkin" && original && upgrade;
   const binding = !!newCheckin?.task;
   const creating = !binding && !current && !upgrading;
-  const blocked = busy || current?.cloud || (creating && !times.length) ||
+  // 支持一键登录的平台（WorkBuddy 两版、星驰）新建账号时只露出「平台 + 登录」：
+  // 昵称、任务名称、执行时点默认收起进高级选项，昵称默认跟随账号，任务名留空自动命名，
+  // 执行时点默认 09:00。
+  const loginSite = workbuddy || xingchi;
+  const compactLogin = kind === "daily-checkin" && loginSite && creating;
+  const blocked = busy || wbBusy || current?.cloud || (creating && !times.length) ||
     (kind === "zepp-step" && picked.length === 0) ||
     (kind === "site-checkin" && !templates.some((t) => t.id === newCheckin?.template && t.methods.length));
 
@@ -211,15 +221,14 @@ export default function TaskCreateModal({
       cardRef.current?.focus();
       return;
     }
-    // WorkBuddy 的授权只能由上方登录面板完成：这里没有访问令牌字段，
-    // 继续往下走会取到空元素。给出明确指引，别让底部按钮变成一条死路。
-    if (kind === "daily-checkin" && workbuddy) {
-      onNotify(
-        current?.cloud
-          ? "请先将此账号切回本机再更新授权"
-          : "请点击上方的「登录 WorkBuddy」完成账号授权",
-        "error",
-      );
+    // 一键登录平台的授权由登录面板完成：底部主按钮就是登录入口，点了直接打开登录流程并等待结果。
+    if (kind === "daily-checkin" && loginSite) {
+      if (current?.cloud) {
+        onNotify("请先将此账号切回本机再更新授权", "error");
+        return;
+      }
+      if (xingchi) xcRef.current?.start();
+      else wbRef.current?.start();
       return;
     }
     const plan: TaskCreatePlan = {
@@ -243,7 +252,7 @@ export default function TaskCreateModal({
           if (passwordField) passwordField.value = "";
           if (!login) return onNotify("请填写账号", "error");
           if (!password) return onNotify("请填写密码", "error");
-          await api.bindDailyLogin({ site: dailySite, alias, target: current?.id, login, password, strategy }, plan);
+          await api.bindDailyLogin({ site: dailySite, alias, target: current?.id, login, password, strategy }, current ? undefined : plan);
           // 命令内部已落盘，这里只刷新列表
           await onReload();
           onNotify(strategy === "password" ? "账号已保存，执行前会自动登录" : "账号已保存，密码不会留在本机");
@@ -254,15 +263,6 @@ export default function TaskCreateModal({
         (form.elements.namedItem("access") as HTMLInputElement).value = "";
         const passwordField = form.elements.namedItem("password") as HTMLInputElement | null;
         if (passwordField) passwordField.value = "";
-        if (xingchi) {
-          // 星驰：贴进来的是续期令牌，后端续一次换双令牌并自检今日状态。
-          if (!token) return onNotify("请填写星驰的续期令牌", "error");
-          await api.bindXingchiLogin({ alias, target: current?.id, refreshToken: token }, plan);
-          await onReload();
-          onNotify("星驰已授权，之后签到时自动续期");
-          onClose();
-          return;
-        }
         if (!token) return onNotify("请填写访问令牌", "error");
         const auth = { site: dailySite, alias: String(fields.get("alias") ?? "").trim(), target: current?.id, token,
           ...(claim && { password: String(fields.get("password") ?? "") }),
@@ -283,7 +283,11 @@ export default function TaskCreateModal({
     "zepp-step": picked.length > 1 ? `创建 ${picked.length} 条任务` : "创建任务",
     "manual-checkin": upgrading ? "绑定账号并升级原提醒" : "创建提醒",
     "site-checkin": binding ? "绑定账号" : "绑定账号并创建",
-    "daily-checkin": current?.kind === "manual-checkin" ? "验证并升级提醒" : current ? "验证并更新授权" : "验证并创建任务",
+    "daily-checkin": workbuddy
+      ? wbBusy ? "正在登录…" : current ? "重新登录并更新" : "登录 WorkBuddy"
+      : xingchi
+        ? wbBusy ? "正在登录…" : current ? "重新登录并更新" : "登录星驰"
+        : current?.kind === "manual-checkin" ? "验证并升级提醒" : current ? "验证并更新授权" : "验证并创建任务",
   }[kind];
 
   // 计划页入场动画的 transform 会让 fixed 遮罩跟着列表滚动并被裁掉。
@@ -347,31 +351,40 @@ export default function TaskCreateModal({
                     <option value="jianzhile">简直了</option>
                   </select>
                 </label>
-                <label className="field"><span>账号任务</span>
-                  <select value={current?.id ?? ""} onChange={(e) => setTarget(e.target.value)}>
-                    <option value="">添加新账号</option>
-                    {dailyTasks.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.kind === "manual-checkin" ? "升级提醒" : "更新授权"}</option>)}
-                  </select>
-                </label>
+                {(dailyTasks.length > 0 || !compactLogin) && (
+                  <label className="field"><span>账号任务</span>
+                    <select value={current?.id ?? ""} onChange={(e) => setTarget(e.target.value)}>
+                      <option value="">添加新账号</option>
+                      {dailyTasks.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.kind === "manual-checkin" ? "升级提醒" : "更新授权"}</option>)}
+                    </select>
+                  </label>
+                )}
                 {current?.cloud ? <p className="hint">{agent ? "请先将此账号切回本机再更新授权。切回后当前版本无法再次开启云端执行。" : "请先将此账号切回本机，更新授权后再切回云端。"}</p> : <>
-                  {current?.kind !== "daily-checkin" && <label className="field"><span>账号昵称</span>
+                  {current?.kind !== "daily-checkin" && !compactLogin && <label className="field"><span>账号昵称</span>
                     <input key={dailySite + target} name="alias" placeholder="例如 主号" required maxLength={24}
                       value={alias} onChange={(event) => setAlias(event.target.value)} />
                   </label>}
                   {/* WorkBuddy 用官方登录流程：用户不需要知道「访问令牌」是什么，*/
                   /* 计费接口还必须有 uid 与 domain，手填一个令牌根本拿不到 */}
                   {workbuddy ? <WorkbuddyLogin
+                    ref={wbRef}
+                    showTrigger={false}
                     site={workbuddySite}
                     alias={alias}
                     target={target || undefined}
                     plan={creating ? { name: draft.name.trim() || undefined, schedule } : undefined}
                     notify={onNotify}
+                    onBusy={setWbBusy}
                     onDone={() => {
                       // 凭据与任务已在命令内部落盘，这里只负责刷新列表并收尾
-                      void onReload().then(() => {
-                        onNotify("WorkBuddy 账号已保存，后续会自动续期");
-                        onClose();
-                      });
+                      void onReload()
+                        .then(() => {
+                          onNotify("WorkBuddy 账号已保存，后续会自动续期");
+                          onClose();
+                        })
+                        .catch((error) => {
+                          onNotify(error instanceof Error ? error.message : String(error), "error");
+                        });
                     }}
                   /> : passwordSite ? <>
                     {/* 账号密码直连：这几家的登录接口没有开人机验证，
@@ -391,27 +404,30 @@ export default function TaskCreateModal({
                     </label>
                     <p className="hint">{strategy === "token"
                       ? "登录一次换一个可吊销的长期令牌，密码用完即弃，本机和云端都不保存密码。"
-                      : "账号密码会存在系统凭据库（云端执行时加密存储），每次执行前登录一次。适合站点不提供长期令牌的情况。"}
+                      : "账号密码会加密保存在本机（云端执行时加密存储），每次执行前登录一次。适合站点不提供长期令牌的情况。"}
                       {dailySite === "jianzhile"
                         ? "到点自动签到，已签过会跳过。"
                         : claim ? "领取时会核对流水，未到账才自动登录。" : "只读取余额与今日签到流水，不领取。"}</p>
-                  </> : xingchi ? <>
-                    {/* 星驰是 sub2api：没有「长期访问令牌」，只有短期 access_token
-                        与滚动 refresh_token。让用户贴 access_token 等于让他贴一个
-                        几小时后就死的东西 —— 第二天签到必然失败。这里收续期令牌，
-                        后端续一次换出双令牌，之后每次执行前自动续。 */}
-                    <label className="field"><span>星驰续期令牌</span>
-                      <input key={dailySite + target} name="access" type="password" required
-                        autoComplete="off" maxLength={4096} placeholder="从浏览器本地存储里复制 refresh_token 的值" />
-                    </label>
-                    <p className="hint">
-                      星驰的登录要过人机验证，只能手动登录一次。请在浏览器里登录星驰后，
-                      打开开发者工具 → Application → Local Storage → 选中星驰域名 →
-                      复制 <code>refresh_token</code> 的值贴到上面。
-                      之后签到时自动续期，不用再管。
-                    </p>
-                    <p className="hint">续期令牌会保存在系统凭据库；切到云端执行时加密上传。到期或失效时会提示重新授权。</p>
-                  </> : <>
+                  </> : xingchi ? <XingchiLogin
+                    ref={xcRef}
+                    showTrigger={false}
+                    alias={alias}
+                    target={target || undefined}
+                    plan={creating ? { name: draft.name.trim() || undefined, schedule } : undefined}
+                    notify={onNotify}
+                    onBusy={setWbBusy}
+                    onDone={() => {
+                      // 凭据与任务已在命令内部落盘，这里只负责刷新列表并收尾
+                      void onReload()
+                        .then(() => {
+                          onNotify("星驰账号已保存，后续会自动续期");
+                          onClose();
+                        })
+                        .catch((error) => {
+                          onNotify(error instanceof Error ? error.message : String(error), "error");
+                        });
+                    }}
+                  /> : <>
                     <label className="field"><span>{agent ? "个人访问令牌" : "星驰面板访问令牌"}</span>
                       <input key={dailySite + target} name="access" type="password" required autoComplete="off" maxLength={4096} />
                     </label>
@@ -420,7 +436,7 @@ export default function TaskCreateModal({
                         <input key={target} name="password" type="password" required autoComplete="off" maxLength={512} />
                       </label>
                       <p className="hint">先核对流水，未到账时自动登录领取。凭据保存在本机。</p>
-                    </> : <p className="hint">{dailySite === "agentrouter" ? "仅查询本人账号的余额与今日签到流水，不登录、不领取。需要站点允许查询个人流水的访问令牌，不能使用模型密钥。" : "仅使用本人获准用于签到的令牌。"}先只读验证，保存到系统凭据库。{agent ? "新任务仅在本机执行。" : "切换云端时才会上传，"}过期需重新授权。</p>}
+                    </> : <p className="hint">{dailySite === "agentrouter" ? "仅查询本人账号的余额与今日签到流水，不登录、不领取。需要站点允许查询个人流水的访问令牌，不能使用模型密钥。" : "仅使用本人获准用于签到的令牌。"}先只读验证，加密保存在本机。{agent ? "新任务仅在本机执行。" : "切换云端时才会上传，"}过期需重新授权。</p>}
                   </>}
                 </>}
               </div>}
@@ -436,7 +452,7 @@ export default function TaskCreateModal({
                 <CheckinForm templates={templates} value={newCheckin} onChange={onNewCheckin}
                   onTemplates={onTemplates} hint={statusHint} notify={onNotify} />
               )}
-              {creating && <>
+              {creating && !compactLogin && <>
                 <label className="field create-name"><span>任务名称</span>
                   <input maxLength={100} value={draft.name} placeholder="留空自动命名" onChange={(event) => edit({ name: event.target.value })} />
                 </label>
@@ -445,30 +461,55 @@ export default function TaskCreateModal({
                   <TimeEditor required value={draft.text} onInput={(text) => edit({ text })}
                     onChange={(values) => edit({ text: values.join(" ") })} />
                 </div>
+              </>}
+              {compactLogin && <p className="hint">默认每天 09:00 执行，登录后可在任务详情里调整时间与名称。</p>}
+              {creating && <>
                 <button className="create-advanced" type="button" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
                   <ChevronDown size={16} aria-hidden="true" />高级选项
                   <span>{draft.weekdays.length === 7 ? "每天" : draft.weekdays.map((d) => "周" + "日一二三四五六"[d]).join("、")} · {draft.jitter ? `延后 0–${draft.jitter} 分钟` : "准点"}</span>
                 </button>
-                {advanced && <div className="create-rules">
-                  <div className="field"><span>重复星期</span>
-                    <div className="week-row">
-                      {[1, 2, 3, 4, 5, 6, 0].map((d) => (
-                        <button key={d} type="button" className="week-pill" aria-label={"周" + "日一二三四五六"[d]}
-                          aria-pressed={draft.weekdays.includes(d)} onClick={() => toggleDay(d)}>{"日一二三四五六"[d]}</button>
-                      ))}
+                {advanced && <>
+                  {compactLogin && <>
+                    <label className="field"><span>账号昵称</span>
+                      <input key={dailySite + target} name="alias" placeholder="默认跟随账号，可留空" maxLength={24}
+                        value={alias} onChange={(event) => setAlias(event.target.value)} />
+                    </label>
+                    <label className="field create-name"><span>任务名称</span>
+                      <input maxLength={100} value={draft.name} placeholder="留空自动命名" onChange={(event) => edit({ name: event.target.value })} />
+                    </label>
+                    <div className="create-time">
+                      <strong><Clock3 size={16} aria-hidden="true" />执行时点</strong>
+                      <TimeEditor required value={draft.text} onInput={(text) => edit({ text })}
+                        onChange={(values) => edit({ text: values.join(" ") })} />
                     </div>
+                  </>}
+                  <div className="create-rules">
+                    <div className="field"><span>重复星期</span>
+                      <div className="week-row">
+                        {[1, 2, 3, 4, 5, 6, 0].map((d) => (
+                          <button key={d} type="button" className="week-pill" aria-label={"周" + "日一二三四五六"[d]}
+                            aria-pressed={draft.weekdays.includes(d)} onClick={() => toggleDay(d)}>{"日一二三四五六"[d]}</button>
+                        ))}
+                      </div>
+                    </div>
+                    <label className="field"><span>随机延迟上限</span>
+                      <select value={draft.jitter} onChange={(e) => edit({ jitter: Number(e.target.value) })}>
+                        {Array.from({ length: JITTER_LIMIT + 1 }, (_, i) => <option key={i} value={i}>{i ? `${i} 分钟` : "准点"}</option>)}
+                      </select>
+                    </label>
                   </div>
-                  <label className="field"><span>随机延迟上限</span>
-                    <select value={draft.jitter} onChange={(e) => edit({ jitter: Number(e.target.value) })}>
-                      {Array.from({ length: JITTER_LIMIT + 1 }, (_, i) => <option key={i} value={i}>{i ? `${i} 分钟` : "准点"}</option>)}
-                    </select>
-                  </label>
-                </div>}
+                </>}
               </>}
             </fieldset>
           </div>
           <div className="create-actions">
-            {creating ? <Preview schedule={schedule} /> : <span className="hint">保留原任务的时间和启用状态</span>}
+            {creating && loginSite ? (
+              <span className="hint">登录成功后自动保存账号并创建任务</span>
+            ) : creating ? (
+              <Preview schedule={schedule} />
+            ) : (
+              <span className="hint">保留原任务的时间和启用状态</span>
+            )}
             <button type="submit" className="btn btn-primary" disabled={blocked}>
               {busy ? kind === "daily-checkin" ? "正在验证…" : kind === "site-checkin" ? "正在开始绑定…" : "正在创建…" : action}
             </button>

@@ -115,6 +115,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
   const devices = new Map(dashboard?.devices.map(d => [d.id, d.name]));
   const stale = !!(error || state?.last_error || !state?.last_sync);
 
+
   function taskTitle(task: CloudTask) {
     const id = task.device_id;
     if (task.executor !== "cloud" || id == null || !onViewCloudTasks) return <strong>{task.name}</strong>;

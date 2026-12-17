@@ -23,6 +23,8 @@ pub fn routes() -> Router<AppState> {
         .route("/admin/sites", post(site_limit))
         .route("/admin/rotate-keys", post(rotate_keys))
         .route("/admin/registration", post(registration))
+        .route("/admin/account/password", post(change_own_password))
+        .route("/admin/account/recovery", post(generate_recovery))
 }
 
 #[derive(Template)]
@@ -68,6 +70,8 @@ async fn report_page(
 struct OpsView {
     csrf: String,
     email: String,
+    /// 新生成的管理员恢复码，只在本次响应里显示一次。
+    new_recovery: String,
     registration: String,
     sites: Vec<SiteRow>,
     key_version: i64,
@@ -106,10 +110,22 @@ async fn render(
     message: String,
     message_is_error: bool,
 ) -> Result<Response, AppError> {
+    render_with_recovery(state, auth, csrf, message, message_is_error, String::new()).await
+}
+
+async fn render_with_recovery(
+    state: &AppState,
+    auth: &Auth,
+    csrf: String,
+    message: String,
+    message_is_error: bool,
+    new_recovery: String,
+) -> Result<Response, AppError> {
     let data = admin::overview(state).await?;
     let view = OpsView {
         csrf,
         email: auth.email.clone(),
+        new_recovery,
         registration: data.registration,
         sites: data
             .sites
@@ -283,6 +299,85 @@ async fn registration(
             .await
         }
         Err(OpError::Invalid(msg)) => render(&state, &auth, csrf, msg, true).await,
+        Err(e) => Err(AppError(e.into_anyhow())),
+    }
+}
+
+#[derive(Deserialize)]
+struct OwnPasswordForm {
+    #[serde(rename = "_csrf")]
+    csrf: String,
+    old_password: String,
+    new_password: String,
+}
+
+/// 管理员改自己的密码：必须验旧密码。改完服务端已吊销所有会话，
+/// 这里清掉 Cookie 回登录页，避免留一个必然失效的会话在浏览器里。
+async fn change_own_password(
+    State(state): State<AppState>,
+    Csrf(csrf): Csrf,
+    auth: Auth,
+    Form(form): Form<OwnPasswordForm>,
+) -> Result<Response, AppError> {
+    if let Err(r) = require_admin(&auth) {
+        return Ok(r);
+    }
+    if form.csrf != csrf {
+        return Ok((StatusCode::BAD_REQUEST, "页面已过期，请刷新后重试").into_response());
+    }
+    match admin::change_own_password(
+        &state,
+        auth.tenant,
+        &auth.email,
+        &form.old_password,
+        &form.new_password,
+    )
+    .await
+    {
+        Ok(()) => Ok(crate::web::redirect_with_cookie(
+            "/login",
+            crate::auth::clear_cookie_header(
+                crate::auth::SESSION_COOKIE,
+                state.config.secure_cookies,
+            ),
+        )),
+        Err(OpError::Invalid(msg)) => render(&state, &auth, csrf, msg, true).await,
+        Err(OpError::NotFound(msg) | OpError::Forbidden(msg)) => {
+            render(&state, &auth, csrf, msg.to_string(), true).await
+        }
+        Err(e) => Err(AppError(e.into_anyhow())),
+    }
+}
+
+/// 生成管理员恢复码。线上没有配置发信邮箱，忘记密码走这个码而不是邮件链接。
+async fn generate_recovery(
+    State(state): State<AppState>,
+    Csrf(csrf): Csrf,
+    auth: Auth,
+    Form(form): Form<crate::web::SimpleForm>,
+) -> Result<Response, AppError> {
+    if let Err(r) = require_admin(&auth) {
+        return Ok(r);
+    }
+    if form.csrf != csrf {
+        return Ok((StatusCode::BAD_REQUEST, "页面已过期，请刷新后重试").into_response());
+    }
+    match admin::generate_recovery_code(&state, auth.tenant, &auth.email).await {
+        Ok(code) => {
+            render_with_recovery(
+                &state,
+                &auth,
+                csrf,
+                "已生成恢复码，旧码作废。请立刻抄下来。".into(),
+                false,
+                code,
+            )
+            .await
+        }
+        Err(OpError::Invalid(msg)) => render(&state, &auth, csrf, msg, true).await,
+        Err(OpError::NotFound(msg) | OpError::Forbidden(msg)) => {
+            render(&state, &auth, csrf, msg.to_string(), true).await
+        }
         Err(e) => Err(AppError(e.into_anyhow())),
     }
 }

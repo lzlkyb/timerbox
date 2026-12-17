@@ -2,6 +2,7 @@
 
 import gzip
 import hashlib
+import base64
 import os
 import runpy
 import shutil
@@ -31,6 +32,11 @@ class BackupTest(unittest.TestCase):
             folder.mkdir()
         shutil.copyfile(CLOUD / "ops" / "backup.py", self.script)
         shutil.copyfile(CLOUD / "backup.sh", self.root / "backup.sh")
+        self.backup_module = runpy.run_path(str(self.script))
+        self.key = base64.b64encode(b"B" * 32)
+        self.env = patch.dict(os.environ, {"TIMERBOX_BACKUP_KEY": self.key.decode()})
+        self.env.start()
+        self.addCleanup(self.env.stop)
         with closing(sqlite3.connect(self.db)) as db:
             for migration in sorted((CLOUD / "migrations").glob("*.sql")):
                 db.executescript(migration.read_text(encoding="utf-8"))
@@ -62,12 +68,14 @@ class BackupTest(unittest.TestCase):
             writer.commit()
             writer.execute("DELETE FROM devices")  # 未提交的删除不能进入快照。
             self.invoke("--mirror", self.mirror)
-        archive, = self.local.glob("*.db.gz")
+        archive, = self.local.glob("*.db.gz.enc")
         copy = self.mirror / archive.name
         self.assertEqual(archive.read_bytes(), copy.read_bytes())
         if os.name == "posix":
             self.assertEqual(archive.stat().st_mode & 0o077, 0)
-        payload = gzip.decompress(copy.read_bytes())
+        decrypted = self.root / "decrypted.gz"
+        self.backup_module["decrypt_gzip"](copy, decrypted)
+        payload = gzip.decompress(decrypted.read_bytes())
         self.assertIn(hashlib.sha256(payload).hexdigest(), archive.name)
         recovered = self.root / "inspect.db"
         recovered.write_bytes(payload)
@@ -79,17 +87,16 @@ class BackupTest(unittest.TestCase):
 
     def test_archive_damage_and_legacy(self):
         self.invoke()
-        archive, = self.local.glob("*.db.gz")
+        archive, = self.local.glob("*.db.gz.enc")
         original = archive.read_bytes()
-        archive.write_bytes(original[:-4])
-        self.assertIn(b"EOFError", self.invoke("--drill", archive, success=False))
-        archive.write_bytes(gzip.compress(b"replacement"))
-        self.assertIn(b"SHA-256", self.invoke("--drill", archive, success=False))
+        archive.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        self.invoke("--drill", archive, success=False)
+        archive.write_bytes(original)
         legacy = self.local / LEGACY
-        legacy.write_bytes(original)
+        legacy.write_bytes(gzip.compress(self.db.read_bytes()))
         self.assertIn(b"SHA-256", self.invoke("--drill", legacy))
         # gzip 与 SQLite 文件头仍有效，破坏数据库的页计数信息。
-        invalid = bytearray(gzip.decompress(original))
+        invalid = bytearray(gzip.decompress(legacy.read_bytes()))
         invalid[36:40] = (1).to_bytes(4, "big")
         legacy.write_bytes(gzip.compress(invalid))
         self.assertIn(b"integrity_check", self.invoke("--drill", legacy, success=False))
@@ -110,7 +117,7 @@ class BackupTest(unittest.TestCase):
         self.db.unlink()
         self.invoke(success=False)
         self.assertFalse(self.db.exists())
-        self.assertEqual(list(self.local.glob("*.gz")), [old])
+        self.assertEqual(list(self.local.glob("*.gz*")), [old])
         self.assertEqual(old.read_bytes(), b"keep")
 
     def test_mirror_failure_then_rotation(self):
@@ -122,12 +129,27 @@ class BackupTest(unittest.TestCase):
         self.invoke("--mirror", missing, success=False)
         self.assertFalse(missing.exists())
         self.assertEqual((self.local / LEGACY).read_bytes(), b"keep")
-        recent, = self.local.glob("timerbox-*-*-*-*.db.gz")
+        recent, = self.local.glob("timerbox-*-*-*-*.db.gz.enc")
         self.invoke("--mirror", self.mirror)
         self.assertTrue(recent.exists())
         for folder in (self.local, self.mirror):
             self.assertFalse((folder / LEGACY).exists())
             self.assertTrue((folder / "timerbox-manual.db.gz").exists())
+
+    def test_encrypted_archive_rejects_wrong_key_and_tampering(self):
+        self.invoke()
+        archive, = self.local.glob("*.db.gz.enc")
+        original = archive.read_bytes()
+        archive.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+        self.invoke("--drill", archive, success=False)
+        archive.write_bytes(original)
+        self.env.stop()
+        wrong_key = base64.b64encode(b"C" * 32).decode()
+        with patch.dict(os.environ, {"TIMERBOX_BACKUP_KEY": wrong_key}):
+            result = subprocess.run([sys.executable, "-I", self.script, "--drill", archive],
+                                    cwd=self.root, capture_output=True, env=dict(os.environ), timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.env.start()
 
     def test_interrupted_copy_blocks_overlap_and_keeps_both_histories(self):
         for folder in (self.local, self.mirror):
@@ -137,7 +159,7 @@ class BackupTest(unittest.TestCase):
 
         def interrupt(source, dest):
             dest.write_bytes(b"partial")
-            self.assertEqual(list(self.mirror.glob("*.gz")), [self.mirror / LEGACY])
+            self.assertEqual(list(self.mirror.glob("*.gz*")), [self.mirror / LEGACY])
             self.invoke(success=False, busy=True)
             raise OSError("simulated disk full")
 

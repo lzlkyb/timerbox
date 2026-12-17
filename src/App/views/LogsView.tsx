@@ -34,6 +34,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
   const accounts = new Set<string>(filter.account ? [filter.account] : []);
   const devices = new Set<string>(filter.device ? [filter.device] : []);
   const query = filter.query.trim().toLowerCase();
+  const hasFilters = filter.status !== "全部" || Boolean(filter.account || filter.device || filter.date || filter.query);
   for (const { source, rows } of items) {
     devices.add(source);
     for (const row of rows) {
@@ -102,7 +103,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
         )}
       </div>
       {clearArmed && <p className="secondary-alert" role="alert">将永久清空全部执行日志，包括筛选外的记录。</p>}
-      {(logs.length > 0 || filter !== empty) && <div className="log-filters">
+      {(logs.length > 0 || hasFilters) && <div className="log-filters">
         <div className="secondary-options" role="group" aria-label="执行结果">
           {filters.map(status => <button key={status} aria-pressed={filter.status === status} onClick={() => setFilter({ ...filter, status })}>
             {status} {status === "全部" ? items.length : items.filter(i => status === "失败" ? i.failed : i.pending).length}
@@ -118,7 +119,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
           {[...devices].map(d => <option key={d}>{d}</option>)}
         </select>
         <input type="date" aria-label="执行日期" value={filter.date} onChange={e => setFilter({ ...filter, date: e.target.value })} />
-        <button className="btn btn-ghost btn-sm" disabled={filter === empty} onClick={() => setFilter(empty)}>清除筛选</button>
+        <button className="btn btn-ghost btn-sm" disabled={!hasFilters} onClick={() => setFilter(empty)}>清除筛选</button>
       </div>}
       <div className="panel log-list">
         {logs.length > 0 && !matches.length && <div className="empty"><strong>没有匹配的记录</strong><span>请修改或清除筛选条件。</span></div>}

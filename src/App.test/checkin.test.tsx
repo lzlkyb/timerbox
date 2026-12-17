@@ -453,55 +453,128 @@ describe("AgentRouter 账号密码直连", () => {
     expect(JSON.stringify(backend.config)).not.toContain("pw-123");
     expect(backend.config.tasks[0]).toMatchObject({ site: "jianzhile" });
   });
+
+  it("更新已有账号密码授权时不替换原计划", async () => {
+    backend.config = config({
+      tasks: [{ id: "daily-jz", kind: "daily-checkin", site: "jianzhile", name: "简直了主号", enabled: true, cloud: false, schedule: checkinSchedule }],
+    });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { siteSelect.value = "jianzhile"; siteSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+    const taskSelect = host.querySelectorAll<HTMLSelectElement>(".checkin-form select")[1];
+    await act(async () => { taskSelect.value = "daily-jz"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+    await type(input('input[name="login"]'), "me@example.org");
+    await type(input('input[name="password"]'), "pw");
+    await click("验证并更新授权");
+
+    expect(argsOf("bind_daily_login")).toMatchObject({ target: "daily-jz", login: "me@example.org" });
+    expect(argsOf("bind_daily_login").plan).toBeUndefined();
+  });
+
+  it("更新已有星驰授权时不替换原计划", async () => {
+    backend.config = config({
+      tasks: [{ id: "daily-xc", kind: "daily-checkin", site: "xingchi", name: "星驰主号", enabled: true, cloud: false, schedule: checkinSchedule }],
+    });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { siteSelect.value = "xingchi"; siteSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+    const taskSelect = host.querySelectorAll<HTMLSelectElement>(".checkin-form select")[1];
+    await act(async () => { taskSelect.value = "daily-xc"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+    await click("重新登录并更新");
+    await settle();
+    await settle();
+
+    expect(calls("start_xingchi_login")).toHaveLength(1);
+    expect(argsOf("commit_xingchi_login")).toMatchObject({ state: "xc-1", target: "daily-xc", alias: "" });
+    expect(argsOf("commit_xingchi_login").plan).toBeUndefined();
+  });
 });
 
 describe("WorkBuddy 后台签到", () => {
-  it("走官方登录，不需要用户填写访问令牌", async () => {
+  it("走官方登录：点一下登录，浏览器登完就自动保存，不用填令牌也不用再点确认", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    await type(input('input[name="alias"]'), "主号");
     // 令牌输入框已经不在了：用户只点登录
     expect(host.querySelector('input[name="access"]')).toBeNull();
+    // 新建时只露出平台与登录：昵称、任务名、执行时点都收在高级选项里
+    expect(host.querySelector('input[name="alias"]')).toBeNull();
+    expect(host.querySelector(".create-name")).toBeNull();
+    expect(host.querySelector(".create-time")).toBeNull();
+    expect(host.textContent).toContain("默认每天 09:00 执行");
+
     await click("登录 WorkBuddy");
     expect(argsOf("start_workbuddy_login")).toEqual({ site: "workbuddy" });
-    // 轮询拿到结果后展示确认，落盘时带上昵称
+    // 轮询拿到结果后自动保存，不再需要用户点第二次
     await settle();
     await settle();
-    expect(button("保存账号")).toBeDefined();
-    await click("保存账号");
-    expect(argsOf("commit_workbuddy_login")).toMatchObject({ site: "workbuddy", state: "st-1", alias: "主号" });
+    expect(argsOf("commit_workbuddy_login")).toMatchObject({ site: "workbuddy", state: "st-1", alias: "测试账号" });
+    expect(calls("commit_workbuddy_login")).toHaveLength(1);
+    expect(host.querySelector(".modal-overlay")).toBeNull();
     expect(backend.config.tasks.map((t) => t.kind === "daily-checkin" && t.site)).toEqual(["workbuddy"]);
     // 凭据不进配置
     expect(JSON.stringify(backend.config)).not.toContain("st-1");
     expect(calls("bind_daily")).toHaveLength(0);
   });
 
-  it("新建时填写的任务名称与执行时点随登录一起生效；底部提交按钮给出指引而不是空转发", async () => {
+  it("高级选项里的昵称、任务名称与执行时点随登录一起生效", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
     await click("后台自动签到");
+    await press(host.querySelector(".create-advanced"), "高级选项");
     await type(input('input[name="alias"]'), "主号");
     await type(input(".create-name input"), "早上签到");
-
-    // 底部按钮没有令牌字段可读：应提示用上方的登录面板，而不是抛异常
-    await press(host.querySelector<HTMLButtonElement>("form.create-form button[type=submit]"), "验证并创建任务");
-    expect(toast()).toContain("登录 WorkBuddy");
-    expect(calls("commit_workbuddy_login")).toHaveLength(0);
 
     await click("登录 WorkBuddy");
     await settle();
     await settle();
-    await click("保存账号");
     expect(argsOf("commit_workbuddy_login")).toMatchObject({
+      site: "workbuddy",
+      state: "st-1",
+      alias: "主号",
       plan: { name: "早上签到", schedule: { times: ["09:00"], weekdays: [0, 1, 2, 3, 4, 5, 6], jitter_mins: 0 } },
     });
     expect(backend.config.tasks[0]).toMatchObject({ name: "早上签到", schedule: { times: ["09:00"] } });
   });
 
-  it("国际版走另一个平台标识，星驰改为贴续期令牌", async () => {
+  it("更新已有账号时按钮写「重新登录并更新」，登录完成后更新原任务", async () => {
+    backend.config = config({
+      tasks: [{ id: "wb-1", kind: "daily-checkin", site: "workbuddy", name: "WorkBuddy · 主号", enabled: true, cloud: false, schedule: checkinSchedule }],
+    });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const taskSelect = host.querySelectorAll<HTMLSelectElement>(".checkin-form select")[1];
+    await act(async () => { taskSelect.value = "wb-1"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(button("重新登录并更新")).toBeDefined();
+    await click("重新登录并更新");
+    await settle();
+    await settle();
+    // 更新授权时昵称留空，避免把用户起的任务名改成登录账号名
+    expect(argsOf("commit_workbuddy_login")).toMatchObject({ target: "wb-1", alias: "" });
+  });
+
+  it("登录成功但刷新配置失败时保留弹窗并提示失败", async () => {
+    await mount();
+    backend.configError = "模拟刷新失败";
+    await click("新建任务");
+    await click("后台自动签到");
+    await click("登录 WorkBuddy");
+    await settle();
+    await settle();
+
+    expect(host.querySelector(".modal-overlay")).not.toBeNull();
+    expect(toast()).toContain("配置刷新失败，请稍后重试");
+    expect(toast()).not.toContain("WorkBuddy 账号已保存");
+  });
+
+  it("国际版走另一个平台标识，星驰改为应用内授权窗口", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
@@ -510,33 +583,91 @@ describe("WorkBuddy 后台签到", () => {
     await act(async () => { select.value = "workbuddy-ai"; select.dispatchEvent(new Event("change", { bubbles: true })); });
     await click("登录 WorkBuddy");
     expect(argsOf("start_workbuddy_login")).toEqual({ site: "workbuddy-ai" });
-
-    await act(async () => { select.value = "xingchi"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-    // 星驰是 sub2api：没有长期访问令牌，只有短期 access_token + 滚动 refresh_token。
-    // 让用户贴 access_token 会导致「绑定能过、第二天签到必挂」，所以必须收续期令牌。
-    const field = host.querySelector('input[name="access"]');
-    expect(field).not.toBeNull();
-    expect(host.textContent).toContain("星驰续期令牌");
-    expect(host.textContent).toContain("refresh_token");
-    expect(host.textContent).not.toContain("星驰面板访问令牌");
+    await settle();
+    await settle();
+    // 登录完成后弹窗自动收尾；重新打开一次看星驰表单
+    if (host.querySelector(".modal-overlay")) await click("取消");
+    await click("新建任务");
+    await click("后台自动签到");
+    const again = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { again.value = "xingchi"; again.dispatchEvent(new Event("change", { bubbles: true })); });
+    // 星驰登录挂着人机验证：用户只点一下登录，由应用开授权窗口自己取回续期令牌，
+    // 不再需要用户去开发者工具里翻 refresh_token
+    expect(host.querySelector('input[name="access"]')).toBeNull();
+    expect(host.textContent).toContain("登录星驰");
+    expect(host.textContent).not.toContain("refresh_token");
+    expect(host.textContent).not.toContain("星驰续期令牌");
   });
 
-  it("星驰提交走续期令牌命令，不再走手填令牌那条路", async () => {
+  it("星驰走授权窗口：点一下登录，窗口登完就自动保存，不用填令牌也不用再点确认", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
     await click("后台自动签到");
     const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
     await act(async () => { select.value = "xingchi"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-    await type(input('input[name="alias"]'), "主号");
-    await type(input('input[name="access"]'), "refresh-token-abc");
-    await click("验证并创建任务");
+    // 新建时只露出平台与登录：昵称、任务名、执行时点收在高级选项里
+    expect(host.querySelector('input[name="alias"]')).toBeNull();
+    expect(host.querySelector(".create-name")).toBeNull();
+    expect(host.querySelector(".create-time")).toBeNull();
+    expect(host.textContent).toContain("默认每天 09:00 执行");
 
-    const args = argsOf("bind_xingchi_login");
-    expect(args).toMatchObject({ alias: "主号", refreshToken: "refresh-token-abc" });
-    // 老的 bind_daily 不该被调用：它只认 access_token，会把星驰授权做成短命的
+    await click("登录星驰");
+    expect(calls("start_xingchi_login")).toHaveLength(1);
+    await settle();
+    await settle();
+    expect(argsOf("commit_xingchi_login")).toMatchObject({ state: "xc-1", alias: "xc@example.org" });
+    expect(calls("commit_xingchi_login")).toHaveLength(1);
+    expect(host.querySelector(".modal-overlay")).toBeNull();
+    expect(backend.config.tasks.map((t) => t.kind === "daily-checkin" && t.site)).toEqual(["xingchi"]);
+    // 凭据不进配置
+    expect(JSON.stringify(backend.config)).not.toContain("xc-1");
+    // 老的 bind_xingchi_login（贴令牌）与 bind_daily 都不该被调用
+    expect(calls("bind_xingchi_login")).toHaveLength(0);
     expect(calls("bind_daily")).toHaveLength(0);
-    expect(backend.config.tasks[0]).toMatchObject({ kind: "daily-checkin", site: "xingchi" });
+  });
+
+  it("星驰高级选项里的昵称、任务名称与执行时点随登录一起生效", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { select.value = "xingchi"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await press(host.querySelector(".create-advanced"), "高级选项");
+    await type(input('input[name="alias"]'), "主号");
+    await type(input(".create-name input"), "早上签到");
+
+    await click("登录星驰");
+    await settle();
+    await settle();
+    expect(argsOf("commit_xingchi_login")).toMatchObject({
+      state: "xc-1",
+      alias: "主号",
+      plan: { name: "早上签到", schedule: { times: ["09:00"], weekdays: [0, 1, 2, 3, 4, 5, 6], jitter_mins: 0 } },
+    });
+    expect(backend.config.tasks[0]).toMatchObject({ name: "早上签到", schedule: { times: ["09:00"] } });
+  });
+
+  it("星驰登录失败时提示原因并可以重新登录", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === "poll_xingchi_login" && calls("poll_xingchi_login").length === 1) {
+        return { status: "failed", reason: "授权窗口已关闭" };
+      }
+      return answer(name, args);
+    });
+    await click("新建任务");
+    await click("后台自动签到");
+    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { select.value = "xingchi"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await click("登录星驰");
+    await settle();
+    await settle();
+    expect(toast()).toContain("授权窗口已关闭");
+    expect(calls("commit_xingchi_login")).toHaveLength(0);
+    expect(button("登录星驰")).toBeDefined();
   });
 });
 

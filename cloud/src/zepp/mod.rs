@@ -96,6 +96,8 @@ pub struct StepSpec {
     pub min_step: u32,
     pub max_step: u32,
     pub verify: bool,
+    /// 账号从未绑定过设备时，自动绑定一个虚拟测试设备再提交
+    pub auto_bind: bool,
 }
 
 impl StepSpec {
@@ -106,6 +108,7 @@ impl StepSpec {
             min_step: min_step.min(MAX_STEP_LIMIT),
             max_step: max_step.min(MAX_STEP_LIMIT),
             verify: payload["verify"].as_bool().unwrap_or(true),
+            auto_bind: payload["auto_bind"].as_bool().unwrap_or(true),
         })
     }
 }
@@ -151,17 +154,17 @@ pub async fn run(
             });
         }
     };
-    let device = match get_bound_device(ep, &tokens).await {
+    let device = match ensure_bound_device(ep, &tokens, spec.auto_bind).await {
         Ok(d) => d,
         Err(e) => {
             return Ok(Verdict::Failed {
-                detail: format!("查询绑定设备失败：{e}"),
+                detail: format!("查询或绑定测试设备失败：{e}"),
             });
         }
     };
-    let Some((device_id, device_name)) = device else {
+    let Some((device_id, device_name, auto_bound)) = device else {
         return Ok(Verdict::Failed {
-            detail: "账号未绑定任何设备".into(),
+            detail: "账号未绑定任何设备，且已关闭自动绑定测试设备".into(),
         });
     };
 
@@ -188,7 +191,11 @@ pub async fn run(
     } else {
         base
     };
-    let note = format!(" · 设备 {device_name}");
+    let note = if auto_bound {
+        format!(" · 设备 {device_name}（已自动绑定测试设备）")
+    } else {
+        format!(" · 设备 {device_name}")
+    };
     post_step(ep, step, &tokens, &device_id, business_day).await?;
 
     if !spec.verify {

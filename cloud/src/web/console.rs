@@ -94,7 +94,15 @@ pub(super) async fn admin_page(
     if !auth.is_admin {
         return Ok((StatusCode::FORBIDDEN, notice("需要管理员权限")).into_response());
     }
-    render_admin(&state, &auth, csrf, String::new(), String::new()).await
+    render_admin(
+        &state,
+        &auth,
+        csrf,
+        String::new(),
+        String::new(),
+        String::new(),
+    )
+    .await
 }
 
 pub(super) async fn admin_script() -> impl IntoResponse {
@@ -121,7 +129,59 @@ pub(super) async fn admin_new_invite(
     }
     let invite = crate::admin::create_invite(&state, auth.tenant).await?;
     tracing::info!("管理员 {} 生成了邀请码", auth.email);
-    render_admin(&state, &auth, csrf, invite.code, String::new()).await
+    render_admin(
+        &state,
+        &auth,
+        csrf,
+        invite.code,
+        String::new(),
+        String::new(),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct PasswordForm {
+    #[serde(rename = "_csrf")]
+    pub(super) csrf: String,
+    pub(super) mode: String,
+    /// set 模式下必填；reset 模式下忽略，由服务端随机生成。
+    pub(super) password: String,
+}
+
+/// 管理员给普通用户改密或重置。临时密码直接渲染在本次响应里：不进 URL、
+/// 不写审计、刷新即消失。
+pub(super) async fn admin_password(
+    State(state): State<AppState>,
+    Csrf(csrf): Csrf,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Form(form): Form<PasswordForm>,
+) -> Result<Response, AppError> {
+    if !auth.is_admin {
+        return Ok((StatusCode::FORBIDDEN, notice("需要管理员权限")).into_response());
+    }
+    if form.csrf != csrf {
+        return Ok((StatusCode::BAD_REQUEST, notice("页面已过期，请刷新后重试")).into_response());
+    }
+    match crate::admin::set_user_password(&state, &auth.email, id, &form.mode, &form.password).await
+    {
+        Ok(plain) => {
+            render_admin(
+                &state,
+                &auth,
+                csrf,
+                String::new(),
+                plain.unwrap_or_default(),
+                String::new(),
+            )
+            .await
+        }
+        Err(crate::admin::OpError::Invalid(msg)) => {
+            render_admin(&state, &auth, csrf, String::new(), String::new(), msg).await
+        }
+        Err(e) => Err(AppError(e.into_anyhow())),
+    }
 }
 
 pub(super) async fn render_admin(
@@ -129,6 +189,7 @@ pub(super) async fn render_admin(
     auth: &Auth,
     csrf: String,
     new_code: String,
+    new_password: String,
     error: String,
 ) -> Result<Response, AppError> {
     let overview = crate::admin::overview(state).await?;
@@ -213,6 +274,7 @@ pub(super) async fn render_admin(
         workers: overview.workers,
         new_code,
         new_code_url,
+        new_password,
         error,
     };
     Ok(Html(view.render()?).into_response())

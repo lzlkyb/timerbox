@@ -24,6 +24,9 @@ pub use automatic::*;
 #[path = "workbuddy_login_cmds.rs"]
 mod workbuddy_login_cmds;
 pub use workbuddy_login_cmds::*;
+#[path = "xingchi_login_cmds.rs"]
+mod xingchi_login_cmds;
+pub use xingchi_login_cmds::*;
 mod summary;
 
 pub use summary::*;
@@ -43,6 +46,7 @@ fn execute(spec: &TaskSpec, cfg: &AppConfig, data_dir: &std::path::Path) -> Vec<
         min_step,
         max_step,
         verify,
+        auto_bind,
     } = spec
     else {
         return Vec::new();
@@ -54,6 +58,7 @@ fn execute(spec: &TaskSpec, cfg: &AppConfig, data_dir: &std::path::Path) -> Vec<
             min_step: *min_step,
             max_step: *max_step,
             verify: *verify,
+            auto_bind: *auto_bind,
         },
         data_dir,
     )

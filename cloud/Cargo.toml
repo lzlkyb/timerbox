@@ -28,6 +28,8 @@ rand = "0.8"
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
+# 虚拟设备 ID / MAC 由 userId 的 MD5 派生（与桌面端一致）
+md-5 = "0.10"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["clock"] }
 askama = "0.14"

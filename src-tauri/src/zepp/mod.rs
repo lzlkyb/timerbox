@@ -39,8 +39,9 @@ pub struct StepResult {
 pub fn run_once(user: &str, password: &str, min_step: u32, max_step: u32) -> Result<StepResult> {
     // 测试模式：已有 token 缓存时可直接注入，Phase 1 先走完整登录
     let tokens = auth::login(user, password)?;
-    let device = device::get_bound_device(&tokens.app_token, &tokens.user_id)?
-        .ok_or_else(|| anyhow!("账号没有绑定任何设备"))?;
+    let device = device::ensure_bound_device(&tokens.app_token, &tokens.user_id, true)?
+        .ok_or_else(|| anyhow!("账号没有绑定任何设备"))?
+        .device;
     let (lo, hi) = step_range(min_step, max_step);
     let step = rand::thread_rng().gen_range(lo..=hi);
     submit::post_step(step, &tokens.app_token, &tokens.user_id, &device.device_id)?;

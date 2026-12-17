@@ -208,6 +208,57 @@ describe("云端控制面", () => {
     expect(host.textContent).toContain("改由云端执行");
   });
 
+  it("云端开放注册时展示注册入口，验证码注册后直接登录并完成切换", async () => {
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
+    backend.cloud = cloudState({ default_is_placeholder: false });
+    mocks.invoke.mockImplementation((name, args) => {
+      if (name === "test_cloud") return Promise.resolve({ ...meta, register_open: true });
+      return answer(name, args);
+    });
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>(".expand-task"), "展开设置");
+    await act(async () => { input('input[aria-label="由云端执行"]').click(); });
+    await settle();
+
+    await click("没有账号？注册新账号");
+    const card = host.querySelector(".cloud-login-card")!;
+    expect(card.textContent).toContain("注册 TimerBox 云端账号");
+    await type(card.querySelector<HTMLInputElement>('input[type="email"]')!, "new@example.com");
+    await click("发送验证码");
+    expect(argsOf("cloud_register_code")).toEqual({ email: "new@example.com" });
+    expect(card.textContent).toContain("验证码已经发出");
+
+    await type(card.querySelector<HTMLInputElement>('input[placeholder="6 位数字"]')!, "112233");
+    const passwords = card.querySelectorAll<HTMLInputElement>('input[type="password"]');
+    await type(passwords[0], "password-123");
+    await type(passwords[1], "password-123");
+    // 未勾选条款时不能提交
+    expect(button("注册并继续")?.disabled).toBe(true);
+    await act(async () => { card.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
+    expect(button("注册并继续")?.disabled).toBe(false);
+    await click("注册并继续");
+
+    expect(argsOf("cloud_register")).toMatchObject({
+      email: "new@example.com",
+      code: "112233",
+      password: "password-123",
+      passwordConfirm: "password-123",
+      terms: true,
+    });
+    expect(calls("cloud_login")).toHaveLength(0);
+    expect(host.textContent).toContain("改由云端执行");
+  });
+
+  it("云端未开放注册时不显示注册入口", async () => {
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>(".expand-task"), "展开设置");
+    await act(async () => { input('input[aria-label="由云端执行"]').click(); });
+    await settle();
+    expect(host.textContent).toContain("登录 TimerBox 云端");
+    expect(host.textContent).not.toContain("没有账号？注册新账号");
+  });
+
   it("默认展示官方地址；测试连接把当前输入交给后端", async () => {
     // 官方服务器已配好（发布包就是这样）：显示地址占位符，并给「恢复默认」
     backend.cloud = cloudState({ default_is_placeholder: false });

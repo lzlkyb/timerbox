@@ -75,6 +75,7 @@ fn zepp_payload_carries_the_one_account_and_this_tasks_range() {
             min_step: 7_000,
             max_step: 8_000,
             verify: false,
+            auto_bind: true,
         },
         ..TaskConfig::default_zepp_step()
     };
@@ -90,6 +91,7 @@ fn zepp_payload_carries_the_one_account_and_this_tasks_range() {
             "min_step": 7_000,
             "max_step": 8_000,
             "verify": false,
+            "auto_bind": true,
         })
     );
     // 标签只以脱敏形式出现
@@ -110,6 +112,7 @@ fn zepp_payload_requires_the_bound_enabled_account() {
         min_step: 18_000,
         max_step: 25_000,
         verify: true,
+        auto_bind: true,
     };
     let err = zepp_payload(&cfg, &missing).unwrap_err();
     assert!(err.contains("已不存在"), "{err}");
@@ -122,6 +125,7 @@ fn zepp_payload_requires_the_bound_enabled_account() {
         min_step: 18_000,
         max_step: 25_000,
         verify: true,
+        auto_bind: true,
     };
     let err = zepp_payload(&cfg, &disabled).unwrap_err();
     assert!(err.contains("已停用"), "{err}");
@@ -134,6 +138,7 @@ fn zepp_payload_requires_the_bound_enabled_account() {
         min_step: 18_000,
         max_step: 25_000,
         verify: true,
+        auto_bind: true,
     };
     assert!(zepp_payload(&cfg, &bound).unwrap_err().contains("缺少密码"));
 }

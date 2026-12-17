@@ -39,9 +39,9 @@
   <div class="admin-grid">
     <section class="panel admin-chart" id="activity">
       <div class="admin-panel-head"><div><h2>每日云端执行</h2><p class="muted small">最近 14 天 · 成功与失败记录</p></div><strong>{{ stats.successful_runs_7d }} 成功 / 7 天</strong></div>
-      <div class="admin-bars" role="img" aria-label="最近 14 天每日执行数量趋势">
+      <div class="admin-bars" role="list" aria-label="最近 14 天每日执行数量趋势">
         {% for d in trends %}
-        <div class="admin-bar-row" title="{{ d.day }}：{{ d.runs }} 次，成功 {{ d.successful }} 次，失败 {{ d.failed }} 次">
+        <div class="admin-bar-row" role="listitem" aria-label="{{ d.day }}：{{ d.runs }} 次，成功 {{ d.successful }} 次，失败 {{ d.failed }} 次" title="{{ d.day }}：{{ d.runs }} 次，成功 {{ d.successful }} 次，失败 {{ d.failed }} 次">
           <span>{{ d.day }}</span><div class="admin-bar-track"><i style="width:{{ d.run_width }}%"></i></div><b>{{ d.runs }}</b>
         </div>
         {% endfor %}
@@ -49,9 +49,9 @@
     </section>
     <section class="panel admin-chart">
       <div class="admin-panel-head"><div><h2>用户增长</h2><p class="muted small">每日新注册 · 最近 14 天</p></div><strong>{{ stats.new_tenants_7d }} 新增 / 7 天</strong></div>
-      <div class="admin-bars admin-signup-bars" role="img" aria-label="最近 14 天每日新增用户趋势">
+      <div class="admin-bars admin-signup-bars" role="list" aria-label="最近 14 天每日新增用户趋势">
         {% for d in trends %}
-        <div class="admin-bar-row" title="{{ d.day }}：新增 {{ d.tenants }} 个用户">
+        <div class="admin-bar-row" role="listitem" aria-label="{{ d.day }}：新增 {{ d.tenants }} 个用户" title="{{ d.day }}：新增 {{ d.tenants }} 个用户">
           <span>{{ d.day }}</span><div class="admin-bar-track"><i style="width:{{ d.tenant_width }}%"></i></div><b>{{ d.tenants }}</b>
         </div>
         {% endfor %}
@@ -95,6 +95,15 @@
     </div>
   </section>
   {% endif %}
+  {% if !new_password.is_empty() %}
+  <section class="panel" id="new-password">
+    <h2>临时密码（只显示这一次）</h2>
+    <div class="codebox">
+      <b>{{ new_password }}</b>
+      <p class="muted small">请现在复制并转交本人。刷新页面后不再显示；该用户的所有网页会话已失效，需要用新密码重新登录。</p>
+    </div>
+  </section>
+  {% endif %}
 
   <section class="panel admin-invite-panel">
     <h2>生成邀请码</h2>
@@ -133,6 +142,23 @@
               <button class="link" type="submit">解封</button>
               {% endif %}
             </form>
+            <details class="confirm-action">
+              <summary>改密 / 重置</summary>
+              <form method="post" action="/admin/tenant/{{ t.id }}/password">
+                <input type="hidden" name="_csrf" value="{{ csrf }}">
+                <input type="hidden" name="mode" value="set">
+                <label>指定新密码
+                  <input type="password" name="password" minlength="10" maxlength="200" required autocomplete="new-password">
+                </label>
+                <button type="submit">设置密码</button>
+              </form>
+              <form method="post" action="/admin/tenant/{{ t.id }}/password">
+                <input type="hidden" name="_csrf" value="{{ csrf }}">
+                <input type="hidden" name="mode" value="reset">
+                <p>随机生成临时密码，只显示这一次。</p>
+                <button class="danger-btn" type="submit">生成临时密码</button>
+              </form>
+            </details>
             {% endif %}
           </td>
         </tr>

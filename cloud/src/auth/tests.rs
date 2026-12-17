@@ -39,6 +39,15 @@ fn login_failures_open_and_close_the_window() {
     assert!(f.allowed("a@b.co"));
 }
 
+#[test]
+fn login_failure_keys_have_a_fixed_memory_bound() {
+    let failures = LoginFailures::default();
+    for i in 0..=MAX_TRACKED_FAILURES {
+        failures.note_failure(&format!("attacker-{i}@example.invalid"));
+    }
+    assert!(failures.inner.lock().unwrap().len() <= MAX_TRACKED_FAILURES);
+}
+
 /// 哈希/校验必须真的离开 async worker：单线程 runtime 上，哈希期间别的任务
 /// 仍要被调度（改回同步调用时 worker 计数会一直是 0）。
 #[tokio::test(flavor = "current_thread")]

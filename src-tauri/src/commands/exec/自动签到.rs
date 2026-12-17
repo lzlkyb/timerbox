@@ -3,39 +3,34 @@ use crate::commands::TaskCreatePlan;
 use crate::daily::{self, Api, Site, State};
 use serde_json::{Value, json};
 
-fn entry(id: &str) -> Result<keyring::Entry, String> {
-    if !cfg!(any(windows, target_os = "macos")) {
-        return Err("当前平台缺少系统凭据存储".into());
-    }
-    keyring::Entry::new("TimerBox.Daily", id).map_err(|_| "无法打开系统凭据存储".into())
+/// 读某个任务的签到凭据（加密文件，旧系统凭据库自动迁移，见 [`crate::daily_store`]）。
+pub(crate) fn load_token(data_dir: &std::path::Path, id: &str) -> Result<String, String> {
+    crate::daily_store::load(data_dir, id)
 }
-pub(crate) fn load_token(id: &str) -> Result<String, String> {
-    entry(id)?
-        .get_password()
-        .map_err(|_| State::Auth.detail().into())
-}
-/// 把续期后的整份凭据写回系统凭据库。
+/// 把整份签到凭据写回本机加密存储。
 ///
 /// 上游刷新时会轮换 refresh 令牌，旧的当场失效；不写回的话下一次续期必然失败，
 /// 用户会莫名其妙被要求重新登录。
-fn save_token(id: &str, value: &str) -> Result<(), String> {
-    entry(id)?
-        .set_password(value)
-        .map_err(|_| "无法保存到系统凭据管理器".to_string())
+fn save_token(data_dir: &std::path::Path, id: &str, value: &str) -> Result<(), String> {
+    crate::daily_store::save(data_dir, id, value)
 }
 
 /// 供「任务从云端切回本机」时写回凭据用（见 `cloud::creds::disable`）。
 ///
-/// 单独开一个入口而不是把 `save_token` 直接暴露：写系统凭据库是敏感动作，
+/// 单独开一个入口而不是把 `save_token` 直接暴露：写凭据是敏感动作，
 /// 想让它被谁调用一眼可见。
-pub(crate) fn store_daily_token(id: &str, value: &str) -> Result<(), String> {
-    save_token(id, value)
+pub(crate) fn store_daily_token(
+    data_dir: &std::path::Path,
+    id: &str,
+    value: &str,
+) -> Result<(), String> {
+    save_token(data_dir, id, value)
 }
 
 /// 校验一份「从云端取回来」的后台签到凭据能不能用。
 ///
 /// 只做形状检查，不联网：切回本机这个动作不该因为站点暂时打不开就失败。
-/// 形状不对时必须拦住 —— 坏数据一旦写进系统凭据库，原始内容就找不回来了。
+/// 形状不对时必须拦住 —— 坏数据一旦写进本机凭据，原始内容就找不回来了。
 ///
 /// 口径与云端 `credentials::validate` 的签到分支保持一致（那边是权威实现，
 /// 这边是本地兜底，因为桌面端没有把云端 crate 作为依赖）。
@@ -75,13 +70,11 @@ pub(crate) fn daily_payload_check(site: Site, payload: &Value) -> Result<(), Str
     }
     Ok(())
 }
-pub(crate) fn forget_daily(id: &str) -> Result<(), String> {
-    match entry(id)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        _ => Err("系统凭据删除失败，请在系统凭据管理器中移除 TimerBox.Daily".into()),
-    }
+pub(crate) fn forget_daily(data_dir: &std::path::Path, id: &str) -> Result<(), String> {
+    crate::daily_store::delete(data_dir, id)
 }
 pub(crate) fn daily_payload(
+    data_dir: &std::path::Path,
     site: Site,
     task: &TaskConfig,
     server: &str,
@@ -89,7 +82,7 @@ pub(crate) fn daily_payload(
     if !server.starts_with("https://") {
         return Err("授权仅可上传到 HTTPS 云端".into());
     }
-    let saved = load_token(&task.id)?;
+    let saved = load_token(data_dir, &task.id)?;
     // 登录流程存的是整段 JSON；手工填的老任务是一串裸令牌（AgentRouter 领取类
     // 还多一行密码）。三种形态都要能上传，否则升级后老账号全部推不上去。
     let as_json = serde_json::from_str::<Value>(&saved)
@@ -139,6 +132,7 @@ fn api(site: Site, token: &str) -> Result<Api, String> {
 /// 这里也负责「快到期的先续一次」：手工绑定与后台执行都走这条，
 /// 用户不会因为令牌过期而被要求重新登录。
 pub(crate) async fn workbuddy_api(
+    data_dir: Option<&std::path::Path>,
     site: Site,
     saved: &str,
     save_id: Option<&str>,
@@ -165,10 +159,10 @@ pub(crate) async fn workbuddy_api(
         }
         // 上游轮换了 refresh 令牌，必须整份写回，否则下一轮续期拿旧令牌会失败。
         // 写回失败不拦住本次执行：手里这份新令牌还能用，但下次可能要重新登录。
-        if let Some(id) = save_id {
+        if let (Some(dir), Some(id)) = (data_dir, save_id) {
             match serde_json::to_string(&auth) {
                 Ok(packed) => {
-                    if let Err(e) = save_token(id, &packed) {
+                    if let Err(e) = save_token(dir, id, &packed) {
                         log::warn!("WorkBuddy 续期结果写回本机凭据失败: {e}");
                     }
                 }
@@ -191,6 +185,7 @@ pub(crate) async fn workbuddy_api(
 /// 区别只在协议 —— 星驰没有长期访问令牌，所以「手填一个令牌」注定会过期；
 /// 有 refresh_token 时这里能把授权一直维持下去。
 pub(crate) async fn xingchi_api(
+    data_dir: Option<&std::path::Path>,
     site: Site,
     saved: &str,
     save_id: Option<&str>,
@@ -211,10 +206,10 @@ pub(crate) async fn xingchi_api(
             }
             // refresh_token 每次轮换，必须整份写回；写回失败不拦本次执行，
             // 但下次续期会用到已作废的令牌，所以留一条日志。
-            if let Some(id) = save_id {
+            if let (Some(dir), Some(id)) = (data_dir, save_id) {
                 match serde_json::to_string(&auth) {
                     Ok(packed) => {
-                        if let Err(e) = save_token(id, &packed) {
+                        if let Err(e) = save_token(dir, id, &packed) {
                             log::warn!("星驰续期结果写回本机凭据失败: {e}");
                         }
                     }
@@ -414,7 +409,7 @@ pub async fn bind_daily(
     // WorkBuddy 两版要带 uid / domain，光有令牌打不通计费接口；
     // 旧格式（只有令牌）在这里就会被明确拒绝，而不是等到执行时 401。
     let status = if site.is_workbuddy() {
-        workbuddy_api(site, token, None).await?.status().await
+        workbuddy_api(None, site, token, None).await?.status().await
     } else {
         api(site, token)?.status().await
     };
@@ -545,15 +540,13 @@ pub(crate) fn bind_daily_auth(
 }
 
 /// 凭据已写、配置没提交成功时把凭据退回去：新建任务就把这条删掉，更新授权就写回原来那份。
-fn restore_token(id: &str, previous: Option<&str>) {
+fn restore_token(data_dir: &std::path::Path, id: &str, previous: Option<&str>) {
     match previous {
         Some(old) => {
-            if let Ok(e) = entry(id) {
-                let _ = e.set_password(old);
-            }
+            let _ = save_token(data_dir, id, old);
         }
         None => {
-            let _ = forget_daily(id);
+            let _ = forget_daily(data_dir, id);
         }
     }
 }
@@ -603,6 +596,7 @@ fn bind_daily_core(
 ) -> Result<String, String> {
     let state = app.state::<AppState>();
     let _guard = state.run_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let data_dir = state.data_dir.clone();
     let new_id = format!("{}-{}", site.id(), uuid::Uuid::new_v4());
 
     // 第一段：锁内校验，只取后面要用的 id
@@ -626,14 +620,14 @@ fn bind_daily_core(
     // 或者被重复绑到两条任务上（后一次登录还会把前一条的令牌轮换掉）。
     let uid = credential_uid;
     for other in &others {
-        if load_token(other).is_ok_and(|saved| {
+        if load_token(&data_dir, other).is_ok_and(|saved| {
             saved == token
                 || (site.is_password() && uid(&saved).is_some() && uid(&saved) == uid(token))
         }) {
             return Err("这个账号的授权已绑定，请选择对应任务更新".into());
         }
     }
-    let previous = load_token(&id).ok();
+    let previous = load_token(&data_dir, &id).ok();
     if site.is_password()
         && previous
             .as_deref()
@@ -641,9 +635,7 @@ fn bind_daily_core(
     {
         return Err("用户 ID 与原任务不同，请添加新账号".into());
     }
-    if entry(&id)?.set_password(token).is_err() {
-        return Err("无法保存到系统凭据管理器".into());
-    }
+    save_token(&data_dir, &id, token)?;
 
     // 第三段：锁内重新校验并提交
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
@@ -652,25 +644,25 @@ fn bind_daily_core(
         Ok(v) => v,
         Err(e) => {
             drop(cfg);
-            restore_token(&id, previous.as_deref());
+            restore_token(&data_dir, &id, previous.as_deref());
             return Err(e);
         }
     };
     if committed != id {
         drop(cfg);
-        restore_token(&id, previous.as_deref());
+        restore_token(&data_dir, &id, previous.as_deref());
         return Err("配置刚刚被修改，请重试".into());
     }
     if let Err(e) = config::sanitize(&mut next) {
         drop(cfg);
-        restore_token(&id, previous.as_deref());
+        restore_token(&data_dir, &id, previous.as_deref());
         return Err(e.to_string());
     }
     next.daily_bindings
         .insert(id.clone(), uuid::Uuid::new_v4().to_string());
     if let Err(e) = config::save(&state.data_dir, &next) {
         drop(cfg);
-        restore_token(&id, previous.as_deref());
+        restore_token(&data_dir, &id, previous.as_deref());
         return Err(e.to_string());
     }
     *cfg = next;
@@ -712,7 +704,7 @@ pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str
     let start = Instant::now();
     let day = daily::today();
     let mut balance = crate::readings::BalanceReading::default();
-    let outcome = match load_token(&task.id) {
+    let outcome = match load_token(&state.data_dir, &task.id) {
         Err(reason) => CheckinOutcome::NeedsAuth { reason },
         Ok(saved) => tauri::async_runtime::block_on(async {
             let (token, password) = saved.split_once('\n').unwrap_or((&saved, ""));
@@ -730,9 +722,9 @@ pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str
             // 走 `workbuddy_api` 由它统一辨认，并在快到期时先续一次。
             // 星驰同理：sub2api 的 access_token 短期有效，必须靠 refresh_token 续期。
             let built = if site.is_workbuddy() {
-                workbuddy_api(site, &token, Some(&task.id)).await
+                workbuddy_api(Some(&state.data_dir), site, &token, Some(&task.id)).await
             } else if site == Site::Xingchi {
-                xingchi_api(site, &token, Some(&task.id)).await
+                xingchi_api(Some(&state.data_dir), site, &token, Some(&task.id)).await
             } else {
                 api(site, &token)
             };
@@ -1118,11 +1110,11 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// 守卫：从云端接回来的凭据必须先过形状检查，再写进系统凭据库。
+    /// 守卫：从云端接回来的凭据必须先过形状检查，再写进本机凭据。
     ///
     /// 背景：星驰的 `refresh_token` 在云端续期时会被轮换，任务切回本机时必须
     /// 把云端那份取回来。但如果取回来的是坏数据（云端版本不一致、字段漂移、
-    /// 被人改过），**写进系统凭据库就等于把原始内容弄丢了** —— 用户连「重新粘贴
+    /// 被人改过），**写进本机凭据就等于把原始内容弄丢了** —— 用户连「重新粘贴
     /// 一次」的依据都没有。所以进库前必须拦。
     #[test]
     fn cloud_payload_is_checked_before_writing_back() {

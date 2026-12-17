@@ -15,6 +15,11 @@ pub(super) fn routes() -> axum::Router<AppState> {
         .route("/api/app/admin/overview", get(overview))
         .route("/api/app/admin/invites", post(create_invite))
         .route("/api/app/admin/tenants/{id}/status", post(tenant_status))
+        .route(
+            "/api/app/admin/tenants/{id}/password",
+            post(set_user_password),
+        )
+        .route("/api/app/admin/account/password", post(change_own_password))
         .route("/api/app/admin/registration", post(set_registration))
         .route("/api/app/admin/sites", post(set_site))
         .route("/api/app/admin/rotate-keys", post(rotate_keys))
@@ -92,6 +97,62 @@ async fn tenant_status(
     }
     match crate::admin::set_tenant_status(&state, &auth.email, id, &req.status).await {
         Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Err(e) => op_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PasswordRequest {
+    mode: String,
+    #[serde(default)]
+    password: String,
+}
+
+/// 管理员给普通用户改密/重置。`temporary_password` 只在 reset 模式有值，
+/// 且只在这一次响应里出现；set 模式为 null。
+async fn set_user_password(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(id): Path<i64>,
+    axum::Json(req): axum::Json<PasswordRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::admin::set_user_password(&state, &auth.email, id, &req.mode, &req.password).await {
+        Ok(temporary_password) => {
+            axum::Json(json!({"ok": true, "temporary_password": temporary_password}))
+                .into_response()
+        }
+        Err(e) => op_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct OwnPasswordRequest {
+    old_password: String,
+    new_password: String,
+}
+
+/// 管理员改自己的密码。改完服务端已吊销会话，前端应清掉本地 token 重新登录。
+async fn change_own_password(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<OwnPasswordRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::admin::change_own_password(
+        &state,
+        auth.tenant,
+        &auth.email,
+        &req.old_password,
+        &req.new_password,
+    )
+    .await
+    {
+        Ok(()) => axum::Json(json!({"ok": true, "session_expired": true})).into_response(),
         Err(e) => op_error(e),
     }
 }

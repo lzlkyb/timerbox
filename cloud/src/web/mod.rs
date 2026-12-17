@@ -54,6 +54,7 @@ pub fn router(state: AppState) -> Router {
         .route("/favicon.svg", get(favicon))
         .route("/pairing-copy.js", get(pairing_copy_script))
         .route("/login", get(login_form).post(login))
+        .route("/forgot", get(forgot_form).post(forgot_submit))
         .route("/logout", post(logout))
         .route("/join", get(join_form).post(join))
         .route("/", get(dashboard))
@@ -76,6 +77,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin", get(admin_page))
         .route("/admin.js", get(admin_script))
         .route("/admin/invite", post(admin_new_invite))
+        .route("/admin/tenant/{id}/password", post(admin_password))
         .route("/metrics", get(metrics))
         .merge(crate::web_exec::routes())
         .merge(crate::web_notify::routes())
@@ -255,11 +257,7 @@ pub(crate) fn notice(message: impl Into<String>) -> Response {
 
 pub(crate) fn fmt_ts(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0)
-        .map(|d| {
-            d.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
+        .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
         .unwrap_or_default()
 }
 

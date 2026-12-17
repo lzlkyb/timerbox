@@ -75,6 +75,7 @@ pub(super) fn v2_with_two_enabled_accounts_splits_into_one_task_per_account() {
                 min_step: 19_000,
                 max_step: 24_000,
                 verify: false,
+                auto_bind: true,
             }
         );
         assert_eq!(task.schedule.times, ["08:30", "22:00"]);

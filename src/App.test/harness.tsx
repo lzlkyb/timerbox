@@ -61,6 +61,7 @@ export const zepp: TaskConfig = {
   min_step: 100,
   max_step: 200,
   verify: true,
+  auto_bind: true,
 };
 
 export const checkin: SiteCheckinTask = {
@@ -151,6 +152,7 @@ export interface Backend {
   templates: SiteTemplate[];
   probe: ProbeReport | null;
   probeError: string | null;
+  configError?: string;
   logs?: RunRecord[];
   cloud?: CloudState;
   cloudError?: string;
@@ -160,6 +162,7 @@ export interface Backend {
   cloudRetryError?: string;
   cloudDashboard?: AppCloudDashboard;
   cloudAdmin?: CloudAdminOverview;
+  cloudAdminError?: string;
 }
 
 /** 假后端手里的东西。测试改它，就相当于后端那边的状态变了。 */
@@ -240,6 +243,7 @@ export function argsOf(name: string, index = 0): Record<string, unknown> {
 export async function answer(name: string, args: Record<string, unknown>): Promise<unknown> {
   switch (name) {
     case "get_config":
+      if (backend.configError) throw backend.configError;
       return JSON.parse(JSON.stringify(backend.config));
     case "get_status":
       return JSON.parse(JSON.stringify(backend.status));
@@ -291,6 +295,19 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       backend.config.tasks.push({ id, kind: "daily-checkin", site: "xingchi", name: String(args.alias), enabled: true, cloud: false, schedule: checkin.schedule });
       return id;
     }
+    // 星驰应用内授权窗口：起会话 → 轮询 → 落盘，这里模拟一次即成的登录
+    case "start_xingchi_login":
+      return { state: "xc-1" };
+    case "poll_xingchi_login":
+      return { status: "ready", login: "xc@example.org", expires_at: 0 };
+    case "commit_xingchi_login": {
+      const id = "daily-" + backend.config.tasks.length;
+      const plan = args.plan as { name?: string; schedule?: TaskConfig["schedule"] } | undefined;
+      backend.config.tasks.push({ id, kind: "daily-checkin", site: "xingchi", name: plan?.name ?? String(args.alias), enabled: true, cloud: false, schedule: plan?.schedule ?? checkin.schedule });
+      return id;
+    }
+    case "cancel_xingchi_login":
+      return null;
     case "open_workbuddy":
       return null;
     // WorkBuddy 官方登录：申请会话 → 轮询 → 落盘。这里模拟一次即成的登录。
@@ -322,6 +339,18 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       return "site-checkin";
     case "get_cloud_state":
       return JSON.parse(JSON.stringify(backend.cloud ?? cloudState()));
+    case "cloud_register_code":
+      return "如果这个邮箱可以注册，验证码已经发出，10 分钟内有效。";
+    case "cloud_register":
+      backend.cloud = cloudState({
+        logged_in: true,
+        account_email: String(args.email),
+        paired: true,
+        email: String(args.email),
+        device_name: "测试机",
+        device_id: 1,
+      });
+      return JSON.parse(JSON.stringify(backend.cloud));
     case "cloud_login":
       backend.cloud = cloudState({
         logged_in: true,
@@ -353,6 +382,7 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         jobs: [],
       };
     case "get_cloud_admin_overview":
+      if (backend.cloudAdminError) throw backend.cloudAdminError;
       return JSON.parse(JSON.stringify(backend.cloudAdmin ?? {
         registration: "invite",
         smtp_configured: false,
@@ -468,7 +498,7 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       const base = backend.config.tasks.length;
       const ids = plan.account_ids.map((account_id, index) => {
         const id = "zepp-step-" + (base + index + 1);
-        backend.config.tasks.push({ id, kind: "zepp-step", name: String(args.name), enabled: true, cloud: false, schedule: plan.schedule, account_id, min_step: 18000, max_step: 25000, verify: true });
+        backend.config.tasks.push({ id, kind: "zepp-step", name: String(args.name), enabled: true, cloud: false, schedule: plan.schedule, account_id, min_step: 18000, max_step: 25000, verify: true, auto_bind: true });
         return id;
       });
       return ids;

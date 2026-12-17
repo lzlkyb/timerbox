@@ -420,3 +420,59 @@ fn admin_errors_are_surfaced_from_the_server_response() {
         "站点状态不对"
     );
 }
+
+/// 自助注册：发码打 `/api/app/register/code`，建号打 `/api/app/register`，
+/// 正文带着界面填的全部字段；服务器错误说明原样带回。
+#[test]
+fn app_register_posts_the_form_and_surfaces_server_errors() {
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"ok": true, "message": "验证码已经发出"}).to_string(),
+        )
+    });
+    let message = client.app_register_code("new@example.com").unwrap();
+    assert_eq!(message, "验证码已经发出");
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/api/app/register/code");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body, json!({"email": "new@example.com"}));
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"token": "t-1", "email": "new@example.com", "is_admin": false}).to_string(),
+        )
+    });
+    let session = client
+        .app_register(
+            "new@example.com",
+            "112233",
+            "password-123",
+            "password-123",
+            true,
+        )
+        .unwrap();
+    assert_eq!(session.token, "t-1");
+    assert_eq!(session.email, "new@example.com");
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/register");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "email": "new@example.com",
+            "code": "112233",
+            "password": "password-123",
+            "password_confirm": "password-123",
+            "terms": true,
+        })
+    );
+
+    let (client, _) = fake_cloud(|_| (400, json!({"error": "两次输入的密码不一致"}).to_string()));
+    assert_eq!(
+        client.app_register("e", "c", "p", "q", true).unwrap_err(),
+        "两次输入的密码不一致"
+    );
+}

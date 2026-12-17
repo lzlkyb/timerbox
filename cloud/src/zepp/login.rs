@@ -131,7 +131,7 @@ pub(super) async fn grant_login_tokens(
         // 接口历史上返回数字；万一返回字符串，去掉引号，别把引号带进后续请求
         user_id: match &body["token_info"]["user_id"] {
             Value::Number(n) => n.to_string(),
-            Value::String(s) => s.clone(),
+            Value::String(s) => s.trim().trim_matches('"').to_string(),
             _ => return Err(anyhow!("缺少 user_id")),
         },
     })

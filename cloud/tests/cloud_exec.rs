@@ -165,6 +165,80 @@ async fn zepp_writes_steps_and_reads_back() {
 }
 
 #[tokio::test]
+async fn zepp_unbound_account_auto_binds_a_virtual_device() {
+    // 从未绑定过设备的账号：华米会拦截第三方同步。软件自动绑一个虚拟测试设备，
+    // 再用它的真实 ID 提交 —— 用户不需要再去第三方网站。
+    let (t, shared) = zepp_ready().await;
+    shared.lock().unwrap().no_device = true;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "zepp-step-1").await;
+    assert_eq!(status, "done", "{detail}");
+    assert!(detail.contains("自动绑定测试设备"), "实际：{detail}");
+    assert_eq!(shared.lock().unwrap().binds, 1, "只应绑定一次");
+
+    // 再跑一次（次日）：已有设备，不应重复绑定
+    drop_job(&t, "zepp-step-1").await;
+    shared.lock().unwrap().no_device = false;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(job(&t, "zepp-step-1").await.0, "done");
+    assert_eq!(shared.lock().unwrap().binds, 1, "已有设备时不应再绑定");
+}
+
+#[tokio::test]
+async fn zepp_auto_bind_off_fails_instead_of_using_a_fake_device() {
+    let mut t = setup().await;
+    let shared: Shared = Arc::new(Mutex::new(Mock::default()));
+    shared.lock().unwrap().no_device = true;
+    let origin = spawn(upstream(shared.clone())).await;
+    t.cfg.zepp = ZeppEndpoints {
+        api_user: origin.clone(),
+        account: origin.clone(),
+        mifit: origin,
+    };
+    let dev = cloud_device(&t, "zepp-step", None).await;
+    credentials::upsert(
+        &t.pool,
+        &t.keys,
+        t.tenant,
+        dev.device_id,
+        "测试机",
+        &credentials::CredentialInput {
+            kind: credentials::KIND_ZEPP.into(),
+            subject: executor::ZEPP_SUBJECT.into(),
+            label: "zepp@example.com".into(),
+            origin: String::new(),
+            payload: json!({
+                "username": "zepp@example.com",
+                "password": "pw",
+                "min_step": 5000,
+                "max_step": 6000,
+                "verify": true,
+                "auto_bind": false
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "zepp-step-1").await;
+    assert_eq!(status, "failed", "{detail}");
+    assert!(detail.contains("未绑定任何设备"), "实际：{detail}");
+    let g = shared.lock().unwrap();
+    assert_eq!(g.binds, 0, "关闭后不应绑定");
+    assert_eq!(g.steps, None, "也不能用假设备 ID 提交");
+}
+
+#[tokio::test]
+async fn zepp_missing_auto_bind_defaults_to_on_for_old_clients() {
+    // 旧桌面端上传的凭据没有 auto_bind：按开启处理，新账号才不用回第三方网站
+    let (t, shared) = zepp_ready().await;
+    shared.lock().unwrap().no_device = true;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(job(&t, "zepp-step-1").await.0, "done");
+    assert_eq!(shared.lock().unwrap().binds, 1);
+}
+
+#[tokio::test]
 async fn zepp_refuses_the_fake_device_id() {
     let (t, shared) = zepp_ready().await;
     shared.lock().unwrap().fake_device = true;

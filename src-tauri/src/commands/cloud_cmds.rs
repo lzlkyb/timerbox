@@ -171,29 +171,86 @@ pub async fn cloud_login(
 ) -> Result<CloudView, String> {
     let data_dir = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let mut st = store::load(&data_dir);
-        let origin = st.server_origin();
-        let base = effective_origin(&origin)?;
+        let st = store::load(&data_dir);
+        let base = effective_origin(&st.server_origin())?;
         let session = CloudClient::new(&base, "")?.app_login(&email, &password)?;
-        if st.paired() && !st.email.eq_ignore_ascii_case(&session.email) {
-            // 会话已经建出来了，不撤销就会在服务端留一条没人认领的登录记录
-            if let Ok(client) = CloudClient::new(&base, &session.token) {
-                let _ = client.app_logout();
-            }
-            return Err("这台设备已连接另一个云端账号，请先解除设备连接".into());
-        }
-        st.account_token = session.token;
-        st.account_email = session.email.clone();
-        st.account_is_admin = session.is_admin;
-        st.last_error.clear();
-        store::save(&data_dir, &st).map_err(|e| format!("保存云端登录状态失败: {e}"))?;
-        connect_device_if_needed(&app, &data_dir)?;
+        apply_app_session(&app, &data_dir, &base, session)?;
         let state = app.state::<AppState>();
         let st = store::load(&data_dir);
         Ok(view(&st, &cfg_of(&state)))
     })
     .await
     .map_err(|e| format!("云端登录失败: {e}"))?
+}
+
+/// 保存个人会话并补做当前设备登记。登录与自助注册成功后共用。
+fn apply_app_session(
+    app: &AppHandle,
+    data_dir: &std::path::Path,
+    base: &str,
+    session: crate::cloud::client::AppSession,
+) -> Result<(), String> {
+    let mut st = store::load(data_dir);
+    if st.paired() && !st.email.eq_ignore_ascii_case(&session.email) {
+        // 会话已经建出来了，不撤销就会在服务端留一条没人认领的登录记录
+        if let Ok(client) = CloudClient::new(base, &session.token) {
+            let _ = client.app_logout();
+        }
+        return Err("这台设备已连接另一个云端账号，请先解除设备连接".into());
+    }
+    st.account_token = session.token;
+    st.account_email = session.email.clone();
+    st.account_is_admin = session.is_admin;
+    st.last_error.clear();
+    store::save(data_dir, &st).map_err(|e| format!("保存云端登录状态失败: {e}"))?;
+    connect_device_if_needed(app, data_dir)?;
+    Ok(())
+}
+
+/// 请求向注册邮箱发送验证码。注册是否开放由云端判断，错误说明原样带回界面。
+#[tauri::command]
+pub async fn cloud_register_code(
+    state: State<'_, AppState>,
+    email: String,
+) -> Result<String, String> {
+    let origin = store::load(&state.data_dir).server_origin();
+    let base = effective_origin(&origin)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        CloudClient::new(&base, "")?.app_register_code(&email)
+    })
+    .await
+    .map_err(|e| format!("发送验证码失败: {e}"))?
+}
+
+/// 邮箱验证码自助注册（云端给 free 套餐），成功后与登录一样保存会话并连接本设备。
+#[tauri::command]
+pub async fn cloud_register(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    email: String,
+    code: String,
+    password: String,
+    password_confirm: String,
+    terms: bool,
+) -> Result<CloudView, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = store::load(&data_dir);
+        let base = effective_origin(&st.server_origin())?;
+        let session = CloudClient::new(&base, "")?.app_register(
+            &email,
+            &code,
+            &password,
+            &password_confirm,
+            terms,
+        )?;
+        apply_app_session(&app, &data_dir, &base, session)?;
+        let state = app.state::<AppState>();
+        let st = store::load(&data_dir);
+        Ok(view(&st, &cfg_of(&state)))
+    })
+    .await
+    .map_err(|e| format!("注册云端账号失败: {e}"))?
 }
 
 /// 登录成功后补做设备登记；登录凭据与后台设备令牌彼此独立。

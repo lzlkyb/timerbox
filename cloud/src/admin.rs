@@ -412,3 +412,186 @@ pub async fn rotate_keys(state: &AppState, actor: &str) -> Result<(usize, i64), 
         }
     }
 }
+
+// ---------- 密码管理 ----------
+
+/// 管理员给普通用户改密或重置密码。
+///
+/// - `mode = "set"`：用管理员填写的密码，明文不回显；
+/// - `mode = "reset"`：生成随机临时密码，只在本次响应里回显一次。
+///
+/// 管理员账号受保护，自己的密码走 [`change_own_password`]。改密后吊销该租户
+/// 的所有网页会话；设备令牌是独立凭据，不受影响（需要吊销请到设备页操作）。
+/// 审计只记动作和租户 id，绝不记密码。
+pub async fn set_user_password(
+    state: &AppState,
+    actor: &str,
+    id: i64,
+    mode: &str,
+    password: &str,
+) -> Result<Option<String>, OpError> {
+    if !matches!(mode, "set" | "reset") {
+        return Err(OpError::Invalid("改密方式不对".into()));
+    }
+    let target: Option<(bool,)> = sqlx::query_as("SELECT is_admin FROM tenants WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some((is_admin,)) = target else {
+        return Err(OpError::NotFound("没有这个用户"));
+    };
+    if is_admin {
+        return Err(OpError::Forbidden("管理员密码请在账号安全里修改"));
+    }
+
+    // reset 模式不用管理员输入：随机生成一个，服务端只存 hash。
+    let plain = if mode == "reset" {
+        crate::auth::random_token(9)
+    } else {
+        password.to_string()
+    };
+    crate::auth::valid_password(&plain).map_err(|e| OpError::Invalid(e.to_string()))?;
+    let hash = crate::auth::hash_password(&plain).await?;
+    sqlx::query("UPDATE tenants SET password_hash = ? WHERE id = ?")
+        .bind(&hash)
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE tenant_id = ?")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    audit::record(
+        &state.pool,
+        Some(TenantId(id)),
+        actor,
+        if mode == "reset" {
+            "tenant.password.reset"
+        } else {
+            "tenant.password.set"
+        },
+        &format!("租户 {id} 密码已重置，旧会话已失效"),
+    )
+    .await?;
+    Ok((mode == "reset").then_some(plain))
+}
+
+/// 管理员改自己的密码：必须验旧密码。改完吊销全部网页会话（含当前这次），
+/// 前端收到成功后要清 Cookie 并跳登录页。
+pub async fn change_own_password(
+    state: &AppState,
+    tenant: TenantId,
+    actor: &str,
+    old_password: &str,
+    new_password: &str,
+) -> Result<(), OpError> {
+    let row: Option<(String,)> = sqlx::query_as("SELECT password_hash FROM tenants WHERE id = ?")
+        .bind(tenant.0)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some((hash,)) = row else {
+        return Err(OpError::NotFound("账号不存在"));
+    };
+    if !crate::auth::verify_password(&hash, old_password).await {
+        return Err(OpError::Invalid("当前密码不正确".to_string()));
+    }
+    crate::auth::valid_password(new_password).map_err(|e| OpError::Invalid(e.to_string()))?;
+    let new_hash = crate::auth::hash_password(new_password).await?;
+    sqlx::query("UPDATE tenants SET password_hash = ? WHERE id = ?")
+        .bind(&new_hash)
+        .bind(tenant.0)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE tenant_id = ?")
+        .bind(tenant.0)
+        .execute(&state.pool)
+        .await?;
+    audit::record(
+        &state.pool,
+        Some(tenant),
+        actor,
+        "admin.password.change",
+        "管理员修改了自己的密码，所有会话已失效",
+    )
+    .await?;
+    Ok(())
+}
+
+/// 生成管理员恢复码：只回显一次，库里存 hash；重新生成即让旧码作废。
+/// 线上没有配置发信邮箱，忘记密码走这个码，不发邮件链接。
+pub async fn generate_recovery_code(
+    state: &AppState,
+    tenant: TenantId,
+    actor: &str,
+) -> Result<String, OpError> {
+    let is_admin: Option<(bool,)> = sqlx::query_as("SELECT is_admin FROM tenants WHERE id = ?")
+        .bind(tenant.0)
+        .fetch_optional(&state.pool)
+        .await?;
+    if !is_admin.is_some_and(|(v,)| v) {
+        return Err(OpError::Forbidden("只有管理员能生成恢复码"));
+    }
+    let code = crate::auth::random_token(16);
+    crate::settings::set(
+        &state.pool,
+        crate::settings::ADMIN_RECOVERY_HASH,
+        &crate::auth::token_hash(&code),
+    )
+    .await?;
+    audit::record(
+        &state.pool,
+        Some(tenant),
+        actor,
+        "admin.recovery.generate",
+        "生成了新的管理员恢复码，旧码已作废",
+    )
+    .await?;
+    Ok(code)
+}
+
+/// 忘记密码：管理员邮箱 + 恢复码 + 新密码。用掉即清除恢复码并吊销会话。
+/// 邮箱和恢复码错了都回同一句话，不透露账号是否存在。
+pub async fn reset_admin_password(
+    state: &AppState,
+    email: &str,
+    code: &str,
+    new_password: &str,
+) -> Result<(), OpError> {
+    let email = crate::auth::normalize_email(email);
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT id FROM tenants WHERE email = ? AND is_admin = 1 AND status = 'active'",
+    )
+    .bind(&email)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((id,)) = row else {
+        return Err(OpError::Invalid("邮箱或恢复码不正确".to_string()));
+    };
+    let stored = crate::settings::get(&state.pool, crate::settings::ADMIN_RECOVERY_HASH).await?;
+    // 恢复码是 128 位随机值，普通比较没有实际时序风险；两边都做 hash 再比，
+    // 数据库被读走也拿不到可用的码。
+    if stored.is_none_or(|h| h != crate::auth::token_hash(code)) {
+        return Err(OpError::Invalid("邮箱或恢复码不正确".to_string()));
+    }
+    crate::auth::valid_password(new_password).map_err(|e| OpError::Invalid(e.to_string()))?;
+    let hash = crate::auth::hash_password(new_password).await?;
+    sqlx::query("UPDATE tenants SET password_hash = ? WHERE id = ?")
+        .bind(&hash)
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE tenant_id = ?")
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    crate::settings::set(&state.pool, crate::settings::ADMIN_RECOVERY_HASH, "").await?;
+    audit::record(
+        &state.pool,
+        Some(TenantId(id)),
+        &email,
+        "admin.password.reset",
+        "管理员通过恢复码重置了密码，旧会话已失效",
+    )
+    .await?;
+    Ok(())
+}

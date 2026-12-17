@@ -21,6 +21,7 @@ pub fn zepp_payload(cfg: &AppConfig, task: &TaskConfig) -> Result<Value, String>
         min_step,
         max_step,
         verify,
+        auto_bind,
         ..
     } = &task.spec
     else {
@@ -36,6 +37,7 @@ pub fn zepp_payload(cfg: &AppConfig, task: &TaskConfig) -> Result<Value, String>
         "min_step": min_step,
         "max_step": max_step,
         "verify": verify,
+        "auto_bind": auto_bind,
     }))
 }
 
