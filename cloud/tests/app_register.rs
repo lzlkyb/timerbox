@@ -287,3 +287,60 @@ async fn app_register_validates_terms_password_and_code_attempts() {
     assert_eq!(res.status(), StatusCode::CONFLICT);
     assert_eq!(body_json(res).await["error"], "这个邮箱已经注册过了");
 }
+
+#[tokio::test]
+async fn app_register_site_quota_is_daily_not_hourly() {
+    let t = setup().await;
+    settings::set(&t.pool, settings::REGISTRATION, "open")
+        .await
+        .unwrap();
+    let now = chrono::Utc::now().timestamp();
+    // 80 封在 2 小时前发走、10 封刚发走：按旧的小时窗口只算到 10 封，
+    // 新的 24 小时窗口已经到 90（Resend 免费额度留了余量），必须拒绝。
+    for i in 0..90 {
+        let at = if i < 80 { now - 7200 } else { now };
+        sqlx::query("INSERT INTO registration_mail_sends(reserved_at) VALUES(?)")
+            .bind(at)
+            .execute(&t.pool)
+            .await
+            .unwrap();
+    }
+    let res = send(
+        &t.app,
+        post_json(
+            "/api/app/register/code",
+            json!({"email": "quota@example.com"}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        body_json(res).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("太频繁")
+    );
+
+    // 把窗口里较早的那批挪到 24 小时之外，只剩 10 封：不再被全站配额拦，
+    // 走到发信（测试无 SMTP）才以 500 结束，且过期的配额记录被清掉。
+    sqlx::query("UPDATE registration_mail_sends SET reserved_at = ? WHERE reserved_at < ?")
+        .bind(now - 25 * 3600)
+        .bind(now - 3600)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+    let res = send(
+        &t.app,
+        post_json(
+            "/api/app/register/code",
+            json!({"email": "quota@example.com"}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM registration_mail_sends")
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 10, "窗口外的旧配额记录应被清理，发信失败也不占新配额");
+}

@@ -4,7 +4,7 @@
 //! 防滥用：
 //! - 同一邮箱 15 分钟内最多发 5 次；
 //! - 同一 IP 15 分钟内最多发 10 次（网页与桌面端共用，防脚本换邮箱刷）；
-//! - 全站一小时最多发 30 封；
+//! - 全站 24 小时最多发 90 封（Resend 免费计划 100 封/天，留出余量）；
 //! - 验证码只存哈希，10 分钟有效，错 5 次作废；
 //! - 邮箱已注册时不发信，但对外提示一样，不泄露「这个邮箱有没有账号」。
 
@@ -20,13 +20,20 @@ use crate::state::AppState;
 /// 拦的是「同一出口换着邮箱刷验证码」。
 pub const IP_CODE_LIMIT: u32 = 10;
 
+/// 全站发码上限：24 小时滑动窗口内最多 90 封，留在 Resend 免费计划的
+/// 100 封/天以内，避免额度打满后所有人的验证码都发不出去。
+pub const SITE_CODE_LIMIT: i64 = 90;
+
+/// 全站发码配额窗口（秒）。
+const SITE_CODE_WINDOW_SECS: i64 = 24 * 3600;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodeError {
     Closed,
     InvalidEmail,
     TooFrequentEmail,
     TooFrequentIp,
-    HourLimit,
+    DailyLimit,
     SendFailed,
     Internal,
 }
@@ -38,7 +45,7 @@ impl CodeError {
             Self::InvalidEmail => "邮箱格式不对".into(),
             Self::TooFrequentEmail => "验证码发得太频繁，请 15 分钟后再试".into(),
             Self::TooFrequentIp => "发送太频繁，请稍后再试".into(),
-            Self::HourLimit => "验证码发送太频繁，请稍后再试".into(),
+            Self::DailyLimit => "验证码发送太频繁，请稍后再试".into(),
             Self::SendFailed => "验证码没能发出去，请稍后再试或联系管理员".into(),
             Self::Internal => "注册服务暂不可用，请稍后再试".into(),
         }
@@ -49,7 +56,7 @@ impl CodeError {
         match self {
             Self::Closed => StatusCode::FORBIDDEN,
             Self::InvalidEmail => StatusCode::BAD_REQUEST,
-            Self::TooFrequentEmail | Self::TooFrequentIp | Self::HourLimit => {
+            Self::TooFrequentEmail | Self::TooFrequentIp | Self::DailyLimit => {
                 StatusCode::TOO_MANY_REQUESTS
             }
             Self::SendFailed | Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
@@ -141,24 +148,24 @@ pub async fn send_code(
             CodeError::Internal
         })?;
     sqlx::query("DELETE FROM registration_mail_sends WHERE reserved_at <= ?")
-        .bind(now - 3600)
+        .bind(now - SITE_CODE_WINDOW_SECS)
         .execute(&mut *tx)
         .await
         .map_err(|e| {
             tracing::error!("清理注册发码配额失败: {e:#}");
             CodeError::Internal
         })?;
-    let (sent_hour,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM registration_mail_sends")
+    let (sent_day,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM registration_mail_sends")
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
             tracing::error!("读取注册发码配额失败: {e:#}");
             CodeError::Internal
         })?;
-    if sent_hour >= 30 {
+    if sent_day >= SITE_CODE_LIMIT {
         let _ = tx.rollback().await;
-        tracing::warn!("注册验证码一小时发送量达到上限");
-        return Err(CodeError::HourLimit);
+        tracing::warn!("注册验证码 24 小时发送量达到上限");
+        return Err(CodeError::DailyLimit);
     }
     let taken: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM tenants WHERE email = ?")
         .bind(&email)
