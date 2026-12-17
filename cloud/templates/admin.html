@@ -21,7 +21,7 @@
 <main>
   <header class="page-heading">
     <h1>云端运营总览</h1>
-    <p>账户、设备和云端执行情况。业务记录按服务端 UTC 日期统计；执行趋势可查看近 14 天。</p>
+    <p>账户、设备和云端执行情况。业务记录按北京时间（UTC+8）日期统计；执行趋势可查看近 14 天。</p>
   </header>
   {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
 
@@ -38,7 +38,7 @@
 
   <div class="admin-grid">
     <section class="panel admin-chart" id="activity">
-      <div class="admin-panel-head"><div><h2>每日云端执行</h2><p class="muted small">最近 14 天 · 成功与失败记录</p></div><strong>{{ stats.successful_runs_7d }} 成功 / 7 天</strong></div>
+      <div class="admin-panel-head"><div><h2>每日云端执行</h2><p class="muted small">最近 14 天 · 成功与失败记录</p></div><strong>近 7 天成功 {{ stats.successful_runs_7d }} 次</strong></div>
       <div class="admin-bars" role="list" aria-label="最近 14 天每日执行数量趋势">
         {% for d in trends %}
         <div class="admin-bar-row" role="listitem" aria-label="{{ d.day }}：{{ d.runs }} 次，成功 {{ d.successful }} 次，失败 {{ d.failed }} 次" title="{{ d.day }}：{{ d.runs }} 次，成功 {{ d.successful }} 次，失败 {{ d.failed }} 次">
@@ -48,7 +48,7 @@
       </div><a class="admin-text-link" href="/admin/report?section=runs">筛选执行记录 →</a>
     </section>
     <section class="panel admin-chart">
-      <div class="admin-panel-head"><div><h2>用户增长</h2><p class="muted small">每日新注册 · 最近 14 天</p></div><strong>{{ stats.new_tenants_7d }} 新增 / 7 天</strong></div>
+      <div class="admin-panel-head"><div><h2>用户增长</h2><p class="muted small">每日新注册 · 最近 14 天</p></div><strong>近 7 天新增 {{ stats.new_tenants_7d }} 个</strong></div>
       <div class="admin-bars admin-signup-bars" role="list" aria-label="最近 14 天每日新增用户趋势">
         {% for d in trends %}
         <div class="admin-bar-row" role="listitem" aria-label="{{ d.day }}：新增 {{ d.tenants }} 个用户" title="{{ d.day }}：新增 {{ d.tenants }} 个用户">
@@ -72,7 +72,7 @@
     <section class="panel">
       <h2>今日站点调用</h2>
       {% if sites.is_empty() %}<p class="muted">暂无站点调用记录。</p>{% else %}
-      <div class="admin-site-list">{% for s in sites %}<div><span><b>{{ s.site }}</b><small>{{ s.used }} / {{ s.cap }} 次 · {% if s.status == "paused" %}已暂停{% else %}正常{% endif %}</small></span><i><em style="width:{{ s.usage_width }}%"></em></i></div>{% endfor %}</div>
+      <div class="admin-site-list">{% for s in sites %}<div><span><b>{{ s.site }}</b><small>{{ s.used }} / {{ s.cap }} 次 · {{ s.status }}</small></span><i><em style="width:{{ s.usage_width }}%"></em></i></div>{% endfor %}</div>
       {% endif %}
       <a class="admin-text-link" href="/admin/ops">查看全部站点配额与运维设置 →</a>
     </section>
@@ -131,8 +131,8 @@
             {% if t.role != "管理员" %}
             <form method="post" action="/admin/tenant/{{ t.id }}/status">
               <input type="hidden" name="_csrf" value="{{ csrf }}">
-              <input type="hidden" name="status" value="{% if t.status == "active" %}disabled{% else %}active{% endif %}">
-              {% if t.status == "active" %}
+              <input type="hidden" name="status" value="{% if t.active %}disabled{% else %}active{% endif %}">
+              {% if t.active %}
               <details class="confirm-action">
                 <summary>封禁</summary>
                 <p>该租户会立即退出，现有设备令牌也将失效。</p>
@@ -170,7 +170,7 @@
   <section class="panel">
     <h2>云端服务 v{{ version }}</h2>
     <p>已运行 {{ uptime }} · API {{ crate::version::API_VERSION }} · 快照协议 {{ crate::version::SNAPSHOT_SCHEMA }} · 数据库迁移 {{ migration }}</p>
-    <p class="muted small">构建于 {{ crate::version::BUILT_AT }} · 提交 <code>{{ crate::version::REVISION }}</code></p>
+    <p class="muted small">构建于 {{ built_at }} · 提交 <code>{{ crate::version::REVISION }}</code></p>
     <details class="confirm-action confirm-action-neutral">
       <summary>云端更新记录</summary>
       <pre class="release-notes">{{ changelog }}</pre>

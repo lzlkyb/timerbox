@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Check, Copy, Gauge, RefreshCw, ServerCog, Users } from "lucide-react";
 import { api, type CloudAdminInvite, type CloudAdminOverview, type CloudAdminTenant } from "../../api";
+import { actionLabel, auditDetailLabel, workerLabel } from "../../api/labels";
 import ConfirmDialog from "../../ConfirmDialog";
 
 const REGISTRATION_LABELS: Record<string, string> = {
@@ -10,7 +11,7 @@ const REGISTRATION_LABELS: Record<string, string> = {
 };
 
 function time(ts: number) {
-  return new Date(ts * 1000).toLocaleString(undefined, { timeZone: "UTC" }) + " UTC";
+  return new Date(ts * 1000).toLocaleString();
 }
 
 function registrationLabel(mode: string) {
@@ -113,7 +114,7 @@ export default function CloudAdminView() {
   async function saveRegistration() {
     await act("registration", async () => {
       await api.setCloudRegistration(registration);
-      setNotice({ kind: "success", text: `注册方式已改为「${registrationLabel(registration)}」` });
+      setNotice({ kind: "success", text: `注册方式已改为「${overview?.registration_label ?? registrationLabel(registration)}」` });
       await load();
     });
   }
@@ -205,7 +206,7 @@ export default function CloudAdminView() {
               <article className={overview.stats.attention_runs_7d || overview.stats.due_jobs || overview.stats.failed_notifications ? "is-danger" : "is-quiet"}><strong>{overview.stats.attention_runs_7d + overview.stats.due_jobs + overview.stats.failed_notifications}</strong><span>需要处理 · 执行 / 队列 / 通知</span></article>
             </div>
             <div className="cloud-admin-trends">
-              <section className="cloud-admin-chart"><div className="cloud-admin-subhead"><div><h3>每日执行 · 14 天</h3><p>按服务端日期统计</p></div><b>{overview.stats.successful_runs_7d}<small> 次成功 / 7 天</small></b></div><div role="list" aria-label="每日执行趋势">{(overview.trends ?? []).map((day) => {
+              <section className="cloud-admin-chart"><div className="cloud-admin-subhead"><div><h3>每日执行 · 14 天</h3><p>按北京时间统计</p></div><b>{overview.stats.successful_runs_7d}<small> 次成功 / 7 天</small></b></div><div role="list" aria-label="每日执行趋势">{(overview.trends ?? []).map((day) => {
                 const max = Math.max(1, ...(overview.trends ?? []).map((item) => item.runs));
                 return <div className="cloud-admin-trend-row" role="listitem" aria-label={day.day + "：共 " + day.runs + " 次，成功 " + day.successful_runs + " 次，失败 " + day.failed_runs + " 次"} key={day.day} title={`${day.runs} 次 · 成功 ${day.successful_runs} · 失败 ${day.failed_runs}`}>
                   <time>{day.day.slice(5)}</time><i><b style={{ width: `${day.runs * 100 / max}%` }} /></i><span>{day.runs}</span>
@@ -219,7 +220,7 @@ export default function CloudAdminView() {
             </div>
             {!!overview.workers?.length && <section className="cloud-admin-workers"><h3>后台循环</h3>{overview.workers.map((worker) => <div key={worker.name}>
               <span className={worker.up ? "cloud-worker-dot is-up" : "cloud-worker-dot"} />
-              <strong>{worker.name}</strong><span>{worker.up ? "运行中" : "异常或尚未启动"}</span>
+              <strong>{worker.label ?? workerLabel(worker.name)}</strong><span>{worker.up ? "运行中" : "异常或尚未启动"}</span>
               <small>重启 {worker.restarts} · 错误 {worker.errors}{worker.last_poll_seconds == null ? " · 暂无轮询记录" : ` · 上次轮询 ${worker.last_poll_seconds} 秒前`}</small>
             </div>)}</section>}
           </>}
@@ -282,7 +283,7 @@ export default function CloudAdminView() {
                   </small>
                 </div>
                 <span className={"tag" + (tenant.status === "active" ? " tag-online" : "")}>
-                  {tenant.status === "active" ? "正常" : "已封禁"}
+                  {tenant.status_label ?? (tenant.status === "active" ? "正常" : "已封禁")}
                 </span>
                 {!tenant.is_admin && (
                   <button
@@ -307,7 +308,7 @@ export default function CloudAdminView() {
           <div className="panel cloud-list cloud-admin-panel">
             <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">访问控制</p><h2>注册方式</h2><p>决定新用户如何进入云端服务。</p></div></div>
             <p className="cloud-admin-hint">
-              当前：{registrationLabel(overview.registration)}。开放注册需要先配置系统发信邮箱。
+              当前：{overview.registration_label ?? registrationLabel(overview.registration)}。开放注册需要先配置系统发信邮箱。
             </p>
             <div className="cloud-admin-form">
               <label htmlFor="cloud-admin-registration">
@@ -353,7 +354,7 @@ export default function CloudAdminView() {
                   </small>
                 </div>
                 <span className={"tag" + (row.status === "open" ? " tag-online" : "")}>
-                  {row.status === "open" ? "正常" : "已暂停"}
+                  {row.status_label ?? (row.status === "open" ? "正常" : "已暂停")}
                 </span>
               </div>
             ))}
@@ -420,12 +421,12 @@ export default function CloudAdminView() {
             {overview.audit.map((row, index) => (
               <div className="cloud-list-row" key={`${row.at}-${index}`}>
                 <div>
-                  <strong>{row.action}</strong>
+                  <strong>{row.action_label ?? actionLabel(row.action)}</strong>
                   <small>
                     {time(row.at)} · 操作者 {row.actor}
                     {row.tenant_id != null ? ` · 租户 #${row.tenant_id}` : ""}
                   </small>
-                  <small>{row.detail}</small>
+                  <small>{row.detail_label ?? auditDetailLabel(row.detail)}</small>
                 </div>
               </div>
             ))}

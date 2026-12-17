@@ -30,7 +30,8 @@ pub(super) struct JoinView {
 
 pub(super) struct TaskRow {
     pub(super) local_id: String,
-    pub(super) kind: String,
+    /// 任务类型的中文展示名
+    pub(super) kind_label: String,
     pub(super) name: String,
     pub(super) executor: String,
     pub(super) enabled: bool,
@@ -89,7 +90,10 @@ pub(super) struct TenantRow {
     pub(super) id: i64,
     pub(super) email: String,
     pub(super) role: String,
+    /// 已翻译的中文状态
     pub(super) status: String,
+    /// 原始状态是否为正常（用于决定显示「封禁」还是「解封」）
+    pub(super) active: bool,
     pub(super) created: String,
 }
 
@@ -108,7 +112,17 @@ pub(super) struct AdminSiteRow {
     pub(super) used: i64,
     pub(super) cap: i64,
     pub(super) usage_width: i64,
+    /// 已翻译的中文状态
     pub(super) status: String,
+}
+
+pub(super) struct AdminWorkerRow {
+    /// 已翻译的中文名称
+    pub(super) name: String,
+    pub(super) up: bool,
+    pub(super) restarts: u64,
+    pub(super) errors: u64,
+    pub(super) last_poll_seconds: Option<u64>,
 }
 
 #[derive(Template)]
@@ -117,6 +131,7 @@ pub(super) struct AdminView {
     pub(super) uptime: String,
     pub(super) migration: i64,
     pub(super) version: &'static str,
+    pub(super) built_at: String,
     pub(super) changelog: &'static str,
     pub(super) csrf: String,
     pub(super) email: String,
@@ -124,7 +139,7 @@ pub(super) struct AdminView {
     pub(super) stats: crate::admin::AdminStats,
     pub(super) trends: Vec<AdminTrendRow>,
     pub(super) sites: Vec<AdminSiteRow>,
-    pub(super) workers: Vec<crate::workers::WorkerSnapshot>,
+    pub(super) workers: Vec<AdminWorkerRow>,
     pub(super) new_code: String,
     pub(super) new_code_url: String,
     /// 给用户重置后的临时密码，只在本次响应里显示一次；普通改密为空。

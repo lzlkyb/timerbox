@@ -410,6 +410,50 @@ async fn admin_invite_tenant_registration_and_site_actions_are_audited() {
     let audit = overview["audit"].to_string();
     assert!(audit.contains("admin@example.com"));
     assert!(!audit.contains("password-123"));
+
+    // 概览额外附带中文 label（原编码不变），桌面端直接展示
+    assert_eq!(overview["registration_label"], "邀请制");
+    assert_eq!(sites[0]["status_label"], "正常");
+    let rows = overview["audit"].as_array().unwrap();
+    let status_rows: Vec<_> = rows
+        .iter()
+        .filter(|row| row["action"] == "tenant.status")
+        .collect();
+    assert!(status_rows.len() >= 2);
+    assert!(
+        status_rows
+            .iter()
+            .all(|row| row["action_label"] == "修改账号状态")
+    );
+    let details: Vec<&str> = status_rows
+        .iter()
+        .map(|row| row["detail_label"].as_str().unwrap())
+        .collect();
+    assert!(details.iter().any(|d| d.contains("已封禁")), "{details:?}");
+    assert!(details.iter().any(|d| d.contains("正常")), "{details:?}");
+    let reg_rows: Vec<_> = rows
+        .iter()
+        .filter(|row| row["action"] == "registration.mode")
+        .collect();
+    assert!(reg_rows.len() >= 2);
+    assert!(
+        reg_rows
+            .iter()
+            .all(|row| row["action_label"] == "修改注册方式")
+    );
+    let reg_details: Vec<&str> = reg_rows
+        .iter()
+        .map(|row| row["detail_label"].as_str().unwrap())
+        .collect();
+    assert!(
+        reg_details.iter().any(|d| d.contains("关闭注册")),
+        "{reg_details:?}"
+    );
+    assert!(
+        reg_details.iter().any(|d| d.contains("邀请制")),
+        "{reg_details:?}"
+    );
+    assert!(rows.iter().all(|row| row["action_label"].is_string()));
 }
 
 #[tokio::test]

@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::admin::{self, OpError};
 use crate::state::AppState;
-use crate::web::{AppError, Auth, Csrf, fmt_ts};
+use crate::web::{AppError, Auth, Csrf, fmt_bj};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -73,6 +73,8 @@ struct OpsView {
     /// 新生成的管理员恢复码，只在本次响应里显示一次。
     new_recovery: String,
     registration: String,
+    /// 注册方式的中文展示名
+    registration_label: String,
     sites: Vec<SiteRow>,
     key_version: i64,
     audit: Vec<AuditRow>,
@@ -83,6 +85,7 @@ struct OpsView {
 struct SiteRow {
     site: String,
     cap: i64,
+    /// 已翻译的中文状态
     status: String,
     used_today: i64,
 }
@@ -91,7 +94,10 @@ struct AuditRow {
     time: String,
     tenant: i64,
     actor: String,
+    /// 已翻译的中文动作名
     action: String,
+    /// 原始动作编码，放在 title 里供排查
+    code: String,
     detail: String,
 }
 
@@ -126,6 +132,7 @@ async fn render_with_recovery(
         csrf,
         email: auth.email.clone(),
         new_recovery,
+        registration_label: admin::mode_label(&data.registration).to_string(),
         registration: data.registration,
         sites: data
             .sites
@@ -133,7 +140,7 @@ async fn render_with_recovery(
             .map(|s| SiteRow {
                 site: s.site,
                 cap: s.daily_cap,
-                status: s.status,
+                status: crate::labels::site_status_label(&s.status),
                 used_today: s.used_today,
             })
             .collect(),
@@ -142,11 +149,12 @@ async fn render_with_recovery(
             .audit
             .into_iter()
             .map(|a| AuditRow {
-                time: fmt_ts(a.at),
+                time: fmt_bj(a.at),
                 tenant: a.tenant_id.unwrap_or(0),
                 actor: a.actor,
-                action: a.action,
-                detail: a.detail,
+                action: crate::labels::action_label(&a.action),
+                code: a.action,
+                detail: crate::labels::audit_detail(&a.detail),
             })
             .collect(),
         message,

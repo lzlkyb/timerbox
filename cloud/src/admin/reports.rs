@@ -1,5 +1,8 @@
 //! Administrator-only, bounded reporting queries. Select only display metadata:
 //! generic row rendering must never turn into SELECT * on a table with secrets.
+//!
+//! SQL 只取原始编码和 Unix 秒；时间换算成北京时间、枚举翻译成中文都在 Rust 侧
+//! 按 [`Col`] 统一处理，筛选日期也按北京日切。
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
@@ -101,12 +104,89 @@ pub struct ReportRow {
     pub cells: Vec<String>,
 }
 
+/// 每一列的展示转换方式。
+#[derive(Clone, Copy)]
+enum Col {
+    Text,
+    /// Unix 秒 → 北京时间
+    Time,
+    /// Unix 秒，0 视为「从未在线」
+    TimeOrNeverOnline,
+    /// Unix 秒，0 视为「暂无记录」
+    TimeOrNeverRun,
+    /// Unix 秒，0 视为「尚未开始」
+    TimeOrNotStarted,
+    /// Unix 秒，0 视为「未送达」
+    TimeOrUndelivered,
+    /// 毫秒数
+    DurationMs,
+    Outcome,
+    Trigger,
+    JobStatus,
+    NotifLevel,
+    NotifStatus,
+    NotifyError,
+    AuditAction,
+    AuditDetail,
+    Kind,
+    Executor,
+    UserStatus,
+}
+
+fn format_cell(kind: Col, raw: &str) -> String {
+    use crate::labels;
+    match kind {
+        Col::Text => raw.to_string(),
+        Col::Time => raw
+            .parse::<i64>()
+            .map(crate::bjtime::fmt)
+            .unwrap_or_else(|_| raw.to_string()),
+        Col::TimeOrNeverOnline => match raw.parse::<i64>() {
+            Ok(0) | Err(_) => "从未在线".into(),
+            Ok(ts) => crate::bjtime::fmt(ts),
+        },
+        Col::TimeOrNeverRun => match raw.parse::<i64>() {
+            Ok(0) | Err(_) => "暂无记录".into(),
+            Ok(ts) => crate::bjtime::fmt(ts),
+        },
+        Col::TimeOrNotStarted => match raw.parse::<i64>() {
+            Ok(0) | Err(_) => "尚未开始".into(),
+            Ok(ts) => crate::bjtime::fmt(ts),
+        },
+        Col::TimeOrUndelivered => match raw.parse::<i64>() {
+            Ok(0) | Err(_) => "未送达".into(),
+            Ok(ts) => crate::bjtime::fmt(ts),
+        },
+        Col::DurationMs => match raw.parse::<i64>() {
+            Ok(ms) if ms >= 1000 => format!("{:.1} 秒", ms as f64 / 1000.0),
+            Ok(ms) => format!("{ms} 毫秒"),
+            Err(_) => raw.to_string(),
+        },
+        Col::Outcome => labels::outcome_label(raw),
+        Col::Trigger => labels::trigger_label(raw),
+        Col::JobStatus => labels::job_status_label(raw),
+        Col::NotifLevel => labels::level_label(raw),
+        Col::NotifStatus => labels::notify_status_label(raw),
+        Col::NotifyError => labels::notify_error_summary(raw),
+        Col::AuditAction => labels::action_label(raw),
+        Col::AuditDetail => labels::audit_detail(raw),
+        Col::Kind => labels::kind_label(raw),
+        Col::Executor => match raw {
+            "cloud" => "云端".into(),
+            "local" => "本机".into(),
+            other => other.into(),
+        },
+        Col::UserStatus => labels::tenant_status_label(raw),
+    }
+}
+
 struct Source {
     title: &'static str,
     description: &'static str,
     from: &'static str,
     select: &'static str,
     headers: &'static [&'static str],
+    cols: &'static [Col],
     search: &'static str,
     status: &'static str,
     time: &'static str,
@@ -116,13 +196,15 @@ struct Source {
 }
 
 fn source(section: &str) -> Source {
+    use Col::*;
     match section {
         "devices" => Source {
             title: "设备",
-            description: "最近在线时间来自设备心跳。超过 24 小时无心跳不代表设备永久离线。",
+            description: "最近在线时间来自设备心跳。超过 24 小时无心跳不代表设备永久离线。时间均为北京时间。",
             from: "devices x JOIN tenants t ON t.id=x.tenant_id",
-            select: "x.id AS entity,t.id AS tenant,t.email AS c0,x.name AS c1,COALESCE(datetime(x.last_seen_at,'unixepoch'),'从未在线') AS c2,datetime(x.created_at,'unixepoch') AS c3,CAST((SELECT COUNT(*) FROM tasks z WHERE z.tenant_id=t.id AND z.device_id=x.id) AS TEXT) AS c4",
-            headers: &["用户", "设备", "最近在线 · UTC", "创建时间 · UTC", "任务数"],
+            select: "x.id AS entity,t.id AS tenant,t.email AS c0,x.name AS c1,CAST(COALESCE(x.last_seen_at,0) AS TEXT) AS c2,CAST(x.created_at AS TEXT) AS c3,CAST((SELECT COUNT(*) FROM tasks z WHERE z.tenant_id=t.id AND z.device_id=x.id) AS TEXT) AS c4",
+            headers: &["用户", "设备", "最近在线", "创建时间", "任务数"],
+            cols: &[Text, Text, TimeOrNeverOnline, Time, Text],
             search: "t.email || ' ' || x.name",
             status: "",
             time: "",
@@ -132,9 +214,9 @@ fn source(section: &str) -> Source {
         },
         "tasks" => Source {
             title: "任务",
-            description: "云端同步到的任务镜像。任务按租户、设备与本地 ID 共同区分；本地未接入云端的任务不在此列。",
+            description: "云端同步到的任务镜像。任务按租户、设备与本地 ID 共同区分；本地未接入云端的任务不在此列。时间均为北京时间。",
             from: "tasks x JOIN tenants t ON t.id=x.tenant_id LEFT JOIN devices d ON d.id=x.device_id AND d.tenant_id=x.tenant_id",
-            select: "x.id AS entity,t.id AS tenant,t.email AS c0,COALESCE(d.name,'来源未知') || ' · ' || x.local_id AS c1,x.name AS c2,x.kind AS c3,x.executor AS c4,CASE WHEN x.enabled=1 THEN '启用' ELSE '暂停' END AS c5,COALESCE(datetime(NULLIF(x.next_run_at,0),'unixepoch'),'待规划或无执行点') AS c6,x.timezone AS c7",
+            select: "x.id AS entity,t.id AS tenant,t.email AS c0,COALESCE(d.name,'来源未知') || ' · ' || x.local_id AS c1,x.name AS c2,x.kind AS c3,x.executor AS c4,CASE WHEN x.enabled=1 THEN '启用' ELSE '暂停' END AS c5,CAST(COALESCE(x.next_run_at,0) AS TEXT) AS c6,x.timezone AS c7",
             headers: &[
                 "用户",
                 "设备 / 本地 ID",
@@ -142,9 +224,10 @@ fn source(section: &str) -> Source {
                 "类型",
                 "执行位置",
                 "状态",
-                "下次执行 · UTC",
+                "下次执行",
                 "计划时区",
             ],
+            cols: &[Text, Text, Text, Kind, Executor, Text, TimeOrNeverRun, Text],
             search: "t.email || ' ' || x.name || ' ' || x.local_id || ' ' || COALESCE(d.name,'')",
             status: "x.executor",
             time: "",
@@ -154,11 +237,11 @@ fn source(section: &str) -> Source {
         },
         "runs" => Source {
             title: "执行记录",
-            description: "运行记录保留 90 天。一次重试会生成独立记录；成功率按记录计，已签到也计为成功。旧记录设备缺失时不猜测归属。",
+            description: "运行记录保留 90 天。一次重试会生成独立记录；成功率按记录计，已签到也计为成功。旧记录设备缺失时不猜测归属。时间均为北京时间。",
             from: "runs x JOIN tenants t ON t.id=x.tenant_id LEFT JOIN devices d ON d.id=x.device_id AND d.tenant_id=x.tenant_id",
-            select: "x.id AS entity,t.id AS tenant,datetime(x.created_at,'unixepoch') AS c0,t.email AS c1,COALESCE(d.name,'来源未知') || ' · ' || x.task_local_id AS c2,COALESCE(x.site,'—') AS c3,x.outcome AS c4,CAST(x.elapsed_ms AS TEXT) || ' ms' AS c5,x.trigger AS c6,x.detail AS c7",
+            select: "x.id AS entity,t.id AS tenant,CAST(x.created_at AS TEXT) AS c0,t.email AS c1,COALESCE(d.name,'来源未知') || ' · ' || x.task_local_id AS c2,COALESCE(x.site,'—') AS c3,x.outcome AS c4,CAST(x.elapsed_ms AS TEXT) AS c5,x.trigger AS c6,x.detail AS c7",
             headers: &[
-                "时间 · UTC",
+                "时间",
                 "用户",
                 "设备 / 任务",
                 "站点",
@@ -167,6 +250,7 @@ fn source(section: &str) -> Source {
                 "触发方式",
                 "详情",
             ],
+            cols: &[Time, Text, Text, Text, Outcome, DurationMs, Trigger, Text],
             search: "t.email || ' ' || x.task_local_id || ' ' || COALESCE(x.site,'') || ' ' || x.detail",
             status: "x.outcome",
             time: "x.created_at",
@@ -176,18 +260,28 @@ fn source(section: &str) -> Source {
         },
         "jobs" => Source {
             title: "作业队列",
-            description: "按实际作业查看排队、运行、重试与结算状态。仅 queued 且 run_at 已到期的作业计入积压，未来计划不计入。保留 90 天。",
+            description: "按实际作业查看排队、运行、重试与结算状态。仅排队中且已到执行时间的作业计入积压，未来计划不计入。保留 90 天。时间均为北京时间。",
             from: "cloud_jobs x JOIN tenants t ON t.id=x.tenant_id LEFT JOIN devices d ON d.id=x.device_id AND d.tenant_id=x.tenant_id",
-            select: "x.id AS entity,t.id AS tenant,t.email AS c0,COALESCE(d.name,'来源未知') || ' · ' || x.task_local_id AS c1,x.status AS c2,CAST(x.attempts AS TEXT) AS c3,datetime(x.run_at,'unixepoch') AS c4,COALESCE(datetime(x.started_at,'unixepoch'),'尚未开始') AS c5,x.business_day AS c6,x.detail AS c7",
+            select: "x.id AS entity,t.id AS tenant,t.email AS c0,COALESCE(d.name,'来源未知') || ' · ' || x.task_local_id AS c1,x.status AS c2,CAST(x.attempts AS TEXT) AS c3,CAST(x.run_at AS TEXT) AS c4,CAST(COALESCE(x.started_at,0) AS TEXT) AS c5,x.business_day AS c6,x.detail AS c7",
             headers: &[
                 "用户",
                 "设备 / 任务",
                 "状态",
                 "尝试次数",
-                "执行 / 重试时间 · UTC",
-                "开始时间 · UTC",
+                "执行 / 重试时间",
+                "开始时间",
                 "业务日",
                 "详情",
+            ],
+            cols: &[
+                Text,
+                Text,
+                JobStatus,
+                Text,
+                Time,
+                TimeOrNotStarted,
+                Text,
+                Text,
             ],
             search: "t.email || ' ' || x.task_local_id || ' ' || x.detail",
             status: "x.status",
@@ -198,18 +292,28 @@ fn source(section: &str) -> Source {
         },
         "notifications" => Source {
             title: "通知投递",
-            description: "通知保留 30 天。失败状态表示未送达，错误摘要不含通知渠道凭据。",
+            description: "通知保留 30 天。失败状态表示未送达，错误摘要不含通知渠道凭据。时间均为北京时间。",
             from: "notifications x JOIN tenants t ON t.id=x.tenant_id",
-            select: "x.id AS entity,t.id AS tenant,datetime(x.created_at,'unixepoch') AS c0,t.email AS c1,x.level AS c2,x.title AS c3,x.status AS c4,CAST(x.attempts AS TEXT) AS c5,COALESCE(datetime(x.sent_at,'unixepoch'),'未送达') AS c6,x.last_error AS c7",
+            select: "x.id AS entity,t.id AS tenant,CAST(x.created_at AS TEXT) AS c0,t.email AS c1,x.level AS c2,x.title AS c3,x.status AS c4,CAST(x.attempts AS TEXT) AS c5,CAST(COALESCE(x.sent_at,0) AS TEXT) AS c6,x.last_error AS c7",
             headers: &[
-                "创建时间 · UTC",
+                "创建时间",
                 "用户",
                 "级别",
                 "标题",
                 "状态",
                 "尝试次数",
-                "送达时间 · UTC",
+                "送达时间",
                 "错误摘要",
+            ],
+            cols: &[
+                Time,
+                Text,
+                NotifLevel,
+                Text,
+                NotifStatus,
+                Text,
+                TimeOrUndelivered,
+                NotifyError,
             ],
             search: "t.email || ' ' || x.title || ' ' || x.last_error",
             status: "x.status",
@@ -220,10 +324,11 @@ fn source(section: &str) -> Source {
         },
         "audit" => Source {
             title: "安全审计",
-            description: "审计保留 180 天。记录操作者、动作和脱敏详情，查看与执行管理操作均需管理员权限。",
+            description: "审计保留 180 天。记录操作者、动作和脱敏详情，查看与执行管理操作均需管理员权限。时间均为北京时间。",
             from: "audit x LEFT JOIN tenants t ON t.id=x.tenant_id",
-            select: "x.id AS entity,COALESCE(x.tenant_id,0) AS tenant,datetime(x.at,'unixepoch') AS c0,COALESCE(t.email,'全站') AS c1,x.actor AS c2,x.action AS c3,x.detail AS c4",
-            headers: &["时间 · UTC", "用户范围", "操作者", "动作", "详情"],
+            select: "x.id AS entity,COALESCE(x.tenant_id,0) AS tenant,CAST(x.at AS TEXT) AS c0,COALESCE(t.email,'全站') AS c1,x.actor AS c2,x.action AS c3,x.detail AS c4",
+            headers: &["时间", "用户范围", "操作者", "动作", "详情"],
+            cols: &[Time, Text, Text, AuditAction, AuditDetail],
             search: "COALESCE(t.email,'') || ' ' || x.actor || ' ' || x.action || ' ' || x.detail",
             status: "x.action",
             time: "x.at",
@@ -233,18 +338,19 @@ fn source(section: &str) -> Source {
         },
         _ => Source {
             title: "用户与设备",
-            description: "用户设备、任务数量和最近执行摘要。正常表示未被封禁，活跃情况需结合设备心跳和运行记录判断。",
+            description: "用户设备、任务数量和最近执行摘要。正常表示未被封禁，活跃情况需结合设备心跳和运行记录判断。时间均为北京时间。",
             from: "tenants x JOIN tenants t ON t.id=x.id",
-            select: "x.id AS entity,t.id AS tenant,t.email AS c0,CASE WHEN t.is_admin=1 THEN '管理员' ELSE '用户' END AS c1,t.status AS c2,datetime(t.created_at,'unixepoch') AS c3,CAST((SELECT COUNT(*) FROM devices d WHERE d.tenant_id=t.id) AS TEXT) AS c4,CAST((SELECT COUNT(*) FROM tasks z WHERE z.tenant_id=t.id) AS TEXT) AS c5,COALESCE((SELECT datetime(MAX(r.created_at),'unixepoch') FROM runs r WHERE r.tenant_id=t.id),'暂无记录') AS c6",
+            select: "x.id AS entity,t.id AS tenant,t.email AS c0,CASE WHEN t.is_admin=1 THEN '管理员' ELSE '用户' END AS c1,t.status AS c2,CAST(t.created_at AS TEXT) AS c3,CAST((SELECT COUNT(*) FROM devices d WHERE d.tenant_id=t.id) AS TEXT) AS c4,CAST((SELECT COUNT(*) FROM tasks z WHERE z.tenant_id=t.id) AS TEXT) AS c5,CAST(COALESCE((SELECT MAX(r.created_at) FROM runs r WHERE r.tenant_id=t.id),0) AS TEXT) AS c6",
             headers: &[
                 "邮箱",
                 "角色",
                 "状态",
-                "注册时间 · UTC",
+                "注册时间",
                 "设备数",
                 "任务数",
-                "最近执行 · UTC",
+                "最近执行",
             ],
+            cols: &[Text, Text, UserStatus, Time, Text, Text, TimeOrNeverRun],
             search: "t.email",
             status: "t.status",
             time: "",
@@ -303,7 +409,8 @@ fn conditions(builder: &mut QueryBuilder<'_, Sqlite>, filter: &Filter, src: &Sou
         builder.push(" AND x.site=").push_bind(filter.site.clone());
     }
     if !src.time.is_empty() {
-        let today = chrono::Utc::now().date_naive();
+        // 筛选日期按北京日切：北京 00:00 对应 UTC 前一日 16:00。
+        let today = crate::bjtime::today();
         let start = if filter.day.is_empty() {
             today - chrono::Days::new((filter.days - 1) as u64)
         } else {
@@ -318,12 +425,12 @@ fn conditions(builder: &mut QueryBuilder<'_, Sqlite>, filter: &Filter, src: &Sou
             .push(" AND ")
             .push(src.time)
             .push(">=")
-            .push_bind(start.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp());
+            .push_bind(crate::bjtime::day_start_ts(start));
         builder
             .push(" AND ")
             .push(src.time)
             .push("<")
-            .push_bind(end.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp());
+            .push_bind(crate::bjtime::day_start_ts(end));
     }
 }
 
@@ -365,9 +472,15 @@ pub async fn report(pool: &SqlitePool, filter: &Filter) -> anyhow::Result<Report
                 } else {
                     task_query.finish()
                 },
-                cells: (0..src.headers.len())
-                    .map(|i| row.try_get::<String, _>(format!("c{i}").as_str()))
-                    .collect::<Result<Vec<_>, _>>()?,
+                cells: src
+                    .cols
+                    .iter()
+                    .enumerate()
+                    .map(|(i, kind)| {
+                        let raw: String = row.try_get(format!("c{i}").as_str())?;
+                        Ok(format_cell(*kind, &raw))
+                    })
+                    .collect::<Result<Vec<_>, sqlx::Error>>()?,
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
@@ -380,4 +493,76 @@ pub async fn report(pool: &SqlitePool, filter: &Filter) -> anyhow::Result<Report
         page,
         pages,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cells_render_chinese_and_beijing_time() {
+        // 2026-12-17 00:36 UTC = 2026-12-17 08:36 北京时间
+        assert_eq!(
+            format_cell(Col::Time, "1797467760"),
+            "2026-12-17 08:36 北京时间"
+        );
+        assert_eq!(format_cell(Col::TimeOrNeverOnline, "0"), "从未在线");
+        assert_eq!(format_cell(Col::Outcome, "checked-in"), "签到成功");
+        assert_eq!(format_cell(Col::Trigger, "schedule"), "定时");
+        assert_eq!(format_cell(Col::Executor, "cloud"), "云端");
+        assert_eq!(format_cell(Col::DurationMs, "1500"), "1.5 秒");
+        assert_eq!(format_cell(Col::DurationMs, "120"), "120 毫秒");
+        assert_eq!(
+            format_cell(Col::AuditAction, "credential.upsert"),
+            "上传凭据"
+        );
+        assert_eq!(format_cell(Col::UserStatus, "disabled"), "已封禁");
+    }
+
+    /// 北京时间 2026-12-17 00:30 的记录（UTC 还是 16 日 16:30）应归入 17 日，
+    /// 筛选 16 日时查不到——证明日期筛选按北京日切而不是 UTC。
+    #[tokio::test]
+    async fn day_filter_uses_beijing_boundary_and_cells_are_chinese() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::run_migrations(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO tenants (id,email,password_hash,plan,created_at) VALUES (1,'u@example.com','x','free',0);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let ts = crate::bjtime::day_start_ts(day) + 30 * 60;
+        sqlx::query(
+            "INSERT INTO runs (id, tenant_id, task_local_id, business_day, outcome, detail, trigger, elapsed_ms, created_at) \
+             VALUES ('r1', 1, 'zepp-step', '2026-12-17', 'checked-in', '', 'schedule', 1500, ?)",
+        )
+        .bind(ts)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let find = |day: &str| {
+            let pool = pool.clone();
+            let filter = Filter {
+                section: "runs".into(),
+                day: day.into(),
+                ..Filter::default()
+            }
+            .normalize()
+            .unwrap();
+            async move { report(&pool, &filter).await.unwrap() }
+        };
+        let hits = find("2026-12-17").await;
+        assert_eq!(hits.total, 1);
+        assert_eq!(hits.rows[0].cells[0], "2026-12-17 00:30 北京时间");
+        assert_eq!(hits.rows[0].cells[4], "签到成功");
+        assert_eq!(hits.rows[0].cells[5], "1.5 秒");
+        assert_eq!(hits.rows[0].cells[6], "定时");
+        assert_eq!(find("2026-12-16").await.total, 0);
+    }
 }

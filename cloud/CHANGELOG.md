@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 展示层统一中文与北京时间：网页看板/设备/通知/账号/管理总览/运维/报表的状态、结论、任务类型、触发方式、通知级别、后台循环名、审计动作与旧审计详情里的英文枚举都翻译成中文（存储与接口编码不变）；所有页面、管理统计、14 天趋势、今日站点用量和报表筛选日期统一按北京时间（UTC+8）日切，报表表头不再标 UTC，筛选改成中文下拉；通知失败原因显示中文摘要并折叠保留原始错误；看板与设备页的任务列优先显示任务中文名。管理概览与桌面端 `runs`/`jobs` 接口在原有字段旁新增 `*_label` 字段（`registration_label`、`status_label`、`label`、`action_label`、`detail_label`、`outcome_label`、`trigger_label`、`kind_label`），旧客户端忽略即可。无迁移，不改 API 版本与快照协议，旧客户端兼容。
 - 运维脚本：`ops/backup.py` 在未设置 `TIMERBOX_BACKUP_KEY` 环境变量时回退读取 `/etc/timerbox/backup.env`（与定时备份共用同一份密钥），缺少密钥时直接报「未设置」而不是格式错误；从 root shell 直接运行 `ops/release.py switch` 或 `ops/backup.py --drill` 无需再手动 source。无迁移，不改服务行为。
 - 排查日志：执行链路补结构化日志（只记标识、不记凭据）——领取作业（job/tenant/task/day/slot/trigger/scheduled_at/run_at/attempt）、作业结束（status/outcome/耗时/detail）、规划阶段跳过与补跑原因（handoff 本地已执行、手动触发已占、今日配额用完、计划解析失败）、跳过失效作业、僵死作业回收；`docker-compose.yml` 的 app 容器日志驱动从 `json-file` 改为 `journald`，日志落到宿主机持久化 journal，发版重建容器不再清空。无迁移，不改 API 版本与快照协议。
 

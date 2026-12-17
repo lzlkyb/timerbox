@@ -119,7 +119,7 @@ describe("云端中心管理员分区", () => {
     expect(page.textContent).toContain("每日执行 · 14 天");
     expect(page.textContent).toContain("没有到期作业积压");
     expect(page.textContent).toContain("后台循环");
-    expect(page.textContent).toContain("scheduler");
+    expect(page.textContent).toContain("任务调度");
     expect(page.textContent).not.toContain("租户与邀请");
     await adminSection("用户与邀请");
     expect(page.textContent).toContain("租户与邀请");
@@ -130,8 +130,38 @@ describe("云端中心管理员分区", () => {
     expect(page.textContent).toContain("密钥轮换");
     await adminSection("安全审计");
     expect(page.textContent).toContain("最近审计");
-    expect(page.textContent).toContain("registration.mode");
+    expect(page.textContent).toContain("修改注册方式");
+    expect(page.textContent).toContain("注册方式 → 邀请制");
+    expect(page.textContent).not.toContain("registration.mode");
     expect(page.textContent).not.toContain("当前云端版本尚未提供桌面管理接口");
+  });
+
+  it("服务端附带的 label 字段优先于本地映射", async () => {
+    backend.cloud = cloudState({ logged_in: true, paired: true, account_email: "admin@example.com", device_id: 1 });
+    backend.cloudDashboard = { email: "admin@example.com", is_admin: true, admin_api: true, tasks: [], devices: [], runs: [], jobs: [] };
+    backend.cloudAdmin = adminOverview({
+      registration_label: "服务端注册名",
+      workers: [{ name: "scheduler", label: "服务端调度器", up: true, restarts: 0, errors: 0, last_poll_seconds: 2 }],
+      audit: [{
+        tenant_id: null,
+        at: 1_700_000_200,
+        actor: "admin@example.com",
+        action: "registration.mode",
+        action_label: "服务端动作",
+        detail: "注册方式 → invite",
+        detail_label: "服务端详情",
+      }],
+    });
+    await openCloudCenter();
+    await press(host.querySelector<HTMLButtonElement>("#cloud-tab-admin"), "管理");
+    await settle();
+    const page = host.querySelector("#view-cloud")!;
+    expect(page.textContent).toContain("服务端调度器");
+    await adminSection("平台设置");
+    expect(page.textContent).toContain("当前：服务端注册名");
+    await adminSection("安全审计");
+    expect(page.textContent).toContain("服务端动作");
+    expect(page.textContent).toContain("服务端详情");
   });
 
   it("普通账号看不到管理分区，也没有旧提示", async () => {

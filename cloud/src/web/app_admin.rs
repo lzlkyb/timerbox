@@ -57,7 +57,36 @@ async fn overview(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Resp
         return r;
     }
     match crate::admin::overview(&state).await {
-        Ok(data) => axum::Json(data).into_response(),
+        Ok(data) => {
+            // 在原有 JSON 上追加中文 label，不改已有字段，旧桌面客户端不受影响。
+            let mut value = match serde_json::to_value(&data) {
+                Ok(value) => value,
+                Err(e) => {
+                    tracing::error!("序列化管理概览失败: {e:#}");
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取管理信息失败");
+                }
+            };
+            value["registration_label"] = json!(crate::admin::mode_label(&data.registration));
+            for tenant in value["tenants"].as_array_mut().into_iter().flatten() {
+                let status = tenant["status"].as_str().unwrap_or_default();
+                tenant["status_label"] = json!(crate::labels::tenant_status_label(status));
+            }
+            for site in value["sites"].as_array_mut().into_iter().flatten() {
+                let status = site["status"].as_str().unwrap_or_default();
+                site["status_label"] = json!(crate::labels::site_status_label(status));
+            }
+            for worker in value["workers"].as_array_mut().into_iter().flatten() {
+                let name = worker["name"].as_str().unwrap_or_default();
+                worker["label"] = json!(crate::labels::worker_label(name));
+            }
+            for row in value["audit"].as_array_mut().into_iter().flatten() {
+                let action = row["action"].as_str().unwrap_or_default().to_string();
+                let detail = row["detail"].as_str().unwrap_or_default().to_string();
+                row["action_label"] = json!(crate::labels::action_label(&action));
+                row["detail_label"] = json!(crate::labels::audit_detail(&detail));
+            }
+            axum::Json(value).into_response()
+        }
         Err(e) => {
             tracing::error!("读取管理概览失败: {e:#}");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取管理信息失败")

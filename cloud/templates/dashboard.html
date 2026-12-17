@@ -42,7 +42,7 @@
           <tr>
             <td>{{ t.name }}</td>
             <td class="detail">{{ t.device }}</td>
-            <td>{% if t.kind == "zepp-step" %}刷步{% else %}站点签到{% endif %}</td>
+            <td>{{ t.kind_label }}</td>
             <td>{% if t.executor == "cloud" %}云端{% else %}本机{% endif %}</td>
             <td>{% if t.enabled %}启用{% else %}停用{% endif %}{% if t.cloud %} · 云端执行{% endif %}</td>
             <td class="detail">{{ t.updated }}</td>

@@ -103,7 +103,7 @@ async fn revoking_a_device_clears_its_mirror_jobs_and_credentials() {
             .unwrap();
     assert!(rows.contains(&(
         "credential.revoke".to_string(),
-        "newapi-token conn-1".to_string()
+        "New API 令牌 conn-1".to_string()
     )));
     assert!(rows.iter().any(|(action, detail)| {
         action == "device.revoke" && detail.contains("A 的电脑") && detail.contains("2 条")

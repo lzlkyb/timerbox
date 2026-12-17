@@ -255,10 +255,10 @@ pub(crate) fn notice(message: impl Into<String>) -> Response {
 
 // ---------- 工具 ----------
 
-pub(crate) fn fmt_ts(ts: i64) -> String {
-    chrono::DateTime::from_timestamp(ts, 0)
-        .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_default()
+/// 面向用户的时间展示：北京时间（UTC+8）并标明，与执行详情里的时间戳同一口径
+/// （见 `crate::执行读数::sample_time`）。管理端页面、报表和统计都走这一套。
+pub(crate) fn fmt_bj(ts: i64) -> String {
+    crate::bjtime::fmt(ts)
 }
 
 pub(crate) fn redirect_with_cookie(location: &str, cookie: String) -> Response {
@@ -392,5 +392,18 @@ impl FromRequestParts<AppState> for DeviceAuth {
                 Err((StatusCode::INTERNAL_SERVER_ERROR, "服务器内部错误").into_response())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fmt_bj_shows_beijing_time_with_label() {
+        let ts = chrono::DateTime::parse_from_rfc3339("2026-12-17T00:36:00Z")
+            .unwrap()
+            .timestamp();
+        assert_eq!(fmt_bj(ts), "2026-12-17 08:36 北京时间");
     }
 }

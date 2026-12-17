@@ -190,7 +190,14 @@ pub async fn upsert(
     .bind(version)
     .execute(pool)
     .await?;
-    crate::audit::record(pool, Some(tenant), actor, "channel.upsert", kind).await?;
+    crate::audit::record(
+        pool,
+        Some(tenant),
+        actor,
+        "channel.upsert",
+        &crate::labels::credential_label(kind),
+    )
+    .await?;
     Ok(())
 }
 

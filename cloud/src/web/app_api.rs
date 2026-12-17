@@ -262,6 +262,9 @@ async fn dashboard(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Res
         Ok(rows) => rows,
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取云端作业失败"),
     };
+    // 编码值保持原样（旧客户端仍按它判断），额外附中文 label 供桌面端直接展示。
+    let runs: Vec<Value> = runs.into_iter().map(run_with_labels).collect();
+    let jobs: Vec<Value> = jobs.into_iter().map(job_with_labels).collect();
     // 任务跨时区时统一展示北京时间的用量。配额仍由调度器按各任务业务日核算。
     let mut zones = tasks
         .iter()
@@ -343,6 +346,26 @@ async fn tasks(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Respons
     }
 }
 
+fn run_with_labels(run: crate::models::Run) -> Value {
+    let outcome_label = crate::labels::outcome_label(&run.outcome);
+    let trigger_label = crate::labels::trigger_label(&run.trigger);
+    let mut value = serde_json::to_value(&run).unwrap_or(Value::Null);
+    value["outcome_label"] = json!(outcome_label);
+    value["trigger_label"] = json!(trigger_label);
+    value
+}
+
+fn job_with_labels(job: crate::executor::Job) -> Value {
+    let status_label = crate::labels::job_status_label(&job.status);
+    let trigger_label = crate::labels::trigger_label(&job.trigger);
+    let kind_label = crate::labels::kind_label(&job.kind);
+    let mut value = serde_json::to_value(&job).unwrap_or(Value::Null);
+    value["status_label"] = json!(status_label);
+    value["trigger_label"] = json!(trigger_label);
+    value["kind_label"] = json!(kind_label);
+    value
+}
+
 async fn runs(
     State(state): State<AppState>,
     AppAuth(auth): AppAuth,
@@ -350,17 +373,22 @@ async fn runs(
 ) -> Response {
     let repo = TenantRepo::new(&state.pool, auth.tenant);
     match repo.runs(q.limit.unwrap_or(50)).await {
-        Ok(rows) => axum::Json(rows).into_response(),
+        Ok(rows) => {
+            axum::Json(rows.into_iter().map(run_with_labels).collect::<Vec<_>>()).into_response()
+        }
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取执行记录失败"),
     }
 }
 
 async fn jobs(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
     match crate::executor::recent_jobs(&state.pool, auth.tenant, 100).await {
-        Ok(rows) => axum::Json(rows).into_response(),
+        Ok(rows) => {
+            axum::Json(rows.into_iter().map(job_with_labels).collect::<Vec<_>>()).into_response()
+        }
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取云端作业失败"),
     }
 }
+
 
 async fn trigger(
     State(state): State<AppState>,

@@ -463,8 +463,12 @@ export interface AppCloudDashboard {
     retry_after?: number | null;
     balance_json?: string | null;
     outcome: string;
+    /** 服务端附带的结论中文名；旧服务端不返回，客户端用本地映射兜底。 */
+    outcome_label?: string;
     detail: string;
     trigger: string;
+    /** 服务端附带的触发方式中文名；旧服务端不返回。 */
+    trigger_label?: string;
     created_at: number;
   }[];
   jobs: {
@@ -474,10 +478,16 @@ export interface AppCloudDashboard {
     kind: string;
     business_day: string;
     status: string;
+    /** 服务端附带的作业状态中文名；旧服务端不返回。 */
+    status_label?: string;
     attempts?: number;
     /** Unix 秒。仅 queued 且 attempts > 0 时表示下次重试。 */
     run_at?: number;
     trigger: string;
+    /** 服务端附带的触发方式中文名；旧服务端不返回。 */
+    trigger_label?: string;
+    /** 服务端附带的类型中文名；旧服务端不返回。 */
+    kind_label?: string;
     detail: string;
     updated_at: number;
   }[];
@@ -489,6 +499,8 @@ export interface CloudAdminTenant {
   email: string;
   is_admin: boolean;
   status: "active" | "disabled" | string;
+  /** 服务端附带的中文状态；旧服务端不返回。 */
+  status_label?: string;
   created_at: number;
 }
 
@@ -496,6 +508,8 @@ export interface CloudAdminSite {
   site: string;
   daily_cap: number;
   status: "open" | "paused" | string;
+  /** 服务端附带的中文状态；旧服务端不返回。 */
+  status_label?: string;
   used_today: number;
 }
 
@@ -504,11 +518,16 @@ export interface CloudAdminAudit {
   at: number;
   actor: string;
   action: string;
+  /** 服务端附带的中文动作名与详情；旧服务端不返回。 */
+  action_label?: string;
   detail: string;
+  detail_label?: string;
 }
 
 export interface CloudAdminOverview {
   registration: "invite" | "open" | "closed" | string;
+  /** 服务端附带的注册方式中文名；旧服务端不返回。 */
+  registration_label?: string;
   smtp_configured: boolean;
   key_version: number;
   tenants: CloudAdminTenant[];
@@ -533,7 +552,10 @@ export interface CloudAdminDay {
 }
 
 export interface CloudAdminWorker {
-  name: string; up: boolean; restarts: number; errors: number; last_poll_seconds: number | null;
+  name: string;
+  /** 服务端附带的中文名称；旧服务端不返回。 */
+  label?: string;
+  up: boolean; restarts: number; errors: number; last_poll_seconds: number | null;
 }
 
 export interface CloudAdminInvite {

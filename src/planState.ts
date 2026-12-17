@@ -1,6 +1,9 @@
 import type { AppCloudDashboard, RunRecord, TaskConfig } from "./api";
+import { cloudLabel } from "./api/labels";
 import { runVerdict, uncertainStep } from "./执行明细";
 import { dayAt } from "./useNow";
+
+export { cloudLabel };
 
 export type CloudTask = AppCloudDashboard["tasks"][number];
 export type CloudRun = AppCloudDashboard["runs"][number];
@@ -29,17 +32,6 @@ export function snapshots(dashboard: AppCloudDashboard | null) {
       ? activeJob(job) : item.job.updated_at < job.updated_at)) item.job = job;
   }
   return map;
-}
-
-export function cloudLabel(status: string) {
-  const labels: Record<string, string> = {
-    queued: "已排队", running: "执行中", failed: "执行失败", done: "已完成",
-    "needs-auth": "需重新授权", uncertain: "结果待核实", checked: "成功", "checked-in": "签到成功",
-    "already-checked-in": "已签到", "needs-verification": "结果待核实", unconfirmed: "待确认",
-    success: "成功", skipped: "已跳过", retryable: "待重试", deferred: "已延后",
-    refused: "站点拒绝", "site-rejected": "站点异常", "quota-full": "配额已用完",
-  };
-  return labels[status.replace(/_/g, "-")] ?? status;
 }
 
 export function cloudProgress(info?: CloudSnapshot) {

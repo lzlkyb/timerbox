@@ -89,6 +89,13 @@ pub(super) async fn render_devices(
 ) -> Result<Response, AppError> {
     let devices = device::list_devices(&state.pool, auth.tenant).await?;
     let commands = device::recent_commands(&state.pool, auth.tenant, 20).await?;
+    let task_names: std::collections::HashMap<String, String> =
+        TenantRepo::new(&state.pool, auth.tenant)
+            .tasks()
+            .await?
+            .into_iter()
+            .map(|t| (t.local_id, t.name))
+            .collect();
     let now = chrono::Utc::now().timestamp();
     let view = DevicesView {
         csrf,
@@ -99,25 +106,20 @@ pub(super) async fn render_devices(
             .map(|d| DeviceRow {
                 id: d.id,
                 name: d.name.clone(),
-                last_seen: d.last_seen_at.map(fmt_ts).unwrap_or_else(|| "从未".into()),
-                created: fmt_ts(d.created_at),
+                last_seen: d.last_seen_at.map(fmt_bj).unwrap_or_else(|| "从未".into()),
+                created: fmt_bj(d.created_at),
                 online: d.last_seen_at.is_some_and(|t| now - t < 120),
             })
             .collect(),
         commands: commands
             .iter()
             .map(|c| CommandRowView {
-                task: c.task_local_id.clone(),
-                status: match c.status.as_str() {
-                    "pending" => "排队中",
-                    "delivered" => "已送达",
-                    "done" => "已完成",
-                    "failed" => "失败",
-                    "expired" => "已过期",
-                    other => other,
-                }
-                .to_string(),
-                created: fmt_ts(c.created_at),
+                task: task_names
+                    .get(&c.task_local_id)
+                    .cloned()
+                    .unwrap_or_else(|| c.task_local_id.clone()),
+                status: crate::labels::command_status_label(&c.status),
+                created: fmt_bj(c.created_at),
                 detail: c.detail.clone(),
             })
             .collect(),

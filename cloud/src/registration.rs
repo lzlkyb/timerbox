@@ -327,7 +327,7 @@ pub async fn register_account(
         Some(tenant),
         &email,
         "tenant.register",
-        "邮箱验证后自助注册（free 套餐）",
+        "邮箱验证后自助注册（免费套餐）",
     )
     .await
     {

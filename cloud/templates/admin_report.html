@@ -26,19 +26,59 @@
       <label>租户 ID<input type="number" min="1" name="tenant" value="{% match filter.tenant %}{% when Some with (id) %}{{ id }}{% when None %}{% endmatch %}" placeholder="全部租户"></label>
       {% if filter.section == "devices" || filter.section == "tasks" || filter.section == "runs" || filter.section == "jobs" %}<label>设备 ID<input type="number" min="1" name="device" value="{% match filter.device %}{% when Some with (id) %}{{ id }}{% when None %}{% endmatch %}" placeholder="全部设备"></label>{% endif %}
       {% if filter.section == "tasks" || filter.section == "runs" || filter.section == "jobs" %}<label>任务本地 ID<input name="task_id" value="{{ filter.task_id }}" placeholder="全部任务"></label>{% endif %}
-      {% if filter.section != "devices" %}<label>{% if filter.section == "audit" %}动作{% else if filter.section == "tasks" %}执行位置{% else %}状态 / 结果{% endif %}<input name="status" value="{{ filter.status }}" list="report-status" placeholder="全部"></label>{% endif %}
-      <datalist id="report-status">
-      {% if filter.section == "users" %}<option value="active">正常</option><option value="disabled">封禁</option>
-      {% else if filter.section == "tasks" %}<option value="local">本地</option><option value="cloud">云端</option>
-      {% else if filter.section == "runs" %}<option value="checked-in">成功</option><option value="already-checked-in">已签到</option><option value="failed">失败</option><option value="needs-auth">需授权</option><option value="uncertain">待核实</option>
-      {% else if filter.section == "jobs" %}<option value="due">到期积压</option><option value="queued">排队</option><option value="running">运行中</option><option value="done">完成</option><option value="failed">失败</option><option value="needs_auth">需授权</option><option value="uncertain">待核实</option>
-      {% else if filter.section == "notifications" %}<option value="queued">排队</option><option value="sent">已送达</option><option value="failed">失败</option>
-      {% else if filter.section == "audit" %}<option value="tenant.status"></option><option value="registration.mode"></option><option value="site.limit"></option><option value="keys.rotate"></option><option value="credential.read"></option>{% endif %}
-      </datalist>
+      {% if filter.section != "devices" %}<label>{% if filter.section == "audit" %}动作{% else if filter.section == "tasks" %}执行位置{% else %}状态 / 结果{% endif %}
+        <select name="status">
+          <option value="">全部</option>
+          {% if filter.section == "users" %}
+          <option value="active" {% if filter.status == "active" %}selected{% endif %}>正常</option>
+          <option value="disabled" {% if filter.status == "disabled" %}selected{% endif %}>已封禁</option>
+          {% else if filter.section == "tasks" %}
+          <option value="local" {% if filter.status == "local" %}selected{% endif %}>本机</option>
+          <option value="cloud" {% if filter.status == "cloud" %}selected{% endif %}>云端</option>
+          {% else if filter.section == "runs" %}
+          <option value="checked-in" {% if filter.status == "checked-in" %}selected{% endif %}>签到成功</option>
+          <option value="already-checked-in" {% if filter.status == "already-checked-in" %}selected{% endif %}>今天已签到</option>
+          <option value="failed" {% if filter.status == "failed" %}selected{% endif %}>失败</option>
+          <option value="needs-auth" {% if filter.status == "needs-auth" %}selected{% endif %}>需重新授权</option>
+          <option value="uncertain" {% if filter.status == "uncertain" %}selected{% endif %}>结果待核实</option>
+          {% else if filter.section == "jobs" %}
+          <option value="due" {% if filter.status == "due" %}selected{% endif %}>到期积压</option>
+          <option value="queued" {% if filter.status == "queued" %}selected{% endif %}>排队中</option>
+          <option value="running" {% if filter.status == "running" %}selected{% endif %}>执行中</option>
+          <option value="done" {% if filter.status == "done" %}selected{% endif %}>已完成</option>
+          <option value="failed" {% if filter.status == "failed" %}selected{% endif %}>失败</option>
+          <option value="needs_auth" {% if filter.status == "needs_auth" %}selected{% endif %}>需重新授权</option>
+          <option value="uncertain" {% if filter.status == "uncertain" %}selected{% endif %}>结果待核实</option>
+          {% else if filter.section == "notifications" %}
+          <option value="queued" {% if filter.status == "queued" %}selected{% endif %}>排队中</option>
+          <option value="sent" {% if filter.status == "sent" %}selected{% endif %}>已送达</option>
+          <option value="failed" {% if filter.status == "failed" %}selected{% endif %}>失败</option>
+          {% else if filter.section == "audit" %}
+          <option value="account.export" {% if filter.status == "account.export" %}selected{% endif %}>导出账号数据</option>
+          <option value="admin.password.change" {% if filter.status == "admin.password.change" %}selected{% endif %}>管理员修改自己的密码</option>
+          <option value="admin.password.reset" {% if filter.status == "admin.password.reset" %}selected{% endif %}>管理员重置密码</option>
+          <option value="admin.recovery.generate" {% if filter.status == "admin.recovery.generate" %}selected{% endif %}>生成管理员恢复码</option>
+          <option value="channel.upsert" {% if filter.status == "channel.upsert" %}selected{% endif %}>保存通知渠道</option>
+          <option value="credential.read" {% if filter.status == "credential.read" %}selected{% endif %}>读取凭据</option>
+          <option value="credential.revoke" {% if filter.status == "credential.revoke" %}selected{% endif %}>撤销凭据</option>
+          <option value="credential.upsert" {% if filter.status == "credential.upsert" %}selected{% endif %}>上传凭据</option>
+          <option value="device.revoke" {% if filter.status == "device.revoke" %}selected{% endif %}>吊销设备</option>
+          <option value="keys.rotate" {% if filter.status == "keys.rotate" %}selected{% endif %}>轮换密钥</option>
+          <option value="keys.rotate.failed" {% if filter.status == "keys.rotate.failed" %}selected{% endif %}>轮换密钥中止</option>
+          <option value="registration.mode" {% if filter.status == "registration.mode" %}selected{% endif %}>修改注册方式</option>
+          <option value="site.limit" {% if filter.status == "site.limit" %}selected{% endif %}>修改站点配额</option>
+          <option value="tenant.delete" {% if filter.status == "tenant.delete" %}selected{% endif %}>注销账号</option>
+          <option value="tenant.password.reset" {% if filter.status == "tenant.password.reset" %}selected{% endif %}>重置账号密码</option>
+          <option value="tenant.password.set" {% if filter.status == "tenant.password.set" %}selected{% endif %}>设置账号密码</option>
+          <option value="tenant.register" {% if filter.status == "tenant.register" %}selected{% endif %}>注册账号</option>
+          <option value="tenant.status" {% if filter.status == "tenant.status" %}selected{% endif %}>修改账号状态</option>
+          {% endif %}
+        </select>
+      </label>{% endif %}
       {% if filter.section == "runs" %}<label>站点<input name="site" value="{{ filter.site }}" placeholder="完整域名"></label>{% endif %}
       {% if filter.section == "runs" || filter.section == "jobs" || filter.section == "notifications" || filter.section == "audit" %}
         <label>最近天数<input type="number" min="1" max="{% if filter.section == "audit" %}180{% else if filter.section == "notifications" %}30{% else %}90{% endif %}" name="days" value="{{ filter.days }}"></label>
-        <label>指定日期 · UTC<input type="date" name="day" value="{{ filter.day }}"></label>
+        <label>指定日期（北京时间）<input type="date" name="day" value="{{ filter.day }}"></label>
       {% endif %}
       <button type="submit">筛选</button><a href="/admin/report?section={{ filter.section }}">清除筛选</a>
     </form>

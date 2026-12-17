@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::audit;
 use crate::state::AppState;
-use crate::web::{AppError, Auth, Csrf, SimpleForm, fmt_ts, redirect_with_cookie};
+use crate::web::{AppError, Auth, Csrf, SimpleForm, fmt_bj, redirect_with_cookie};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -37,7 +37,10 @@ struct AccountView {
 struct AuditRow {
     time: String,
     actor: String,
+    /// 已翻译的中文动作名
     action: String,
+    /// 原始动作编码，放在 title 里供排查
+    code: String,
     detail: String,
 }
 
@@ -56,10 +59,11 @@ async fn page(
         audit: audit
             .iter()
             .map(|a| AuditRow {
-                time: fmt_ts(a.at),
+                time: fmt_bj(a.at),
                 actor: a.actor.clone(),
-                action: a.action.clone(),
-                detail: a.detail.clone(),
+                action: crate::labels::action_label(&a.action),
+                code: a.action.clone(),
+                detail: crate::labels::audit_detail(&a.detail),
             })
             .collect(),
         credential_count: crate::credentials::count(&state.pool, auth.tenant).await?,

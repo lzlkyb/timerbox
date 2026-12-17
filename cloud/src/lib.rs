@@ -10,6 +10,7 @@
 pub mod admin;
 pub mod audit;
 pub mod auth;
+pub mod bjtime;
 pub mod config;
 pub mod credentials;
 pub mod crypto;
@@ -20,6 +21,7 @@ pub mod device;
 pub mod events;
 pub mod executor;
 pub mod http;
+pub mod labels;
 pub mod ledger;
 pub mod models;
 pub mod newapi;

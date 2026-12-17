@@ -95,10 +95,13 @@ async fn dashboard_preserves_device_identity_schedule_and_retry_times() {
         assert_eq!(job["task_local_id"], task["local_id"]);
         assert_eq!(job["id"], format!("job-{id}"));
         assert_eq!(job["status"], "queued");
+        assert_eq!(job["status_label"], "排队中");
+        assert_eq!(job["kind_label"], "刷步");
         assert_eq!(job["attempts"], 2);
         assert_eq!(job["run_at"], 1797300120);
         assert!(job.get("tenant_id").is_none());
         let run = find("runs");
+        assert_eq!(run["outcome"], "failed");
         assert_eq!(run["task_local_id"], task["local_id"]);
         assert_eq!(run["id"], format!("run-{id}"));
         assert_eq!(run["retry_after"], 120);

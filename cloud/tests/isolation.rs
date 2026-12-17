@@ -210,6 +210,23 @@ async fn http_endpoints_are_tenant_scoped() {
     assert!(!html.contains("b.example"));
 }
 
+/// 看板结论列和任务列显示中文，不把编码值或本地 ID 直接给用户看。
+#[tokio::test]
+async fn dashboard_shows_chinese_outcome_and_task_name() {
+    let t = setup().await;
+    let a = auth::create_tenant(&t.pool, "a@example.com", "password-123", false)
+        .await
+        .unwrap();
+    seed_task(&t.pool, a, "t1", "A 的刷步").await;
+    seed_run(&t.pool, a, "run-a", "a.example").await;
+
+    let session = login(&t.app, "a@example.com", "password-123").await;
+    let html = body_text(get_with_session(&t.app, "/", &session).await).await;
+    assert!(html.contains("签到成功"), "结论列应显示中文");
+    assert!(!html.contains("checked-in"), "不应露出英文枚举");
+    assert!(html.contains("A 的刷步"), "任务列应显示任务中文名");
+}
+
 /// 未登录一律回登录页；表单缺 CSRF 一律 400。
 #[tokio::test]
 async fn auth_and_csrf_are_enforced() {
@@ -300,6 +317,10 @@ async fn admin_invites_and_single_use_join() {
     assert!(html.contains(concat!("云端服务 v", env!("CARGO_PKG_VERSION"))));
     assert!(html.contains("数据库迁移"));
     assert!(html.contains("云端更新记录"));
+    // 后台循环名、租户状态、时间口径都应是中文/北京时间
+    assert!(html.contains("任务调度"), "后台循环名应显示中文");
+    assert!(!html.contains(">scheduler<"));
+    assert!(html.contains("北京时间"));
     let report =
         body_text(get_with_session(&t.app, "/admin/report?section=users", &admin_session).await)
             .await;
@@ -309,6 +330,10 @@ async fn admin_invites_and_single_use_join() {
         body_text(get_with_session(&t.app, "/admin/report?section=tasks", &admin_session).await)
             .await;
     assert!(task_report.contains(&format!("device={device_id}&amp;task_id=weird%26task%23id")));
+    // 报表单元格翻译成中文，表头不再标 UTC
+    assert!(task_report.contains("刷步"), "任务类型应显示中文");
+    assert!(!task_report.contains("zepp-step"));
+    assert!(!task_report.contains("· UTC"));
     let encoded_task = format!(
         "/admin/report?section=tasks&tenant={}&device={device_id}&task_id=weird%26task%23id",
         admin.0
@@ -321,6 +346,8 @@ async fn admin_invites_and_single_use_join() {
             .await;
     assert!(audit.contains("安全审计"));
     assert!(audit.contains("操作者"));
+    assert!(!audit.contains("· UTC"));
+    assert!(audit.contains("修改注册方式"), "审计筛选应为中文动作选项");
     for (section, heading) in [
         ("devices", "设备"),
         ("tasks", "任务"),

@@ -305,7 +305,10 @@ pub async fn upsert(
         Some(tenant),
         actor,
         "credential.upsert",
-        &format!("{} {} {}", input.kind, label, origin),
+        &format!(
+            "{} {label} {origin}",
+            crate::labels::credential_label(&input.kind)
+        ),
     )
     .await?;
     Ok(CredentialMeta {
@@ -527,7 +530,7 @@ pub async fn revoke(
             Some(tenant),
             actor,
             "credential.revoke",
-            &format!("{kind} {subject}"),
+            &format!("{} {subject}", crate::labels::credential_label(kind)),
         )
         .await?;
     }

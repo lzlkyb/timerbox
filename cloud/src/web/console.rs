@@ -10,6 +10,17 @@ pub(super) async fn dashboard(
     let runs = repo.runs(20).await?;
     let counts = repo.counts().await?;
     let devices = repo.devices().await?;
+    // 运行记录和作业只存 task_local_id，展示时优先换成任务中文名（回退本地 ID）。
+    let task_names: std::collections::HashMap<&str, &str> = tasks
+        .iter()
+        .map(|t| (t.local_id.as_str(), t.name.as_str()))
+        .collect();
+    let task_name = |local_id: &str| {
+        task_names
+            .get(local_id)
+            .map(|name| (*name).to_string())
+            .unwrap_or_else(|| local_id.to_string())
+    };
 
     let view = DashboardView {
         csrf,
@@ -19,11 +30,11 @@ pub(super) async fn dashboard(
             .iter()
             .map(|t| TaskRow {
                 local_id: t.local_id.clone(),
-                kind: t.kind.clone(),
+                kind_label: crate::labels::kind_label(&t.kind),
                 name: t.name.clone(),
                 executor: t.executor.clone(),
                 enabled: t.enabled,
-                updated: fmt_ts(t.updated_at),
+                updated: fmt_bj(t.updated_at),
                 device_id: t.device_id.unwrap_or(0),
                 device: t.device_name.clone().unwrap_or_else(|| "未配对".into()),
                 cloud: t.executor == "cloud",
@@ -32,15 +43,13 @@ pub(super) async fn dashboard(
         runs: runs
             .iter()
             .map(|r| RunRow {
-                time: fmt_ts(r.created_at),
-                task: r
-                    .account
-                    .as_ref()
-                    .filter(|s| !s.is_empty())
-                    .map(|label| format!("{} · {label}", r.task_local_id))
-                    .unwrap_or_else(|| r.task_local_id.clone()),
+                time: fmt_bj(r.created_at),
+                task: match r.account.as_ref().filter(|s| !s.is_empty()) {
+                    Some(account) => format!("{} · {account}", task_name(&r.task_local_id)),
+                    None => task_name(&r.task_local_id),
+                },
                 site: r.site.clone().unwrap_or_default(),
-                outcome: r.outcome.clone(),
+                outcome: crate::labels::outcome_label(&r.outcome),
                 detail: match crate::executor::balance_text(r.balance_json.as_deref()) {
                     Some(b) => format!("{} · {b}", r.detail),
                     None => r.detail.clone(),
@@ -55,11 +64,11 @@ pub(super) async fn dashboard(
             .await?
             .into_iter()
             .map(|j| JobRow {
-                task: j.task_local_id.clone(),
+                task: task_name(&j.task_local_id),
                 day: j.business_day.clone(),
-                status: crate::executor::status_label(&j.status),
+                status: crate::labels::job_status_label(&j.status),
                 detail: j.detail.clone(),
-                at: fmt_ts(j.updated_at),
+                at: fmt_bj(j.updated_at),
             })
             .collect(),
         creds: crate::credentials::list(&state.pool, auth.tenant)
@@ -212,6 +221,7 @@ pub(super) async fn render_admin(
             .fetch_one(&state.pool)
             .await?,
         version: env!("CARGO_PKG_VERSION"),
+        built_at: crate::bjtime::fmt_rfc3339(crate::version::BUILT_AT),
         changelog: include_str!("../../CHANGELOG.md"),
         csrf,
         email: auth.email.clone(),
@@ -221,8 +231,9 @@ pub(super) async fn render_admin(
                 id: t.id,
                 email: t.email.clone(),
                 role: if t.is_admin { "管理员" } else { "用户" }.into(),
-                status: t.status.clone(),
-                created: fmt_ts(t.created_at),
+                status: crate::labels::tenant_status_label(&t.status),
+                active: t.status == "active",
+                created: fmt_bj(t.created_at),
             })
             .collect(),
         stats: overview.stats.clone(),
@@ -268,10 +279,20 @@ pub(super) async fn render_admin(
                 } else {
                     0
                 },
-                status: s.status,
+                status: crate::labels::site_status_label(&s.status),
             })
             .collect(),
-        workers: overview.workers,
+        workers: overview
+            .workers
+            .into_iter()
+            .map(|w| AdminWorkerRow {
+                name: crate::labels::worker_label(w.name),
+                up: w.up,
+                restarts: w.restarts,
+                errors: w.errors,
+                last_poll_seconds: w.last_poll_seconds,
+            })
+            .collect(),
         new_code,
         new_code_url,
         new_password,

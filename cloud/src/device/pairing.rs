@@ -131,7 +131,7 @@ pub async fn revoke(
             Some(tenant),
             actor,
             "credential.revoke",
-            &format!("{kind} {subject}"),
+            &format!("{} {subject}", crate::labels::credential_label(kind)),
         )
         .await?;
     }

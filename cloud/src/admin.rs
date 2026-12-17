@@ -124,11 +124,7 @@ pub async fn tenants(pool: &SqlitePool) -> anyhow::Result<Vec<TenantSummary>> {
 
 /// 有配额记录的站点 + 今天实际被访问过的站点，取并集。
 pub async fn sites(pool: &SqlitePool) -> anyhow::Result<Vec<AdminSite>> {
-    let day_start = chrono::Utc::now()
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .map(|d| d.and_utc().timestamp())
-        .unwrap_or(0);
+    let day_start = crate::bjtime::day_start_ts(crate::bjtime::today());
     let limits: Vec<(String, i64, String)> =
         sqlx::query_as("SELECT site, daily_cap, status FROM site_limits ORDER BY site")
             .fetch_all(pool)
@@ -188,11 +184,8 @@ pub async fn overview(state: &AppState) -> anyhow::Result<AdminOverview> {
 
 async fn stats(pool: &SqlitePool) -> anyhow::Result<AdminStats> {
     let now = chrono::Utc::now().timestamp();
-    let day_start = chrono::Utc::now()
-        .date_naive()
-        .and_hms_opt(0, 0, 0)
-        .map(|v| v.and_utc().timestamp())
-        .unwrap_or(now);
+    // 「今日」按北京时间日切，与看板、配额业务日同一口径。
+    let day_start = crate::bjtime::day_start_ts(crate::bjtime::today());
     let row = sqlx::query_as::<_, (i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64,i64)>(
         "SELECT
           (SELECT COUNT(*) FROM tenants),
@@ -233,13 +226,13 @@ async fn stats(pool: &SqlitePool) -> anyhow::Result<AdminStats> {
 }
 
 async fn trends(pool: &SqlitePool) -> anyhow::Result<Vec<AdminDay>> {
-    let start = chrono::Utc::now().date_naive() - chrono::Days::new(13);
-    let from = start.and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+    let start = crate::bjtime::today() - chrono::Days::new(13);
+    let from = crate::bjtime::day_start_ts(start);
     let tenant_rows: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT date(created_at, 'unixepoch') AS day, COUNT(*) FROM tenants WHERE created_at >= ? GROUP BY day",
+        "SELECT date(created_at, 'unixepoch', '+8 hours') AS day, COUNT(*) FROM tenants WHERE created_at >= ? GROUP BY day",
     ).bind(from).fetch_all(pool).await?;
     let run_rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
-        "SELECT date(created_at, 'unixepoch') AS day, COUNT(*),
+        "SELECT date(created_at, 'unixepoch', '+8 hours') AS day, COUNT(*),
           SUM(CASE WHEN outcome IN ('checked-in','already-checked-in') THEN 1 ELSE 0 END),
           SUM(CASE WHEN outcome='failed' THEN 1 ELSE 0 END)
          FROM runs WHERE created_at >= ? GROUP BY day",
@@ -312,7 +305,7 @@ pub async fn set_tenant_status(
         None,
         actor,
         "tenant.status",
-        &format!("租户 {id} → {status}"),
+        &format!("租户 {id} → {}", crate::labels::tenant_status_label(status)),
     )
     .await?;
     Ok(())
@@ -347,7 +340,10 @@ pub async fn set_site_limit(
         None,
         actor,
         "site.limit",
-        &format!("{site} 每日上限 {cap}，{status}"),
+        &format!(
+            "{site} 每日上限 {cap}，{}",
+            crate::labels::site_status_label(status)
+        ),
     )
     .await?;
     Ok(SiteLimit {
@@ -372,7 +368,7 @@ pub async fn set_registration(state: &AppState, actor: &str, mode: &str) -> Resu
         None,
         actor,
         "registration.mode",
-        &format!("注册方式 → {mode}"),
+        &format!("注册方式 → {}", mode_label(mode)),
     )
     .await?;
     Ok(())

@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import "./secondary.css";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { cloudLabel, cloudProgress, nextCloudTime, snapshots, taskKey, type CloudTask } from "../../planState";
+import { triggerLabel } from "../../api/labels";
 import { CircleAlert, RefreshCw, ShieldCheck, LogOut } from "lucide-react";
 import CloudAccess from "./CloudAccess";
 import CloudAdminView from "./CloudAdminView";
@@ -26,11 +27,11 @@ function isIssue(status: string) {
   return ["failed", "needs-auth", "uncertain", "unconfirmed", "needs-verification", "refused", "retryable", "site-rejected", "quota-full"].includes(status.replace(/_/g, "-"));
 }
 
-function ResultBadge({ status }: { status: string }) {
+function ResultBadge({ status, label }: { status: string; label?: string }) {
   const issue = isIssue(status);
   const extra: Record<string, string> = { refused: "站点拒绝", "site-rejected": "站点异常", "quota-full": "配额已用完" };
   return <span className={"secondary-badge " + (issue ? "is-error" : "")}>
-    {issue && <CircleAlert size={14} aria-hidden="true" />}{extra[status.replace(/_/g, "-")] ?? cloudLabel(status)}
+    {issue && <CircleAlert size={14} aria-hidden="true" />}{extra[status.replace(/_/g, "-")] ?? label ?? cloudLabel(status)}
   </span>;
 }
 
@@ -263,8 +264,8 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
             <div className="panel cloud-list">
               <h2>最近执行记录 {issueToggle}</h2>
               {(issuesOnly ? runIssues : runs).map(run => <div className="cloud-list-row" key={run.id}>
-                <div>{recordTitle(run)}<small>{time(run.created_at)} · {run.trigger}{run.account && " · " + run.account}{run.detail && " · " + run.detail}</small></div>
-                <ResultBadge status={run.outcome} />
+                <div>{recordTitle(run)}<small>{time(run.created_at)} · {run.trigger_label ?? triggerLabel(run.trigger)}{run.account && " · " + run.account}{run.detail && " · " + run.detail}</small></div>
+                <ResultBadge status={run.outcome} label={run.outcome_label} />
               </div>)}
               {!(issuesOnly ? runIssues : runs).length && <p className="cloud-center-empty">暂无符合条件的执行记录。</p>}
             </div>
@@ -276,7 +277,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
                 <div>{recordTitle(job)}<small>{job.business_day} · 更新于 {time(job.updated_at)}{job.detail && " · " + job.detail}</small>
                   {job.status === "queued" && !!job.attempts && !!job.run_at && <small>下次重试 {time(job.run_at)}</small>}
                 </div>
-                <ResultBadge status={job.status} />
+                <ResultBadge status={job.status} label={job.status_label} />
               </div>)}
               {!(issuesOnly ? jobIssues : jobs).length && <p className="cloud-center-empty">暂无符合条件的云端作业。</p>}
             </div>

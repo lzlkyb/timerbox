@@ -157,7 +157,14 @@
             <td class="detail">{{ h.time }}</td>
             <td>{{ h.title }}</td>
             <td>{{ h.status }}</td>
-            <td class="detail">{{ h.error }}</td>
+            <td class="detail">
+              {% if h.error.is_empty() %}—{% else %}
+              {{ h.error }}
+              {% if !h.error_raw.is_empty() && h.error_raw != h.error %}
+              <details class="confirm-action confirm-action-neutral"><summary>原始错误</summary><code>{{ h.error_raw }}</code></details>
+              {% endif %}
+              {% endif %}
+            </td>
           </tr>
         {% endfor %}
         </tbody>

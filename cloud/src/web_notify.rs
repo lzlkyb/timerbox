@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use crate::notify::{self, ChannelConfig, KIND_SMTP, KIND_WEBHOOK};
 use crate::state::AppState;
-use crate::web::{AppError, Auth, Csrf, SimpleForm, fmt_ts};
+use crate::web::{AppError, Auth, Csrf, SimpleForm, fmt_bj};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -49,7 +49,10 @@ struct HistoryRow {
     time: String,
     title: String,
     status: String,
+    /// 中文摘要；未识别时回退原文
     error: String,
+    /// 原始错误文本，折叠展示供排查
+    error_raw: String,
 }
 
 fn label(kind: &str) -> &'static str {
@@ -107,15 +110,11 @@ async fn render(
         history: history
             .iter()
             .map(|n| HistoryRow {
-                time: fmt_ts(n.created_at),
+                time: fmt_bj(n.created_at),
                 title: n.title.clone(),
-                status: match n.status.as_str() {
-                    "queued" => "排队中",
-                    "sent" => "已发送",
-                    _ => "失败",
-                }
-                .to_string(),
-                error: n.last_error.clone(),
+                status: crate::labels::notify_status_label(&n.status),
+                error: crate::labels::notify_error_summary(&n.last_error),
+                error_raw: n.last_error.clone(),
             })
             .collect(),
         message_class: if message_is_error { "error" } else { "ok" }.into(),
