@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 运维脚本：`ops/backup.py` 在未设置 `TIMERBOX_BACKUP_KEY` 环境变量时回退读取 `/etc/timerbox/backup.env`（与定时备份共用同一份密钥），缺少密钥时直接报「未设置」而不是格式错误；从 root shell 直接运行 `ops/release.py switch` 或 `ops/backup.py --drill` 无需再手动 source。无迁移，不改服务行为。
+
 ## 0.6.1
 
 - 全站注册验证码配额从「每小时 30 封」改为「24 小时 90 封」，与 Resend 免费计划的 100 封/天上限对上，避免打满后所有人的验证码都发不出去；单邮箱 15 分钟 5 次与按 IP 15 分钟 10 次的限流不变，无迁移，不改 API 版本与快照协议。

@@ -3,6 +3,7 @@
 import gzip
 import hashlib
 import base64
+import importlib.util
 import os
 import runpy
 import shutil
@@ -176,6 +177,45 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(list(self.mirror.glob("*.gz")), [self.mirror / LEGACY])
         for folder in (self.local, self.mirror):
             self.assertEqual((folder / LEGACY).read_bytes(), b"keep")
+
+    def load_backup_module(self, env_path):
+        # runpy.run_path 返回的是 globals 副本，改 BACKUP_ENV 影响不到函数；
+        # 用独立模块对象来指向测试用的密钥文件。
+        spec = importlib.util.spec_from_file_location("backup_under_test", self.script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.BACKUP_ENV = env_path
+        return module
+
+    def test_key_falls_back_to_backup_env_file(self):
+        key_file = self.root / "backup.env"
+        key_file.write_text(
+            "# systemd EnvironmentFile\n"
+            "TIMERBOX_OTHER=ignored\n"
+            f'TIMERBOX_BACKUP_KEY="{self.key.decode()}"\n',
+            encoding="utf-8",
+        )
+        module = self.load_backup_module(key_file)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TIMERBOX_BACKUP_KEY", None)
+            self.assertEqual(module.backup_key(), b"B" * 32)
+
+            # 环境变量显式给出的密钥优先于文件。
+            explicit = base64.b64encode(b"C" * 32).decode()
+            with patch.dict(os.environ, {"TIMERBOX_BACKUP_KEY": explicit}):
+                self.assertEqual(module.backup_key(), b"C" * 32)
+
+        key_file.write_text("TIMERBOX_BACKUP_KEY=not-base64!!\n", encoding="utf-8")
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TIMERBOX_BACKUP_KEY", None)
+            with self.assertRaisesRegex(ValueError, "Base64"):
+                module.backup_key()
+
+        key_file.unlink()
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TIMERBOX_BACKUP_KEY", None)
+            with self.assertRaisesRegex(ValueError, "未设置"):
+                module.backup_key()
 
 
 if __name__ == "__main__":

@@ -208,6 +208,34 @@ class ReleaseTest(unittest.TestCase):
         self.assertFalse(self.starts)
         self.assertEqual(self.env.read_bytes(), BASE)
 
+    def point_backup_env(self, path):
+        # 线上默认读 /etc/timerbox/backup.env，测试改写到临时文件，避免读到宿主机配置。
+        script = self.root / "ops/backup.py"
+        text = script.read_text(encoding="utf-8")
+        original = 'BACKUP_ENV = Path("/etc/timerbox/backup.env")'
+        self.assertIn(original, text)
+        script.write_text(text.replace(original, f"BACKUP_ENV = Path({str(path)!r})"), encoding="utf-8")
+
+    def test_backup_key_falls_back_to_env_file(self):
+        key_file = self.root / "backup.env"
+        key_file.write_text(
+            f"TIMERBOX_BACKUP_KEY={base64.b64encode(b'D' * 32).decode()}\n", encoding="utf-8")
+        self.point_backup_env(key_file)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TIMERBOX_BACKUP_KEY", None)
+            release.change(ref=REFS[1])
+        self.assertEqual(self.starts, [B])
+        self.assertEqual(len(list((self.root / "backups").glob("*.db.gz.enc"))), 1)
+
+    def test_missing_backup_key_anywhere_stops_before_recreate(self):
+        self.point_backup_env(self.root / "missing-backup.env")
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TIMERBOX_BACKUP_KEY", None)
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.change(ref=REFS[1])
+        self.assertFalse(self.starts)
+        self.assertEqual(self.env.read_bytes(), BASE)
+
     def test_running_image_and_api_must_match(self):
         for field in ["api_version", "snapshot_schema"]:
             self.bad[A, "/api/meta"] = {field: 9}

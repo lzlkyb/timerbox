@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "data" / "timerbox.db"
 LOCAL = ROOT / "backups"
+BACKUP_ENV = Path("/etc/timerbox/backup.env")
 ARCHIVE = re.compile(r"timerbox-[0-9]{8}-[0-9]{6}(?:-[0-9]{6}-([a-f0-9]{64}))?\.db\.gz(?:\.enc)?")
 ENCRYPTED_SUFFIX = ".enc"
 ENCRYPTED_MAGIC = b"TBK1"
@@ -41,8 +42,32 @@ def snapshot(dest):
             src.backup(dst, pages=256, progress=progress)
 
 
+def env_file_value(name):
+    # 定时备份由 systemd 的 EnvironmentFile 注入密钥；从 root shell 直接跑
+    # release.py 或 backup.py --drill 时没有这份环境，从同一份文件补。
+    try:
+        lines = BACKUP_ENV.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key.strip() == name:
+            return value
+    return ""
+
+
 def backup_key():
-    raw = os.environ.get("TIMERBOX_BACKUP_KEY", "")
+    raw = os.environ.get("TIMERBOX_BACKUP_KEY", "").strip()
+    if not raw:
+        raw = env_file_value("TIMERBOX_BACKUP_KEY")
+    if not raw:
+        raise ValueError(f"TIMERBOX_BACKUP_KEY 未设置（环境变量或 {BACKUP_ENV}）")
     try:
         key = base64.b64decode(raw, validate=True)
     except (ValueError, base64.binascii.Error) as error:
