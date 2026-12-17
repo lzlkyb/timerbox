@@ -223,6 +223,7 @@ pub async fn cloud_register_code(
 }
 
 /// 邮箱验证码自助注册（云端给 free 套餐），成功后与登录一样保存会话并连接本设备。
+/// `password_confirm` 旧客户端会传；新客户端界面只留一个密码框不再传，缺省按空串处理。
 #[tauri::command]
 pub async fn cloud_register(
     app: AppHandle,
@@ -230,10 +231,11 @@ pub async fn cloud_register(
     email: String,
     code: String,
     password: String,
-    password_confirm: String,
+    password_confirm: Option<String>,
     terms: bool,
 ) -> Result<CloudView, String> {
     let data_dir = state.data_dir.clone();
+    let password_confirm = password_confirm.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
         let st = store::load(&data_dir);
         let base = effective_origin(&st.server_origin())?;
@@ -251,6 +253,44 @@ pub async fn cloud_register(
     })
     .await
     .map_err(|e| format!("注册云端账号失败: {e}"))?
+}
+
+/// 请求向账号邮箱发送找回密码验证码。账号是否存在由云端判断，错误说明原样带回界面。
+#[tauri::command]
+pub async fn cloud_password_reset_code(
+    state: State<'_, AppState>,
+    email: String,
+) -> Result<String, String> {
+    let origin = store::load(&state.data_dir).server_origin();
+    let base = effective_origin(&origin)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        CloudClient::new(&base, "")?.app_password_code(&email)
+    })
+    .await
+    .map_err(|e| format!("发送验证码失败: {e}"))?
+}
+
+/// 邮箱验证码重置密码；成功后与登录一样保存新会话并连接本设备。旧会话已由云端吊销。
+#[tauri::command]
+pub async fn cloud_password_reset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    email: String,
+    code: String,
+    password: String,
+) -> Result<CloudView, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = store::load(&data_dir);
+        let base = effective_origin(&st.server_origin())?;
+        let session = CloudClient::new(&base, "")?.app_password_reset(&email, &code, &password)?;
+        apply_app_session(&app, &data_dir, &base, session)?;
+        let state = app.state::<AppState>();
+        let st = store::load(&data_dir);
+        Ok(view(&st, &cfg_of(&state)))
+    })
+    .await
+    .map_err(|e| format!("重置密码失败: {e}"))?
 }
 
 /// 登录成功后补做设备登记；登录凭据与后台设备令牌彼此独立。

@@ -99,4 +99,6 @@ pub struct TenantSummary {
     pub is_admin: bool,
     pub status: String,
     pub created_at: i64,
+    /// 注册来源（SQL 派生，不落库）：open 开放注册 / invite 邀请注册 / admin 管理员创建
+    pub source: String,
 }

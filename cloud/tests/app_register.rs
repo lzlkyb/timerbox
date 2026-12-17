@@ -128,6 +128,7 @@ async fn app_register_creates_a_free_account_and_returns_a_usable_session() {
     .await
     .unwrap();
 
+    // 桌面端注册不传确认密码（界面只留一个密码框），服务端仍要能建号。
     let res = send(
         &t.app,
         post_json(
@@ -136,7 +137,6 @@ async fn app_register_creates_a_free_account_and_returns_a_usable_session() {
                 "email": "New@Example.com",
                 "code": "112233",
                 "password": "password-123",
-                "password_confirm": "password-123",
                 "terms": true,
             }),
         ),
@@ -343,4 +343,234 @@ async fn app_register_site_quota_is_daily_not_hourly() {
         .await
         .unwrap();
     assert_eq!(left, 10, "窗口外的旧配额记录应被清理，发信失败也不占新配额");
+}
+
+#[tokio::test]
+async fn app_password_reset_uses_email_code_and_revokes_old_sessions() {
+    let t = setup().await;
+    // 默认邀请制（没有开放注册）：找回密码也不该被注册开关拦住
+    assert_eq!(meta(&t.app).await["register_open"], false);
+
+    // 未注册邮箱发码：返回成功但不写码、不报发信失败（不泄露账号是否存在）
+    let res = send(
+        &t.app,
+        post_json(
+            "/api/app/password/code",
+            json!({"email": "nobody@example.com"}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM email_codes")
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+
+    // 已注册邮箱发码：测试没有 SMTP，发信失败要如实报错且不留码/配额
+    let tenant =
+        auth::create_tenant_with_plan(&t.pool, "old@example.com", "old-password-1", false, "free")
+            .await
+            .unwrap();
+    let res = send(
+        &t.app,
+        post_json(
+            "/api/app/password/code",
+            json!({"email": "old@example.com"}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        body_json(res).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("没能发出去")
+    );
+    let codes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM email_codes")
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(codes, 0);
+    let reserved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM registration_mail_sends")
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(reserved, 0, "找回密码发信失败也要归还全站配额");
+
+    // 塞一枚有效验证码和一条旧会话
+    sqlx::query(
+        "INSERT INTO email_codes (email, code_hash, expires_at, created_at, attempts) \
+         VALUES ('old@example.com', ?, ?, ?, 0)",
+    )
+    .bind(auth::token_hash("445566"))
+    .bind(chrono::Utc::now().timestamp() + 600)
+    .bind(chrono::Utc::now().timestamp())
+    .execute(&t.pool)
+    .await
+    .unwrap();
+    let old_token = auth::create_session(&t.pool, tenant, "csrf").await.unwrap();
+
+    // 未注册邮箱重置：和没先发码同一个提示，不泄露账号是否存在
+    let res = send(
+        &t.app,
+        post_json(
+            "/api/app/password/reset",
+            json!({"email": "nobody@example.com", "code": "445566", "password": "new-password-1"}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(res).await["error"], "请先获取邮箱验证码");
+
+    // 新密码太短
+    let res = send(
+        &t.app,
+        post_json(
+            "/api/app/password/reset",
+            json!({"email": "old@example.com", "code": "445566", "password": "short"}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_json(res).await["error"], "密码至少 10 位");
+
+    // 验证码不对：不消耗验证码
+    let res = send(
+        &t.app,
+        post_json(
+            "/api/app/password/reset",
+            json!({"email": "old@example.com", "code": "000000", "password": "new-password-1"}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        body_json(res).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("验证码不对")
+    );
+    let kept: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM email_codes WHERE email = 'old@example.com'")
+            .fetch_one(&t.pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, 1);
+
+    // 正确验证码：改密、吊销旧会话、返回可用的新会话
+    let res = send(
+        &t.app,
+        post_json(
+            "/api/app/password/reset",
+            json!({"email": "Old@Example.com", "code": "445566", "password": "new-password-1"}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let token = body["token"].as_str().expect("重置成功应返回新会话");
+    assert_eq!(body["email"], "old@example.com");
+
+    let old_still: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE token_hash = ?")
+        .bind(auth::token_hash(&old_token))
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(old_still, 0, "重置密码必须吊销该账号全部旧会话");
+
+    assert!(
+        auth::login_tenant(&t.pool, "old@example.com", "old-password-1")
+            .await
+            .unwrap()
+            .is_none(),
+        "旧密码必须失效"
+    );
+    assert!(
+        auth::login_tenant(&t.pool, "old@example.com", "new-password-1")
+            .await
+            .unwrap()
+            .is_some(),
+        "新密码必须能登录"
+    );
+
+    // 返回的令牌直接可用
+    let res = send(
+        &t.app,
+        Request::builder()
+            .uri("/api/app/me")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body_json(res).await["email"], "old@example.com");
+
+    // 验证码用掉即删，审计留痕
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM email_codes")
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "验证码用掉即删");
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit WHERE action = 'tenant.password.reset' AND actor = 'old@example.com'",
+    )
+    .fetch_one(&t.pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1);
+}
+
+/// 已封禁账号的邮箱：注册码不该再发（邮箱唯一，发出去也建不了号），找回密码也不给发。
+#[tokio::test]
+async fn disabled_account_email_gets_neither_register_nor_reset_code() {
+    let t = setup().await;
+    settings::set(&t.pool, settings::REGISTRATION, "open")
+        .await
+        .unwrap();
+    let tenant = auth::create_tenant_with_plan(
+        &t.pool,
+        "banned@example.com",
+        "old-password-1",
+        false,
+        "free",
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE tenants SET status = 'disabled' WHERE id = ?")
+        .bind(tenant.0)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+
+    // 没有 SMTP：真发信会 500 且留下配额/验证码记录；「不该发」应返回 200 且什么都没写。
+    let res = send(
+        &t.app,
+        post_json(
+            "/api/app/register/code",
+            json!({"email": "banned@example.com"}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send(
+        &t.app,
+        post_json(
+            "/api/app/password/code",
+            json!({"email": "banned@example.com"}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let codes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM email_codes")
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(codes, 0);
+    let reserved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM registration_mail_sends")
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(reserved, 0, "不该发的邮箱不能占全站发信配额");
 }

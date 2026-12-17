@@ -116,6 +116,16 @@ pub fn tenant_status_label(value: &str) -> String {
     }
 }
 
+/// 注册来源（由管理员列表/报表 SQL 派生，不落库）：open 开放注册、invite 邀请注册、admin 管理员创建。
+pub fn register_source_label(value: &str) -> String {
+    match value {
+        "open" => "开放注册".into(),
+        "invite" => "邀请注册".into(),
+        "admin" => "管理员创建".into(),
+        other => other.into(),
+    }
+}
+
 /// 站点配额状态（site_limits.status）。
 pub fn site_status_label(value: &str) -> String {
     match value {
@@ -154,6 +164,7 @@ pub fn action_label(value: &str) -> String {
         "tenant.delete" => "注销账号".into(),
         "tenant.password.reset" => "重置账号密码".into(),
         "tenant.password.set" => "设置账号密码".into(),
+        "tenant.join" => "接受邀请注册".into(),
         "tenant.register" => "注册账号".into(),
         "tenant.status" => "修改账号状态".into(),
         other => other.into(),
@@ -261,6 +272,11 @@ mod tests {
         assert_eq!(job_status_label("needs_auth"), "需重新授权");
         assert_eq!(level_label("alert"), "告警");
         assert_eq!(tenant_status_label("disabled"), "已封禁");
+        assert_eq!(register_source_label("open"), "开放注册");
+        assert_eq!(register_source_label("invite"), "邀请注册");
+        assert_eq!(register_source_label("admin"), "管理员创建");
+        assert_eq!(register_source_label("weird"), "weird");
+        assert_eq!(action_label("tenant.join"), "接受邀请注册");
         assert_eq!(site_status_label("paused"), "已暂停");
         assert_eq!(worker_label("scheduler"), "任务调度");
         assert_eq!(action_label("credential.upsert"), "上传凭据");

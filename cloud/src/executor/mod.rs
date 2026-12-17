@@ -279,6 +279,13 @@ pub fn balance_text(balance_json: Option<&str>) -> Option<String> {
         if claimed && b.after.is_none() {
             parts.push("执行后余额未获取".into());
         }
+        if let Some(credits) = &b.credits {
+            parts.push(format!(
+                "剩余 {} 积分{}",
+                fmt_credit(credits.remaining),
+                stamp(Some(credits.at.as_str()))
+            ));
+        }
     } else if let Some(quota) = v["quota"].as_u64() {
         parts.push(format!("剩余 {quota} 额度"));
     }
@@ -287,6 +294,18 @@ pub fn balance_text(balance_json: Option<&str>) -> Option<String> {
 
 fn stamp(at: Option<&str>) -> String {
     at.map(|t| format!("（{t}）")).unwrap_or_default()
+}
+
+/// 积分数值是浮点，最多保留两位小数并去掉多余的 0（100 不显示成 100.00）。
+fn fmt_credit(value: f64) -> String {
+    let rounded = (value * 100.0).round() / 100.0;
+    if (rounded.fract()).abs() < f64::EPSILON {
+        format!("{rounded:.0}")
+    } else if (rounded * 10.0).fract().abs() < 1e-9 {
+        format!("{rounded:.1}")
+    } else {
+        format!("{rounded:.2}")
+    }
 }
 
 fn same_day(r: &crate::readings::StepReading) -> bool {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, Check, Copy, Gauge, RefreshCw, ServerCog, Users } from "lucide-react";
 import { api, type CloudAdminInvite, type CloudAdminOverview, type CloudAdminTenant } from "../../api";
-import { actionLabel, auditDetailLabel, workerLabel } from "../../api/labels";
+import { actionLabel, auditDetailLabel, sourceLabel, workerLabel } from "../../api/labels";
 import ConfirmDialog from "../../ConfirmDialog";
 
 const REGISTRATION_LABELS: Record<string, string> = {
@@ -50,7 +50,7 @@ export default function CloudAdminView() {
   const [tenantQuery, setTenantQuery] = useState("");
   const seq = useRef(0);
   const visibleTenants = (overview?.tenants ?? []).filter((tenant) =>
-    (tenant.email + " " + tenant.id + " " + (tenant.is_admin ? "管理员" : "用户")).toLocaleLowerCase().includes(tenantQuery.trim().toLocaleLowerCase()),
+    (tenant.email + " " + tenant.id + " " + (tenant.is_admin ? "管理员" : "用户") + " " + (tenant.source_label ?? (tenant.source ? sourceLabel(tenant.source) : ""))).toLocaleLowerCase().includes(tenantQuery.trim().toLocaleLowerCase()),
   );
 
   const load = useCallback(async () => {
@@ -266,7 +266,7 @@ export default function CloudAdminView() {
                   type="search"
                   value={tenantQuery}
                   onChange={(event) => setTenantQuery(event.target.value)}
-                  placeholder="邮箱、编号或角色"
+                  placeholder="邮箱、编号、角色或来源"
                   aria-label="搜索用户"
                 />
               </label>
@@ -280,6 +280,7 @@ export default function CloudAdminView() {
                   <strong>{tenant.email}</strong>
                   <small>
                     #{tenant.id} · {tenant.is_admin ? "管理员" : "用户"} · 创建于 {time(tenant.created_at)}
+                    {tenant.source ? ` · ${tenant.source_label ?? sourceLabel(tenant.source)}` : ""}
                   </small>
                 </div>
                 <span className={"tag" + (tenant.status === "active" ? " tag-online" : "")}>

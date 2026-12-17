@@ -57,13 +57,16 @@ export function balanceText(result: CheckinResult, full = false) {
   const reward = claimed && !b?.delayed ? b?.reward : null;
   const hasReward = reward && Number.isFinite(reward.amount) && reward.amount >= 0 && reward.amount <= Number.MAX_SAFE_INTEGER;
   const comparable = count(before) && count(after) && b?.before?.per_unit === b?.after?.per_unit;
+  const credits = b?.credits;
+  const hasCredits = credits && typeof credits.remaining === "number" && Number.isFinite(credits.remaining) && credits.remaining >= 0;
   return join([
     hasReward && "获得 " + fmt(reward.amount) + " " + reward.unit,
     claimed && !hasReward && (b?.delayed ? "积分延迟到账" : (full || !comparable) && "奖励数额未知"),
     count(before) && (full || !count(after)) && "执行前余额 " + fmt(before) + " 额度" + (full ? stamp(b?.before_at) : ""),
     comparable && (full || !hasReward) && change("余额", before, after, "额度"),
     count(after) && "剩余 " + fmt(after) + " 额度" + (full ? stamp(b?.after_at) : ""),
-    full && claimed && !count(after) && "执行后余额未获取",
+    hasCredits && "剩余 " + fmt(credits!.remaining) + " 积分" + (full ? stamp(credits!.at) : ""),
+    full && claimed && !count(after) && !hasCredits && "执行后余额未获取",
   ]);
 }
 

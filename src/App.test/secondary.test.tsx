@@ -134,6 +134,8 @@ it("同平台相同昵称按授权筛选，账号页资产可直达回执且换�
   }));
   await mount();
   await click("执行日志");
+  // 日志页默认不重复渲染账号资产卡片，只有按账号筛选时才出现该账号的摘要卡
+  expect(host.querySelectorAll("#view-logs .account-asset")).toHaveLength(0);
   await action("#view-logs", "筛选");
   const accountSelect = host.querySelector<HTMLSelectElement>('select[aria-label="筛选账号"]')!;
   expect([...accountSelect.options].map(option => option.textContent)).toEqual(["全部账号", "WorkBuddy · 相同昵称 · 账号 1", "WorkBuddy · 相同昵称 · 账号 2"]);
@@ -145,11 +147,33 @@ it("同平台相同昵称按授权筛选，账号页资产可直达回执且换�
   await click("账号");
   expect(host.querySelector("#view-accounts .account-login-label")?.textContent).toContain("首次执行后显示账号回执");
   expect(host.querySelectorAll("#view-accounts .account-asset")).toHaveLength(2);
+  expect(host.querySelector("#view-accounts")?.textContent).not.toContain("站点暂未提供");
   const viewLog = host.querySelector<HTMLButtonElement>("#view-accounts .account-asset .btn");
   await press(viewLog, "查看执行明细");
   await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   expect(host.querySelector("#view-logs")?.hasAttribute("hidden")).toBe(false);
   expect(document.activeElement?.id).toBe("run-same-0");
+});
+
+it("账号资产默认收起到 5 行，可展开，WorkBuddy 显示剩余积分", async () => {
+  const daily = { ...zepp, kind: "daily-checkin" as const, site: "workbuddy" as const };
+  backend.config = config({ tasks: [{ ...daily, id: "work", name: "工作账号" }], daily_bindings: { work: "new-binding" } });
+  backend.logs = Array.from({ length: 7 }, (_, index) => ({
+    ...pending, id: "asset-" + index, task_id: "work", task_name: "工作账号", binding_id: "b-" + index,
+    checkin: { ...signed, site: "WorkBuddy", template_id: "workbuddy-checkin", account: "昵称" + index,
+      outcome: { code: "checked-in", receipt: "签到成功" },
+      balance: { reward: { amount: 100, unit: "积分" }, credits: { remaining: 1200 + index, at: "2026-12-17 09:00:00" } } },
+  }));
+  await mount();
+  await click("账号");
+  const assets = host.querySelectorAll("#view-accounts .account-asset");
+  expect(assets).toHaveLength(5);
+  const more = host.querySelector<HTMLButtonElement>("#view-accounts .asset-more")!;
+  expect(more.textContent).toContain("展开其余 2 个账号");
+  expect(assets[0].textContent).toContain("剩余积分");
+  expect(assets[0].textContent).toContain("1,200 积分");
+  await press(more, "展开其余");
+  expect(host.querySelectorAll("#view-accounts .account-asset")).toHaveLength(7);
 });
 
 it("外观偏好生效，通知测试和诊断仅响应主动点击", async () => {

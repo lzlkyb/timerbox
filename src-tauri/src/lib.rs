@@ -412,6 +412,8 @@ pub fn run() {
             commands::cloud_login,
             commands::cloud_register_code,
             commands::cloud_register,
+            commands::cloud_password_reset_code,
+            commands::cloud_password_reset,
             commands::cloud_connect_device,
             commands::cloud_logout,
             commands::get_app_cloud_dashboard,

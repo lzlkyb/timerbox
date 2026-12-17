@@ -154,16 +154,20 @@ export const api = {
     email: string;
     code: string;
     password: string;
-    passwordConfirm: string;
     terms: boolean;
   }) =>
     invoke<CloudState>("cloud_register", {
       email: payload.email,
       code: payload.code,
       password: payload.password,
-      passwordConfirm: payload.passwordConfirm,
       terms: payload.terms,
     }),
+  /** 请求发送找回密码验证码；返回服务器的提示语（不泄露邮箱是否已注册） */
+  cloudPasswordResetCode: (email: string) =>
+    invoke<string>("cloud_password_reset_code", { email }),
+  /** 邮箱验证码重置密码并登录（云端会吊销该账号的全部旧会话） */
+  cloudPasswordReset: (payload: { email: string; code: string; password: string }) =>
+    invoke<CloudState>("cloud_password_reset", payload),
   cloudConnectDevice: () => invoke<CloudState>("cloud_connect_device"),
   cloudLogout: () => invoke<CloudState>("cloud_logout"),
   getAppCloudDashboard: () => invoke<AppCloudDashboard>("get_app_cloud_dashboard"),

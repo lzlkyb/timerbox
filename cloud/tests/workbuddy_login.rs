@@ -172,3 +172,65 @@ async fn jianzhile_carries_bearer_and_new_api_user() {
     assert!(got.get("x-user-id").is_none());
     assert!(got.get("x-domain").is_none());
 }
+
+/// 读积分余额：个人账号走 `/billing/meter/get-user-resource-summary`（路径不带 /v2），
+/// 请求要带对身份头与桌面 UA；企业账号改走 `/v2/billing/meter/get-enterprise-user-usage`
+/// 并带企业头，否则个人接口对子账号返回空 Packages，会被误报成 0。
+#[tokio::test]
+async fn credits_balance_reads_personal_and_enterprise_shapes() {
+    type Seen = Arc<Mutex<Vec<(String, HeaderMap)>>>;
+    let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+    let app = Router::new()
+        .route(
+            "/billing/meter/get-user-resource-summary",
+            post(|State(seen): State<Seen>, headers: HeaderMap| async move {
+                seen.lock().unwrap().push(("personal".into(), headers));
+                Json(json!({"code":0,"data":{"Packages":[
+                    {"CycleRemainCapacity":"120.5","CapacityUnit":"credits"},
+                    {"CycleRemainCapacity":"79.5","CapacityUnit":"credits"}
+                ]}}))
+            }),
+        )
+        .route(
+            "/v2/billing/meter/get-enterprise-user-usage",
+            post(|State(seen): State<Seen>, headers: HeaderMap| async move {
+                seen.lock().unwrap().push(("enterprise".into(), headers));
+                Json(json!({"code":0,"data":{"limitNum":1000,"credit":250}}))
+            }),
+        )
+        .with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // 个人账号
+    let auth = WorkbuddyAuth {
+        token: "tok".into(),
+        uid: "27".into(),
+        domain: "www.workbuddy.cn".into(),
+        ..WorkbuddyAuth::default()
+    };
+    let api = Api::with_auth(Site::Workbuddy, client(), "tok", auth).at_origin(&origin);
+    assert_eq!(api.credits_left().await, Some(200.0));
+    let (kind, got) = seen.lock().unwrap().pop().unwrap();
+    assert_eq!(kind, "personal");
+    assert_eq!(got["authorization"], "Bearer tok");
+    assert_eq!(got["x-user-id"], "27");
+    assert_eq!(got["x-domain"], "www.workbuddy.cn");
+    assert_eq!(got["user-agent"], "WorkBuddy");
+
+    // 企业账号：带 enterpriseId 时改调企业用量接口
+    let auth = WorkbuddyAuth {
+        token: "tok".into(),
+        uid: "27".into(),
+        domain: "www.workbuddy.cn".into(),
+        enterprise_id: "ent-1".into(),
+        ..WorkbuddyAuth::default()
+    };
+    let api = Api::with_auth(Site::Workbuddy, client(), "tok", auth).at_origin(&origin);
+    assert_eq!(api.credits_left().await, Some(750.0));
+    let (kind, got) = seen.lock().unwrap().pop().unwrap();
+    assert_eq!(kind, "enterprise");
+    assert_eq!(got["x-enterprise-id"], "ent-1");
+    assert_eq!(got["x-tenant-id"], "ent-1");
+}

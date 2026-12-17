@@ -232,6 +232,7 @@ pub(super) async fn render_admin(
                 email: t.email.clone(),
                 role: if t.is_admin { "管理员" } else { "用户" }.into(),
                 status: crate::labels::tenant_status_label(&t.status),
+                source: crate::labels::register_source_label(&t.source),
                 active: t.status == "active",
                 created: fmt_bj(t.created_at),
             })

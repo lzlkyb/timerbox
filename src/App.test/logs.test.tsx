@@ -76,6 +76,11 @@ it("奖励与余额净变化分开，已签、手工确认与待核实不计奖�
   expect(balanceText({ ...standard, balance: { ...balance, after: { quota: 10, per_unit: 2 } } }, true)).not.toContain("净减");
   expect(balanceText({ ...standard, balance: { reward: { amount: 0.000001, unit: "积分" } } })).toBe("获得 0.000001 积分");
   expect(balanceText({ ...standard, balance: { delayed: true } })).toBe("积分延迟到账");
+  // WorkBuddy 积分余额：只有积分、没有额度时也能读出剩余积分与读取时间
+  const credits = { credits: { remaining: 1234.5, at: "2026-12-17 09:00:00" } };
+  const already = { ...standard, outcome: { code: "already-checked-in" as const, evidence: "已签" } };
+  expect(balanceText({ ...already, balance: credits })).toBe("剩余 1,234.5 积分");
+  expect(balanceText({ ...already, balance: credits }, true)).toContain("剩余 1,234.5 积分（2026-12-17 09:00:00）");
   for (const outcome of [{ code: "already-checked-in", evidence: "已签" }, { code: "user-confirmed", detail: "手动" }, { code: "needs-verification", detail: "核实" }] as const) {
     expect(balanceText({ ...result, outcome }, true)).not.toContain("获得");
   }

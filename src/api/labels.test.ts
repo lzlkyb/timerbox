@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { actionLabel, auditDetailLabel, cloudLabel, triggerLabel, workerLabel } from "./labels";
+import { actionLabel, auditDetailLabel, cloudLabel, sourceLabel, triggerLabel, workerLabel } from "./labels";
 
 describe("云端中文标签", () => {
   it("已知编码映射为中文，未知值原样返回", () => {
@@ -14,7 +14,12 @@ describe("云端中文标签", () => {
     expect(workerLabel("notify")).toBe("通知投递");
     expect(workerLabel("retention")).toBe("数据清理");
     expect(actionLabel("credential.upsert")).toBe("上传凭据");
+    expect(actionLabel("tenant.join")).toBe("接受邀请注册");
     expect(actionLabel("unknown.action")).toBe("unknown.action");
+    expect(sourceLabel("open")).toBe("开放注册");
+    expect(sourceLabel("invite")).toBe("邀请注册");
+    expect(sourceLabel("admin")).toBe("管理员创建");
+    expect(sourceLabel("other")).toBe("other");
   });
 
   it("旧审计详情只翻译枚举，不碰邮箱和自由文本", () => {

@@ -220,31 +220,42 @@ describe("云端控制面", () => {
     await act(async () => { input('input[aria-label="由云端执行"]').click(); });
     await settle();
 
-    await click("没有账号？注册新账号");
+    await click("注册新账号");
     const card = host.querySelector(".cloud-login-card")!;
     expect(card.textContent).toContain("注册 TimerBox 云端账号");
+    expect(card.textContent).toContain("免费套餐：10 个任务 · 5 条凭据 · 每天 30 次云端执行");
     await type(card.querySelector<HTMLInputElement>('input[type="email"]')!, "new@example.com");
     await click("发送验证码");
     expect(argsOf("cloud_register_code")).toEqual({ email: "new@example.com" });
-    expect(card.textContent).toContain("验证码已经发出");
+    expect(card.textContent).toContain("验证码已发送");
 
     await type(card.querySelector<HTMLInputElement>('input[placeholder="6 位数字"]')!, "112233");
-    const passwords = card.querySelectorAll<HTMLInputElement>('input[type="password"]');
-    await type(passwords[0], "password-123");
-    await type(passwords[1], "password-123");
+    // 注册只留一个密码框：先短密码看实时提示，再补到 10 位
+    const password = card.querySelector<HTMLInputElement>('input[type="password"]')!;
+    expect(card.querySelectorAll('input[type="password"]')).toHaveLength(1);
+    await type(password, "short");
+    expect(card.textContent).toContain("密码至少 10 位（已输入 5 位）");
+    expect(button("注册并继续")?.disabled).toBe(true);
+    await type(password, "password-123");
+    expect(card.textContent).toContain("密码长度已满足（12 位）");
+    // 显示密码开关：默认隐藏，点一下可见
+    await act(async () => { card.querySelector<HTMLButtonElement>('button[aria-label="显示密码"]')!.click(); });
+    expect(card.querySelector<HTMLInputElement>('input[autocomplete="new-password"]')!.type).toBe("text");
+    await act(async () => { card.querySelector<HTMLButtonElement>('button[aria-label="隐藏密码"]')!.click(); });
+    expect(card.querySelector<HTMLInputElement>('input[autocomplete="new-password"]')!.type).toBe("password");
     // 未勾选条款时不能提交
     expect(button("注册并继续")?.disabled).toBe(true);
     await act(async () => { card.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
     expect(button("注册并继续")?.disabled).toBe(false);
     await click("注册并继续");
 
-    expect(argsOf("cloud_register")).toMatchObject({
+    expect(argsOf("cloud_register")).toEqual({
       email: "new@example.com",
       code: "112233",
       password: "password-123",
-      passwordConfirm: "password-123",
       terms: true,
     });
+    expect(argsOf("cloud_register")).not.toHaveProperty("passwordConfirm");
     expect(calls("cloud_login")).toHaveLength(0);
     expect(host.textContent).toContain("改由云端执行");
   });
@@ -256,7 +267,86 @@ describe("云端控制面", () => {
     await act(async () => { input('input[aria-label="由云端执行"]').click(); });
     await settle();
     expect(host.textContent).toContain("登录 TimerBox 云端");
-    expect(host.textContent).not.toContain("没有账号？注册新账号");
+    expect(button("注册新账号")).toBeUndefined();
+  });
+
+  it("探测注册开关失败时仍保留注册入口，由服务端兜底", async () => {
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
+    backend.cloud = cloudState({ default_is_placeholder: false });
+    mocks.invoke.mockImplementation((name, args) => {
+      if (name === "test_cloud") return Promise.reject(new Error("网络不可达"));
+      return answer(name, args);
+    });
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>(".expand-task"), "展开设置");
+    await act(async () => { input('input[aria-label="由云端执行"]').click(); });
+    await settle();
+    expect(button("注册新账号")).toBeDefined();
+  });
+
+  it("忘记密码：邮箱验证码重置后直接登录并完成切换", async () => {
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
+    backend.cloud = cloudState({ default_is_placeholder: false });
+    mocks.invoke.mockImplementation((name, args) => {
+      if (name === "test_cloud") return Promise.resolve({ ...meta, register_open: true });
+      return answer(name, args);
+    });
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>(".expand-task"), "展开设置");
+    await act(async () => { input('input[aria-label="由云端执行"]').click(); });
+    await settle();
+
+    await click("忘记密码？");
+    const card = host.querySelector(".cloud-login-card")!;
+    expect(card.textContent).toContain("找回密码");
+    // 找回密码时顶部不再展示登录/注册切换
+    expect(button("注册新账号")).toBeUndefined();
+    await type(card.querySelector<HTMLInputElement>('input[type="email"]')!, "old@example.com");
+    await click("发送验证码");
+    expect(argsOf("cloud_password_reset_code")).toEqual({ email: "old@example.com" });
+    expect(calls("cloud_register_code")).toHaveLength(0);
+    expect(card.textContent).toContain("如果这个邮箱已注册，验证码已经发出");
+
+    await type(card.querySelector<HTMLInputElement>('input[placeholder="6 位数字"]')!, "445566");
+    await type(card.querySelector<HTMLInputElement>('input[type="password"]')!, "new-password-1");
+    expect(button("重置并登录")?.disabled).toBe(false);
+    await click("重置并登录");
+
+    expect(argsOf("cloud_password_reset")).toEqual({
+      email: "old@example.com",
+      code: "445566",
+      password: "new-password-1",
+    });
+    expect(calls("cloud_login")).toHaveLength(0);
+    expect(host.textContent).toContain("改由云端执行");
+  });
+
+  it("发码冷却跟着邮箱走：改邮箱后可以立刻重发", async () => {
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
+    backend.cloud = cloudState({ default_is_placeholder: false });
+    mocks.invoke.mockImplementation((name, args) => {
+      if (name === "test_cloud") return Promise.resolve({ ...meta, register_open: true });
+      return answer(name, args);
+    });
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>(".expand-task"), "展开设置");
+    await act(async () => { input('input[aria-label="由云端执行"]').click(); });
+    await settle();
+    await click("注册新账号");
+    const card = host.querySelector(".cloud-login-card")!;
+    const emailInput = card.querySelector<HTMLInputElement>('input[type="email"]')!;
+    const codeButton = card.querySelector<HTMLButtonElement>(".cloud-code-row .btn")!;
+    await type(emailInput, "wrng@example.com");
+    await click("发送验证码");
+    expect(codeButton.disabled).toBe(true);
+    expect(codeButton.textContent).toContain("后重发");
+    // 改对邮箱后冷却不再拦：按钮立刻恢复，服务端按邮箱的限流兜底
+    await type(emailInput, "right@example.com");
+    expect(codeButton.disabled).toBe(false);
+    expect(codeButton.textContent).toBe("发送验证码");
+    await act(async () => { codeButton.click(); });
+    await settle();
+    expect(argsOf("cloud_register_code", 1)).toEqual({ email: "right@example.com" });
   });
 
   it("默认展示官方地址；测试连接把当前输入交给后端", async () => {

@@ -174,10 +174,10 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
           </div>
         </div>}
       </div>}
-      <AccountAssets logs={logs} accountKey={filter.account} query={filter.query} onViewLog={id => {
+      {filter.account && <AccountAssets logs={logs} accountKey={filter.account} query={filter.query} onViewLog={id => {
         setFilter(empty);
         requestAnimationFrame(() => document.getElementById("run-" + id)?.focus());
-      }} />
+      }} />}
       <div className="panel log-list">
         {logs.length > 0 && !matches.length && <div className="empty"><strong>没有匹配的记录</strong><span>请修改或清除筛选条件。</span></div>}
         {logs.length === 0 && (

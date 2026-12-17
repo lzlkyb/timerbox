@@ -340,7 +340,19 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
     case "get_cloud_state":
       return JSON.parse(JSON.stringify(backend.cloud ?? cloudState()));
     case "cloud_register_code":
-      return "如果这个邮箱可以注册，验证码已经发出，10 分钟内有效。";
+      return "验证码已发送，10 分钟内有效。没收到请检查垃圾邮件；如果这个邮箱已经注册过，不会收到验证码，请直接登录或找回密码。";
+    case "cloud_password_reset_code":
+      return "如果这个邮箱已注册，验证码已经发出，10 分钟内有效。没收到请检查垃圾邮件。";
+    case "cloud_password_reset":
+      backend.cloud = cloudState({
+        logged_in: true,
+        account_email: String(args.email),
+        paired: true,
+        email: String(args.email),
+        device_name: "测试机",
+        device_id: 1,
+      });
+      return JSON.parse(JSON.stringify(backend.cloud));
     case "cloud_register":
       backend.cloud = cloudState({
         logged_in: true,

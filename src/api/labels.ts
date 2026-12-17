@@ -37,6 +37,15 @@ export function workerLabel(name: string) {
   return labels[name] ?? name;
 }
 
+export function sourceLabel(source: string) {
+  const labels: Record<string, string> = {
+    open: "开放注册",
+    invite: "邀请注册",
+    admin: "管理员创建",
+  };
+  return labels[source] ?? source;
+}
+
 export function actionLabel(action: string) {
   const labels: Record<string, string> = {
     "account.export": "导出账号数据",
@@ -55,6 +64,7 @@ export function actionLabel(action: string) {
     "tenant.delete": "注销账号",
     "tenant.password.reset": "重置账号密码",
     "tenant.password.set": "设置账号密码",
+    "tenant.join": "接受邀请注册",
     "tenant.register": "注册账号",
     "tenant.status": "修改账号状态",
   };

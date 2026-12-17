@@ -70,7 +70,7 @@ impl Reward {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BalanceReading {
     pub before: Option<Balance>,
@@ -86,6 +86,19 @@ pub struct BalanceReading {
     pub month_usd: Option<Number>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ledger_usd: Option<Number>,
+    /// WorkBuddy 积分余额（旧客户端/旧云端没有该字段，缺省即未读取）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<CreditsReading>,
+}
+
+/// WorkBuddy 积分余额（按账号读取的只读快照）。与 `Balance` 分开是因为积分不是
+/// 「额度 ÷ 每美元额度」，不参与美元折算，单位固定是「积分」。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreditsReading {
+    /// 剩余积分（各积分包 `CycleRemainCapacity` 之和，或企业用量剩余）
+    pub remaining: f64,
+    /// 读取时间（北京时间，与 `sample_time` 同格式）
+    pub at: String,
 }
 
 impl BalanceReading {
@@ -96,5 +109,14 @@ impl BalanceReading {
     pub fn record_after(&mut self, value: Option<Balance>) {
         self.after = value;
         self.after_at = value.map(|_| sample_time());
+    }
+}
+
+impl CreditsReading {
+    pub fn at_now(remaining: f64) -> Self {
+        Self {
+            remaining,
+            at: sample_time(),
+        }
     }
 }

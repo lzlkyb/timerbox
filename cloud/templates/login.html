@@ -19,6 +19,6 @@
     <button type="submit">登录</button>
   </form>
   <p class="muted small"><a href="/forgot">管理员忘记密码？</a></p>
-  <p class="muted small">{% if registration_open %}没有账号？<a href="/register">注册一个</a>。{% else %}没有账号？用管理员给的邀请链接注册。{% endif %}</p>
+  <p class="muted small">{% if registration_open %}没有账号？<a href="/register">注册一个</a>；有邀请码？<a href="/join">走邀请链接</a>。{% else %}没有账号？用管理员给的邀请链接注册。{% endif %}</p>
 </main>
 {% endblock %}

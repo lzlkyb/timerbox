@@ -23,8 +23,8 @@ function adminOverview(over: Partial<CloudAdminOverview> = {}): CloudAdminOvervi
     smtp_configured: false,
     key_version: 1,
     tenants: [
-      { id: 1, email: "admin@example.com", is_admin: true, status: "active", created_at: 1_700_000_000 },
-      { id: 2, email: "user@example.com", is_admin: false, status: "active", created_at: 1_700_000_100 },
+      { id: 1, email: "admin@example.com", is_admin: true, status: "active", source: "admin", source_label: "管理员创建", created_at: 1_700_000_000 },
+      { id: 2, email: "user@example.com", is_admin: false, status: "active", source: "invite", source_label: "邀请注册", created_at: 1_700_000_100 },
     ],
     sites: [],
     stats: { tenants: 2, active_tenants: 2, new_tenants_7d: 1, devices: 1, active_devices_24h: 1, cloud_tasks: 3, runs_today: 2, runs_7d: 8, successful_runs_7d: 6, failed_runs_7d: 1, attention_runs_7d: 1, due_jobs: 0, oldest_due_seconds: 0, failed_notifications: 0 },
@@ -124,6 +124,9 @@ describe("云端中心管理员分区", () => {
     await adminSection("用户与邀请");
     expect(page.textContent).toContain("租户与邀请");
     expect(page.textContent).toContain("user@example.com");
+    // 租户行显示注册来源：有服务端 label 用 label，没有则按编码兜底
+    expect(page.textContent).toContain("管理员创建");
+    expect(page.textContent).toContain("邀请注册");
     await adminSection("平台设置");
     expect(page.textContent).toContain("注册方式");
     expect(page.textContent).toContain("站点配额");
@@ -162,6 +165,24 @@ describe("云端中心管理员分区", () => {
     await adminSection("安全审计");
     expect(page.textContent).toContain("服务端动作");
     expect(page.textContent).toContain("服务端详情");
+  });
+
+  it("旧服务端没有来源 label 时按编码兜底显示中文", async () => {
+    backend.cloud = cloudState({ logged_in: true, paired: true, account_email: "admin@example.com", device_id: 1 });
+    backend.cloudDashboard = { email: "admin@example.com", is_admin: true, admin_api: true, tasks: [], devices: [], runs: [], jobs: [] };
+    backend.cloudAdmin = adminOverview({
+      tenants: [
+        { id: 1, email: "admin@example.com", is_admin: true, status: "active", source: "admin", created_at: 1_700_000_000 },
+        { id: 2, email: "open@example.com", is_admin: false, status: "active", source: "open", created_at: 1_700_000_100 },
+        { id: 3, email: "plain@example.com", is_admin: false, status: "active", created_at: 1_700_000_200 },
+      ],
+    });
+    await openCloudCenter();
+    await press(host.querySelector<HTMLButtonElement>("#cloud-tab-admin"), "管理");
+    await adminSection("用户与邀请");
+    const text = host.querySelector(".cloud-admin")?.textContent ?? "";
+    expect(text).toContain("管理员创建");
+    expect(text).toContain("开放注册");
   });
 
   it("普通账号看不到管理分区，也没有旧提示", async () => {

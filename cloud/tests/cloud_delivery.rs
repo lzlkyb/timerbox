@@ -167,6 +167,24 @@ async fn registration_is_gated_and_needs_a_verified_code() {
     let csrf = cookie_value(&res, "tb_csrf").unwrap();
     assert!(res.status().is_success());
 
+    // 开放注册时登录页同时给出开放注册与邀请链接两个入口
+    let login_html = body_text(
+        send(
+            &t.app,
+            Request::builder()
+                .uri("/login")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await,
+    )
+    .await;
+    assert!(login_html.contains("/register"), "{login_html}");
+    assert!(
+        login_html.contains("/join"),
+        "开放注册时也应提示邀请入口: {login_html}"
+    );
+
     // 没有验证码：拒绝，且不建租户
     let res = send(
         &t.app,
@@ -212,6 +230,15 @@ async fn registration_is_gated_and_needs_a_verified_code() {
             .await
             .unwrap();
     assert_eq!(plan, "free");
+    // 开放注册的账号在管理端应派生为「开放注册」来源（走真实列表查询，不抄 SQL 表达式）
+    let tenants = timerbox_cloud::repo::admin_list_tenants(&t.pool)
+        .await
+        .unwrap();
+    let new_user = tenants
+        .iter()
+        .find(|row| row.email == "new@example.com")
+        .expect("自助注册的账号应出现在管理列表");
+    assert_eq!(new_user.source, "open");
     // 验证码用掉即删
     let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM email_codes")
         .fetch_one(&t.pool)

@@ -34,9 +34,12 @@ export interface CloudCtl {
     email: string,
     code: string,
     password: string,
-    passwordConfirm: string,
     terms: boolean,
   ) => Promise<CloudState>;
+  /** 请求发送找回密码验证码，返回服务器提示语 */
+  sendResetCode: (email: string) => Promise<string>;
+  /** 邮箱验证码重置密码并登录；成功后的状态与 login 同形 */
+  resetPassword: (email: string, code: string, password: string) => Promise<CloudState>;
   connectDevice: () => Promise<CloudState>;
   logout: () => Promise<void>;
   /** 后端状态变了（比如被吊销）：重读一遍 */
@@ -289,15 +292,45 @@ export function useCloud(): CloudCtl {
     email: string,
     code: string,
     password: string,
-    passwordConfirm: string,
     terms: boolean,
   ): Promise<CloudState> {
     setBusy(true);
     setMsg(null);
     try {
-      const s = await api.cloudRegister({ email, code, password, passwordConfirm, terms });
+      const s = await api.cloudRegister({ email, code, password, terms });
       setCloud(s);
       setMsg({ kind: "success", text: s.paired ? "已注册并连接这台设备" : "已注册并登录云端账号" });
+      return s;
+    } catch (e) {
+      setMsg({ kind: "error", text: String(e) });
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendResetCode(email: string): Promise<string> {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const message = await api.cloudPasswordResetCode(email);
+      setMsg({ kind: "success", text: message });
+      return message;
+    } catch (e) {
+      setMsg({ kind: "error", text: String(e) });
+      throw e;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function resetPassword(email: string, code: string, password: string): Promise<CloudState> {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const s = await api.cloudPasswordReset({ email, code, password });
+      setCloud(s);
+      setMsg({ kind: "success", text: s.paired ? "密码已重置并连接这台设备" : "密码已重置并登录云端账号" });
       return s;
     } catch (e) {
       setMsg({ kind: "error", text: String(e) });
@@ -360,6 +393,8 @@ export function useCloud(): CloudCtl {
     login,
     sendRegisterCode,
     register,
+    sendResetCode,
+    resetPassword,
     connectDevice,
     logout,
     reload,

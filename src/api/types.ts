@@ -217,6 +217,14 @@ export interface Balance {
   per_unit: number;
 }
 
+/** WorkBuddy 积分余额快照。旧记录没有这个字段。 */
+export interface CreditsReading {
+  /** 剩余积分 */
+  remaining: number;
+  /** 读取时间（北京时间） */
+  at: string;
+}
+
 /** 一次运行读到的站点额度：签到前、签到后。读不到的那一头就没有。 */
 export interface BalanceReading {
   before?: Balance | null;
@@ -228,6 +236,7 @@ export interface BalanceReading {
   ledger_usd?: number | null;
   reward?: { amount: number; unit: "积分" | "额度" } | null;
   delayed?: boolean;
+  credits?: CreditsReading | null;
 }
 
 /** 一次签到执行的完整结果。不含凭据：账号只有脱敏标签。 */
@@ -501,6 +510,10 @@ export interface CloudAdminTenant {
   status: "active" | "disabled" | string;
   /** 服务端附带的中文状态；旧服务端不返回。 */
   status_label?: string;
+  /** 注册来源：open / invite / admin；旧服务端不返回。 */
+  source?: "open" | "invite" | "admin" | string;
+  /** 服务端附带的中文来源；旧服务端不返回。 */
+  source_label?: string;
   created_at: number;
 }
 

@@ -1,12 +1,14 @@
-//! 邮箱验证码注册的共享逻辑：网页表单（`web_register`）与桌面端 JSON 接口
-//! （`web::app_api`）都走这里，发码、限流、校验、建号只有一份实现。
+//! 邮箱验证码的共享逻辑：注册与找回密码都走这里，网页表单（`web_register`）
+//! 与桌面端 JSON 接口（`web::app_api`）的发码、限流、校验、改密只有一份实现。
 //!
 //! 防滥用：
 //! - 同一邮箱 15 分钟内最多发 5 次；
 //! - 同一 IP 15 分钟内最多发 10 次（网页与桌面端共用，防脚本换邮箱刷）；
-//! - 全站 24 小时最多发 90 封（Resend 免费计划 100 封/天，留出余量）；
+//! - 全站 24 小时最多发 90 封（Resend 免费计划 100 封/天，留出余量）；注册与
+//!   找回密码共用这份配额，避免找回通道绕过全站上限；
 //! - 验证码只存哈希，10 分钟有效，错 5 次作废；
-//! - 邮箱已注册时不发信，但对外提示一样，不泄露「这个邮箱有没有账号」。
+//! - 注册码只给未注册邮箱发、找回码只给已注册邮箱发，不发信时对外提示一样，
+//!   不泄露「这个邮箱有没有账号」。
 
 use std::net::IpAddr;
 
@@ -70,7 +72,6 @@ pub enum RegisterError {
     Terms,
     InvalidEmail,
     InvalidPassword(String),
-    ConfirmEmpty,
     PasswordMismatch,
     NoCode,
     CodeExpired,
@@ -86,7 +87,6 @@ impl RegisterError {
             Self::Terms => "请先阅读并同意服务条款与隐私说明".into(),
             Self::InvalidEmail => "邮箱格式不对".into(),
             Self::InvalidPassword(msg) => msg.clone(),
-            Self::ConfirmEmpty => "请再输入一次密码".into(),
             Self::PasswordMismatch => "两次输入的密码不一致".into(),
             Self::NoCode => "请先获取邮箱验证码".into(),
             Self::CodeExpired => "验证码已过期，请重新获取".into(),
@@ -114,6 +114,14 @@ pub async fn is_open(state: &AppState) -> bool {
         .is_ok_and(|m| m == "open")
 }
 
+/// 验证码用途：注册码只给未注册邮箱发，找回码只给已注册邮箱发。
+/// 两套流程共用一个 `email_codes` 表（同一邮箱同一时刻只会落在其中一种状态）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CodePurpose {
+    Register,
+    ResetPassword,
+}
+
 /// 发一封注册验证码。`Ok(())` 表示「对外一律提示已发出」—— 邮箱已注册时
 /// 不真的发信，但返回同样的成功，不泄露账号是否存在。
 pub async fn send_code(
@@ -121,7 +129,27 @@ pub async fn send_code(
     ip: Option<IpAddr>,
     raw_email: &str,
 ) -> Result<(), CodeError> {
-    if !is_open(state).await {
+    send_code_for(state, ip, raw_email, CodePurpose::Register).await
+}
+
+/// 发一封找回密码验证码。未注册或已停用的邮箱不发信，但返回同样的成功，
+/// 不泄露账号是否存在。
+pub async fn send_reset_code(
+    state: &AppState,
+    ip: Option<IpAddr>,
+    raw_email: &str,
+) -> Result<(), CodeError> {
+    send_code_for(state, ip, raw_email, CodePurpose::ResetPassword).await
+}
+
+async fn send_code_for(
+    state: &AppState,
+    ip: Option<IpAddr>,
+    raw_email: &str,
+    purpose: CodePurpose,
+) -> Result<(), CodeError> {
+    // 关闭注册只拦「注册新账号」；已注册用户找回密码不受注册开关影响。
+    if purpose == CodePurpose::Register && !is_open(state).await {
         return Err(CodeError::Closed);
     }
     let email = auth::normalize_email(raw_email);
@@ -167,7 +195,9 @@ pub async fn send_code(
         tracing::warn!("注册验证码 24 小时发送量达到上限");
         return Err(CodeError::DailyLimit);
     }
-    let taken: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM tenants WHERE email = ?")
+    // 注册看「邮箱是否被任何账号占用」（含已封禁：邮箱唯一，发码也建不了号）；
+    // 找回密码只能给状态正常的账号发，已封禁的不给发也不会收到。
+    let taken: Option<(String,)> = sqlx::query_as("SELECT status FROM tenants WHERE email = ?")
         .bind(&email)
         .fetch_optional(&mut *tx)
         .await
@@ -175,7 +205,11 @@ pub async fn send_code(
             tracing::error!("查询注册邮箱失败: {e:#}");
             CodeError::Internal
         })?;
-    if taken.is_none() {
+    let eligible = match purpose {
+        CodePurpose::Register => taken.is_none(),
+        CodePurpose::ResetPassword => taken.is_some_and(|(status,)| status == "active"),
+    };
+    if eligible {
         let code = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000u32));
         let quota_id: (i64,) = sqlx::query_as(
             "INSERT INTO registration_mail_sends(reserved_at) VALUES(?) RETURNING id",
@@ -207,12 +241,21 @@ pub async fn send_code(
             tracing::error!("提交注册验证码事务失败: {e:#}");
             CodeError::Internal
         })?;
-        let body = format!(
-            "你的注册验证码是 {code}，10 分钟内有效。\n\n如果不是你本人操作，忽略这封邮件即可。"
-        );
-        match crate::notify::send_system_mail(&state.config, &email, "TimerBox 注册验证码", &body)
-            .await
-        {
+        let (subject, body) = match purpose {
+            CodePurpose::Register => (
+                "TimerBox 注册验证码",
+                format!(
+                    "你的注册验证码是 {code}，10 分钟内有效。\n\n如果不是你本人操作，忽略这封邮件即可。"
+                ),
+            ),
+            CodePurpose::ResetPassword => (
+                "TimerBox 重置密码验证码",
+                format!(
+                    "你的重置密码验证码是 {code}，10 分钟内有效。\n\n如果不是你本人操作，请忽略这封邮件，你的密码不会被修改。"
+                ),
+            ),
+        };
+        match crate::notify::send_system_mail(&state.config, &email, subject, &body).await {
             Ok(()) => {
                 state.login_failures.note_failure(&email_key);
                 if let Some(key) = ip_key.as_deref() {
@@ -232,12 +275,52 @@ pub async fn send_code(
                     .execute(&state.pool)
                     .await
                     .ok();
-                tracing::error!("注册验证码发送失败: {e:#}");
+                tracing::error!("验证码发送失败: {e:#}");
                 return Err(CodeError::SendFailed);
             }
         }
     } else {
         let _ = tx.rollback().await;
+    }
+    Ok(())
+}
+
+/// 校验邮箱验证码（10 分钟有效，错 5 次作废）。通过后不删码——调用方在
+/// 真正用掉它（建号或改密）之后自行删除。
+async fn check_code(state: &AppState, email: &str, code: &str) -> Result<(), RegisterError> {
+    let now = Utc::now().timestamp();
+    let row: Option<(String, i64, i64)> =
+        sqlx::query_as("SELECT code_hash, expires_at, attempts FROM email_codes WHERE email = ?")
+            .bind(email)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| {
+                tracing::error!("读取邮箱验证码失败: {e:#}");
+                RegisterError::Internal
+            })?;
+    let Some((hash, expires_at, attempts)) = row else {
+        return Err(RegisterError::NoCode);
+    };
+    if expires_at < now {
+        sqlx::query("DELETE FROM email_codes WHERE email = ?")
+            .bind(email)
+            .execute(&state.pool)
+            .await
+            .ok();
+        return Err(RegisterError::CodeExpired);
+    }
+    if hash != auth::token_hash(code.trim()) {
+        sqlx::query("DELETE FROM email_codes WHERE email = ? AND attempts >= 4")
+            .bind(email)
+            .execute(&state.pool)
+            .await
+            .ok();
+        sqlx::query("UPDATE email_codes SET attempts = attempts + 1 WHERE email = ?")
+            .bind(email)
+            .execute(&state.pool)
+            .await
+            .ok();
+        return Err(RegisterError::CodeWrong(4i64 - attempts));
     }
     Ok(())
 }
@@ -264,47 +347,12 @@ pub async fn register_account(
     if let Err(e) = auth::valid_password(password) {
         return Err(RegisterError::InvalidPassword(e.to_string()));
     }
-    // 确认密码只用来防手滑：不回显、不落库、不进审计。
-    if password_confirm.is_empty() {
-        return Err(RegisterError::ConfirmEmpty);
-    }
-    if password != password_confirm {
+    // 确认密码只用来防手滑：不回显、不落库、不进审计。桌面端不传（空串跳过），
+    // 网页表单传了就必须一致。
+    if !password_confirm.is_empty() && password != password_confirm {
         return Err(RegisterError::PasswordMismatch);
     }
-    let now = Utc::now().timestamp();
-    let row: Option<(String, i64, i64)> =
-        sqlx::query_as("SELECT code_hash, expires_at, attempts FROM email_codes WHERE email = ?")
-            .bind(&email)
-            .fetch_optional(&state.pool)
-            .await
-            .map_err(|e| {
-                tracing::error!("读取注册验证码失败: {e:#}");
-                RegisterError::Internal
-            })?;
-    let Some((hash, expires_at, attempts)) = row else {
-        return Err(RegisterError::NoCode);
-    };
-    if expires_at < now {
-        sqlx::query("DELETE FROM email_codes WHERE email = ?")
-            .bind(&email)
-            .execute(&state.pool)
-            .await
-            .ok();
-        return Err(RegisterError::CodeExpired);
-    }
-    if hash != auth::token_hash(code.trim()) {
-        sqlx::query("DELETE FROM email_codes WHERE email = ? AND attempts >= 4")
-            .bind(&email)
-            .execute(&state.pool)
-            .await
-            .ok();
-        sqlx::query("UPDATE email_codes SET attempts = attempts + 1 WHERE email = ?")
-            .bind(&email)
-            .execute(&state.pool)
-            .await
-            .ok();
-        return Err(RegisterError::CodeWrong(4i64 - attempts));
-    }
+    check_code(state, &email, code).await?;
     let tenant =
         match auth::create_tenant_with_plan(&state.pool, &email, password, false, "free").await {
             Ok(t) => t,
@@ -334,5 +382,77 @@ pub async fn register_account(
         tracing::warn!("注册审计记录失败: {e:#}");
     }
     tracing::info!("自助注册成功: {email}");
+    Ok(tenant)
+}
+
+/// 用邮箱验证码重置密码：只对已注册且状态正常的账号生效，改密后吊销该账号
+/// 的全部会话（调用方再为本次操作建新会话，实现「重置后自动登录」）。
+pub async fn reset_password(
+    state: &AppState,
+    raw_email: &str,
+    code: &str,
+    new_password: &str,
+) -> Result<crate::models::TenantId, RegisterError> {
+    let email = auth::normalize_email(raw_email);
+    if !auth::valid_email(&email) {
+        return Err(RegisterError::InvalidEmail);
+    }
+    if let Err(e) = auth::valid_password(new_password) {
+        return Err(RegisterError::InvalidPassword(e.to_string()));
+    }
+    let target: Option<(i64,)> =
+        sqlx::query_as("SELECT id FROM tenants WHERE email = ? AND status = 'active'")
+            .bind(&email)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| {
+                tracing::error!("查询找回密码账号失败: {e:#}");
+                RegisterError::Internal
+            })?;
+    // 未注册 / 已停用的邮箱：与「没先发码」同一个提示，不泄露账号是否存在。
+    let Some((id,)) = target else {
+        return Err(RegisterError::NoCode);
+    };
+    check_code(state, &email, code).await?;
+    let hash = auth::hash_password(new_password).await.map_err(|e| {
+        tracing::error!("计算新密码哈希失败: {e:#}");
+        RegisterError::Internal
+    })?;
+    sqlx::query("UPDATE tenants SET password_hash = ? WHERE id = ?")
+        .bind(&hash)
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| {
+            tracing::error!("更新找回密码失败: {e:#}");
+            RegisterError::Internal
+        })?;
+    sqlx::query("DELETE FROM sessions WHERE tenant_id = ?")
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| {
+            tracing::error!("吊销找回密码账号旧会话失败: {e:#}");
+            RegisterError::Internal
+        })?;
+    sqlx::query("DELETE FROM email_codes WHERE email = ?")
+        .bind(&email)
+        .execute(&state.pool)
+        .await
+        .ok();
+    state.login_failures.clear(&format!("code:{email}"));
+    let tenant = crate::models::TenantId(id);
+    if let Err(e) = crate::audit::record(
+        &state.pool,
+        Some(tenant),
+        &email,
+        "tenant.password.reset",
+        "邮箱验证后自助重置密码，旧会话已失效",
+    )
+    .await
+    {
+        tracing::warn!("找回密码审计记录失败: {e:#}");
+    }
+    tracing::info!("自助重置密码成功: {email}");
     Ok(tenant)
 }

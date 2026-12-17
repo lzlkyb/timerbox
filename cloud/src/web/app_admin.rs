@@ -70,6 +70,8 @@ async fn overview(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Resp
             for tenant in value["tenants"].as_array_mut().into_iter().flatten() {
                 let status = tenant["status"].as_str().unwrap_or_default();
                 tenant["status_label"] = json!(crate::labels::tenant_status_label(status));
+                let source = tenant["source"].as_str().unwrap_or_default();
+                tenant["source_label"] = json!(crate::labels::register_source_label(source));
             }
             for site in value["sites"].as_array_mut().into_iter().flatten() {
                 let status = site["status"].as_str().unwrap_or_default();

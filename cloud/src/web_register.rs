@@ -113,7 +113,7 @@ async fn send_code(
             form.email,
             String::new(),
             String::new(),
-            "如果这个邮箱可以注册，验证码已经发出，10 分钟内有效。".into(),
+            "验证码已发送，10 分钟内有效。没收到请检查垃圾邮件；如果这个邮箱已经注册过，不会收到验证码，请直接登录或找回密码。".into(),
             insecure,
         )),
         Err(registration::CodeError::Closed) => Ok(notice("现在没有开放注册").into_response()),

@@ -143,6 +143,10 @@ async fn admin_api_requires_admin_and_exposes_no_secrets() {
         tenants.iter().find(|row| row["id"] == user.0).unwrap()["is_admin"],
         false
     );
+    // 租户摘要带注册来源（编码 + 中文 label）
+    let admin_row = tenants.iter().find(|row| row["id"] == admin.0).unwrap();
+    assert_eq!(admin_row["source"], "admin");
+    assert_eq!(admin_row["source_label"], "管理员创建");
     assert!(overview["sites"].as_array().unwrap().is_empty());
     assert!(overview["audit"].as_array().unwrap().is_empty());
     let raw = overview.to_string();

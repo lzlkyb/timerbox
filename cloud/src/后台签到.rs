@@ -101,6 +101,10 @@ impl Site {
 const XINGCHI: &str = "/api/v1/user/checkin";
 const STATUS: &str = "/v2/billing/meter/checkin-activity-status";
 const CLAIM: &str = "/v2/billing/meter/daily-checkin";
+/// WorkBuddy 积分余额。注意路径**不带 `/v2`**（带 `/v2` 会 404），与签到接口不同；
+/// 企业账号走 `/v2/billing/meter/get-enterprise-user-usage`（404 回退无 `/v2` 路径）。
+const CREDITS: &str = "/billing/meter/get-user-resource-summary";
+const ENTERPRISE_USAGE: &str = "/v2/billing/meter/get-enterprise-user-usage";
 /// New API 站点的签到接口：GET 查状态、POST 提交在同一路径上。
 const NEWAPI_CHECKIN: &str = "/api/user/checkin";
 
@@ -459,6 +463,135 @@ impl Api {
         }
         (self.status().await == State::Signed && today() == day).then_some(reading)
     }
+
+    /// 尝试读取 WorkBuddy 积分余额，写入 `reading` 的 `credits` 字段。失败时不改
+    /// 变 `reading`，也不影响签到结论——余额只是「尽力而为」的只读附加信息。
+    pub async fn capture_credits(&self, reading: &mut BalanceReading) {
+        if let Some(remaining) = self.credits_left().await {
+            reading.credits = Some(crate::readings::CreditsReading::at_now(remaining));
+        }
+    }
+
+    /// 读取 WorkBuddy 积分余额（只读，尽力而为）。成功返回 `Some(剩余积分)`；
+    /// 401/403、网络错误、业务码非 0 或响应形状不符时返回 `None`，不改变签到结论。
+    ///
+    /// 个人账号：`data.Packages[].CycleRemainCapacity` 求和（与 App 顶部「剩余积分」一致）；
+    /// 带 `enterprise_id` 的企业账号：`get-enterprise-user-usage` 的 `limitNum - credit`
+    /// （个人接口的企业账号 `Packages` 为空，会误报 0）。
+    pub async fn credits_left(&self) -> Option<f64> {
+        if !self.site.is_workbuddy() || !valid(&self.token) {
+            return None;
+        }
+        let body = if !self.auth.enterprise_id.is_empty() {
+            self.credits_enterprise().await?
+        } else {
+            self.credits_summary().await?
+        };
+        parse_credits_remaining(&body)
+    }
+
+    /// 发一个空的 JSON POST 并取回 JSON。连接失败时按与签到接口相同的策略
+    /// 改用备用客户端再试一次；任何非 2xx 都返回 `None`。
+    async fn credits_post(&self, client: &reqwest::Client, path: &str) -> Option<Value> {
+        let build = |client: &reqwest::Client| {
+            let req = client
+                .post(format!("{}{path}", self.origin))
+                .bearer_auth(&self.token)
+                .header("Accept", "application/json")
+                .header("Content-Type", "application/json")
+                .header("User-Agent", "WorkBuddy")
+                .header("X-IDE-Type", "WorkBuddy")
+                .header("X-IDE-Name", "WorkBuddy")
+                .header("X-IDE-Version", "5.5.2")
+                .header("X-Product", "WorkBuddy")
+                .header("X-Domain", self.auth.effective_domain(self.site))
+                .header("X-User-Id", &self.auth.uid)
+                .body("{}");
+            if self.auth.enterprise_id.is_empty() {
+                req
+            } else {
+                req.header("X-Enterprise-Id", &self.auth.enterprise_id)
+                    .header("X-Tenant-Id", &self.auth.enterprise_id)
+            }
+        };
+        let response = match build(client).send().await {
+            Err(e) if e.is_connect() => match &self.fallback {
+                Some(backup) => build(backup).send().await.ok()?,
+                None => return None,
+            },
+            other => other.ok()?,
+        };
+        if !response.status().is_success() {
+            return None;
+        }
+        response.json().await.ok()
+    }
+
+    async fn credits_summary(&self) -> Option<Value> {
+        self.credits_post(&self.client, CREDITS).await
+    }
+
+    async fn credits_enterprise(&self) -> Option<Value> {
+        let body = self.credits_post(&self.client, ENTERPRISE_USAGE).await?;
+        let has_data = body.get("data").is_some_and(Value::is_object);
+        if body.get("code").and_then(Value::as_i64) == Some(0) && has_data {
+            Some(body)
+        } else {
+            // 部分环境的网页路径不带 /v2 前缀，首条失败时回退一次。
+            self.credits_post(&self.client, "/billing/meter/get-enterprise-user-usage")
+                .await
+        }
+    }
+}
+
+/// 解析积分余额响应。
+/// - 个人：`data.Packages[].CycleRemainCapacity` 求和（字符串或数字都要认）
+/// - 企业：`data.limitNum - data.credit`（或 `limit_num - used_num`）；`-1` 表示不限量
+fn parse_credits_remaining(body: &Value) -> Option<f64> {
+    let code = body.get("code").and_then(Value::as_i64)?;
+    if code != 0 && code != 200 {
+        return None;
+    }
+    let data = body.get("data")?;
+    if let Some(packages) = data.get("Packages").and_then(Value::as_array) {
+        let mut total = 0.0f64;
+        for p in packages {
+            let unit = p
+                .get("CapacityUnit")
+                .and_then(Value::as_str)
+                .unwrap_or("credits");
+            if !unit.eq_ignore_ascii_case("credits") {
+                continue;
+            }
+            let remain = p
+                .get("CycleRemainCapacity")
+                .and_then(|v| {
+                    v.as_str()
+                        .map(|s| s.trim().parse::<f64>().ok())
+                        .unwrap_or_else(|| v.as_f64())
+                })
+                .filter(|v| v.is_finite() && *v >= 0.0)?;
+            total += remain;
+        }
+        return Some(total);
+    }
+    // 企业用量：优先 limitNum/credit，其次 limit_num/used_num
+    let num = |a: &str, b: &str| {
+        data.get(a)
+            .or_else(|| data.get(b))
+            .and_then(|v| {
+                v.as_str()
+                    .map(|s| s.trim().parse::<f64>().ok())
+                    .unwrap_or_else(|| v.as_f64())
+            })
+            .filter(|v| v.is_finite())
+    };
+    let limit = num("limitNum", "limit_num")?;
+    let used = num("credit", "used_num").unwrap_or(0.0);
+    if limit < 0.0 {
+        return None;
+    }
+    Some((limit - used).max(0.0))
 }
 
 // 状态接口中的 amount 是活动配置，不能据此判定本次领取数额。
@@ -558,6 +691,37 @@ mod tests {
         let stale = json!({"code": 0, "data": {"enabled": true, "claimed_today": false,
                                                "today": "2000-01-01"}});
         assert_eq!(parse(Site::Xingchi, &stale), State::Unknown);
+    }
+
+    #[test]
+    fn credits_summary_and_enterprise_shapes() {
+        // 个人：各积分包 CycleRemainCapacity 求和，字符串与数字都认；非 credits 单位不计
+        let body = json!({"code":0,"data":{"Packages":[
+            {"CycleRemainCapacity":"123.45","CapacityUnit":"credits"},
+            {"CycleRemainCapacity":76.55,"CapacityUnit":"credits"},
+            {"CycleRemainCapacity":999,"CapacityUnit":"tokens"}
+        ]}});
+        assert_eq!(parse_credits_remaining(&body), Some(200.0));
+        // 没有任何包 = 0 积分，不是「读不到」
+        assert_eq!(
+            parse_credits_remaining(&json!({"code":0,"data":{"Packages":[]}})),
+            Some(0.0)
+        );
+        // 企业：limitNum - credit；-1 表示不限量，无法给出剩余数
+        assert_eq!(
+            parse_credits_remaining(&json!({"code":0,"data":{"limitNum":1000,"credit":250}})),
+            Some(750.0)
+        );
+        assert_eq!(
+            parse_credits_remaining(&json!({"code":0,"data":{"limitNum":-1,"credit":0}})),
+            None
+        );
+        // 业务码非 0 或形状不符：读不到，不能报 0
+        assert_eq!(
+            parse_credits_remaining(&json!({"code":11128,"msg":"blocked"})),
+            None
+        );
+        assert_eq!(parse_credits_remaining(&json!({"code":0,"data":{}})), None);
     }
 
     #[test]

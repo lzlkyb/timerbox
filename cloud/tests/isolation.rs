@@ -330,6 +330,8 @@ async fn admin_invites_and_single_use_join() {
         body_text(get_with_session(&t.app, "/admin/report?section=tasks", &admin_session).await)
             .await;
     assert!(task_report.contains(&format!("device={device_id}&amp;task_id=weird%26task%23id")));
+    assert!(report.contains("注册来源"), "用户报表应显示注册来源列");
+    assert!(report.contains("管理员创建"));
     // 报表单元格翻译成中文，表头不再标 UTC
     assert!(task_report.contains("刷步"), "任务类型应显示中文");
     assert!(!task_report.contains("zepp-step"));
@@ -435,6 +437,27 @@ async fn admin_invites_and_single_use_join() {
         .await
         .unwrap();
     assert_eq!(count.0, 3, "只多了一个注册用户");
+
+    // 邀请注册补了审计：动作可筛选，详情带脱敏邀请码前缀与邀请人
+    let joined: Vec<(String, String)> = sqlx::query_as(
+        "SELECT action, detail FROM audit WHERE tenant_id = (SELECT id FROM tenants WHERE email = 'new@example.com')",
+    )
+    .fetch_all(&t.pool)
+    .await
+    .unwrap();
+    let join_row = joined
+        .iter()
+        .find(|(action, _)| action == "tenant.join")
+        .expect("邀请注册应写 tenant.join 审计");
+    assert!(join_row.1.contains("邀请码"), "{}", join_row.1);
+    assert!(join_row.1.contains("admin@example.com"), "{}", join_row.1);
+    assert!(!join_row.1.contains(&code), "审计详情不能留存完整邀请码");
+
+    // 管理页租户表带「注册来源」列，分别标出管理员创建与邀请注册
+    let html = body_text(get_with_session(&t.app, "/admin", &admin_session).await).await;
+    assert!(html.contains("注册来源"), "管理页应显示注册来源列");
+    assert!(html.contains("管理员创建"), "管理员账号来源应为管理员创建");
+    assert!(html.contains("邀请注册"), "邀请码注册账号来源应为邀请注册");
 }
 
 /// 从看板拿 CSRF：页面里的隐藏字段与 `tb_csrf` Cookie 是同一个值。

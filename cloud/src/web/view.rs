@@ -92,6 +92,8 @@ pub(super) struct TenantRow {
     pub(super) role: String,
     /// 已翻译的中文状态
     pub(super) status: String,
+    /// 注册来源中文名（开放注册 / 邀请注册 / 管理员创建）
+    pub(super) source: String,
     /// 原始状态是否为正常（用于决定显示「封禁」还是「解封」）
     pub(super) active: bool,
     pub(super) created: String,

@@ -514,10 +514,16 @@ async fn run_daily(
         State::Signed => {
             ledger::begin(pool, tenant, &key).await?;
             ledger::settle(pool, tenant, &key).await?;
-            return Ok(Verdict::Already {
-                detail,
-                balance: None,
-            });
+            // 已签也顺手读一次积分余额：界面「我的账号资产」靠它显示剩余积分，
+            // 不能只在刚签完那一次才有数字。
+            let mut reading = crate::readings::BalanceReading::default();
+            api.capture_credits(&mut reading).await;
+            let balance = if reading.credits.is_some() {
+                Some(serde_json::json!({"balance": reading}))
+            } else {
+                None
+            };
+            return Ok(Verdict::Already { detail, balance });
         }
         State::Ready => {}
     }
@@ -525,8 +531,9 @@ async fn run_daily(
     // 「今天已签」「上一笔还在飞」都说成结果不明。
     match ledger::begin(pool, tenant, &key).await? {
         Slot::Fresh => {
-            if let Some(reading) = api.submit_once(day).await {
+            if let Some(mut reading) = api.submit_once(day).await {
                 ledger::settle(pool, tenant, &key).await?;
+                api.capture_credits(&mut reading).await;
                 return Ok(Verdict::Done {
                     detail: State::Signed.detail().into(),
                     balance: Some(serde_json::json!({"balance":reading})),
@@ -537,10 +544,19 @@ async fn run_daily(
                 detail: "领取结果待核实，今天不重复提交".into(),
             })
         }
-        Slot::Done => Ok(Verdict::Already {
-            balance: None,
-            detail: "今天已经签过".into(),
-        }),
+        Slot::Done => {
+            let mut reading = crate::readings::BalanceReading::default();
+            api.capture_credits(&mut reading).await;
+            let balance = if reading.credits.is_some() {
+                Some(serde_json::json!({"balance": reading}))
+            } else {
+                None
+            };
+            Ok(Verdict::Already {
+                balance,
+                detail: "今天已经签过".into(),
+            })
+        }
         Slot::InFlight => Ok(Verdict::Retry {
             after: 60,
             detail: "上一笔签到还在处理中".into(),

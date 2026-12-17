@@ -4,6 +4,7 @@ import { Cloud, ShieldCheck } from "lucide-react";
 import { api } from "../../api";
 import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
+import PasswordField from "../../PasswordField";
 
 interface Props {
   cloud: CloudCtl;
@@ -13,20 +14,32 @@ interface Props {
   onCancel?: () => void;
 }
 
+/** 注册与找回密码的最短密码长度（与云端 `auth::valid_password` 一致）。 */
+const MIN_PASSWORD = 10;
+/** 免费套餐额度说明（与云端 `quota.rs` 的 free 档一致）。 */
+const FREE_PLAN_HINT = "免费套餐：10 个任务 · 5 条凭据 · 每天 30 次云端执行";
+
+type Mode = "login" | "register" | "reset";
+
 /** 任务卡与云端中心共用表单，关闭时卸载，避免下次打开还带着上一次的输入。 */
 export default function CloudAccess({ cloud, expired, purpose, onConnected, onCancel }: Props) {
   const submitting = useRef(false);
   const passwordField = useRef<HTMLInputElement>(null);
   const [email, setEmail] = useState(cloud.cloud?.account_email || cloud.cloud?.email || "");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
-  const [mode, setMode] = useState<"login" | "register">("login");
-  const [registerOpen, setRegisterOpen] = useState(false);
+  const [mode, setMode] = useState<Mode>("login");
+  // null = 尚未探测成功（探测中或探测失败）。只有云端明确说没开放注册才是 false，
+  // 网络抖动不把注册入口藏起来。
+  const [registerOpen, setRegisterOpen] = useState<boolean | null>(null);
   const [code, setCode] = useState("");
-  const [passwordConfirm, setPasswordConfirm] = useState("");
   const [terms, setTerms] = useState(false);
   const [notice, setNotice] = useState("");
-  const [cooldown, setCooldown] = useState(0);
+  // 冷却按邮箱记：发错邮箱后改对可以立刻重发，不用干等 60 秒。
+  const [cooldownUntil, setCooldownUntil] = useState(0);
+  const [cooldownEmail, setCooldownEmail] = useState("");
+  const [now, setNow] = useState(() => Date.now());
   const [sendingCode, setSendingCode] = useState(false);
   const login = !cloud.cloud?.logged_in || expired;
   const server = cloud.cloud?.origin || (!cloud.cloud?.default_is_placeholder && cloud.cloud?.default_origin);
@@ -34,34 +47,47 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
     || cloud.origin
     || (cloud.cloud?.default_is_placeholder ? "" : cloud.cloud?.default_origin)
     || "";
-  const registering = login && mode === "register" && registerOpen;
+  const normalizedEmail = email.trim().toLowerCase();
+  const cooldown = cooldownEmail === normalizedEmail && cooldownUntil > now
+    ? Math.ceil((cooldownUntil - now) / 1000)
+    : 0;
+  const canRegister = Boolean(probeOrigin) && registerOpen !== false;
+  const activeMode: Mode = mode === "register" && !canRegister ? "login" : mode;
+  const registering = login && activeMode === "register";
+  const resetting = login && activeMode === "reset";
+  const needsPassword = registering || resetting;
+  const passwordChars = Array.from(password).length;
+  const passwordShort = needsPassword && passwordChars < MIN_PASSWORD && passwordChars > 0;
+  const officialServer = Boolean(server) && server === (cloud.cloud?.default_origin || "");
 
-  // 只有云端明确声明开放注册（register_open）才露出注册入口；旧服务端或连不上时按未开放处理。
+  // 只有云端明确声明开放注册（register_open）才隐藏注册入口；旧服务端返回缺字段按未开放处理，
+  // 探测失败则保留入口，由提交时的服务端错误兜底。
   useEffect(() => {
     if (!login || expired || !probeOrigin) {
-      setRegisterOpen(false);
+      setRegisterOpen(null);
       return;
     }
     let alive = true;
     api.testCloud(probeOrigin)
       .then((meta) => { if (alive) setRegisterOpen(Boolean(meta.register_open)); })
-      .catch(() => { if (alive) setRegisterOpen(false); });
+      .catch(() => { if (alive) setRegisterOpen(null); });
     return () => { alive = false; };
   }, [login, expired, probeOrigin]);
 
   useEffect(() => {
-    if (cooldown <= 0) return;
-    const timer = window.setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    if (cooldownUntil <= Date.now()) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), 1000);
     return () => window.clearTimeout(timer);
-  }, [cooldown]);
+  }, [cooldownUntil, now]);
 
-  function switchMode(next: "login" | "register") {
+  function switchMode(next: Mode) {
     setMode(next);
     setError("");
     setNotice("");
     setCode("");
-    setPasswordConfirm("");
     setTerms(false);
+    setShowPassword(false);
+    setPassword("");
   }
 
   async function sendCode() {
@@ -73,9 +99,13 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
     setError("");
     setSendingCode(true);
     try {
-      const message = await cloud.sendRegisterCode(email.trim());
+      const message = resetting
+        ? await cloud.sendResetCode(email.trim())
+        : await cloud.sendRegisterCode(email.trim());
       setNotice(message);
-      setCooldown(60);
+      setCooldownEmail(normalizedEmail);
+      setCooldownUntil(Date.now() + 60_000);
+      setNow(Date.now());
     } catch (e) {
       setError(String(e));
     } finally {
@@ -100,12 +130,11 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
       }
       return;
     }
-    if (registering) {
+    if (needsPassword) {
       if (!email.trim()) return;
       if (!code.trim()) { setError("请先填写邮箱验证码"); return; }
-      if (password.length < 10) { setError("密码至少 10 位"); return; }
-      if (password !== passwordConfirm) { setError("两次输入的密码不一致"); return; }
-      if (!terms) { setError("请先阅读并同意服务条款与隐私说明"); return; }
+      if (passwordChars < MIN_PASSWORD) { setError(`密码至少 ${MIN_PASSWORD} 位`); return; }
+      if (registering && !terms) { setError("请先阅读并同意服务条款与隐私说明"); return; }
     } else if (!email.trim() || !password) {
       return;
     }
@@ -113,8 +142,10 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
     setError("");
     try {
       let state = registering
-        ? await cloud.register(email.trim(), code.trim(), password, passwordConfirm, terms)
-        : await cloud.login(email.trim(), password);
+        ? await cloud.register(email.trim(), code.trim(), password, terms)
+        : resetting
+          ? await cloud.resetPassword(email.trim(), code.trim(), password)
+          : await cloud.login(email.trim(), password);
       if (!state.paired) state = await cloud.connectDevice();
       if (!state.paired) throw new Error("设备未连接，请重试");
       await onConnected();
@@ -124,30 +155,50 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
     } finally {
       submitting.current = false;
       setPassword("");
-      setPasswordConfirm("");
     }
   }
 
-  const canSubmit = registering
-    ? Boolean(email.trim() && code.trim() && password && passwordConfirm && terms)
+  const canSubmit = needsPassword
+    ? Boolean(email.trim() && code.trim() && passwordChars >= MIN_PASSWORD && (!registering || terms))
     : Boolean(email.trim() && password);
+
+  const title = registering
+    ? "注册 TimerBox 云端账号"
+    : resetting
+      ? "找回密码"
+      : expired
+        ? "云端登录已过期"
+        : login
+          ? "登录 TimerBox 云端"
+          : "连接此设备";
+  const intro = registering
+    ? "用邮箱验证码注册新账号，注册后自动登录并连接这台设备。"
+    : resetting
+      ? "用邮箱验证码设置新密码，重置后自动登录并连接这台设备。"
+      : purpose ?? "连接后可以查看云端任务、设备和执行记录。";
 
   return (
     <div className="panel cloud-login-card secondary-access">
       <div className="cloud-login-mark"><Cloud size={21} aria-hidden="true" /></div>
-      <h2>{registering ? "注册 TimerBox 云端账号" : expired ? "云端登录已过期" : login ? "登录 TimerBox 云端" : "连接此设备"}</h2>
-      <p>{registering
-        ? "用邮箱验证码注册新账号（免费套餐），注册后自动登录并连接这台设备。"
-        : purpose ?? "连接后可以查看云端任务、设备和执行记录。"}</p>
+      <h2>{title}</h2>
+      <p>{intro}</p>
+      {login && !expired && canRegister && !resetting && (
+        <div className="secondary-options cloud-mode-tabs" role="group" aria-label="登录或注册">
+          <button type="button" aria-pressed={activeMode === "login"} disabled={cloud.busy} onClick={() => switchMode("login")}>登录</button>
+          <button type="button" aria-pressed={activeMode === "register"} disabled={cloud.busy} onClick={() => switchMode("register")}>注册新账号</button>
+        </div>
+      )}
       <form onSubmit={submit} aria-busy={cloud.busy}>
-        {server ? <span className="muted cloud-server">服务器 · {server}</span> : cloud.cloud?.default_is_placeholder && <span className="muted cloud-server">请在「设置」中填写云端服务器地址。</span>}
+        {server
+          ? <span className="muted cloud-server">{officialServer ? "TimerBox 官方云端" : "服务器"} · {server}</span>
+          : cloud.cloud?.default_is_placeholder && <span className="muted cloud-server">请在「设置」中填写云端服务器地址。</span>}
         {cloud.cloud?.insecure && <CloudInsecureNotice />}
         {login ? <>
           <label className="cloud-login-field">
             <span>邮箱</span>
-            <input type="email" autoComplete={registering ? "email" : "username"} value={email} onChange={(event) => setEmail(event.target.value)} required disabled={cloud.busy} />
+            <input type="email" autoComplete={needsPassword ? "email" : "username"} value={email} onChange={(event) => setEmail(event.target.value)} required disabled={cloud.busy} />
           </label>
-          {registering && <div className="cloud-code-row">
+          {needsPassword && <div className="cloud-code-row">
             <label className="cloud-login-field">
               <span>邮箱验证码</span>
               <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6 位数字" value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} required disabled={cloud.busy} />
@@ -157,15 +208,30 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
             </button>
           </div>}
           <label className="cloud-login-field">
-            <span>{registering ? "设置密码" : "密码"}</span>
-            <input ref={passwordField} type="password" autoComplete={registering ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} required minLength={registering ? 10 : undefined} disabled={cloud.busy} />
+            <span>{registering ? "设置密码" : resetting ? "新密码" : "密码"}</span>
+            <PasswordField
+              ref={passwordField}
+              wrapperClassName="cloud-password-row"
+              toggleClassName="btn btn-ghost cloud-password-toggle"
+              visible={showPassword}
+              onToggle={() => setShowPassword((v) => !v)}
+              showToggle={needsPassword}
+              toggleDisabled={cloud.busy}
+              autoComplete={needsPassword ? "new-password" : "current-password"}
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              required
+              minLength={needsPassword ? MIN_PASSWORD : undefined}
+              disabled={cloud.busy}
+            />
           </label>
+          {needsPassword && <p className={"cloud-register-hint" + (passwordShort ? " is-error" : "")}>
+            {passwordChars >= MIN_PASSWORD
+              ? `密码长度已满足（${passwordChars} 位）`
+              : `密码至少 ${MIN_PASSWORD} 位（已输入 ${passwordChars} 位）`}
+          </p>}
           {registering && <>
-            <label className="cloud-login-field">
-              <span>确认密码</span>
-              <input type="password" autoComplete="new-password" value={passwordConfirm} onChange={(event) => setPasswordConfirm(event.target.value)} required disabled={cloud.busy} />
-            </label>
-            <p className="cloud-register-hint">密码至少 10 位；验证码 10 分钟内有效。</p>
+            <p className="cloud-register-hint">{FREE_PLAN_HINT}</p>
             <label className="cloud-terms">
               <input type="checkbox" checked={terms} onChange={(event) => setTerms(event.target.checked)} disabled={cloud.busy} />
               <span>我已阅读并同意 TimerBox 的《服务条款》与《隐私说明》</span>
@@ -176,6 +242,7 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
               <p>隐私：只收集账号邮箱与密码哈希、你主动上传的任务计划、凭据密文、运行记录与设备信息；不读取浏览器历史与站点密码，不把数据卖给任何人。完整文本见云端网页的服务条款与隐私说明页。</p>
             </details>
           </>}
+          {resetting && <p className="cloud-register-hint">验证码 10 分钟内有效；重置后其他设备上的云端登录会失效。</p>}
         </> : <strong>{cloud.cloud?.account_email}</strong>}
         {notice && <p className="cloud-msg cloud-msg-success" role="status">{notice}</p>}
         {error && <p className="cloud-error" role="alert">{error}</p>}
@@ -183,14 +250,23 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
           {onCancel && <button className="btn btn-ghost" type="button" disabled={cloud.busy} onClick={onCancel}>取消</button>}
           <button className="btn btn-primary" type="submit" disabled={cloud.busy || (login && !canSubmit)}>
             {cloud.busy ? <span className="spinner" aria-hidden="true" /> : <ShieldCheck size={15} aria-hidden="true" />}
-            {cloud.busy ? "正在连接…" : registering ? "注册并继续" : login ? "登录并继续" : "连接此设备"}
+            {cloud.busy ? "正在连接…" : registering ? "注册并继续" : resetting ? "重置并登录" : login ? "登录并继续" : "连接此设备"}
           </button>
         </div>
       </form>
-      {login && !expired && (registerOpen || mode === "register") && (
-        <button className="btn btn-ghost cloud-mode-toggle" type="button" disabled={cloud.busy} onClick={() => switchMode(registering ? "login" : "register")}>
-          {registering ? "已有账号？去登录" : "没有账号？注册新账号"}
-        </button>
+      {login && !expired && (
+        <div className="cloud-login-links">
+          {!needsPassword && (
+            <button className="btn btn-ghost btn-sm cloud-link" type="button" disabled={cloud.busy} onClick={() => switchMode("reset")}>
+              忘记密码？
+            </button>
+          )}
+          {needsPassword && (resetting || !canRegister) && (
+            <button className="btn btn-ghost btn-sm cloud-link" type="button" disabled={cloud.busy} onClick={() => switchMode("login")}>
+              已有账号？去登录
+            </button>
+          )}
+        </div>
       )}
       {cloud.cloud?.paired && <p className="hint">此设备已配对。退出个人账号不会停止已托管任务。</p>}
     </div>

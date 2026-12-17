@@ -166,6 +166,33 @@ impl CloudClient {
         serde_json::from_value(v).map_err(|e| format!("注册响应不正确: {e}"))
     }
 
+    /// 请求向账号邮箱发送找回密码验证码。
+    pub fn app_password_code(&self, email: &str) -> Result<String, String> {
+        let v = self.post("/api/app/password/code", &json!({"email": email}))?;
+        Ok(v["message"]
+            .as_str()
+            .unwrap_or("如果这个邮箱已注册，验证码已经发出，10 分钟内有效。没收到请检查垃圾邮件。")
+            .to_string())
+    }
+
+    /// 用邮箱验证码重置密码。成功返回新会话，与登录同形。
+    pub fn app_password_reset(
+        &self,
+        email: &str,
+        code: &str,
+        password: &str,
+    ) -> Result<AppSession, String> {
+        let v = self.post(
+            "/api/app/password/reset",
+            &json!({
+                "email": email,
+                "code": code,
+                "password": password,
+            }),
+        )?;
+        serde_json::from_value(v).map_err(|e| format!("重置密码响应不正确: {e}"))
+    }
+
     pub fn app_register_device(&self, name: &str) -> Result<AppDevice, String> {
         let v = self.post("/api/app/devices", &json!({"name": name}))?;
         serde_json::from_value(v).map_err(|e| format!("设备连接响应不正确: {e}"))

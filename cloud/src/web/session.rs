@@ -204,7 +204,29 @@ pub(super) async fn join(
         Ok(tenant) => {
             let csrf_token = auth::random_token(16);
             let token = auth::create_session(&state.pool, tenant, &csrf_token).await?;
-            tracing::info!("邀请注册成功: {}", auth::normalize_email(&form.email));
+            let email = auth::normalize_email(&form.email);
+            // 邀请注册补一条审计：邀请码只留前 4 位，带出邀请人邮箱方便追溯。
+            let code = auth::normalize_code(&form.code);
+            let prefix: String = code.chars().take(4).collect();
+            let inviter: Option<(String,)> = sqlx::query_as(
+                "SELECT t.email FROM invites i JOIN tenants t ON t.id = i.created_by \
+                 WHERE i.used_by = ? LIMIT 1",
+            )
+            .bind(tenant.0)
+            .fetch_optional(&state.pool)
+            .await
+            .unwrap_or(None);
+            let detail = match inviter {
+                Some((who,)) => format!("邀请码 {prefix}…，邀请人 {who}"),
+                None => format!("邀请码 {prefix}…"),
+            };
+            if let Err(e) =
+                crate::audit::record(&state.pool, Some(tenant), &email, "tenant.join", &detail)
+                    .await
+            {
+                tracing::warn!("邀请注册审计记录失败: {e:#}");
+            }
+            tracing::info!("邀请注册成功: {email}");
             Ok(redirect_with_cookie(
                 "/",
                 auth::cookie_header(

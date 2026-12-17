@@ -131,6 +131,7 @@ enum Col {
     Kind,
     Executor,
     UserStatus,
+    RegisterSource,
 }
 
 fn format_cell(kind: Col, raw: &str) -> String {
@@ -177,6 +178,7 @@ fn format_cell(kind: Col, raw: &str) -> String {
             other => other.into(),
         },
         Col::UserStatus => labels::tenant_status_label(raw),
+        Col::RegisterSource => labels::register_source_label(raw),
     }
 }
 
@@ -340,7 +342,7 @@ fn source(section: &str) -> Source {
             title: "用户与设备",
             description: "用户设备、任务数量和最近执行摘要。正常表示未被封禁，活跃情况需结合设备心跳和运行记录判断。时间均为北京时间。",
             from: "tenants x JOIN tenants t ON t.id=x.id",
-            select: "x.id AS entity,t.id AS tenant,t.email AS c0,CASE WHEN t.is_admin=1 THEN '管理员' ELSE '用户' END AS c1,t.status AS c2,CAST(t.created_at AS TEXT) AS c3,CAST((SELECT COUNT(*) FROM devices d WHERE d.tenant_id=t.id) AS TEXT) AS c4,CAST((SELECT COUNT(*) FROM tasks z WHERE z.tenant_id=t.id) AS TEXT) AS c5,CAST(COALESCE((SELECT MAX(r.created_at) FROM runs r WHERE r.tenant_id=t.id),0) AS TEXT) AS c6",
+            select: "x.id AS entity,t.id AS tenant,t.email AS c0,CASE WHEN t.is_admin=1 THEN '管理员' ELSE '用户' END AS c1,t.status AS c2,CAST(t.created_at AS TEXT) AS c3,CAST((SELECT COUNT(*) FROM devices d WHERE d.tenant_id=t.id) AS TEXT) AS c4,CAST((SELECT COUNT(*) FROM tasks z WHERE z.tenant_id=t.id) AS TEXT) AS c5,CAST(COALESCE((SELECT MAX(r.created_at) FROM runs r WHERE r.tenant_id=t.id),0) AS TEXT) AS c6,__REGISTER_SOURCE__ AS c7",
             headers: &[
                 "邮箱",
                 "角色",
@@ -349,8 +351,18 @@ fn source(section: &str) -> Source {
                 "设备数",
                 "任务数",
                 "最近执行",
+                "注册来源",
             ],
-            cols: &[Text, Text, UserStatus, Time, Text, Text, TimeOrNeverRun],
+            cols: &[
+                Text,
+                Text,
+                UserStatus,
+                Time,
+                Text,
+                Text,
+                TimeOrNeverRun,
+                RegisterSource,
+            ],
             search: "t.email",
             status: "t.status",
             time: "",
@@ -444,7 +456,10 @@ pub async fn report(pool: &SqlitePool, filter: &Filter) -> anyhow::Result<Report
     let page = filter.page.min(pages);
     let mut query = QueryBuilder::<Sqlite>::new("SELECT ");
     query
-        .push(src.select)
+        .push(
+            src.select
+                .replace("__REGISTER_SOURCE__", crate::repo::REGISTER_SOURCE_SQL),
+        )
         .push(",")
         .push(src.link_key)
         .push(" AS link_key,")
@@ -517,6 +532,9 @@ mod tests {
             "上传凭据"
         );
         assert_eq!(format_cell(Col::UserStatus, "disabled"), "已封禁");
+        assert_eq!(format_cell(Col::RegisterSource, "open"), "开放注册");
+        assert_eq!(format_cell(Col::RegisterSource, "invite"), "邀请注册");
+        assert_eq!(format_cell(Col::RegisterSource, "admin"), "管理员创建");
     }
 
     /// 北京时间 2026-12-17 00:30 的记录（UTC 还是 16 日 16:30）应归入 17 日，
@@ -557,6 +575,42 @@ mod tests {
             .unwrap();
             async move { report(&pool, &filter).await.unwrap() }
         };
+        // 用户报表应带“注册来源”列，并按邀请码/套餐/管理员派生中文来源
+        sqlx::raw_sql(
+            "INSERT INTO tenants (id,email,password_hash,plan,is_admin,created_at) VALUES
+               (2,'invitee@example.com','x','invite',0,0),
+               (3,'admin@example.com','x','invite',1,0);
+             INSERT INTO invites (code_hash,created_by,created_at,expires_at,used_by,used_at)
+               VALUES ('h',3,0,0,2,0);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let users = report(
+            &pool,
+            &Filter {
+                section: "users".into(),
+                ..Filter::default()
+            }
+            .normalize()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let headers = users.headers;
+        let source_col = headers.iter().position(|h| *h == "注册来源").unwrap();
+        let source_of = |email: &str| {
+            users
+                .rows
+                .iter()
+                .find(|r| r.cells[0] == email)
+                .map(|r| r.cells[source_col].clone())
+                .unwrap()
+        };
+        assert_eq!(source_of("u@example.com"), "开放注册");
+        assert_eq!(source_of("invitee@example.com"), "邀请注册");
+        assert_eq!(source_of("admin@example.com"), "管理员创建");
+
         let hits = find("2026-12-17").await;
         assert_eq!(hits.total, 1);
         assert_eq!(hits.rows[0].cells[0], "2026-12-17 00:30 北京时间");

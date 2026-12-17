@@ -118,7 +118,7 @@
     <div class="admin-panel-head"><div><h2>用户与租户</h2><p class="muted small">共 {{ tenants.len() }} 个账户。管理员账户受保护，普通用户可封禁或解封。</p></div><span class="admin-total">{{ tenants.len() }} 账户</span></div>
     <label class="admin-search" for="tenant-search">搜索邮箱<input id="tenant-search" type="search" placeholder="输入邮箱筛选列表" autocomplete="off"></label>
     <table>
-      <thead><tr><th>#</th><th>邮箱</th><th>角色</th><th>状态</th><th>创建时间</th><th></th></tr></thead>
+      <thead><tr><th>#</th><th>邮箱</th><th>角色</th><th>状态</th><th>注册来源</th><th>创建时间</th><th></th></tr></thead>
       <tbody>
       {% for t in tenants %}
         <tr data-tenant-email="{{ t.email }}">
@@ -126,6 +126,7 @@
           <td>{{ t.email }}</td>
           <td>{{ t.role }}</td>
           <td>{{ t.status }}</td>
+          <td>{{ t.source }}</td>
           <td class="detail">{{ t.created }}</td>
           <td>
             {% if t.role != "管理员" %}

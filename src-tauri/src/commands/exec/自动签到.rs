@@ -858,7 +858,13 @@ async fn execute_daily(
     let detail = status.detail().into();
     match status {
         State::Auth => return CheckinOutcome::NeedsAuth { reason: detail },
-        State::Signed => return CheckinOutcome::AlreadyCheckedIn { evidence: detail },
+        State::Signed => {
+            // WorkBuddy：已签时也读一次积分余额（界面「我的账号资产」靠它显示剩余积分）。
+            if api.site.is_workbuddy() {
+                api.capture_credits(balance).await;
+            }
+            return CheckinOutcome::AlreadyCheckedIn { evidence: detail };
+        }
         State::Retry => return CheckinOutcome::Retryable { detail },
         State::Inactive => return CheckinOutcome::Skipped { reason: detail },
         State::Unknown => return CheckinOutcome::SiteRejected { detail },
@@ -893,7 +899,8 @@ async fn execute_daily(
             Err(_) => uncertain(),
         };
     }
-    if let Some(reading) = api.submit_once(day).await {
+    if let Some(mut reading) = api.submit_once(day).await {
+        api.capture_credits(&mut reading).await;
         *balance = reading;
         CheckinOutcome::CheckedIn {
             receipt: State::Signed.detail().into(),
@@ -1055,11 +1062,27 @@ mod tests {
             let origin = format!("http://{}", socket.local_addr().unwrap());
             let server = std::thread::spawn(move || {
                 let mut writes = Vec::new();
-                for _ in 0..8 {
+                // WorkBuddy 已签后会额外读一次积分余额，连接总数从 8 变成 10；星驰不变。
+                let connections = if site.is_workbuddy() { 10 } else { 8 };
+                for _ in 0..connections {
                     let (mut stream, _) = socket.accept().unwrap();
                     let mut buf = [0; 4096];
                     let size = stream.read(&mut buf).unwrap();
                     let req = String::from_utf8_lossy(&buf[..size]);
+                    if req.starts_with("POST /billing/meter/get-user-resource-summary ") {
+                        let body = json!({"code":0,"data":{"Packages":[
+                            {"CycleRemainCapacity":"88","CapacityUnit":"credits"}
+                        ]}})
+                        .to_string();
+                        write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                        .unwrap();
+                        continue;
+                    }
                     let claim = req.starts_with("POST /api/v1/user/checkin ")
                         || req.starts_with("POST /v2/billing/meter/daily-checkin ");
                     let first = req.contains("Bearer first");
@@ -1103,6 +1126,13 @@ mod tests {
                 let outcome =
                     execute_daily(&api, "", &dir, &id, &daily::today(), &mut balance).await;
                 assert_eq!(balance.reward.is_some(), expected == "签到成功");
+                if site.is_workbuddy() && expected == "已签到" {
+                    assert_eq!(
+                        balance.credits.as_ref().map(|c| c.remaining),
+                        Some(88.0),
+                        "已签也应读到积分余额"
+                    );
+                }
                 assert_eq!(outcome.label(), expected);
             }
             assert_eq!(server.join().unwrap(), [true, false]);

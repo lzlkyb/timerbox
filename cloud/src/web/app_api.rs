@@ -13,6 +13,8 @@ pub(super) fn routes() -> axum::Router<AppState> {
         .route("/api/app/login", post(login))
         .route("/api/app/register/code", post(register_code))
         .route("/api/app/register", post(register))
+        .route("/api/app/password/code", post(password_code))
+        .route("/api/app/password/reset", post(password_reset))
         .route("/api/app/logout", post(logout))
         .route("/api/app/me", get(me))
         .route("/api/app/dashboard", get(dashboard))
@@ -145,10 +147,50 @@ async fn register_code(
     match crate::registration::send_code(&state, ip, &req.email).await {
         Ok(()) => axum::Json(json!({
             "ok": true,
-            "message": "如果这个邮箱可以注册，验证码已经发出，10 分钟内有效。",
+            "message": "验证码已发送，10 分钟内有效。没收到请检查垃圾邮件；如果这个邮箱已经注册过，不会收到验证码，请直接登录或找回密码。",
         }))
         .into_response(),
         Err(e) => json_error(e.status(), &e.message()),
+    }
+}
+
+async fn password_code(
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    axum::Json(req): axum::Json<RegisterCodeRequest>,
+) -> Response {
+    match crate::registration::send_reset_code(&state, ip, &req.email).await {
+        Ok(()) => axum::Json(json!({
+            "ok": true,
+            "message": "如果这个邮箱已注册，验证码已经发出，10 分钟内有效。没收到请检查垃圾邮件。",
+        }))
+        .into_response(),
+        Err(e) => json_error(e.status(), &e.message()),
+    }
+}
+
+#[derive(Deserialize)]
+struct PasswordResetRequest {
+    email: String,
+    code: String,
+    password: String,
+}
+
+/// 邮箱验证码重置密码；成功后直接建新会话，和登录返回同形。
+async fn password_reset(
+    State(state): State<AppState>,
+    axum::Json(req): axum::Json<PasswordResetRequest>,
+) -> Response {
+    let tenant =
+        match crate::registration::reset_password(&state, &req.email, &req.code, &req.password)
+            .await
+        {
+            Ok(tenant) => tenant,
+            Err(e) => return json_error(e.status(), &e.message()),
+        };
+    match start_session(&state, tenant).await {
+        Ok(response) => response,
+        Err(message) => json_error(StatusCode::INTERNAL_SERVER_ERROR, message),
     }
 }
 
@@ -157,6 +199,7 @@ struct RegisterRequest {
     email: String,
     code: String,
     password: String,
+    /// 旧客户端会传确认密码；新客户端不传，传了仍要求一致。
     #[serde(default)]
     password_confirm: String,
     #[serde(default)]
@@ -388,7 +431,6 @@ async fn jobs(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取云端作业失败"),
     }
 }
-
 
 async fn trigger(
     State(state): State<AppState>,

@@ -2,7 +2,10 @@
 
 ## 未发布
 
+- WorkBuddy 积分余额：签到/已签时额外只读调用 `POST /billing/meter/get-user-resource-summary`（路径不带 `/v2`），按 `data.Packages[].CycleRemainCapacity` 求和得到剩余积分（与 App 顶部一致）；带 `enterpriseId` 的企业账号改调 `/v2/billing/meter/get-enterprise-user-usage` 取 `limitNum - credit`。结果写入运行读数的 `balance.credits`（`remaining` + 读取时间 `at`），读不到时不影响签到结论；执行详情、看板、桌面端账号资产都显示「剩余 N 积分」。旧记录没有该字段，旧客户端忽略即可；无迁移，不改 API 版本与快照协议。
+- 区分开放注册与邀请注册：管理页「用户与租户」表和用户报表新增「注册来源」列（开放注册 / 邀请注册 / 管理员创建，由已用邀请码、免费套餐、管理员身份与开放注册审计派生，不落库、无迁移）；邀请注册补写 `tenant.join` 审计（详情只留邀请码前 4 位并带邀请人邮箱）；登录页在开放注册时同时提示邀请链接入口。管理概览接口的租户对象新增 `source` 与 `source_label`，旧客户端忽略即可；`closed` 仍不拦 `/join`。
 - 展示层统一中文与北京时间：网页看板/设备/通知/账号/管理总览/运维/报表的状态、结论、任务类型、触发方式、通知级别、后台循环名、审计动作与旧审计详情里的英文枚举都翻译成中文（存储与接口编码不变）；所有页面、管理统计、14 天趋势、今日站点用量和报表筛选日期统一按北京时间（UTC+8）日切，报表表头不再标 UTC，筛选改成中文下拉；通知失败原因显示中文摘要并折叠保留原始错误；看板与设备页的任务列优先显示任务中文名。管理概览与桌面端 `runs`/`jobs` 接口在原有字段旁新增 `*_label` 字段（`registration_label`、`status_label`、`label`、`action_label`、`detail_label`、`outcome_label`、`trigger_label`、`kind_label`），旧客户端忽略即可。无迁移，不改 API 版本与快照协议，旧客户端兼容。
+- 新增自助找回密码：桌面端接口 `POST /api/app/password/code` 与 `POST /api/app/password/reset`（邮箱验证码 10 分钟有效、错 5 次作废），改密后吊销该账号全部会话并直接返回新会话；未注册或已停用的邮箱发码同样返回成功但不发信，不泄露账号是否存在；沿用注册的按邮箱/按 IP 限流与全站 24 小时 90 封发信配额，且不受注册开关影响。注册发码文案改为明确「验证码已发送」并提示检查垃圾邮件与已注册去登录；桌面端注册接口不再要求确认密码（旧客户端传了仍校验一致），网页注册表单不变。无迁移，不改 API 版本与快照协议，旧客户端兼容。
 - 运维脚本：`ops/backup.py` 在未设置 `TIMERBOX_BACKUP_KEY` 环境变量时回退读取 `/etc/timerbox/backup.env`（与定时备份共用同一份密钥），缺少密钥时直接报「未设置」而不是格式错误；从 root shell 直接运行 `ops/release.py switch` 或 `ops/backup.py --drill` 无需再手动 source。无迁移，不改服务行为。
 - 排查日志：执行链路补结构化日志（只记标识、不记凭据）——领取作业（job/tenant/task/day/slot/trigger/scheduled_at/run_at/attempt）、作业结束（status/outcome/耗时/detail）、规划阶段跳过与补跑原因（handoff 本地已执行、手动触发已占、今日配额用完、计划解析失败）、跳过失效作业、僵死作业回收；`docker-compose.yml` 的 app 容器日志驱动从 `json-file` 改为 `journald`，日志落到宿主机持久化 journal，发版重建容器不再清空。无迁移，不改 API 版本与快照协议。
 

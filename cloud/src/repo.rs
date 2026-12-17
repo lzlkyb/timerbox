@@ -163,12 +163,23 @@ pub struct CredentialBlob {
     pub fingerprint: String,
 }
 
+/// 注册来源的 SQL 表达式（租户表别名 `t`）。与 `labels::register_source_label` 对应：
+/// 有已用邀请码算 invite，管理员算 admin，免费套餐或有开放注册审计算 open，其余归 admin。
+pub const REGISTER_SOURCE_SQL: &str = "CASE \
+    WHEN EXISTS (SELECT 1 FROM invites i WHERE i.used_by = t.id) THEN 'invite' \
+    WHEN t.is_admin = 1 THEN 'admin' \
+    WHEN t.plan = 'free' OR EXISTS (SELECT 1 FROM audit a WHERE a.tenant_id = t.id AND a.action = 'tenant.register') THEN 'open' \
+    ELSE 'admin' END";
+
 /// 管理端：列租户。故意不带密码哈希与任何凭据；只给管理端 handler 调用。
 pub async fn admin_list_tenants(pool: &SqlitePool) -> Result<Vec<TenantSummary>> {
-    let rows = sqlx::query_as::<_, TenantSummary>(
-        "SELECT id, email, is_admin, status, created_at FROM tenants ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await?;
+    let sql = format!(
+        "SELECT t.id, t.email, t.is_admin, t.status, t.created_at, {} AS source \
+         FROM tenants t ORDER BY t.id",
+        REGISTER_SOURCE_SQL
+    );
+    let rows = sqlx::query_as::<_, TenantSummary>(&sql)
+        .fetch_all(pool)
+        .await?;
     Ok(rows)
 }

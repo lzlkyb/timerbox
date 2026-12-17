@@ -58,7 +58,15 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
         app = match site {
             Site::Workbuddy | Site::WorkbuddyAi => app
                 .route("/v2/billing/meter/checkin-activity-status", post(status))
-                .route("/v2/billing/meter/daily-checkin", post(claim)),
+                .route("/v2/billing/meter/daily-checkin", post(claim))
+                .route(
+                    "/billing/meter/get-user-resource-summary",
+                    post(|| async {
+                        Json(json!({"code":0,"data":{"Packages":[
+                            {"CycleRemainCapacity":"150.5","CapacityUnit":"credits"}
+                        ]}}))
+                    }),
+                ),
             Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
             Site::Xingchi => app.route("/api/v1/user/checkin", get(status).post(claim)),
             Site::Jianzhile => app.route("/api/user/checkin", get(status).post(claim)),
@@ -238,6 +246,15 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
                 json!({"amount":300.5,"unit":"额度"})
             };
             assert_eq!(values["balance"]["reward"], expected);
+            if row.task_local_id.starts_with("workbuddy") {
+                assert_eq!(values["balance"]["credits"]["remaining"], json!(150.5));
+                assert!(values["balance"]["credits"]["at"].is_string());
+                assert!(
+                    balance_text(Some(&values.to_string()))
+                        .unwrap()
+                        .contains("剩余 150.5 积分")
+                );
+            }
             assert!(!values.to_string().contains("mock-"));
         } else {
             assert!(row.readings.is_none());

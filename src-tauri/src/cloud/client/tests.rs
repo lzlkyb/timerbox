@@ -476,3 +476,58 @@ fn app_register_posts_the_form_and_surfaces_server_errors() {
         "两次输入的密码不一致"
     );
 }
+
+/// 找回密码：发码打 `/api/app/password/code`，重置打 `/api/app/password/reset`，
+/// 正文带着界面填的字段；服务器错误说明原样带回。
+#[test]
+fn app_password_reset_posts_the_form_and_surfaces_server_errors() {
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"ok": true, "message": "如果这个邮箱已注册，验证码已经发出"}).to_string(),
+        )
+    });
+    let message = client.app_password_code("old@example.com").unwrap();
+    assert_eq!(message, "如果这个邮箱已注册，验证码已经发出");
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/api/app/password/code");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body, json!({"email": "old@example.com"}));
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"token": "t-2", "email": "old@example.com", "is_admin": false}).to_string(),
+        )
+    });
+    let session = client
+        .app_password_reset("old@example.com", "445566", "new-password-1")
+        .unwrap();
+    assert_eq!(session.token, "t-2");
+    assert_eq!(session.email, "old@example.com");
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/password/reset");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "email": "old@example.com",
+            "code": "445566",
+            "password": "new-password-1",
+        })
+    );
+
+    let (client, _) = fake_cloud(|_| {
+        (
+            400,
+            json!({"error": "验证码不对（还可以再试 4 次）"}).to_string(),
+        )
+    });
+    assert_eq!(
+        client
+            .app_password_reset("old@example.com", "000000", "new-password-1")
+            .unwrap_err(),
+        "验证码不对（还可以再试 4 次）"
+    );
+}

@@ -160,7 +160,7 @@ impl CheckinOutcome {
 pub use crate::readings::{Balance, BalanceReading};
 
 /// 一次签到执行的完整结果。不含任何凭据：账号只有脱敏标签。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CheckinResult {
     pub site: String,
     pub template_id: String,
