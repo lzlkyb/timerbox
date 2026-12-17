@@ -20,5 +20,57 @@
 .time-editor .hint { margin: 0; overflow-wrap: anywhere; font-size: 12px; color: var(--text-2); }
 .time-editor .hint[role="alert"] { color: var(--danger); }
 .time-editor .time-chip { font-size: 14px; border-radius: 5px; }
-.time-editor .time-select { width: 66px; }
 .time-editor .time-chips:empty { display: none; }
+
+/* 逐个添加：直接输数字 + 常用分钟按钮，不再弹贯穿屏幕的原生 select 滚轮 */
+.time-editor .time-panel {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.time-editor .time-fields { display: flex; align-items: flex-end; gap: 6px; }
+.time-editor .time-field { display: grid; gap: 4px; }
+.time-editor .time-field-label { font-size: var(--fs-xs); color: var(--text-3); }
+.time-editor .time-part {
+  width: 68px;
+  min-height: 46px;
+  padding: 4px 6px;
+  text-align: center;
+  font: 600 22px/1.2 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.time-editor .time-part[aria-invalid="true"] { border-color: var(--danger); }
+.time-editor .time-colon {
+  display: inline-flex;
+  align-items: center;
+  height: 46px;
+  font: 600 22px/1 var(--font-mono);
+  color: var(--text-2);
+}
+.time-editor .time-quick { display: grid; gap: 6px; }
+.time-editor .time-quick-label { font-size: var(--fs-xs); color: var(--text-3); }
+.time-editor .time-quick-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+.time-editor .time-quick-btn {
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+.time-editor .time-quick-btn:hover { color: var(--text); background: var(--surface-3); }
+.time-editor .time-quick-btn[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+.time-editor .time-panel-actions { display: flex; justify-content: flex-end; }
+.time-editor .time-panel-actions .btn { min-height: 44px; padding-inline: 16px; }

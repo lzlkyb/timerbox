@@ -75,7 +75,7 @@ it("执行时点输入尚未点应用时也会纳入保存和退出提示", asyn
   backend.config = config({ tasks: [zepp] });
   await mount();
   await press(host.querySelector(".expand-task"), "打开任务编辑");
-  const timeInput = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="执行时点"]')!;
+  const timeInput = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="执行时间"]')!;
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   await act(async () => {
     setter.call(timeInput, "08:30 19:45");

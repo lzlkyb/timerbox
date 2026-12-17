@@ -35,7 +35,7 @@ export default function Receipt({ control, title, subtitle, children, onDetails 
       <button className="icon-btn" aria-label="收起回执" onClick={() => {
         document.querySelector<HTMLButtonElement>('.task-result[aria-expanded="true"]')?.focus({ preventScroll: true });
         control.toggle();
-      }}><X size={16} /></button>
+      }}><X size={16} aria-hidden="true" /></button>
     </div>
     <h2>{title}</h2><p className="hint">{subtitle}</p>
     {children}

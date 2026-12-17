@@ -423,8 +423,9 @@ describe("AgentRouter 账号密码直连", () => {
     await click("后台自动签到");
     const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
     await act(async () => { select.value = "agentrouter"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-    const strategy = host.querySelector<HTMLSelectElement>('select[name="strategy"]')!;
-    await act(async () => { strategy.value = "password"; strategy.dispatchEvent(new Event("change", { bubbles: true })); });
+    const strategy = host.querySelector<HTMLInputElement>('input[name="strategy"][value="password"]')!;
+    expect(strategy).not.toBeNull();
+    await act(async () => { strategy.click(); });
     await type(input('input[name="alias"]'), "只读账号");
     await type(input('input[name="login"]'), "me@example.org");
     await type(input('input[name="password"]'), "pw");

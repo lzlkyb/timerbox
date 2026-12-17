@@ -27,7 +27,8 @@ import { ackZeppSteps, ZeppSteps, zeppStepsAcked, type ZeppChecks } from "../../
 
 import { TimeEditor } from "../../TimePicker";
 import { parseTimes, previewSchedule } from "../../timeEditor";
-import { JITTER_LIMIT } from "../../normalize";
+import RandomDelay from "../../RandomDelay";
+import WeekdayPicker, { weekdayText } from "../../WeekdayPicker";
 import "./TaskCreateModal.css";
 
 export interface TaskCreatePlan {
@@ -98,8 +99,8 @@ function Preview({ schedule }: { schedule: Schedule }) {
       {next ? <>
         <span>下次计划</span>
         <strong>{next.day} {next.time}</strong>
-        <span>{next.delay ? `随机延后 0–${next.delay} 分钟` : "准点"}</span>
-      </> : <span>请填写有效的执行时点</span>}
+        <span>{next.delay ? `随机延迟 0–${next.delay} 分钟` : "准点"}</span>
+      </> : <span>请填写有效的执行时间</span>}
     </div>
   );
 }
@@ -187,13 +188,19 @@ export default function TaskCreateModal({
   const binding = !!newCheckin?.task;
   const creating = !binding && !current && !upgrading;
   // 支持一键登录的平台（WorkBuddy 两版、星驰）新建账号时只露出「平台 + 登录」：
-  // 昵称、任务名称、执行时点默认收起进高级选项，昵称默认跟随账号，任务名留空自动命名，
-  // 执行时点默认 09:00。
+  // 昵称、任务名称、执行时间默认收起进高级选项，昵称默认跟随账号，任务名留空自动命名，
+  // 执行时间默认 09:00。
   const loginSite = workbuddy || xingchi;
   const compactLogin = kind === "daily-checkin" && loginSite && creating;
   const blocked = busy || wbBusy || current?.cloud || (creating && !times.length) ||
     (kind === "zepp-step" && picked.length === 0) ||
     (kind === "site-checkin" && !templates.some((t) => t.id === newCheckin?.template && t.methods.length));
+  /** 主按钮为什么点不了：直接写在按钮旁边，用户不用猜 */
+  const blockedReason = busy || wbBusy ? null
+    : kind === "zepp-step" && enabledZepp.length > 0 && picked.length === 0 ? "请至少选择一个执行账号"
+    : kind === "site-checkin" && !templates.some((t) => t.id === newCheckin?.template && t.methods.length) ? "当前没有可用的签到模板"
+    : creating && !times.length ? "请填写有效的执行时间"
+    : null;
 
   function choose(next: TaskKind) {
     if (next === kind) return;
@@ -208,12 +215,6 @@ export default function TaskCreateModal({
     } else onNewCheckin(null);
     setKind(next);
     setTarget("");
-  }
-
-  function toggleDay(day: number) {
-    const weekdays = draft.weekdays.includes(day) ? draft.weekdays.filter((d) => d !== day) : [...draft.weekdays, day].sort();
-    if (!weekdays.length) return onNotify("至少要选一天，否则不会自动执行", "error");
-    edit({ weekdays });
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -413,12 +414,21 @@ export default function TaskCreateModal({
                     <label className="field"><span>站点密码</span>
                       <input key={"pw" + target} name="password" type="password" required autoComplete="current-password" maxLength={512} />
                     </label>
-                    <label className="field"><span>授权方式</span>
-                      <select name="strategy" value={strategy} onChange={(event) => setStrategy(event.target.value as LoginStrategy)}>
-                        <option value="token">换长期令牌（推荐，密码不留存）</option>
-                        <option value="password">保存密码（每次执行前登录）</option>
-                      </select>
-                    </label>
+                    <div className="field">
+                      <span>授权方式</span>
+                      <div className="choice-cards" role="radiogroup" aria-label="授权方式">
+                        <label className="choice-card">
+                          <input type="radio" name="strategy" value="token" checked={strategy === "token"}
+                            onChange={() => setStrategy("token")} />
+                          <span><strong>换长期令牌</strong><small>推荐 · 密码不留存</small></span>
+                        </label>
+                        <label className="choice-card">
+                          <input type="radio" name="strategy" value="password" checked={strategy === "password"}
+                            onChange={() => setStrategy("password")} />
+                          <span><strong>保存密码</strong><small>每次执行前登录</small></span>
+                        </label>
+                      </div>
+                    </div>
                     <p className="hint">{strategy === "token"
                       ? "登录一次换一个可吊销的长期令牌，密码用完即弃，本机和云端都不保存密码。"
                       : "账号密码会加密保存在本机（云端执行时加密存储），每次执行前登录一次。适合站点不提供长期令牌的情况。"}
@@ -474,7 +484,7 @@ export default function TaskCreateModal({
                   <input maxLength={100} value={draft.name} placeholder="留空自动命名" onChange={(event) => edit({ name: event.target.value })} />
                 </label>
                 <div className="create-time">
-                  <strong><Clock3 size={16} aria-hidden="true" />执行时点</strong>
+                  <strong><Clock3 size={16} aria-hidden="true" />执行时间</strong>
                   <TimeEditor required value={draft.text} onInput={(text) => edit({ text })}
                     onChange={(values) => edit({ text: values.join(" ") })} />
                 </div>
@@ -483,7 +493,7 @@ export default function TaskCreateModal({
               {creating && <>
                 <button className="create-advanced" type="button" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
                   <ChevronDown size={16} aria-hidden="true" />高级选项
-                  <span>{draft.weekdays.length === 7 ? "每天" : draft.weekdays.map((d) => "周" + "日一二三四五六"[d]).join("、")} · {draft.jitter ? `延后 0–${draft.jitter} 分钟` : "准点"}</span>
+                  <span>{weekdayText(draft.weekdays)} · {draft.jitter ? `随机延迟 0–${draft.jitter} 分钟` : "准点"}</span>
                 </button>
                 {advanced && <>
                   {compactLogin && <>
@@ -495,39 +505,34 @@ export default function TaskCreateModal({
                       <input maxLength={100} value={draft.name} placeholder="留空自动命名" onChange={(event) => edit({ name: event.target.value })} />
                     </label>
                     <div className="create-time">
-                      <strong><Clock3 size={16} aria-hidden="true" />执行时点</strong>
+                      <strong><Clock3 size={16} aria-hidden="true" />执行时间</strong>
                       <TimeEditor required value={draft.text} onInput={(text) => edit({ text })}
                         onChange={(values) => edit({ text: values.join(" ") })} />
                     </div>
                   </>}
                   <div className="create-rules">
                     <div className="field"><span>重复星期</span>
-                      <div className="week-row">
-                        {[1, 2, 3, 4, 5, 6, 0].map((d) => (
-                          <button key={d} type="button" className="week-pill" aria-label={"周" + "日一二三四五六"[d]}
-                            aria-pressed={draft.weekdays.includes(d)} onClick={() => toggleDay(d)}>{"日一二三四五六"[d]}</button>
-                        ))}
-                      </div>
+                      <WeekdayPicker value={draft.weekdays} onChange={(weekdays) => edit({ weekdays })} />
                     </div>
-                    <label className="field"><span>随机延迟上限</span>
-                      <select value={draft.jitter} onChange={(e) => edit({ jitter: Number(e.target.value) })}>
-                        {Array.from({ length: JITTER_LIMIT + 1 }, (_, i) => <option key={i} value={i}>{i ? `${i} 分钟` : "准点"}</option>)}
-                      </select>
-                    </label>
+                    <div className="field"><span>随机延迟</span>
+                      <RandomDelay value={draft.jitter} onChange={(jitter) => edit({ jitter })} />
+                    </div>
                   </div>
                 </>}
               </>}
             </fieldset>
           </div>
           <div className="create-actions">
-            {creating && loginSite ? (
+            {compactLogin ? (
               <span className="hint">登录成功后自动保存账号并创建任务</span>
+            ) : creating && blockedReason ? (
+              <span className="hint create-block-reason" role="status">{blockedReason}</span>
             ) : creating ? (
               <Preview schedule={schedule} />
             ) : (
               <span className="hint">保留原任务的时间和启用状态</span>
             )}
-            <button type="submit" className="btn btn-primary" disabled={blocked}>
+            <button type="submit" className="btn btn-primary" disabled={blocked} title={blockedReason ?? undefined}>
               {busy ? kind === "daily-checkin" ? "正在验证…" : kind === "site-checkin" ? "正在开始绑定…" : "正在创建…" : action}
             </button>
           </div>

@@ -379,8 +379,7 @@ export default function App() {
             onDraftUser={accounts.setNewUser}
             onDraftPassword={accounts.setNewPwd}
             onAdd={() => accounts.addAccount()}
-            onUpdate={accounts.updateAccount}
-            onSavePassword={(user) => void accounts.savePassword(user)}
+            onSavePassword={(user, password) => accounts.savePassword(user, password)}
             onToggle={(user, enabled) => void accounts.toggleAccount(user, enabled)}
             onRemove={(user) => void accounts.removeAccount(user)}
             confirmRemove={accounts.confirmRemove}

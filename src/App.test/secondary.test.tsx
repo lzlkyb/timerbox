@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import type { RunRecord, ZeppStepTask } from "../api";
 import LogsView from "../App/views/LogsView";
 import {
-  argsOf, backend, calls, checkin, click, cloudState, config, connection, host, input,
+  argsOf, backend, button, calls, checkin, click, cloudState, config, connection, host, input,
   mount, press, root, setupAppTest, signed, type, zepp,
 } from "./harness";
 
@@ -74,6 +74,7 @@ it("日志按时间排序，待核实与失败分开，账号和设备必须命�
   const search = input('#view-logs input[type="search"]');
   await type(search, "AC***1");
   expect(ids()).toEqual(["run-first"]);
+  await action("#view-logs", "筛选");
   await action("#view-logs", "失败 1");
   expect(ids()).toEqual([]);
   await type(search, "");
@@ -92,10 +93,28 @@ it("日志按时间排序，待核实与失败分开，账号和设备必须命�
   expect(ids()).toHaveLength(2);
 });
 
+it("日志筛选收进面板，已选条件显示可移除的 chips，无筛选时隐藏清除", async () => {
+  backend.logs = [record, pending];
+  await mount();
+  await click("执行日志");
+  expect(host.querySelector("#log-filter-panel")).toBeNull();
+  expect(button("清除筛选")).toBeUndefined();
+  await action("#view-logs", "筛选");
+  expect(host.querySelector("#log-filter-panel")).not.toBeNull();
+  await action("#view-logs", "失败 1");
+  const chip = host.querySelector<HTMLButtonElement>('.filter-chip[aria-label="移除筛选 状态 失败"]')!;
+  expect(chip.textContent).toContain("状态：失败");
+  expect(button("清除筛选")).toBeDefined();
+  await press(chip, "移除状态筛选");
+  expect(host.querySelectorAll("#view-logs .log-item")).toHaveLength(2);
+  expect(host.querySelector(".filter-chip")).toBeNull();
+});
+
 it("从计划定位日志时清除冲突筛选、展开结果，返回原任务", async () => {
   const onViewTask = vi.fn();
   const props = { active: true, logs: [record, pending], last: null, onClear: vi.fn(), onViewTask };
   await act(async () => root.render(<LogsView {...props} />));
+  await action("#view-logs", "筛选");
   await action("#view-logs", "失败 1");
   await act(async () => root.render(<LogsView {...props} focusRun={{ id: pending.id }} />));
   await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
@@ -115,6 +134,7 @@ it("同平台相同昵称按授权筛选，账号页资产可直达回执且换�
   }));
   await mount();
   await click("执行日志");
+  await action("#view-logs", "筛选");
   const accountSelect = host.querySelector<HTMLSelectElement>('select[aria-label="筛选账号"]')!;
   expect([...accountSelect.options].map(option => option.textContent)).toEqual(["全部账号", "WorkBuddy · 相同昵称 · 账号 1", "WorkBuddy · 相同昵称 · 账号 2"]);
   const target = accountSelect.options[2].value;

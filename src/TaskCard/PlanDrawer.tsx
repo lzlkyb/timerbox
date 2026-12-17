@@ -12,7 +12,7 @@ export default function PlanDrawer({ title, close, children }: {
       <div className="drawer-content">
         <div className="drawer-title">
           <h2>{title}</h2>
-          <button type="button" className="icon-btn" onClick={close} aria-label="关闭"><X size={18} /></button>
+          <button type="button" className="icon-btn" onClick={close} aria-label="关闭"><X size={18} aria-hidden="true" /></button>
         </div>
         {children}
       </div>

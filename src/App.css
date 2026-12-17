@@ -7,3 +7,5 @@
 @import "./styles/update.css";
 /* 新建任务弹窗：独立类名 .modal-*，依赖前面定义的颜色变量与任务表单样式 */
 @import "./styles/modal.css";
+/* 共用交互控件（密码显隐、数字输入、随机延迟、星期选择与触屏热区） */
+@import "./controls.css";

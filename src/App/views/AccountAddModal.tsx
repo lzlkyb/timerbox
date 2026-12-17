@@ -3,6 +3,7 @@ import { ArrowLeft, CalendarCheck, Footprints, KeyRound, Monitor, X } from "luci
 import { useModalFocus } from "../../useModalFocus";
 import type { DailySite } from "../../api";
 import { ackZeppSteps, ZeppSteps, type ZeppChecks } from "../../ZeppSteps";
+import PasswordField from "../../PasswordField";
 
 interface Props {
   user: string;
@@ -30,6 +31,7 @@ export default function AccountAddModal({
   const [step, setStep] = useState<"choose" | "zepp">("choose");
   const [busy, setBusy] = useState(false);
   const [checks, setChecks] = useState<ZeppChecks>([false, false]);
+  const [showPassword, setShowPassword] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -110,10 +112,11 @@ export default function AccountAddModal({
           </label>
           <label className="field">
             <span>Zepp Life 密码</span>
-            <input
-              required
+            <PasswordField
               id="account-add-password"
-              type="password"
+              visible={showPassword}
+              onToggle={() => setShowPassword((visible) => !visible)}
+              toggleDisabled={busy}
               autoComplete="current-password"
               value={password}
               disabled={busy}

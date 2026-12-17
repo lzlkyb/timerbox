@@ -64,6 +64,7 @@ it("旧云端刷步待核实在摘要、卡片及日志中均不计失败，也�
   expect(action()?.textContent).toBe("查看结果");
   expect(attention()).toBe("1");
   await click("执行日志");
+  await click("筛选");
   expect(button("失败 0")).toBeDefined();
   expect(button("待核实 1")).toBeDefined();
   expect(host.querySelector("#run-cloud-old .secondary-badge")?.textContent).toBe(runSummary(log));
@@ -133,5 +134,6 @@ it.each([
   expect(attention()).toBe(current ? "1" : "0");
   if (account !== connection.account_label) expect(summary()).toContain("历史账号");
   await click("执行日志");
+  await click("筛选");
   expect(button("待核实 1")).toBeDefined();
 });

@@ -16,6 +16,7 @@ import {
   type,
   zepp,
   checkin,
+  click,
 } from "./harness";
 
 setupAppTest();
@@ -51,6 +52,8 @@ describe("后台重新读配置时不抹掉没提交的输入", () => {
       tasks: [zepp, checkin],
     });
     await mount();
+    await click("账号");
+    await click("修改密码");
     await type(input(".inline-pwd"), "new-secret");
 
     await emit("run-complete", {

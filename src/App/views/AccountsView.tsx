@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import "./secondary.css";
-import { CircleAlert, ShieldCheck, Info, Plus, Trash2, UserRound, UsersRound, Search, Gift } from "lucide-react";
+import { Check, CircleAlert, ShieldCheck, Info, Plus, Trash2, UserRound, UsersRound, Search, Gift } from "lucide-react";
 import { maskUser, type Account, type BindProgress, type DailySite, type RunRecord, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
 import AccountAddModal from "./AccountAddModal";
 import { ZeppSteps } from "../../ZeppSteps";
 import AccountAssets from "./AccountAssets";
+import PasswordField from "../../PasswordField";
 
 interface Props {
   active: boolean;
@@ -32,8 +33,7 @@ interface Props {
   onDraftUser: (value: string) => void;
   onDraftPassword: (value: string) => void;
   onAdd: () => Promise<void> | void;
-  onUpdate: (user: string, patch: Partial<Account>) => void;
-  onSavePassword: (user: string) => void;
+  onSavePassword: (user: string, password?: string) => Promise<boolean | void> | boolean | void;
   onToggle: (user: string, enabled: boolean) => void;
   onRemove: (user: string) => void;
   /** 移除已进入待确认态的账号：按钮要显式变成「确认移除」 */
@@ -55,7 +55,6 @@ export default function AccountsView({
   onDraftUser,
   onDraftPassword,
   onAdd,
-  onUpdate,
   onSavePassword,
   onToggle,
   onRemove,
@@ -63,6 +62,42 @@ export default function AccountsView({
 }: Props) {
   const [issuesOnly, setIssuesOnly] = useState(false);
   const [query, setQuery] = useState("");
+  const [passwordEdit, setPasswordEdit] = useState<string | null>(null);
+  const [passwordDraft, setPasswordDraft] = useState("");
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [passwordSaved, setPasswordSaved] = useState<string | null>(null);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  useEffect(() => {
+    if (!passwordSaved) return;
+    const timer = window.setTimeout(() => setPasswordSaved(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [passwordSaved]);
+  function startPasswordEdit(user: string) {
+    setPasswordEdit(user);
+    setPasswordDraft("");
+    setPasswordVisible(false);
+    setPasswordSaved(null);
+  }
+  function cancelPasswordEdit() {
+    setPasswordEdit(null);
+    setPasswordDraft("");
+    setPasswordVisible(false);
+  }
+  async function savePassword(user: string) {
+    const value = passwordDraft;
+    if (!value || passwordBusy) return;
+    setPasswordBusy(true);
+    try {
+      const ok = await onSavePassword(user, value);
+      if (ok === false) return;
+      setPasswordEdit(null);
+      setPasswordDraft("");
+      setPasswordVisible(false);
+      setPasswordSaved(user);
+    } finally {
+      setPasswordBusy(false);
+    }
+  }
   const term = query.trim().toLowerCase();
   const matches = (...values: string[]) => values.some(value => value.toLowerCase().includes(term));
   const daily = tasks?.filter(t => t.kind === "daily-checkin") ?? [];
@@ -208,17 +243,49 @@ export default function AccountsView({
                     {(account.enabled || bound.length > 0) && related(bound)}
                   </div>
                 </div>
-                <input
-                  className="inline-pwd"
-                  type="password"
-                  value={account.password}
-                  placeholder="密码已保存"
-                  aria-label={`修改 ${name} 的密码`}
-                  title="输入新密码后离开此字段即可保存"
-                  onChange={(event) => onUpdate(account.user, { password: event.target.value })}
-                  onBlur={() => onSavePassword(account.user)}
-                  onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
-                />
+                {passwordEdit === account.user ? (
+                  <div className="account-password-editor">
+                    <PasswordField
+                      visible={passwordVisible}
+                      onToggle={() => setPasswordVisible((v) => !v)}
+                      inputClassName="inline-pwd"
+                      aria-label={`新密码 ${name}`}
+                      placeholder="输入新密码"
+                      autoComplete="new-password"
+                      value={passwordDraft}
+                      disabled={passwordBusy}
+                      onChange={(event) => setPasswordDraft(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void savePassword(account.user);
+                        }
+                        if (event.key === "Escape") cancelPasswordEdit();
+                      }}
+                    />
+                    <div className="account-password-actions">
+                      <button type="button" className="btn btn-primary btn-sm"
+                        disabled={!passwordDraft || passwordBusy}
+                        onClick={() => void savePassword(account.user)}>
+                        {passwordBusy ? "保存中…" : "保存密码"}
+                      </button>
+                      <button type="button" className="btn btn-ghost btn-sm" disabled={passwordBusy} onClick={cancelPasswordEdit}>
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="account-password">
+                    {passwordSaved === account.user ? (
+                      <span className="password-saved" role="status"><Check size={14} aria-hidden="true" />已保存</span>
+                    ) : (
+                      <span className="password-mask">•••••• 已保存</span>
+                    )}
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => startPasswordEdit(account.user)}>
+                      修改密码
+                    </button>
+                  </div>
+                )}
                 <div className="account-controls">
                   <label className="switch">
                     <input

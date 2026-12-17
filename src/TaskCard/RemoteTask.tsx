@@ -42,7 +42,7 @@ export default function RemoteTask({ task, snapshot, onRun, receipt }: {
       <div className="task-actions">
         {info.uncertain ? <button className="btn btn-ghost btn-sm" onClick={() => setOpen(true)}>查看结果</button> :
           <button className="btn btn-ghost btn-sm" onClick={run} disabled={blocked}><Play size={14} />{sending ? "提交中" : "执行"}</button>}
-        <button className="icon-btn" aria-label="查看云端任务详情" onClick={() => setOpen(true)}><Ellipsis size={17} /></button>
+        <button className="icon-btn" aria-label="查看云端任务详情" onClick={() => setOpen(true)}><Ellipsis size={17} aria-hidden="true" /></button>
       </div>
     </div>
     {receipt.selected && !open && <Receipt control={receipt} title={task.name} onDetails={() => setOpen(true)}

@@ -38,19 +38,22 @@ export function useAccountsSection({ cfg, setCfg, unsaved, notify, loadAll }: De
     }));
   }
 
-  /** 密码单向下行：输入新值才提交，空值表示不修改 */
-  async function savePassword(user: string) {
+  /** 密码单向下行：输入新值才提交，空值表示不修改。显式保存，保存结果返回给界面 */
+  async function savePassword(user: string, password?: string): Promise<boolean> {
     const acc = cfg.accounts.find((a) => a.user === user);
-    if (!acc || !acc.password) return;
-    // 密码存没存上，输入框都该回到「密码已保存」：重读配置时别再把它留住
+    const value = password ?? acc?.password ?? "";
+    if (!acc || !value) return false;
+    // 密码存没存上，输入框都该回到「已保存」：重读配置时别再把它留住
     unsaved.current.delete(accountEdit(user));
     try {
-      await api.setPassword(user, acc.password);
+      await api.setPassword(user, value);
       await loadAll();
       notify("密码已更新");
+      return true;
     } catch (e) {
       notify(`密码保存失败: ${e}`, "error");
       await loadAll();
+      return false;
     }
   }
 

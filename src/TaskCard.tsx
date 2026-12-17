@@ -28,13 +28,12 @@ import BaseDialog from "./BaseDialog";
 import Receipt, { type ReceiptControl } from "./TaskCard/任务回执";
 import { displayTime, nextCloudTime, taskResult, type CloudSnapshot } from "./planState";
 import { parseTimes } from "./timeEditor";
+import WeekdayPicker, { weekdayText as formatWeekdays } from "./WeekdayPicker";
 import { STEP_LIMIT } from "./normalize";
 import { balanceText, stepText, uncertainStep, zeppDeviceStatus } from "./执行明细";
 import { useTwoStep } from "./useTwoStep";
 import { useLocalDay } from "./useNow";
 import type { Notify } from "./App/useToast";
-
-const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"];
 
 interface Props {
   receipt?: ReceiptControl;
@@ -190,8 +189,8 @@ export default function TaskCard({
     setConfirmLeave(false);
     const parsedTimes = timeDraft === null ? { times: draft.schedule.times, error: null } : parseTimes(timeDraft);
     if (!draft.name.trim()) { setSaveError("请填写任务名称"); return; }
-    if (parsedTimes.error) { setSaveError("请检查执行时点格式"); return; }
-    if (!parsedTimes.times.length) { setSaveError("请至少设置一个执行时点"); return; }
+    if (parsedTimes.error) { setSaveError("请检查执行时间格式"); return; }
+    if (!parsedTimes.times.length) { setSaveError("请至少设置一个执行时间"); return; }
     if (!draft.schedule.weekdays.length) { setSaveError("请至少选择一天"); return; }
     if (draft.kind === "zepp-step" && (!Number.isFinite(draft.min_step) || !Number.isFinite(draft.max_step) || draft.min_step < 0 || draft.max_step > STEP_LIMIT || draft.min_step > draft.max_step)) {
       setSaveError("步数范围需在 0–100000 之间，最小值不能大于最大值"); return;
@@ -359,11 +358,8 @@ export default function TaskCard({
     onNotify(`已按每 ${intervalHours} 小时填充 ${out.length} 个时间点`);
   }
 
-  const weekdayText =
-    task.schedule.weekdays.length === 7
-      ? "每天"
-      : task.schedule.weekdays.map((d) => `周${WEEK_LABELS[d]}`).join("、");
-  const jitterText = task.schedule.jitter_mins > 0 ? `+0~${task.schedule.jitter_mins} 分` : "准点";
+  const weekdayText = formatWeekdays(task.schedule.weekdays);
+  const jitterText = task.schedule.jitter_mins > 0 ? `随机延迟 0–${task.schedule.jitter_mins} 分钟` : "准点";
   const timeText = task.schedule.times.join(" / ");
   const { previousAccount, accountChanged, info, useCloudResult, summary, attention, uncertain: pendingResult } =
     resultState ?? taskResult(task, record, snapshot, task.kind === "daily-checkin" ? task.name :
@@ -441,7 +437,7 @@ export default function TaskCard({
     <div className="task" data-task-id={task.id}>
       <div className="task-head">
         <div className="task-identity">
-          <span className={"task-tile tile-" + task.kind}><Tile size={19} /></span>
+          <span className={"task-tile tile-" + task.kind} aria-hidden="true"><Tile size={19} /></span>
           <div className="task-main">
             <button className="task-name" onClick={() => setOpen(true)}>{task.name || KIND_LABEL[task.kind]}</button>
             <div className="task-tags">
@@ -449,8 +445,8 @@ export default function TaskCard({
                 <button type="button" aria-pressed={cloudOn} disabled={locked || blocked || !cloudOffered}
                   title={cloudOn ? "切回本地执行" : cloudReason ?? "切换到云端，将" + uploadHint}
                   onClick={() => requestLocation(!cloudOn)}>
-                  {cloudOn ? <Cloud size={13} /> : <Monitor size={13} />}{cloudOn ? "云端" : "本地"}
-                  {cloudOffered && <ChevronDown size={11} />}
+                  {cloudOn ? <Cloud size={13} aria-hidden="true" /> : <Monitor size={13} aria-hidden="true" />}{cloudOn ? "云端" : "本地"}
+                  {cloudOffered && <ChevronDown size={11} aria-hidden="true" />}
                 </button>
               </div>}
               <span>{account}</span>
@@ -462,7 +458,7 @@ export default function TaskCard({
           <span>{timeText ? [weekdayText, shortTime, task.schedule.jitter_mins ? jitterText : ""].filter(Boolean).join(" · ") : "未设置执行时间"}</span>
         </button>
         <button className="task-result" aria-expanded={receipt?.selected} title="查看执行回执" onClick={receipt?.toggle ?? (() => setOpen(true))}>
-          <strong className={tone}>{tone === "ok" ? <CircleCheck size={14} /> : tone === "warn" ? <CircleAlert size={14} /> : <History size={14} />}{notice || headline}</strong>
+          <strong className={tone}>{tone === "ok" ? <CircleCheck size={14} aria-hidden="true" /> : tone === "warn" ? <CircleAlert size={14} aria-hidden="true" /> : <History size={14} aria-hidden="true" />}{notice || headline}</strong>
           <span>{[resultTime, notice ? (record || useCloudResult ? summary : "") : context].filter(Boolean).join(" · ") || (task.enabled ? "查看详情" : "定时执行已关闭")}</span>
         </button>
         <div className="task-actions">
@@ -550,14 +546,14 @@ export default function TaskCard({
             </label>
             <span>{task.enabled ? "启用计划" : "已暂停"}</span>
             <button type="button" className="btn btn-sm btn-danger" title={removeArmed ? "确认删除任务" : "删除任务"} onClick={onRemove}>
-              <Trash2 size={14} />{removeArmed ? "确认删除" : "删除任务"}
+              <Trash2 size={14} aria-hidden="true" />{removeArmed ? "确认删除" : "删除任务"}
             </button>
           </div>
           {removeArmed && <p className="hint">再次点击将删除「{task.name}」及其计划。</p>}
           <label className="field"><span>任务名称</span>
             <input className="drawer-name" value={draft.name} aria-label="任务名称" maxLength={100} onChange={e => patchDraft({ name: e.target.value })} />
           </label>
-          <p className="hint">{draft.schedule.weekdays.length === 7 ? "每天" : draft.schedule.weekdays.map((d) => `周${WEEK_LABELS[d]}`).join("、")} · {draft.schedule.jitter_mins > 0 ? `+0~${draft.schedule.jitter_mins} 分` : "准点"} · {task.cloud ? (snapshot?.task?.timezone || "云端时区待同步") : status?.next_run || next}</p>
+          <p className="hint">{formatWeekdays(draft.schedule.weekdays)} · {draft.schedule.jitter_mins > 0 ? `随机延迟 0–${draft.schedule.jitter_mins} 分钟` : "准点"} · {task.cloud ? (snapshot?.task?.timezone || "云端时区待同步") : status?.next_run || next}</p>
           <div className="field" ref={scheduleField}>
             <span>执行时间</span>
             <TimeEditor
@@ -569,25 +565,11 @@ export default function TaskCard({
           </div>
 
           <div className="field">
-            <span>生效星期</span>
-            <div className="week-row">
-              {WEEK_LABELS.map((label, d) => (
-                <button
-                  key={d}
-                  className="week-pill"
-                  aria-pressed={draft.schedule.weekdays.includes(d)}
-                  onClick={() => {
-                    const current = draft.schedule.weekdays;
-                    const next = current.includes(d) ? current.filter((x) => x !== d) : [...current, d].sort((a, b) => a - b);
-                    if (!next.length) { onNotify("至少要选一天，否则不会自动执行", "error"); return; }
-                    patchDraftSchedule({ weekdays: next });
-                  }}
-                  title={`周${label}`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            <span>重复星期</span>
+            <WeekdayPicker
+              value={draft.schedule.weekdays}
+              onChange={(weekdays) => patchDraftSchedule({ weekdays })}
+            />
           </div>
 
           {task.kind === "daily-checkin" && (

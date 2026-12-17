@@ -1,6 +1,6 @@
 import "./secondary.css";
 import { memo, useLayoutEffect, useMemo, useState } from "react";
-import { Check, CircleAlert, History, Minus, Trash2 } from "lucide-react";
+import { Check, CircleAlert, History, Minus, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
 import type { LastRun, RunRecord, TaskConfig } from "../../api";
 import { balanceText, runVerdict, stepText, uncertainStep } from "../../执行明细";
 import { checkinDetail, checkinTone, retryText } from "../../checkin";
@@ -34,12 +34,14 @@ function describe(record: RunRecord) {
 
 function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: Props) {
   const [filter, setFilter] = useState(empty);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const items = useMemo(() => logs.map(describe).sort((a, b) => b.record.time.localeCompare(a.record.time)), [logs]);
   const accountGroups = useMemo(() => accountResults(logs, localDay()), [logs]);
   const accounts = new Map<string, string>();
   const devices = new Set<string>(filter.device ? [filter.device] : []);
   const query = filter.query.trim().toLowerCase();
   const hasFilters = filter.status !== "全部" || Boolean(filter.account || filter.device || filter.date || filter.query);
+  const activeCount = (filter.status !== "全部" ? 1 : 0) + (filter.account ? 1 : 0) + (filter.device ? 1 : 0) + (filter.date ? 1 : 0);
   for (const { source, rows } of items) {
     devices.add(source);
     for (const row of rows) {
@@ -109,22 +111,68 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
       </div>
       {clearArmed && <p className="secondary-alert" role="alert">将永久清空全部执行日志，包括筛选外的记录。</p>}
       {(logs.length > 0 || hasFilters) && <div className="log-filters">
-        <div className="secondary-options" role="group" aria-label="执行结果">
-          {filters.map(status => <button key={status} aria-pressed={filter.status === status} onClick={() => setFilter({ ...filter, status })}>
-            {status} {status === "全部" ? items.length : items.filter(i => status === "失败" ? i.failed : i.pending).length}
-          </button>)}
+        <div className="log-search-row">
+          <label className="task-search">
+            <Search size={15} aria-hidden="true" />
+            <input type="search" aria-label="搜索日志任务或账号" placeholder="搜索任务或账号" value={filter.query} onChange={e => setFilter({ ...filter, query: e.target.value })} />
+          </label>
+          <button
+            type="button"
+            className="btn btn-ghost filter-toggle"
+            aria-expanded={filtersOpen}
+            aria-controls="log-filter-panel"
+            onClick={() => setFiltersOpen((open) => !open)}
+          >
+            <SlidersHorizontal size={14} aria-hidden="true" />
+            筛选
+            {activeCount > 0 && <span className="filter-count" aria-label={`${activeCount} 项已选`}>{activeCount}</span>}
+          </button>
+          {hasFilters && <button className="btn btn-ghost btn-sm" onClick={() => setFilter(empty)}>清除筛选</button>}
         </div>
-        <input type="search" aria-label="搜索日志任务或账号" placeholder="搜索任务或账号" value={filter.query} onChange={e => setFilter({ ...filter, query: e.target.value })} />
-        <select aria-label="筛选账号" value={filter.account} onChange={e => setFilter({ ...filter, account: e.target.value })}>
-          <option value="">全部账号</option>
-          {[...accounts].map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select>
-        <select aria-label="筛选设备" value={filter.device} onChange={e => setFilter({ ...filter, device: e.target.value })}>
-          <option value="">全部设备</option>
-          {[...devices].map(d => <option key={d}>{d}</option>)}
-        </select>
-        <input type="date" aria-label="执行日期" value={filter.date} onChange={e => setFilter({ ...filter, date: e.target.value })} />
-        <button className="btn btn-ghost btn-sm" disabled={!hasFilters} onClick={() => setFilter(empty)}>清除筛选</button>
+        {(activeCount > 0) && <div className="filter-chips" role="group" aria-label="已选筛选条件">
+          {filter.status !== "全部" && (
+            <button type="button" className="filter-chip" aria-label={`移除筛选 状态 ${filter.status}`}
+              onClick={() => setFilter({ ...filter, status: "全部" })}>
+              状态：{filter.status}<X size={13} aria-hidden="true" />
+            </button>
+          )}
+          {filter.account && (
+            <button type="button" className="filter-chip" aria-label="移除筛选 账号"
+              onClick={() => setFilter({ ...filter, account: "" })}>
+              账号：{accounts.get(filter.account) || filter.account}<X size={13} aria-hidden="true" />
+            </button>
+          )}
+          {filter.device && (
+            <button type="button" className="filter-chip" aria-label="移除筛选 设备"
+              onClick={() => setFilter({ ...filter, device: "" })}>
+              设备：{filter.device}<X size={13} aria-hidden="true" />
+            </button>
+          )}
+          {filter.date && (
+            <button type="button" className="filter-chip" aria-label="移除筛选 日期"
+              onClick={() => setFilter({ ...filter, date: "" })}>
+              日期：{filter.date}<X size={13} aria-hidden="true" />
+            </button>
+          )}
+        </div>}
+        {filtersOpen && <div className="log-filter-panel" id="log-filter-panel">
+          <div className="secondary-options" role="group" aria-label="执行结果">
+            {filters.map(status => <button key={status} aria-pressed={filter.status === status} onClick={() => setFilter({ ...filter, status })}>
+              {status} {status === "全部" ? items.length : items.filter(i => status === "失败" ? i.failed : i.pending).length}
+            </button>)}
+          </div>
+          <div className="log-filter-fields">
+            <select aria-label="筛选账号" value={filter.account} onChange={e => setFilter({ ...filter, account: e.target.value })}>
+              <option value="">全部账号</option>
+              {[...accounts].map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+            <select aria-label="筛选设备" value={filter.device} onChange={e => setFilter({ ...filter, device: e.target.value })}>
+              <option value="">全部设备</option>
+              {[...devices].map(d => <option key={d}>{d}</option>)}
+            </select>
+            <input type="date" aria-label="执行日期" value={filter.date} onChange={e => setFilter({ ...filter, date: e.target.value })} />
+          </div>
+        </div>}
       </div>}
       <AccountAssets logs={logs} accountKey={filter.account} query={filter.query} onViewLog={id => {
         setFilter(empty);

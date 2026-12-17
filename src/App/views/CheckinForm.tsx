@@ -232,7 +232,7 @@ export default function CheckinForm({
           </select>
         </label>
       )}
-      <div className="field">
+      <div className="field" role="group" aria-label="登录方式">
         <span>登录方式</span>
         <div className="field-row">
           {tpl.methods.map((m) => (

@@ -85,7 +85,7 @@
 
 .field { display: grid; align-content: start; gap: 6px; min-width: 0; }
 .field > span:first-child { color: var(--text-2); font-size: var(--fs-xs); font-weight: 600; }
-.field-row, .time-add-row, .toggle-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.field-row, .toggle-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
 .field-row select { width: auto; }
 .week-row, .time-chips { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -100,7 +100,6 @@
 .week-pill:hover { border-color: var(--border-strong); }
 .week-pill[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-soft); border-color: var(--accent-line); }
 .time-picker { display: grid; gap: 7px; }
-.time-select { width: 58px; font-variant-numeric: tabular-nums; }
 .time-colon { color: var(--text-3); font-family: var(--font-mono); }
 .time-chip {
   display: inline-flex;

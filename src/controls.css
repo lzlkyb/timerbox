@@ -1,0 +1,105 @@
+/* 共用交互控件：密码显隐、数字输入、随机延迟、重复星期、单选卡片与触屏热区 */
+
+.password-field { display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%; }
+.password-field > input { flex: 1 1 auto; min-width: 0; }
+.password-toggle:not(.btn) {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: var(--text-2);
+  transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+.password-toggle:not(.btn):hover { background: var(--surface-3); color: var(--text); border-color: var(--border-strong); }
+
+.number-field { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.number-field input { width: 104px; max-width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
+.number-unit { color: var(--text-3); font-size: var(--fs-sm); white-space: nowrap; }
+.number-field.is-error input { border-color: var(--danger); }
+.number-field .field-error { flex-basis: 100%; margin: 0; color: var(--danger); font-size: var(--fs-xs); line-height: 1.45; }
+
+.preset-row, .week-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.preset-btn, .week-preset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+.preset-btn:hover, .week-preset:hover { border-color: var(--border-strong); color: var(--text); }
+.preset-btn[aria-pressed="true"], .week-preset[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+
+.random-delay { display: grid; gap: 6px; min-width: 0; }
+.delay-custom { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: var(--fs-xs); }
+.delay-custom > .number-field { flex: 1 1 auto; }
+.delay-custom input { width: 76px; }
+.random-delay .hint { margin: 0; font-size: 11px; line-height: 1.5; }
+.random-delay .field-error { margin: 0; color: var(--danger); font-size: var(--fs-xs); }
+
+.week-picker { display: grid; gap: 6px; min-width: 0; }
+.week-picker .week-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.week-note { margin: 0; color: var(--warn); font-size: var(--fs-xs); }
+
+.choice-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.choice-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  cursor: pointer;
+  transition: border-color var(--t-fast), background var(--t-fast);
+}
+.choice-card:hover { border-color: var(--border-strong); }
+.choice-card:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.choice-card input { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
+.choice-card strong { display: block; color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.choice-card small { display: block; margin-top: 2px; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.45; }
+@media (max-width: 480px) {
+  .choice-cards { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 触屏设备：视觉尺寸尽量不变，热区统一放大到 44px 以上，输入字号 16px 防 iOS 自动缩放 */
+@media (pointer: coarse) {
+  .btn, .icon-btn, .week-pill, .week-preset, .preset-btn, .time-quick-btn,
+  .account-pick, .secondary-options button, .theme-choices button,
+  .account-add-choice, .account-add-platforms button, .create-types button {
+    min-height: 44px;
+  }
+  .btn-sm { min-height: 44px; padding-block: 8px; }
+  .icon-btn { width: 44px; min-height: 44px; }
+  .task-actions .btn { min-height: 44px; }
+  .task-receipt .drawer-result .btn { min-height: 40px; }
+  .week-pill { min-width: 44px; min-height: 44px; }
+  .time-chip-x { width: 40px; height: 40px; }
+  .time-chip { padding-block: 5px; }
+  .switch { width: 48px; height: 44px; }
+  .switch .track { inset: 10px 0; }
+  .switch .track::before { width: 16px; height: 16px; inset: 4px auto auto 4px; }
+  .switch input:checked + .track::before { transform: translateX(24px); }
+  .password-toggle:not(.btn) { min-width: 44px; min-height: 44px; }
+  input:not([type="checkbox"]):not([type="radio"]), select, textarea { font-size: 16px; }
+  .account-add-back { min-height: 44px; padding-block: 8px; }
+  .filter-chip, .filter-toggle { min-height: 44px; }
+}

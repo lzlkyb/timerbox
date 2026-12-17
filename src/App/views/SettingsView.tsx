@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { MODE_LABEL, THEME_MODES, type ThemeMode } from "../../theme";
 import "./secondary.css";
 import { GAP_LIMIT } from "../../normalize";
+import NumberField from "../../NumberField";
 import CloudInsecureNotice from "../CloudInsecureNotice";
 import CloudVersion from "./CloudVersion";
 import type { CloudCtl } from "../useCloud";
@@ -133,20 +134,23 @@ export default function SettingsView({
         <div className="setting-row">
           <div>
             <label htmlFor="account-gap">任务内账号间隔</label>
-            <p id="account-gap-hint">两次账号执行之间的等待时间，可降低请求过于频繁的概率。</p>
+            <p id="account-gap-hint">两次账号执行之间的等待时间，可降低请求过于频繁的概率。范围 0–{GAP_LIMIT} 秒。</p>
           </div>
           <div className="setting-unit">
-            <input
+            <NumberField
               id="account-gap"
-              aria-describedby="account-gap-unit account-gap-hint"
-              type="number"
+              label="任务内账号间隔"
+              unit="秒"
+              unitId="account-gap-unit"
               min={0}
               max={GAP_LIMIT}
               value={gapSeconds}
+              describedBy="account-gap-unit account-gap-hint"
+              onChange={(value) => {
+                if (value >= 0 && value <= GAP_LIMIT) onGapChange(String(value));
+              }}
               onBlur={onGapBlur}
-              onChange={(e) => onGapChange(e.target.value)}
             />
-            <span id="account-gap-unit">秒</span>
           </div>
         </div>
       </div>
