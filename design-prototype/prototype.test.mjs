@@ -133,11 +133,33 @@ test('account page searches linked accounts and adds a Zepp Life account', () =>
     const search = t.document.querySelector('[data-account-search]');
     search.value = 'AgentRouter'; search.dispatchEvent(new t.dom.window.Event('input', { bubbles: true }));
     assert.match(t.document.querySelector('#app').textContent, /AgentRouter/);
-    assert.doesNotMatch(t.document.querySelector('#app').textContent, /lin@example.com/);
+    const accountGroups = [...t.document.querySelectorAll('.panel')].map(p => p.textContent).join('');
+    assert.doesNotMatch(accountGroups, /lin@example\.com/);
     t.click('add');
     t.document.querySelector('[name=label]').value = 'demo-zepp';
     t.document.querySelector('[name=password]').value = 'demo-password';
     t.submit();
     assert.match(t.document.querySelector('#app').textContent, /Zepp Life · demo-zepp/);
+  } finally { t.dom.window.close(); }
+});
+
+test('same-platform assets and execution records stay tied to their login account', () => {
+  const t = start();
+  try {
+    t.click('go:0'); t.click('go:0:执行日志');
+    const workbuddyCards = [...t.document.querySelectorAll('.wallet-card')].filter(card => card.textContent.includes('WorkBuddy'));
+    assert.equal(workbuddyCards.length, 2);
+    assert.match(workbuddyCards[0].textContent, /lin@example\.com[\s\S]*3,820/);
+    assert.match(workbuddyCards[1].textContent, /demo2@example\.com[\s\S]*1,240/);
+
+    const accountSelect = t.document.querySelector('[data-log-account]');
+    accountSelect.value = '8';
+    accountSelect.dispatchEvent(new t.dom.window.Event('change', { bubbles: true }));
+    const historyPanel = [...t.document.querySelectorAll('.panel')].find(panel => panel.querySelector('.panel-head h2')?.textContent === '执行记录');
+    assert.equal(historyPanel.querySelectorAll('.setting-row').length, 1);
+    assert.match(historyPanel.textContent, /demo2@example\.com/);
+    assert.doesNotMatch(historyPanel.textContent, /lin@example\.com/);
+    t.click('log:2');
+    assert.match(t.document.querySelector('dialog').textContent, /demo2@example\.com/);
   } finally { t.dom.window.close(); }
 });
