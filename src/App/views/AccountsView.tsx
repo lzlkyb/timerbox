@@ -3,6 +3,7 @@ import "./secondary.css";
 import { CircleAlert, ShieldCheck, Info, Plus, Trash2, UserRound, UsersRound, Search, Gift } from "lucide-react";
 import { maskUser, type Account, type BindProgress, type DailySite, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
 import AccountAddModal from "./AccountAddModal";
+import { ZeppSteps } from "../../ZeppSteps";
 
 interface Props {
   active: boolean;
@@ -172,6 +173,7 @@ export default function AccountsView({
               <UsersRound size={24} aria-hidden="true" />
               <strong>还没有账号</strong>
               <span>添加 Zepp Life 账号后即可执行刷步任务。</span>
+              <ZeppSteps compact />
               <button className="btn btn-primary btn-sm" onClick={onOpenAdd}>
                 <Plus size={14} aria-hidden="true" />添加账号
               </button>
@@ -240,7 +242,7 @@ export default function AccountsView({
         </div>
         <p className="info-line">
           <Info size={16} aria-hidden="true" />
-          <span>在 Zepp Life 中绑定微信或支付宝后，步数才能同步到运动页。移除账号会同时清除其登录缓存。</span>
+          <span>在 Zepp Life App「我的 → 第三方接入」绑定微信或支付宝后，步数才能同步到运动页；虚拟测试设备会在首次刷步时自动绑定。移除账号会同时清除其登录缓存。</span>
         </p>
         </>}
       </section>

@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, SiteCheckinTask, SiteConnection, SiteTemplate, TaskConfig } from "./api";
+import type { Account, RunRecord, SiteCheckinTask, SiteConnection, SiteTemplate, TaskConfig } from "./api";
 import TaskCard from "./TaskCard";
 import { AUTO_DISARM_MS } from "./useTwoStep";
 
@@ -85,6 +85,7 @@ async function mount(
     tasks?: TaskConfig[];
     templates?: SiteTemplate[];
     handingOff?: boolean;
+    record?: RunRecord;
     onSetCloud?: (task: TaskConfig, enabled: boolean) => Promise<void>;
     onChange?: (patch: unknown) => void;
     onCommit?: (taskDraft?: TaskConfig) => Promise<boolean>;
@@ -94,6 +95,7 @@ async function mount(
     root.render(
       <TaskCard
         task={task}
+        record={over.record}
         connections={connections}
         templates={over.templates ?? [tpl]}
         binding={binding}
@@ -326,6 +328,40 @@ describe("刷步任务卡", () => {
     const select = host.querySelector<HTMLSelectElement>('select[aria-label="执行账号"]')!;
     expect(select.disabled).toBe(true);
     expect(host.textContent).toContain("由云端执行的任务不能直接换绑账号，请先切回本机再改。");
+  });
+
+  it("首次自动绑定后回执显示设备已绑定，并提示检查微信授权", async () => {
+    const record: RunRecord = {
+      id: "r1", time: "2026-12-17 08:30:00", trigger: "定时", task_id: zeppTask.id, task_name: zeppTask.name,
+      success: 1, failed: 0,
+      results: [{
+        user: "138***1111", success: true, step: 18690, cloud_step: 18690, device: "小米手环 2",
+        message: "写入 18690 步 [success] · 回读校验通过 · 已自动绑定测试设备", elapsed_ms: 10, from_cache: true,
+      }],
+    };
+    await mount(zeppTask, [], false, { record });
+    await expand();
+    const line = host.querySelector(".zepp-device-line");
+    expect(line?.textContent).toContain("设备：小米手环 2");
+    expect(line?.textContent).toContain("已绑定");
+    expect(line?.textContent).toContain("本次自动绑定");
+    expect(host.querySelector(".zepp-aftercare")?.textContent).toContain("我的 → 第三方接入");
+  });
+
+  it("关闭自动绑定且账号无设备时，回执明确标出设备未绑定", async () => {
+    const record: RunRecord = {
+      id: "r2", time: "2026-12-17 08:30:00", trigger: "定时", task_id: zeppTask.id, task_name: zeppTask.name,
+      success: 0, failed: 1,
+      results: [{
+        user: "138***1111", success: false, step: null, cloud_step: null, device: "",
+        message: "账号未绑定任何设备，且已关闭自动绑定测试设备", elapsed_ms: 10, from_cache: false,
+      }],
+    };
+    await mount({ ...zeppTask, auto_bind: false }, [], false, { record });
+    await expand();
+    const line = host.querySelector(".zepp-device-line.unbound");
+    expect(line?.textContent).toContain("设备：未绑定");
+    expect(line?.textContent).toContain("微信运动不会同步");
   });
 });
 

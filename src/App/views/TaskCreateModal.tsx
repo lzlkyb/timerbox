@@ -23,6 +23,7 @@ import type { Notify } from "../useToast";
 import CheckinForm from "./CheckinForm";
 import WorkbuddyLogin, { type WorkbuddyLoginHandle } from "./WorkbuddyLogin";
 import XingchiLogin, { type XingchiLoginHandle } from "./XingchiLogin";
+import { ackZeppSteps, ZeppSteps, zeppStepsAcked, type ZeppChecks } from "../../ZeppSteps";
 
 import { TimeEditor } from "../../TimePicker";
 import { parseTimes, previewSchedule } from "../../timeEditor";
@@ -136,6 +137,9 @@ export default function TaskCreateModal({
   const [picked, setPicked] = useState<string[]>(() =>
     enabledZepp.length === 1 ? [enabledZepp[0].id] : [],
   );
+  // 刷步三步引导：只在首次创建时自动展开，确认过之后收成一行入口
+  const [zeppGuide, setZeppGuide] = useState(() => !zeppStepsAcked());
+  const [zeppChecks, setZeppChecks] = useState<ZeppChecks>([false, false]);
   function togglePicked(id: string) {
     setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
@@ -270,7 +274,9 @@ export default function TaskCreateModal({
         if (current) await onAddTask(kind, undefined, auth);
         else await onAddTask(kind, undefined, auth, plan);
       } else {
-        await onAddTask(kind, kind === "manual-checkin" ? manualSite : undefined, undefined, plan);
+        const id = await onAddTask(kind, kind === "manual-checkin" ? manualSite : undefined, undefined, plan);
+        // 首次创建刷步任务后引导就不再自动展开：之后仍可从折叠入口查看
+        if (id && kind === "zepp-step") ackZeppSteps();
       }
     } catch (e) {
       onNotify(e instanceof Error ? e.message : String(e), "error");
@@ -339,6 +345,17 @@ export default function TaskCreateModal({
                     <p className="hint">将按所选账号分别创建任务，名称自动带上脱敏账号；之后可以单独调整每条任务的时间和步数。</p>
                   )}
                 </div>
+              ))}
+              {kind === "zepp-step" && enabledZepp.length > 0 && (zeppGuide ? (
+                <>
+                  <ZeppSteps checks={zeppChecks} onCheck={setZeppChecks} compact />
+                  <p className="hint">步数写入成功但微信没收到？多半是第 2 步没做。</p>
+                </>
+              ) : (
+                <button type="button" className="zepp-guide-toggle" aria-expanded={false}
+                  onClick={() => setZeppGuide(true)}>
+                  查看刷步前的准备步骤（前 2 步需在 Zepp Life App 完成）
+                </button>
               ))}
               {kind === "daily-checkin" && <div className="checkin-form">
                 <label className="field"><span>签到平台</span>

@@ -111,3 +111,72 @@
   color: var(--text-2);
 }
 .wb-spin { animation: spin 1s linear infinite; }
+
+/* 刷步三步引导：添加账号弹窗、新建任务弹窗、任务详情共用 */
+.zepp-steps {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+.zepp-steps-title { margin: 0; color: var(--text); font-size: var(--fs-sm); font-weight: 600; }
+.zepp-step { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; align-items: start; }
+.zepp-check { width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); cursor: pointer; }
+.zepp-mark {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: 650;
+}
+.zepp-step.auto .zepp-mark { background: var(--ok-soft); color: var(--ok); }
+.zepp-step.done .zepp-step-title { color: var(--ok); }
+.zepp-step-body { display: grid; gap: 2px; min-width: 0; }
+.zepp-step-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--text); font-size: var(--fs-sm); line-height: 1.45; }
+.zepp-badge {
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--ok-soft);
+  color: var(--ok);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.zepp-step-desc { margin: 0; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.5; }
+.zepp-guide-toggle {
+  justify-self: start;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+}
+.zepp-guide-toggle:hover { color: var(--text); }
+.zepp-device-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.zepp-device-line .zepp-badge { flex: none; }
+.zepp-device-line.unbound { color: var(--warn); background: var(--warn-soft); }
+.zepp-aftercare { margin: 6px 0 0; color: var(--text-2); font-size: var(--fs-xs); line-height: 1.55; }
+.empty .zepp-steps { justify-self: stretch; width: min(100%, 420px); margin-top: 6px; text-align: left; }

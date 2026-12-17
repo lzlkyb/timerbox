@@ -29,7 +29,7 @@ import Receipt, { type ReceiptControl } from "./TaskCard/任务回执";
 import { displayTime, nextCloudTime, taskResult, type CloudSnapshot } from "./planState";
 import { parseTimes } from "./timeEditor";
 import { STEP_LIMIT } from "./normalize";
-import { balanceText, stepText, uncertainStep } from "./执行明细";
+import { balanceText, stepText, uncertainStep, zeppDeviceStatus } from "./执行明细";
 import { useTwoStep } from "./useTwoStep";
 import { useLocalDay } from "./useNow";
 import type { Notify } from "./App/useToast";
@@ -389,6 +389,30 @@ export default function TaskCard({
   const shortTime = task.schedule.times.length > 1 ? task.schedule.times.length + " 个时点" : timeText;
   const account = bound?.account_label || target?.label || (task.kind === "zepp-step" ? zeppLabel : "") || siteLabel || (claiming ? "自动领取" : auditing ? "只核验到账" : KIND_LABEL[task.kind]);
 
+  // 刷步设备状态：首次成功后显示绑定的设备，没绑上时明确提示
+  const deviceStatus = task.kind === "zepp-step"
+    ? zeppDeviceStatus(useCloudResult ? undefined : record, useCloudResult ? info.detail : undefined)
+    : { state: "unknown" as const };
+  const deviceLine = task.kind === "zepp-step" && deviceStatus.state !== "unknown" ? (
+    deviceStatus.state === "bound" ? (
+      <p className="zepp-device-line">
+        <span>设备：{deviceStatus.device || "测试设备"}</span>
+        <span className="zepp-badge">已绑定</span>
+        {deviceStatus.autoBound && <span>本次自动绑定</span>}
+      </p>
+    ) : (
+      <p className="zepp-device-line unbound">
+        <span>设备：未绑定</span>
+        <span>微信运动不会同步，请检查自动绑定设置或重新执行</span>
+      </p>
+    )
+  ) : null;
+  const zeppAftercare = task.kind === "zepp-step" && (record || useCloudResult) ? (
+    <p className="zepp-aftercare">
+      步数写入成功但微信运动还没收到？请确认 Zepp Life App「我的 → 第三方接入」里已开启微信。
+    </p>
+  ) : null;
+
   const result = (open || receipt?.selected) && <div className="drawer-result">
     <strong className={tone}>{notice || (record && record.results.length > 1 ? summary : headline)}</strong>
     {notice && <p>{pending ? progress : handingOff ? "等待交接回执，确认前本机暂停执行" : summary}</p>}
@@ -403,7 +427,13 @@ export default function TaskCard({
         {!uncertainStep(r) && <div className="receipt-readings">{stepText(r, true).split(" · ").filter(Boolean).map((text, n) => <span key={n}>{text}</span>)}</div>}
         <p>{r.message}</p>
       </div>)}
+      {deviceLine}
+      {zeppAftercare}
       {onViewLog && <button className="btn btn-ghost btn-sm" onClick={() => { if (open) setOpen(false); onViewLog(record.id); }}>查看执行日志</button>}
+    </>}
+    {!record && useCloudResult && <>
+      {deviceLine}
+      {zeppAftercare}
     </>}
   </div>;
 

@@ -225,4 +225,55 @@ describe("新建任务弹窗", () => {
     });
     expect(toast()).toContain("已添加「刷步」任务");
   });
+
+  it("首次新建刷步任务默认展开三步引导，两步都勾选后创建会记住不再自动展开", async () => {
+    backend.config = config({
+      accounts: [{ id: "acc-1", user: "13800001111", password: "pw", enabled: true }],
+      tasks: [],
+    });
+    await mount();
+    await click("新建任务");
+    const form = host.querySelector('[role="dialog"] form')!;
+    expect(form.querySelector(".zepp-steps")).not.toBeNull();
+    expect(form.textContent).toContain("注册 Zepp Life 账号");
+    expect(form.textContent).toContain("我的 → 第三方接入 → 微信");
+    expect(form.textContent).toContain("软件自动");
+    expect(form.textContent).toContain("步数写入成功但微信没收到？多半是第 2 步没做。");
+    await act(async () => { form.querySelector<HTMLInputElement>('input[aria-label="注册 Zepp Life 账号"]')!.click(); });
+    await act(async () => { form.querySelector<HTMLInputElement>('input[aria-label="绑定微信运动"]')!.click(); });
+    await click("创建任务");
+    expect(localStorage.getItem("timerbox.zeppStepsAck")).toBe("1");
+
+    // 再次打开展开态变成一行入口，点击后才重新展开
+    await click("新建任务");
+    const again = host.querySelector('[role="dialog"] form')!;
+    expect(again.querySelector(".zepp-steps")).toBeNull();
+    const toggle = again.querySelector<HTMLButtonElement>(".zepp-guide-toggle")!;
+    expect(toggle.textContent).toContain("查看刷步前的准备步骤");
+    await act(async () => { toggle.click(); });
+    expect(again.querySelector(".zepp-steps")).not.toBeNull();
+  });
+
+  it("已确认过引导时新建刷步任务只露一行入口", async () => {
+    localStorage.setItem("timerbox.zeppStepsAck", "1");
+    backend.config = config({
+      accounts: [{ id: "acc-1", user: "13800001111", password: "pw", enabled: true }],
+      tasks: [],
+    });
+    await mount();
+    await click("新建任务");
+    const form = host.querySelector('[role="dialog"] form')!;
+    expect(form.querySelector(".zepp-steps")).toBeNull();
+    expect(form.querySelector(".zepp-guide-toggle")).not.toBeNull();
+  });
+
+  it("没有启用账号时不显示刷步引导", async () => {
+    backend.config = config({ accounts: [], tasks: [] });
+    await mount();
+    await click("新建任务");
+    const form = host.querySelector('[role="dialog"] form')!;
+    expect(form.querySelector(".zepp-steps")).toBeNull();
+    expect(form.querySelector(".zepp-guide-toggle")).toBeNull();
+    expect(form.textContent).toContain("还没有启用的 Zepp Life 账号");
+  });
 });

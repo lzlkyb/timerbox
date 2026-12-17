@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, CalendarCheck, Footprints, KeyRound, Monitor, X } from "lucide-react";
 import { useModalFocus } from "../../useModalFocus";
 import type { DailySite } from "../../api";
+import { ackZeppSteps, ZeppSteps, type ZeppChecks } from "../../ZeppSteps";
 
 interface Props {
   user: string;
@@ -28,6 +29,7 @@ export default function AccountAddModal({
 }: Props) {
   const [step, setStep] = useState<"choose" | "zepp">("choose");
   const [busy, setBusy] = useState(false);
+  const [checks, setChecks] = useState<ZeppChecks>([false, false]);
   const cardRef = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -45,6 +47,8 @@ export default function AccountAddModal({
     if (busy) return;
     setBusy(true);
     try {
+      // 两步都勾了：说明用户已完成首次准备，新建刷步任务时不再自动展开引导
+      if (checks[0] && checks[1]) ackZeppSteps();
       await onAdd();
     } finally {
       if (mounted.current) setBusy(false);
@@ -116,9 +120,7 @@ export default function AccountAddModal({
               onChange={(event) => onPassword(event.target.value)}
             />
           </label>
-          <p className="hint">
-            请用 Zepp Life App 注册的账号（不是小米账号）。首次使用请在 App 里「我的 → 第三方接入」绑定微信运动；从未绑定过设备的账号第一次刷步时软件会自动绑定一个虚拟测试设备，不需要再去第三方网站。
-          </p>
+          <ZeppSteps checks={checks} onCheck={setChecks} />
           <div className="modal-actions">
             <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
               取消

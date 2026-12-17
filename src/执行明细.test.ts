@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { balanceText } from "./执行明细";
-import type { CheckinResult } from "./api";
+import { balanceText, zeppDeviceStatus } from "./执行明细";
+import type { CheckinResult, RunRecord } from "./api";
 
 const result: CheckinResult = {
   site: "AgentRouter", template_id: "agentrouter-audit-checkin", template_version: 1,
@@ -27,5 +27,33 @@ describe("AgentRouter 到账显示", () => {
     };
     expect(balanceText(browser, true)).toBe("执行前余额 $10 · 余额净增 $20.5 · 剩余 $30.5");
     expect(balanceText({ ...result, outcome: { code: "unconfirmed", detail: "待核实" } })).toBe("剩余 $30.5");
+  });
+});
+
+describe("刷步设备状态", () => {
+  const record = (message: string, device: string): Pick<RunRecord, "results"> => ({
+    results: [{ user: "138***1111", success: true, step: 100, cloud_step: 100, device, message, elapsed_ms: 1, from_cache: true }],
+  });
+
+  it("本地回执带设备名时识别已绑定与本次自动绑定", () => {
+    expect(zeppDeviceStatus(record("写入 100 步 [success] · 已自动绑定测试设备", "小米手环 2")))
+      .toEqual({ state: "bound", device: "小米手环 2", autoBound: true });
+    expect(zeppDeviceStatus(record("写入 100 步 [success]", "小米手环 2")))
+      .toEqual({ state: "bound", device: "小米手环 2", autoBound: false });
+  });
+
+  it("未绑定设备与没有回执分开表达，不猜", () => {
+    expect(zeppDeviceStatus(record("账号未绑定任何设备，且已关闭自动绑定测试设备", "")))
+      .toEqual({ state: "unbound" });
+    expect(zeppDeviceStatus(undefined)).toEqual({ state: "unknown" });
+  });
+
+  it("云端回执从 detail 文案里解析设备名", () => {
+    expect(zeppDeviceStatus(undefined, "写入 100 步 · 设备 小米手环 2（已自动绑定测试设备） · 回读校验通过"))
+      .toEqual({ state: "bound", device: "小米手环 2", autoBound: true });
+    expect(zeppDeviceStatus(undefined, "写入 100 步 · 设备 小米手环 2 · 回读校验通过"))
+      .toEqual({ state: "bound", device: "小米手环 2", autoBound: false });
+    expect(zeppDeviceStatus(undefined, "账号未绑定任何设备，且已关闭自动绑定测试设备"))
+      .toEqual({ state: "unbound" });
   });
 });

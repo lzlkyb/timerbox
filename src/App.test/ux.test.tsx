@@ -226,6 +226,40 @@ describe("添加账号弹窗", () => {
     expect(dialog.textContent).toContain("第三方接入");
     expect(dialog.textContent).toContain("自动绑定一个虚拟测试设备");
     expect(dialog.textContent).toContain("不需要再去第三方网站");
+    // 三步引导带勾选框：前两步用户确认，第三步标「软件自动」
+    expect(dialog.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+    expect(dialog.querySelectorAll('input[aria-label="注册 Zepp Life 账号"]')).toHaveLength(1);
+    expect(dialog.querySelectorAll('input[aria-label="绑定微信运动"]')).toHaveLength(1);
+    expect(dialog.querySelector(".zepp-badge")?.textContent).toBe("软件自动");
+  });
+
+  it("添加账号时两步都勾选后保存，不再自动展开新建刷步任务的引导", async () => {
+    await mount();
+    await click("账号");
+    await click("添加账号");
+    await press(host.querySelector<HTMLButtonElement>(".account-add-choice"), "Zepp Life 刷步账号");
+    const dialog = host.querySelector('[role="dialog"]')!;
+    const fields = dialog.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])');
+    await type(fields[0], "guide@example.com");
+    await type(fields[1], "secret");
+    await act(async () => { dialog.querySelector<HTMLInputElement>('input[aria-label="注册 Zepp Life 账号"]')!.click(); });
+    await act(async () => { dialog.querySelector<HTMLInputElement>('input[aria-label="绑定微信运动"]')!.click(); });
+    await click("保存账号");
+    expect(localStorage.getItem("timerbox.zeppStepsAck")).toBe("1");
+  });
+
+  it("只勾选一步不算确认完成，不会记住引导已读", async () => {
+    await mount();
+    await click("账号");
+    await click("添加账号");
+    await press(host.querySelector<HTMLButtonElement>(".account-add-choice"), "Zepp Life 刷步账号");
+    const dialog = host.querySelector('[role="dialog"]')!;
+    const fields = dialog.querySelectorAll<HTMLInputElement>('input:not([type="checkbox"])');
+    await type(fields[0], "guide@example.com");
+    await type(fields[1], "secret");
+    await act(async () => { dialog.querySelector<HTMLInputElement>('input[aria-label="注册 Zepp Life 账号"]')!.click(); });
+    await click("保存账号");
+    expect(localStorage.getItem("timerbox.zeppStepsAck")).toBeNull();
   });
 
   it("提交成功后弹窗关闭，账号出现在列表里", async () => {

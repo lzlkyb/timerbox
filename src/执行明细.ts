@@ -98,3 +98,34 @@ export function latestRuns(logs: RunRecord[]) {
   }
   return { latest, byTask };
 }
+
+/**
+ * 刷步设备绑定状态：取最近一次执行回执里的设备名。
+ * 本地回执看 `device` 与 message 里的绑定说明，云端回执看 detail 文本。
+ * 没有回执或回执里看不出来时返回 unknown，不猜。
+ */
+export type ZeppDeviceStatus =
+  | { state: "bound"; device: string; autoBound: boolean }
+  | { state: "unbound" }
+  | { state: "unknown" };
+
+export function zeppDeviceStatus(
+  record?: Pick<RunRecord, "results">,
+  cloudDetail?: string,
+): ZeppDeviceStatus {
+  if (record && record.results.length > 0) {
+    const row = record.results[0];
+    if (row.message.includes("未绑定任何设备")) return { state: "unbound" };
+    const device = (row.device ?? "").trim();
+    if (device) {
+      return { state: "bound", device, autoBound: row.message.includes("已自动绑定测试设备") };
+    }
+  }
+  const detail = cloudDetail ?? "";
+  if (detail.includes("未绑定任何设备")) return { state: "unbound" };
+  const matched = detail.match(/设备\s+([^（·]+?)(?:（已自动绑定测试设备）|\s*·|\s*$)/);
+  if (matched?.[1]?.trim()) {
+    return { state: "bound", device: matched[1].trim(), autoBound: detail.includes("已自动绑定测试设备") };
+  }
+  return { state: "unknown" };
+}

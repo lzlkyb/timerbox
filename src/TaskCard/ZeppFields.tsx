@@ -132,6 +132,9 @@ export default function ZeppFields({
               <p className="hint">
                 从未绑定过设备的账号，第一次刷步会自动绑定一个虚拟测试设备（小米手环 2），否则微信运动不会同步。关闭后这类账号只会报「未绑定任何设备」。
               </p>
+              <p className="hint">
+                微信运动要生效还需在 Zepp Life App 完成两步：用 Zepp Life 账号登录（不是小米账号），再到「我的 → 第三方接入」绑定微信。
+              </p>
             </>
           )}
     </>
