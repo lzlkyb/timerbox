@@ -2,6 +2,8 @@
 
 ## 未发布
 
+## 0.6.0
+
 - 客户端支持自助注册：新增 `POST /api/app/register/code` 与 `POST /api/app/register`，`/api/meta` 的 `registration` 改为读实时设置并新增 `register_open`。发码新增按 IP 限流（15 分钟 10 次），发信失败会回滚已占的配额与验证码记录；仍受原有全站小时配额约束。仅开放注册时可注册 free 套餐，旧客户端忽略新字段、旧服务端无该字段时客户端不显示注册入口；不改 API 版本与快照协议。
 - 登录失败缓存增加容量上限；注册邮件全站小时配额改为数据库事务预留，避免并发绕过。新增迁移 `0016_registration_mail_quota.sql`，只追加配额记录表。
 - 新生成的云端备份使用独立密钥进行 AES-256-GCM 认证加密，旧 `.db.gz` 备份仍可恢复；运维需安装备份加密依赖并安全保管 `TIMERBOX_BACKUP_KEY`。
