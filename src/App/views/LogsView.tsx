@@ -5,6 +5,8 @@ import type { LastRun, RunRecord, TaskConfig } from "../../api";
 import { balanceText, runVerdict, stepText, uncertainStep } from "../../执行明细";
 import { checkinDetail, checkinTone, retryText } from "../../checkin";
 import { useTwoStep } from "../../useTwoStep";
+import { accountResults, checkinAccount } from "../../accountResults";
+import AccountAssets, { localDay } from "./AccountAssets";
 
 interface Props {
   active: boolean;
@@ -22,7 +24,9 @@ const empty = { status: "全部", account: "", device: "", date: "", query: "" }
 function describe(record: RunRecord) {
   const { failed, pending, status, summary: totals } = runVerdict(record);
   const source = record.trigger === "云端" ? "云端" : "本机";
-  const rows = record.checkin ? [{ user: record.checkin.account, device: "" }] : record.results;
+  const identity = checkinAccount(record);
+  const rows = record.checkin ? [{ user: record.checkin.account, device: "", key: identity!.key, label: identity!.label }]
+    : record.results.map(row => ({ ...row, key: row.user, label: "Zepp Life · " + row.user }));
   const summary = record.checkin ? balanceText(record.checkin) || checkinDetail(record.checkin.outcome)
     : rows.length === 1 ? stepText(record.results[0]) || record.results[0].message : totals;
   return { record, failed, pending, source, status, rows, summary };
@@ -31,14 +35,15 @@ function describe(record: RunRecord) {
 function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: Props) {
   const [filter, setFilter] = useState(empty);
   const items = useMemo(() => logs.map(describe).sort((a, b) => b.record.time.localeCompare(a.record.time)), [logs]);
-  const accounts = new Set<string>(filter.account ? [filter.account] : []);
+  const accountGroups = useMemo(() => accountResults(logs, localDay()), [logs]);
+  const accounts = new Map<string, string>();
   const devices = new Set<string>(filter.device ? [filter.device] : []);
   const query = filter.query.trim().toLowerCase();
   const hasFilters = filter.status !== "全部" || Boolean(filter.account || filter.device || filter.date || filter.query);
   for (const { source, rows } of items) {
     devices.add(source);
     for (const row of rows) {
-      if (row.user) accounts.add(row.user);
+      if (row.user || row.key) accounts.set(row.key, accountGroups.find(group => group.key === row.key)?.label ?? row.label);
       if (row.device) devices.add(row.device);
     }
   }
@@ -49,8 +54,8 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
     const byDevice = filter.device && filter.device !== source;
     if (named && !filter.account && !byDevice) return true;
     return rows.some((row, index) => {
-      if (!named && !row.user.toLowerCase().includes(query)) return false;
-      if (filter.account && row.user !== filter.account || byDevice && row.device !== filter.device) return false;
+      if (!named && !row.label.toLowerCase().includes(query)) return false;
+      if (filter.account && row.key !== filter.account || byDevice && row.device !== filter.device) return false;
       if (record.checkin || filter.status === "全部") return true;
       const result = record.results[index];
       return filter.status === "待核实" ? uncertainStep(result) : !result.success && !uncertainStep(result);
@@ -112,7 +117,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
         <input type="search" aria-label="搜索日志任务或账号" placeholder="搜索任务或账号" value={filter.query} onChange={e => setFilter({ ...filter, query: e.target.value })} />
         <select aria-label="筛选账号" value={filter.account} onChange={e => setFilter({ ...filter, account: e.target.value })}>
           <option value="">全部账号</option>
-          {[...accounts].map(a => <option key={a}>{a}</option>)}
+          {[...accounts].map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select>
         <select aria-label="筛选设备" value={filter.device} onChange={e => setFilter({ ...filter, device: e.target.value })}>
           <option value="">全部设备</option>
@@ -121,6 +126,10 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
         <input type="date" aria-label="执行日期" value={filter.date} onChange={e => setFilter({ ...filter, date: e.target.value })} />
         <button className="btn btn-ghost btn-sm" disabled={!hasFilters} onClick={() => setFilter(empty)}>清除筛选</button>
       </div>}
+      <AccountAssets logs={logs} accountKey={filter.account} query={filter.query} onViewLog={id => {
+        setFilter(empty);
+        requestAnimationFrame(() => document.getElementById("run-" + id)?.focus());
+      }} />
       <div className="panel log-list">
         {logs.length > 0 && !matches.length && <div className="empty"><strong>没有匹配的记录</strong><span>请修改或清除筛选条件。</span></div>}
         {logs.length === 0 && (
@@ -151,7 +160,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
                     <span className={"secondary-badge " + tone}><Icon size={14} aria-hidden="true" />{status}</span>
                     <h2>{record.task_name || "刷步"}</h2>
                   </div>
-                  <small>{source === "本机" && "本机 · "}{record.trigger} · {record.time}{rows.length === 1 && rows[0].user && " · " + rows[0].user}</small>
+                  <small>{source === "本机" && "本机 · "}{record.trigger} · {record.time}{rows.length === 1 && " · " + (accounts.get(rows[0].key) || rows[0].label)}</small>
                 </div>
                 <div>{summary}</div>
                 {onViewTask && taskExists && <button className="btn btn-ghost btn-sm" onClick={() => onViewTask(record.task_id)}>回到计划</button>}
@@ -161,7 +170,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
                 {checkin ? (
                   <div className="log-row">
                     <Icon size={15} className={tone} aria-label={iconLabel} />
-                    <span className="log-user">{checkin.site}</span>
+                    <span className="log-user">{accounts.get(rows[0].key) || rows[0].label}</span>
                     <span className="log-msg">
                       {note && <span className="log-note">{note}</span>}
                       {checkinDetail(checkin.outcome)}

@@ -330,6 +330,9 @@ export default function App() {
           <AccountsView
             active={view === "accounts"}
             accounts={cfg.accounts}
+            logs={data.logs}
+            dailyBindings={cfg.daily_bindings}
+            onViewLog={id => { navigate("logs"); setFocusRun({ id }); }}
             connections={cfg.site_connections}
             templates={data.templates}
             tasks={cfg.tasks}

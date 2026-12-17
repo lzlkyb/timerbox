@@ -1,14 +1,18 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import "./secondary.css";
 import { CircleAlert, ShieldCheck, Info, Plus, Trash2, UserRound, UsersRound, Search, Gift } from "lucide-react";
-import { maskUser, type Account, type BindProgress, type DailySite, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
+import { maskUser, type Account, type BindProgress, type DailySite, type RunRecord, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
 import AccountAddModal from "./AccountAddModal";
 import { ZeppSteps } from "../../ZeppSteps";
+import AccountAssets from "./AccountAssets";
 
 interface Props {
   active: boolean;
   accounts: Account[];
   tasks?: TaskConfig[];
+  logs?: RunRecord[];
+  dailyBindings?: Record<string, string>;
+  onViewLog?: (id: string) => void;
   connections?: SiteConnection[];
   templates?: SiteTemplate[];
   binding?: BindProgress | null;
@@ -39,7 +43,7 @@ interface Props {
 /** 账号：密码单向下行（读回来的永远是空串，输入新值才提交） */
 export default function AccountsView({
   active,
-  accounts, tasks, connections = [], templates = [], binding, onCancelBind,
+  accounts, tasks, logs = [], dailyBindings = {}, onViewLog, connections = [], templates = [], binding, onCancelBind,
   onBind, onCreateTaskFor, onRemoveConnection, confirmRemoveConnection, onViewTask,
   showAdd,
   onOpenAdd,
@@ -73,7 +77,19 @@ export default function AccountsView({
   const expiredSites = sites.filter(site => site.expired);
   const affected = expiredSites.reduce((sum, site) => sum + site.linked.length, 0);
   const onlyExpired = issuesOnly && expiredSites.length > 0;
-  const visibleDaily = onlyExpired ? [] : daily.filter(t => matches(dailySite[t.site], t.name));
+  const bindingLabels = useMemo(() => {
+    const latest = new Map<string, RunRecord>();
+    for (const record of logs) {
+      if (record.binding_id && record.checkin && (latest.get(record.binding_id)?.time ?? "") < record.time) latest.set(record.binding_id, record);
+    }
+    return latest;
+  }, [logs]);
+  const dailyIdentity = (task: TaskConfig) => {
+    const binding = dailyBindings[task.id] || (task.kind === "daily-checkin" ? task.binding_id : undefined);
+    // 重新授权后旧回执属于原绑定，不能拿来充当新账号的身份。
+    return binding ? bindingLabels.get(binding)?.checkin?.account : undefined;
+  };
+  const visibleDaily = onlyExpired ? [] : daily.filter(t => matches(dailySite[t.site], t.name, dailyIdentity(t) || ""));
   const visibleSites = (onlyExpired ? expiredSites : sites).filter(({ connection, linked }) =>
     matches(templates.find(t => t.id === connection.template)?.label ?? connection.template, connection.account_label, ...linked.map(t => t.name)));
   const visibleAccounts = accounts.filter(a => matches("Zepp Life", maskUser(a.user), ...(zepp ?? []).filter(t => t.account_id === a.id).map(t => t.name)));
@@ -121,12 +137,13 @@ export default function AccountsView({
           正在等待 {binding.site} 授权
           {onCancelBind && <button className="btn btn-ghost btn-sm" onClick={onCancelBind}>取消授权</button>}
         </div>}
+        {!onlyExpired && <AccountAssets logs={logs} query={query} onViewLog={onViewLog} />}
         {visibleDaily.length > 0 && <>
           <h2 className="secondary-heading">按任务绑定的账号 · {visibleDaily.length}</h2>
           <div className="panel">{visibleDaily.map(task => <article className="site-account" key={task.id}>
             <div className="account-identity">
               <span className="task-tile tile-daily-checkin"><Gift size={18} aria-hidden="true" /></span>
-              <div><strong>{task.name}</strong><p>{dailySite[task.site]} · {task.cloud ? "云端" : "本机"} · {task.enabled ? task.schedule.times.join(" / ") || "未设时间" : "已暂停"}</p></div>
+              <div><strong>{task.name}</strong><p>{dailySite[task.site]} · {task.cloud ? "云端" : "本机"} · {task.enabled ? task.schedule.times.join(" / ") || "未设时间" : "已暂停"}</p><p className="account-login-label">账号标识：{dailyIdentity(task) || "首次执行后显示账号回执"}</p></div>
             </div>
             {onViewTask && <button className="btn btn-ghost btn-sm" onClick={() => onViewTask(task.id)}>查看计划</button>}
           </article>)}</div>

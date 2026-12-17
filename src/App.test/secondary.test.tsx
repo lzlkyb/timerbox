@@ -69,7 +69,7 @@ it("日志按时间排序，待核实与失败分开，账号和设备必须命�
   backend.logs = [record, pending];
   await mount();
   await click("执行日志");
-  const ids = () => [...host.querySelectorAll("#view-logs article")].map(article => article.id);
+  const ids = () => [...host.querySelectorAll("#view-logs .log-item")].map(article => article.id);
   expect(ids()).toEqual(["run-second", "run-first"]);
   const search = input('#view-logs input[type="search"]');
   await type(search, "AC***1");
@@ -103,6 +103,33 @@ it("从计划定位日志时清除冲突筛选、展开结果，返回原任务"
   expect(host.querySelector("#run-second details[open]")).not.toBeNull();
   await action("#run-second", "回到计划");
   expect(onViewTask).toHaveBeenCalledWith(checkin.id);
+});
+
+it("同平台相同昵称按授权筛选，账号页资产可直达回执且换授权不继承身份", async () => {
+  const daily = { ...zepp, kind: "daily-checkin" as const, site: "workbuddy" as const };
+  backend.config = config({ tasks: [{ ...daily, id: "work", name: "工作账号" }], daily_bindings: { work: "new-binding" } });
+  backend.logs = ["b1", "b2"].map((binding_id, index) => ({
+    ...pending, id: "same-" + index, task_id: "work", task_name: "工作账号", binding_id,
+    checkin: { ...signed, site: "WorkBuddy", template_id: "workbuddy-checkin", account: "相同昵称",
+      outcome: { code: "checked-in", receipt: "签到成功" }, balance: { reward: { amount: index ? 200 : 100, unit: "积分" } } },
+  }));
+  await mount();
+  await click("执行日志");
+  const accountSelect = host.querySelector<HTMLSelectElement>('select[aria-label="筛选账号"]')!;
+  expect([...accountSelect.options].map(option => option.textContent)).toEqual(["全部账号", "WorkBuddy · 相同昵称 · 账号 1", "WorkBuddy · 相同昵称 · 账号 2"]);
+  const target = accountSelect.options[2].value;
+  await select("筛选账号", target);
+  expect([...host.querySelectorAll("#view-logs .log-item")].map(row => row.id)).toEqual(["run-same-1"]);
+  expect(host.querySelectorAll("#view-logs .account-asset")).toHaveLength(1);
+  expect(host.querySelector("#view-logs .account-asset h3")?.textContent).toBe("WorkBuddy · 相同昵称 · 账号 2");
+  await click("账号");
+  expect(host.querySelector("#view-accounts .account-login-label")?.textContent).toContain("首次执行后显示账号回执");
+  expect(host.querySelectorAll("#view-accounts .account-asset")).toHaveLength(2);
+  const viewLog = host.querySelector<HTMLButtonElement>("#view-accounts .account-asset .btn");
+  await press(viewLog, "查看执行明细");
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  expect(host.querySelector("#view-logs")?.hasAttribute("hidden")).toBe(false);
+  expect(document.activeElement?.id).toBe("run-same-0");
 });
 
 it("外观偏好生效，通知测试和诊断仅响应主动点击", async () => {

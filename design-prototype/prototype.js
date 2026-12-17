@@ -176,7 +176,7 @@ function accountViewBase(){
 const cloudTasks=()=>tasks.filter(t=>t.cloud);
 function accountView(){
  const html=accountViewBase(),start=html.indexOf('<div class="asset-summary">'),end=html.indexOf('<div class="account-toolbar">',start);
- const wallets=Object.entries(assets).map(([id,a])=>{const owner=accounts.find(x=>x.id===+id);return '<article class="account-wallet"><div><strong>'+accountIdentity(owner)+'</strong>'+tag(owner?.cloud?'云端账户':'站点账户',owner?.cloud?'blue':'neutral')+'</div><b>'+a.total.toLocaleString()+'<small> '+e(a.unit)+'</small></b><span>今日收获 +'+a.today+' · 近 7 天 +'+a.week+'</span><span>最近到期 '+a.nextBatch+' · '+a.pointsExpire+'</span></article>'}).join('');
+ const assetTerm=accountQuery.trim().toLowerCase(),wallets=Object.entries(assets).filter(([id])=>{const owner=accounts.find(x=>x.id===+id);return !assetTerm||[owner?.name,owner?.label].some(v=>String(v||'').toLowerCase().includes(assetTerm))}).map(([id,a])=>{const owner=accounts.find(x=>x.id===+id);return '<article class="account-wallet"><div><strong>'+accountIdentity(owner)+'</strong>'+tag(owner?.cloud?'云端账户':'站点账户',owner?.cloud?'blue':'neutral')+'</div><b>'+a.total.toLocaleString()+'<small> '+e(a.unit)+'</small></b><span>今日收获 +'+a.today+' · 近 7 天 +'+a.week+'</span><span>最近到期 '+a.nextBatch+' · '+a.pointsExpire+'</span></article>'}).join('')||empty('没有匹配的积分资产');
  const summary='<section class="account-assets"><div class="section-title"><div><h2>积分资产</h2><p>按平台分别统计，积分不会跨站点合并</p></div>'+tag('演示数据','neutral')+'</div><div class="account-wallets">'+wallets+'</div><div class="credential-deadline">'+icon('KeyRound')+'<span>登录凭证最早到期</span><strong>2027-01-17</strong><small>到期前请重新授权</small></div></section>';
  return start<0?html:html.slice(0,start)+summary+html.slice(end);
 }
