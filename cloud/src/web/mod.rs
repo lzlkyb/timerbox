@@ -356,6 +356,9 @@ struct JoinForm {
     code: String,
     email: String,
     password: String,
+    /// 再次输入密码，防止接受邀请时手滑输错。不回显、不落库。
+    #[serde(default)]
+    password_confirm: String,
     #[serde(rename = "_csrf")]
     csrf: String,
 }

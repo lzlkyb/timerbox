@@ -215,6 +215,9 @@ struct RegisterForm {
     csrf: String,
     email: String,
     password: String,
+    /// 再次输入密码，防止注册时手滑输错。不回显到页面，也不落库。
+    #[serde(default)]
+    password_confirm: String,
     code: String,
     #[serde(default)]
     terms: Option<String>,
@@ -251,6 +254,13 @@ async fn register(
     }
     if let Err(e) = auth::valid_password(&form.password) {
         return Ok(fail(e.to_string()));
+    }
+    // 确认密码只用来防手滑：不回显、不落库、不进审计。
+    if form.password_confirm.is_empty() {
+        return Ok(fail("请再输入一次密码".into()));
+    }
+    if form.password != form.password_confirm {
+        return Ok(fail("两次输入的密码不一致".into()));
     }
     let now = chrono::Utc::now().timestamp();
     let row: Option<(String, i64, i64)> =

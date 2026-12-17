@@ -175,7 +175,7 @@ async fn registration_is_gated_and_needs_a_verified_code() {
             &csrf,
             "/register",
             format!(
-                "email=new@example.com&password=password-123&code=000000&terms=on&_csrf={csrf}"
+                "email=new@example.com&password=password-123&password_confirm=password-123&code=000000&terms=on&_csrf={csrf}"
             ),
         ),
     )
@@ -200,7 +200,7 @@ async fn registration_is_gated_and_needs_a_verified_code() {
             &csrf,
             "/register",
             format!(
-                "email=new@example.com&password=password-123&code=135790&terms=on&_csrf={csrf}"
+                "email=new@example.com&password=password-123&password_confirm=password-123&code=135790&terms=on&_csrf={csrf}"
             ),
         ),
     )
@@ -218,6 +218,118 @@ async fn registration_is_gated_and_needs_a_verified_code() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn registration_rejects_mismatched_password_confirmation() {
+    let t = setup().await;
+    settings::set(&t.pool, settings::REGISTRATION, "open")
+        .await
+        .unwrap();
+    let res = send(
+        &t.app,
+        Request::builder()
+            .uri("/register")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let csrf = cookie_value(&res, "tb_csrf").unwrap();
+    assert!(
+        body_text(res).await.contains("name=\"password_confirm\""),
+        "注册页必须提供确认密码输入框，否则用户永远过不了服务端校验"
+    );
+
+    sqlx::query(
+        "INSERT INTO email_codes (email, code_hash, expires_at, created_at, attempts) \
+         VALUES ('confirm@example.com', ?, ?, ?, 0)",
+    )
+    .bind(auth::token_hash("246810"))
+    .bind(chrono::Utc::now().timestamp() + 600)
+    .bind(chrono::Utc::now().timestamp())
+    .execute(&t.pool)
+    .await
+    .unwrap();
+
+    let res = send(
+        &t.app,
+        web_form(
+            "",
+            &csrf,
+            "/register",
+            format!(
+                "email=confirm@example.com&password=password-123&password_confirm=password-456&code=246810&terms=on&_csrf={csrf}"
+            ),
+        ),
+    )
+    .await;
+    let body = body_text(res).await;
+    assert!(
+        body.contains("两次输入的密码不一致"),
+        "两次密码不同必须当场拦下: {body}"
+    );
+    let exists: Option<(i64,)> =
+        sqlx::query_as("SELECT id FROM tenants WHERE email = 'confirm@example.com'")
+            .fetch_optional(&t.pool)
+            .await
+            .unwrap();
+    assert!(exists.is_none(), "密码不一致时不应建租户");
+    let left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM email_codes WHERE email = 'confirm@example.com'")
+            .fetch_one(&t.pool)
+            .await
+            .unwrap();
+    assert_eq!(left, 1, "验证码没用掉，用户应还能重试");
+}
+
+#[tokio::test]
+async fn join_rejects_mismatched_password_confirmation() {
+    let t = setup().await;
+    let code = auth::create_invite(&t.pool, t.tenant, 7).await.unwrap();
+    let res = send(
+        &t.app,
+        Request::builder().uri("/join").body(Body::empty()).unwrap(),
+    )
+    .await;
+    let csrf = cookie_value(&res, "tb_csrf").unwrap();
+    assert!(
+        body_text(res).await.contains("name=\"password_confirm\""),
+        "邀请注册页必须提供确认密码输入框"
+    );
+    let res = send(
+        &t.app,
+        web_form(
+            "",
+            &csrf,
+            "/join",
+            format!(
+                "code={code}&email=join-confirm@example.com&password=password-123&password_confirm=password-456&_csrf={csrf}"
+            ),
+        ),
+    )
+    .await;
+    let status = res.status();
+    let body = body_text(res).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "邀请注册也应拒绝不一致密码"
+    );
+    assert!(
+        body.contains("两次输入的密码不一致"),
+        "两次密码不同必须当场拦下: {body}"
+    );
+    let exists: Option<(i64,)> =
+        sqlx::query_as("SELECT id FROM tenants WHERE email = 'join-confirm@example.com'")
+            .fetch_optional(&t.pool)
+            .await
+            .unwrap();
+    assert!(exists.is_none(), "密码不一致时不应建租户");
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM invites")
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 1, "邀请码没用掉，用户应还能重试");
 }
 
 #[tokio::test]

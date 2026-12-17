@@ -140,6 +140,20 @@ pub(super) async fn join(
         };
         return Ok((StatusCode::BAD_REQUEST, Html(view.render()?)).into_response());
     }
+    if form.password_confirm.is_empty() || form.password != form.password_confirm {
+        let error = if form.password_confirm.is_empty() {
+            "请再输入一次密码"
+        } else {
+            "两次输入的密码不一致"
+        };
+        let view = JoinView {
+            csrf,
+            code: form.code,
+            email: form.email,
+            error: error.into(),
+        };
+        return Ok((StatusCode::BAD_REQUEST, Html(view.render()?)).into_response());
+    }
     match auth::join_with_invite(&state.pool, &form.code, &form.email, &form.password).await {
         Ok(tenant) => {
             let csrf_token = auth::random_token(16);

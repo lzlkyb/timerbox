@@ -377,7 +377,7 @@ async fn admin_invites_and_single_use_join() {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(header::COOKIE, format!("tb_csrf={csrf}"))
             .body(Body::from(format!(
-                "code={code}&email=new@example.com&password=password-123&_csrf={csrf}"
+                "code={code}&email=new@example.com&password=password-123&password_confirm=password-123&_csrf={csrf}"
             )))
             .unwrap(),
     )
@@ -396,7 +396,7 @@ async fn admin_invites_and_single_use_join() {
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(header::COOKIE, format!("tb_csrf={csrf}"))
             .body(Body::from(format!(
-                "code={code}&email=other@example.com&password=password-123&_csrf={csrf}"
+                "code={code}&email=other@example.com&password=password-123&password_confirm=password-123&_csrf={csrf}"
             )))
             .unwrap(),
     )
