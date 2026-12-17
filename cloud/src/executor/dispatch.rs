@@ -5,6 +5,8 @@ use sqlx::FromRow;
 struct Candidate {
     #[sqlx(flatten)]
     job: Job,
+    slot: i64,
+    scheduled_at: Option<i64>,
     origin: Option<String>,
     account_key: Option<String>,
     valid: bool,
@@ -50,6 +52,15 @@ pub(super) async fn claim_due(pool: &SqlitePool, limit: usize) -> Result<Vec<Job
             {
                 sqlx::query("UPDATE cloud_jobs SET status='failed', detail='计划已变更、暂停或过期，已跳过', updated_at=? WHERE id=? AND status='queued'")
                     .bind(now).bind(&j.id).execute(&mut *tx).await?;
+                tracing::warn!(
+                    "作业 {} 跳过：计划已变更、暂停或过期（tenant={} task={} day={} slot={} run_at={}）",
+                    j.id,
+                    j.tenant_id,
+                    j.task_local_id,
+                    j.business_day,
+                    row.slot,
+                    j.run_at
+                );
                 continue;
             }
             let site = row
@@ -61,11 +72,11 @@ pub(super) async fn claim_due(pool: &SqlitePool, limit: usize) -> Result<Vec<Job
             let account = row
                 .account_key
                 .unwrap_or_else(|| format!("{:?}:{}", j.device_id, j.task_local_id));
-            pending.push((row.job, site, account));
+            pending.push((row.job, row.slot, row.scheduled_at, site, account));
         }
         // 同一页有多个租户时，先给还没有运行中作业的租户分配槽位。
         for round in 0..2 {
-            for (job, site, account) in &pending {
+            for (job, slot, scheduled_at, site, account) in &pending {
                 if jobs.len() >= limit || busy.len() >= MAX_CONCURRENCY {
                     break;
                 }
@@ -88,6 +99,21 @@ pub(super) async fn claim_due(pool: &SqlitePool, limit: usize) -> Result<Vec<Job
                 .bind(&job.id)
                 .execute(&mut *tx)
                 .await?;
+                tracing::info!(
+                    "领取作业 job={} tenant={} device={:?} task={} kind={} day={} slot={} trigger={} scheduled_at={:?} run_at={} now={} attempt={}",
+                    job.id,
+                    job.tenant_id,
+                    job.device_id,
+                    job.task_local_id,
+                    job.kind,
+                    job.business_day,
+                    slot,
+                    job.trigger,
+                    scheduled_at,
+                    job.run_at,
+                    now,
+                    job.attempts + 1
+                );
                 busy.push((job.tenant_id, site.clone(), account.clone()));
                 jobs.push(job.clone());
             }

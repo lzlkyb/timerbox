@@ -50,7 +50,22 @@ async fn seed_at(pool: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
     for task in &tasks {
         let next = match serde_json::from_str::<Value>(&task.schedule_json) {
             Ok(schedule) if task.active => advance(&mut tx, task, &schedule, now).await?,
-            _ => None,
+            Ok(_) => {
+                tracing::info!(
+                    "清除排期：租户不可用 tenant={} task={}",
+                    task.tenant_id,
+                    task.local_id
+                );
+                None
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "清除排期：计划解析失败 tenant={} task={}: {e}",
+                    task.tenant_id,
+                    task.local_id
+                );
+                None
+            }
         };
         sqlx::query("UPDATE tasks SET next_run_at = ? WHERE id = ? AND schedule_version = ?")
             .bind(next)
@@ -132,6 +147,7 @@ async fn advance(
         let passed = points.partition_point(|p| p.at <= now);
         if let Some(slot) = points[..passed].last() {
             // 只补今天最近一点。持久化的触发时间若早于它，说明停机期间又错过了时点。
+            let catch_up = task.next_run_at < slot.at;
             let fire = if task.next_run_at >= slot.at {
                 task.next_run_at
             } else {
@@ -146,6 +162,13 @@ async fn advance(
             ).bind(task.tenant_id).bind(start).bind(end).fetch_one(&mut *db).await?;
             let limit = quota::limits(&task.plan).cloud_runs;
             if used >= limit {
+                tracing::warn!(
+                    "今日云端执行次数已用完（{used}/{limit}），跳过 tenant={} task={} day={} slot={}",
+                    task.tenant_id,
+                    task.local_id,
+                    day,
+                    slot.minute
+                );
                 continue;
             }
             // 手动只覆盖当时已到点的计划。旧作业可能没有 created_at，也没有原始 slot。
@@ -162,6 +185,54 @@ async fn advance(
             .bind(&task.kind).bind(day.to_string()).bind(slot.minute as i64)
             .bind(task.schedule_version).bind(fire).bind(now).bind(slot.at).bind(passed == 1)
             .execute(&mut *db).await?.rows_affected();
+            if inserted == 1 {
+                tracing::info!(
+                    "创建云端作业 tenant={} device={} task={} day={} slot={} scheduled_at={} now={} catch_up={}",
+                    task.tenant_id,
+                    task.device_id,
+                    task.local_id,
+                    day,
+                    slot.minute,
+                    fire,
+                    now,
+                    catch_up
+                );
+            } else {
+                let occupied: Option<String> = sqlx::query_scalar(
+                    "SELECT trigger FROM cloud_jobs WHERE tenant_id = ? AND device_id = ? \
+                     AND task_local_id = ? AND business_day = ? AND slot = ?",
+                )
+                .bind(task.tenant_id)
+                .bind(task.device_id)
+                .bind(&task.local_id)
+                .bind(day.to_string())
+                .bind(slot.minute as i64)
+                .fetch_optional(&mut *db)
+                .await?;
+                match occupied.as_deref() {
+                    Some("handoff") => tracing::info!(
+                        "不补跑：客户端已本地执行 tenant={} task={} day={} slot={}",
+                        task.tenant_id,
+                        task.local_id,
+                        day,
+                        slot.minute
+                    ),
+                    Some(trigger) => tracing::info!(
+                        "不补跑：该时点已有作业 trigger={trigger} tenant={} task={} day={} slot={}",
+                        task.tenant_id,
+                        task.local_id,
+                        day,
+                        slot.minute
+                    ),
+                    None => tracing::info!(
+                        "不补跑：该时点已手动触发过 tenant={} task={} day={} slot={}",
+                        task.tenant_id,
+                        task.local_id,
+                        day,
+                        slot.minute
+                    ),
+                }
+            }
             if inserted == 1 && used + 1 == limit {
                 continue;
             }

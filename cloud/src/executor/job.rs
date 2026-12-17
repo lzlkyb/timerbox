@@ -15,14 +15,18 @@ const _: () = assert!(
 /// 跑到一半进程挂了：超过 [`STALE_AFTER_SECS`] 没心跳的 running 作业放回队列。
 pub(super) async fn reclaim_stale(pool: &SqlitePool) -> Result<()> {
     let now = Utc::now().timestamp();
-    sqlx::query(
+    let reclaimed = sqlx::query(
         "UPDATE cloud_jobs SET status = 'queued', updated_at = ? \
          WHERE status = 'running' AND updated_at < ?",
     )
     .bind(now)
     .bind(now - STALE_AFTER_SECS)
     .execute(pool)
-    .await?;
+    .await?
+    .rows_affected();
+    if reclaimed > 0 {
+        tracing::warn!("回收僵死作业 {reclaimed} 个（心跳超过 {STALE_AFTER_SECS}s 未更新）");
+    }
     Ok(())
 }
 

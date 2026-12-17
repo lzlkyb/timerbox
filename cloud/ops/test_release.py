@@ -245,6 +245,12 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ID"):
             release.verify(B, release.manifest(A))
 
+    def test_app_logs_survive_container_recreate(self):
+        # json-file 的日志文件随 --force-recreate 一起删除，发一次版就查不到上一次的日志。
+        compose = (OPS.parent / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertRegex(compose, r"logging:\s*\n\s+driver:\s+journald\b")
+        self.assertNotIn("driver: json-file", compose)
+
 
 if __name__ == "__main__":
     unittest.main()

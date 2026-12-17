@@ -71,11 +71,13 @@ services:
       interval: 30s
       timeout: 5s
       start_period: 10s
+    # 日志进宿主机 journald（/var/log/journal 已持久化），容器重建/发版不丢，
+    # 用 journalctl CONTAINER_NAME=timerbox-app-1（或 -t timerbox-app）查。
+    # json-file 的日志文件随 --force-recreate 一起删除，排查时只剩当前容器。
     logging:
-      driver: json-file
+      driver: journald
       options:
-        max-size: "10m"
-        max-file: "2"
+        tag: timerbox-app
 
 secrets:
   master_key:

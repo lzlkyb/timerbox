@@ -140,7 +140,7 @@ max_connections = 30
 | **Compose 编排** | 多服务依赖、网络、卷一个文件描述清楚，不用手写 N 个 systemd unit |
 | **升级/回滚干净** | 换镜像 tag 就回滚，不用管宿主机残留的文件 |
 | **删除彻底** | `docker rm -f` 之后什么都不剩，不会留下装了一半的 Python 环境 |
-| **日志统一** | `docker logs` 一个入口，不用去各服务的日志路径找 |
+| **日志统一** | 容器 stdout 进 journald（持久化），`journalctl CONTAINER_NAME=...` 或 `docker logs` 都能查，发版重建容器不丢 |
 
 ### 缺点（都是这台机器上的真问题）
 
@@ -219,6 +219,8 @@ sudo apt update && sudo apt install -y docker-ce docker-ce-cli containerd.io doc
 ```
 
 `userland-proxy: false` 省 3MB/容器，`log-opts` 防止日志写满磁盘。
+
+以上 `json-file` 只是 daemon 默认。timerbox 的 app 容器在 `cloud/docker-compose.yml` 里显式改用 `journald` 驱动：日志落到宿主机 `/var/log/journal`（已持久化，`Storage` 默认 persistent），容器 `--force-recreate` 换版本后旧日志仍保留，可用 `journalctl CONTAINER_NAME=timerbox-app-1` 或 `journalctl -t timerbox-app` 查。`json-file` 的日志文件挂在容器自己的目录下，重建容器即删除，这是之前发版后查不到历史日志的原因。
 
 验证：`docker pull hello-world` 必须成功。
 

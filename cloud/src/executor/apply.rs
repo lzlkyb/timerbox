@@ -114,6 +114,7 @@ pub(super) async fn apply(
             _ => String::new(),
         },
     };
+    let outcome_label = run.as_ref().map(|r| r.0).unwrap_or("-");
     let mut tx = pool.begin().await?;
     let updated = sqlx::query(
         "UPDATE cloud_jobs SET status = ?, run_at = ?, detail = ?, updated_at = ? \
@@ -151,6 +152,34 @@ pub(super) async fn apply(
         crate::events::after_run_on(&mut tx, keys, job, outcome, notification).await?;
     }
     tx.commit().await?;
+    // 日志在提交之后写：落库失败时只留上面的 error，不出现「已完成」的假记录。
+    if status == "done" {
+        tracing::info!(
+            "作业 {} 完成 tenant={} task={} day={} trigger={} status={} outcome={} elapsed_ms={} detail={}",
+            job.id,
+            job.tenant_id,
+            job.task_local_id,
+            job.business_day,
+            job.trigger,
+            status,
+            outcome_label,
+            elapsed_ms,
+            detail_for_job
+        );
+    } else {
+        tracing::warn!(
+            "作业 {} 未成功 tenant={} task={} day={} trigger={} status={} outcome={} elapsed_ms={} detail={}",
+            job.id,
+            job.tenant_id,
+            job.task_local_id,
+            job.business_day,
+            job.trigger,
+            status,
+            outcome_label,
+            elapsed_ms,
+            detail_for_job
+        );
+    }
     Ok(())
 }
 

@@ -3,6 +3,7 @@
 ## 未发布
 
 - 运维脚本：`ops/backup.py` 在未设置 `TIMERBOX_BACKUP_KEY` 环境变量时回退读取 `/etc/timerbox/backup.env`（与定时备份共用同一份密钥），缺少密钥时直接报「未设置」而不是格式错误；从 root shell 直接运行 `ops/release.py switch` 或 `ops/backup.py --drill` 无需再手动 source。无迁移，不改服务行为。
+- 排查日志：执行链路补结构化日志（只记标识、不记凭据）——领取作业（job/tenant/task/day/slot/trigger/scheduled_at/run_at/attempt）、作业结束（status/outcome/耗时/detail）、规划阶段跳过与补跑原因（handoff 本地已执行、手动触发已占、今日配额用完、计划解析失败）、跳过失效作业、僵死作业回收；`docker-compose.yml` 的 app 容器日志驱动从 `json-file` 改为 `journald`，日志落到宿主机持久化 journal，发版重建容器不再清空。无迁移，不改 API 版本与快照协议。
 
 ## 0.6.1
 
