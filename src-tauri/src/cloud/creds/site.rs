@@ -393,46 +393,6 @@ pub fn disable(app: &AppHandle, task_id: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn offline_switch_removes_only_the_selected_task_handoff() {
-        let mut first = config::TaskConfig::default_zepp_step();
-        first.id = "first".into();
-        first.cloud = true;
-        let mut second = config::TaskConfig::default_zepp_step();
-        second.id = "second".into();
-        second.cloud = true;
-        let mut cfg = config::AppConfig {
-            tasks: vec![first, second],
-            ..Default::default()
-        };
-        for id in ["first", "second"] {
-            cfg.handoffs.insert(
-                id.into(),
-                config::Handoff {
-                    id: format!("handoff-{id}"),
-                    version: 1,
-                    pending: true,
-                    cloud: true,
-                    last: Default::default(),
-                    claim_day: None,
-                },
-            );
-        }
-
-        switch_to_local_offline(&mut cfg, "first").unwrap();
-
-        assert!(!cfg.tasks[0].cloud);
-        assert!(!cfg.tasks[0].enabled);
-        assert!(!cfg.handoffs.contains_key("first"));
-        assert!(cfg.tasks[1].cloud);
-        assert!(cfg.handoffs.contains_key("second"));
-    }
-}
-
 /// 把云端那份（可能已被续期轮换过的）后台签到凭据取回本机。
 ///
 /// 只对后台签到任务生效：星驰/WorkBuddy 这类靠滚动令牌续命的站点，令牌是**一次性**
@@ -518,4 +478,44 @@ pub(super) fn revoke(app: &AppHandle, key: &CredentialKey) -> Result<(), String>
     // 服务器上没有了：任务卡不该再说「云端使用 xxx」
     store::forget_cred(&data_dir, &key.slug());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_switch_removes_only_the_selected_task_handoff() {
+        let mut first = config::TaskConfig::default_zepp_step();
+        first.id = "first".into();
+        first.cloud = true;
+        let mut second = config::TaskConfig::default_zepp_step();
+        second.id = "second".into();
+        second.cloud = true;
+        let mut cfg = config::AppConfig {
+            tasks: vec![first, second],
+            ..Default::default()
+        };
+        for id in ["first", "second"] {
+            cfg.handoffs.insert(
+                id.into(),
+                config::Handoff {
+                    id: format!("handoff-{id}"),
+                    version: 1,
+                    pending: true,
+                    cloud: true,
+                    last: Default::default(),
+                    claim_day: None,
+                },
+            );
+        }
+
+        switch_to_local_offline(&mut cfg, "first").unwrap();
+
+        assert!(!cfg.tasks[0].cloud);
+        assert!(!cfg.tasks[0].enabled);
+        assert!(!cfg.handoffs.contains_key("first"));
+        assert!(cfg.tasks[1].cloud);
+        assert!(cfg.handoffs.contains_key("second"));
+    }
 }
