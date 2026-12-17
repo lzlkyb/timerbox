@@ -164,18 +164,28 @@ pub fn trigger_task_with(
     outcome.record.connection_id = task.spec.checkin_ref().map(|(_, id)| id.to_owned());
     let summary = finish(app, &state, &task, trigger, outcome);
     // 交接也持有 run_lock，避免请求结束后读到旧标记。
-    if let Some(plan) = plan
-        && summary.total > 0
-        && trigger != "重试"
-        && let Some(at) = chrono::DateTime::from_timestamp(plan.slot_ts, 0)
-    {
-        let at = at.with_timezone(&chrono::Local);
-        crate::marker::mark(
-            &state.data_dir,
-            task_id,
-            &at.format("%F").to_string(),
-            &at.format("%H:%M").to_string(),
-        );
+    if summary.total > 0 && trigger != "重试" {
+        if let Some(plan) = plan {
+            if let Some(at) = chrono::DateTime::from_timestamp(plan.slot_ts, 0) {
+                let at = at.with_timezone(&chrono::Local);
+                crate::marker::mark(
+                    &state.data_dir,
+                    task_id,
+                    &at.format("%F").to_string(),
+                    &at.format("%H:%M").to_string(),
+                );
+            }
+        } else {
+            // 手动/即时执行不占计划时点，不写自动标记（否则会打乱调度补跑判定），
+            // 另记一笔：开启云端执行时折算成交接标记，免得同一个时点被云端重复补跑。
+            let now = chrono::Local::now();
+            crate::marker::mark_manual(
+                &state.data_dir,
+                task_id,
+                &now.format("%F").to_string(),
+                &now.format("%H:%M").to_string(),
+            );
+        }
     }
     summary
 }

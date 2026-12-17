@@ -150,6 +150,18 @@ pub(super) fn set_cloud(state: &AppState, task_id: &str, cloud: bool) -> Result<
     if task.cloud == cloud {
         return Ok(());
     }
+    // 开启云端执行时，把本地今天已手动执行过的事实折算成计划时点带进交接，
+    // 免得同一个时点被云端再补跑一次；切回本机仍按自动标记交接。
+    let last = if cloud {
+        crate::marker::handoff_last(
+            crate::marker::load(&state.data_dir).get(task_id),
+            crate::marker::load_manual(&state.data_dir).get(task_id),
+            &task.schedule,
+            chrono::Local::now(),
+        )
+    } else {
+        crate::marker::load(&state.data_dir).get(task_id)
+    };
     // 两个方向在收到回执之前都不能在本机领取。
     task.cloud = true;
     let handoff = config::Handoff {
@@ -159,7 +171,7 @@ pub(super) fn set_cloud(state: &AppState, task_id: &str, cloud: bool) -> Result<
             .max(old.map_or(1, |h| h.version + 1)),
         pending: true,
         cloud,
-        last: crate::marker::load(&state.data_dir).get(task_id),
+        last,
         claim_day: if cloud
             && matches!(
                 task.spec,
@@ -517,5 +529,46 @@ mod tests {
         assert!(!cfg.handoffs.contains_key("first"));
         assert!(cfg.tasks[1].cloud);
         assert!(cfg.handoffs.contains_key("second"));
+    }
+
+    #[test]
+    fn enabling_cloud_carries_todays_manual_run_into_handoff() {
+        let dir =
+            std::env::temp_dir().join(format!("timerbox_site_cloud_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut task = config::TaskConfig::default_zepp_step();
+        task.schedule.times = vec!["00:00".into()];
+        task.schedule.weekdays = vec![0, 1, 2, 3, 4, 5, 6];
+        task.schedule.jitter_mins = 0;
+        let mut cfg = config::AppConfig {
+            accounts: vec![config::Account {
+                id: "acc".into(),
+                user: "u".into(),
+                password: "p".into(),
+                enabled: true,
+            }],
+            tasks: vec![task.clone()],
+            ..Default::default()
+        };
+        if let TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
+            *account_id = "acc".into();
+        }
+        let state = crate::app_state::AppState::new(dir.clone(), cfg);
+        let now = chrono::Local::now();
+        crate::marker::mark_manual(
+            &dir,
+            &task.id,
+            &now.format("%F").to_string(),
+            &now.format("%H:%M").to_string(),
+        );
+
+        set_cloud(&state, &task.id, true).unwrap();
+
+        let cfg = config::load(&dir);
+        let h = &cfg.handoffs[&task.id];
+        assert!(h.pending && h.cloud);
+        assert_eq!(h.last.date, now.format("%F").to_string());
+        assert_eq!(h.last.slot, "00:00", "手动时刻应折算到当天已过的计划时点");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
