@@ -94,9 +94,17 @@ export function useAppData(notify: Notify): AppData {
     }
   }, [notify, setPendingRun]);
 
+  const logsSeq = useRef(0);
+  const seenLogs = useRef<string | null>(null);
   const refreshLogs = useCallback(async () => {
+    const seq = ++logsSeq.current;
     try {
-      setLogs(await api.getLogs());
+      const next = await api.getLogs();
+      if (seq !== logsSeq.current) return;
+      const logsJson = JSON.stringify(next);
+      if (logsJson === seenLogs.current) return;
+      seenLogs.current = logsJson;
+      setLogs(next);
     } catch {
       /* 首次无日志文件 */
     }
@@ -107,13 +115,18 @@ export function useAppData(notify: Notify): AppData {
   cfgRef.current = cfg;
 
   /** 后端的配置回到界面。有没提交的输入时只更新其余部分，不整份替换。 */
+  const configSeq = useRef(0);
   const refreshConfig = useCallback(async (): Promise<AppConfig | null> => {
+    const seq = ++configSeq.current;
     try {
       const remote = await api.getConfig();
+      if (seq !== configSeq.current) return null;
       const next = mergeRemote(cfgRef.current, remote, unsaved.current);
+      cfgRef.current = next;
       setCfg(next);
       return next;
     } catch (e) {
+      if (seq !== configSeq.current) return null;
       notify(`读取配置失败: ${e}`, "error");
       return null;
     }

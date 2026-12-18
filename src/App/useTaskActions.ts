@@ -2,6 +2,7 @@ import { api, type AppConfig, type Schedule, type TaskConfig, type TaskPatch } f
 import { normalizeConfig } from "../normalize";
 import { SETTINGS_EDIT, taskEdit, type PendingEdits } from "../remoteMerge";
 import { useTwoStep } from "../useTwoStep";
+import { useRef } from "react";
 import type { Notify } from "./useToast";
 
 export function triggerMessage(status: string, name?: string) {
@@ -38,58 +39,76 @@ export function useTaskActions({
   running,
   setPendingRun,
 }: Deps) {
+  // patchTask 之后紧接着发生的失焦保存，可能还没等 React 重新渲染。
+  // 用同步镜像读最新草稿，避免把异步写盘放进 setState updater。
+  const cfgRef = useRef(cfg);
+  cfgRef.current = cfg;
+  const cfgRevision = useRef(0);
+  const persistQueue = useRef(Promise.resolve());
+
+  function setLocalCfg(next: AppConfig) {
+    cfgRef.current = next;
+    cfgRevision.current += 1;
+    setCfg(next);
+  }
+
   /** 保存配置。失败要回滚界面，否则显示与磁盘不一致 */
-  async function persist(next: AppConfig): Promise<boolean> {
-    const safe = normalizeConfig(next);
-    try {
-      await api.saveConfig(safe);
-      setCfg(safe);
-      await refreshStatus();
-      return true;
-    } catch (e) {
-      notify(`保存失败: ${e}`, "error");
-      await loadAll();
-      return false;
-    }
+  function persist(next: AppConfig): Promise<boolean> {
+    const operation = persistQueue.current.then(async () => {
+      const safe = normalizeConfig(next);
+      try {
+        await api.saveConfig(safe);
+        cfgRef.current = safe;
+        setCfg(safe);
+        await refreshStatus();
+        return true;
+      } catch (e) {
+        notify(`保存失败: ${e}`, "error");
+        await loadAll();
+        return false;
+      }
+    });
+    // 每个操作自己返回成功或失败，后续保存仍要继续排队。
+    persistQueue.current = operation.then(() => undefined, () => undefined);
+    return operation;
   }
 
   function patchTask(id: string, patch: TaskPatch) {
     // 这个任务上开始有没提交的输入了：后台重读配置时要留住它
     unsaved.current.add(taskEdit(id));
-    setCfg((prev) => ({
-      ...prev,
-      tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
-    }));
+    const next = {
+      ...cfgRef.current,
+      tasks: cfgRef.current.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+    };
+    setLocalCfg(next);
   }
 
   function patchSchedule(id: string, patch: Partial<Schedule>) {
     unsaved.current.add(taskEdit(id));
-    setCfg((prev) => ({
-      ...prev,
-      tasks: prev.tasks.map((t) =>
+    const next = {
+      ...cfgRef.current,
+      tasks: cfgRef.current.tasks.map((t) =>
         t.id === id ? { ...t, schedule: { ...t.schedule, ...patch } } : t
       ),
-    }));
+    };
+    setLocalCfg(next);
   }
 
   function commitCfg(taskDraft?: TaskConfig): Promise<boolean> {
     if (taskDraft) {
       const next = {
-        ...cfg,
-        tasks: cfg.tasks.map((task) => task.id === taskDraft.id ? taskDraft : task),
+        ...cfgRef.current,
+        tasks: cfgRef.current.tasks.map((task) => task.id === taskDraft.id ? taskDraft : task),
       };
       unsaved.current.delete(taskEdit(taskDraft.id));
       return persist(next);
     }
-    // 用函数式读取最新状态：onBlur 与 onChange 可能在同一帧内连续触发
-    return new Promise((resolve) => {
-      setCfg((cur) => {
-        void persist(cur).then((ok) => {
-          if (ok) unsaved.current.clear();
-          resolve(ok);
-        });
-        return cur;
-      });
+    const revision = cfgRevision.current;
+    const next = cfgRef.current;
+    return persist(next).then((ok) => {
+      // 保存期间如果又改了字段，不能把新改动的保护标记一起清掉。
+      if (ok && revision === cfgRevision.current) unsaved.current.clear();
+      return ok;
     });
   }
 
@@ -176,21 +195,21 @@ export function useTaskActions({
   /** 账号间隔改了但还没提交：先记一笔，等离开输入框再落盘 */
   function changeGap(raw: string) {
     unsaved.current.add(SETTINGS_EDIT);
-    setCfg({
-      ...cfg,
-      sleep_gap_secs: Number(raw === "" ? cfg.sleep_gap_secs : raw) || 0,
+    setLocalCfg({
+      ...cfgRef.current,
+      sleep_gap_secs: Number(raw === "" ? cfgRef.current.sleep_gap_secs : raw) || 0,
     });
   }
 
   /** 自启开关以配置为唯一真相：后端会同步写注册表并落盘，失败要回滚界面 */
   async function toggleAutostart(v: boolean) {
-    const prev = cfg.autostart;
-    setCfg({ ...cfg, autostart: v });
+    const prev = cfgRef.current.autostart;
+    setLocalCfg({ ...cfgRef.current, autostart: v });
     try {
       await api.setAutostart(v);
       notify(v ? "已开启开机自启" : "已关闭开机自启");
     } catch (e) {
-      setCfg({ ...cfg, autostart: prev });
+      setLocalCfg({ ...cfgRef.current, autostart: prev });
       notify(`开机自启设置失败: ${e}`, "error");
     }
   }

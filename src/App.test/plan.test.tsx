@@ -1,6 +1,6 @@
 import { act } from "react";
 import { expect, it } from "vitest";
-import { answer, argsOf, backend, calls, checkin, click, cloudState, config, connection, host, input, mocks, mount, press, root, setupAppTest, type, zepp } from "./harness";
+import { answer, argsOf, backend, calls, checkin, click, cloudState, config, connection, host, input, mocks, mount, press, root, settle, setupAppTest, type, zepp } from "./harness";
 import { useCloud, type CloudCtl } from "../App/useCloud";
 import { cloudProgress, snapshots } from "../planState";
 
@@ -101,6 +101,53 @@ it("任务保存失败时保留草稿，允许再次保存", async () => {
   expect(input(".drawer-name").value).toBe("保留的草稿");
   await click("保存修改");
   expect(host.querySelector(".task-save-status")?.textContent).toContain("已保存");
+});
+
+it("恢复任务把启用状态和其它配置一起保存", async () => {
+  backend.config = config({ tasks: [{ ...zepp, enabled: false }] });
+  await mount();
+
+  await click("恢复");
+
+  expect(argsOf("save_config").cfg).toMatchObject({
+    tasks: [{ id: zepp.id, enabled: true }],
+  });
+});
+
+it("连续刷新日志时较旧的响应不会覆盖较新的记录", async () => {
+  backend.config = config({ tasks: [zepp] });
+  await mount();
+
+  const onCloudRuns = mocks.handlers.get("cloud-runs");
+  expect(onCloudRuns).toBeDefined();
+  const pending: Array<(value: unknown) => void> = [];
+  mocks.invoke.mockImplementation((name, args) => name === "get_logs"
+    ? new Promise(resolve => pending.push(resolve))
+    : answer(name, args));
+  const log = (id: string, name: string) => ({
+    id,
+    time: "2026-12-15T09:00:00+08:00",
+    trigger: "云端",
+    task_id: zepp.id,
+    task_name: name,
+    results: [],
+    success: 1,
+    failed: 0,
+  });
+
+  await act(async () => {
+    onCloudRuns!({ payload: null });
+    onCloudRuns!({ payload: null });
+  });
+  expect(pending).toHaveLength(2);
+
+  pending[1]([log("new", "较新的日志")]);
+  pending[0]([log("old", "迟到的旧日志")]);
+  await settle();
+  await click("执行日志");
+
+  expect(host.querySelector("#view-logs")?.textContent).toContain("较新的日志");
+  expect(host.querySelector("#view-logs")?.textContent).not.toContain("迟到的旧日志");
 });
 
 it("保存完成前保留列表原值并阻止重复提交", async () => {

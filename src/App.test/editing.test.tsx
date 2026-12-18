@@ -1,6 +1,7 @@
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
+  answer,
   backend,
   button,
   calls,
@@ -9,7 +10,9 @@ import {
   host,
   input,
   mount,
+  mocks,
   press,
+  settle,
   setupAppTest,
   signed,
   status,
@@ -85,6 +88,39 @@ describe("后台重新读配置时不抹掉没提交的输入", () => {
     });
 
     expect(host.querySelector(".task-name")?.textContent).toBe("后端改的名字");
+  });
+
+  it("连续刷新时较旧的配置响应不会覆盖较新的结果", async () => {
+    backend.config = config({ tasks: [zepp] });
+    await mount();
+
+    const onRunComplete = mocks.handlers.get("run-complete");
+    expect(onRunComplete).toBeDefined();
+    const pending: Array<(value: unknown) => void> = [];
+    mocks.invoke.mockImplementation((name, args) => name === "get_config"
+      ? new Promise(resolve => pending.push(resolve))
+      : answer(name, args));
+    const event = {
+      task_id: checkin.id,
+      task_name: checkin.name,
+      trigger: "定时",
+      success: 1,
+      failed: 0,
+      results: [],
+      checkin: signed,
+    };
+
+    await act(async () => {
+      onRunComplete!({ payload: event });
+      onRunComplete!({ payload: event });
+    });
+    expect(pending).toHaveLength(2);
+
+    pending[1](config({ tasks: [{ ...zepp, name: "较新的配置" }] }));
+    pending[0](config({ tasks: [{ ...zepp, name: "迟到的旧配置" }] }));
+    await settle();
+
+    expect(host.querySelector(".task-name")?.textContent).toBe("较新的配置");
   });
 });
 

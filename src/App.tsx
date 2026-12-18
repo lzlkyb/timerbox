@@ -295,7 +295,6 @@ export default function App() {
             checkinForm={checkinForm}
             onRunAll={tasks.doRunAll}
             onCancelBind={() => void site.cancelBind()}
-            onChangeTask={tasks.patchTask}
             onCommit={tasks.commitCfg}
             onChangeSchedule={tasks.patchSchedule}
             onRun={async (task, force) => { await tasks.runTask(task, force); if (task.cloud) await cloud.refreshDashboard().catch(() => {}); }}

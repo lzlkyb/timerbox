@@ -1,6 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import candidates from "../src-tauri/assets/sites/签到候选.json";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Bell, Check, ChevronDown, CircleAlert, CircleCheck, Cloud, Ellipsis, Footprints, Gift, History, KeyRound, Monitor, Play, Trash2 } from "lucide-react";
 import { TimeEditor } from "./TimePicker";
 import CloudField from "./TaskCard/CloudField";
@@ -67,9 +67,10 @@ interface Props {
   /** 站点授权与模板：签到任务据此显示绑定状态 */
   connections?: SiteConnection[];
   templates?: SiteTemplate[];
+  /** 兼容旧调用方，任务卡编辑已在抽屉草稿中完成。 */
+  onChange?: (patch: TaskPatch) => void;
   /** 有账号绑定正在进行。同一时刻只允许一个，其余的绑定按钮先停下 */
   binding?: boolean;
-  onChange: (patch: TaskPatch) => void;
   onCommit: (taskDraft?: TaskConfig) => Promise<boolean>;
   onChangeSchedule: (patch: Partial<Schedule>) => void;
   /** `force` 只在最小间隔二次确认点「仍要执行」时为 true */
@@ -107,7 +108,6 @@ export default function TaskCard({
   connections = [],
   templates = [],
   binding = false,
-  onChange,
   onCommit,
   onRun,
   onConfirmManual,
@@ -123,6 +123,7 @@ export default function TaskCard({
   const [open, showDrawer] = useState(false);
   const [draft, setDraft] = useState<TaskConfig>(() => structuredClone(task));
   const [saving, setSaving] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
@@ -130,7 +131,9 @@ export default function TaskCard({
   const baseline = useRef(JSON.stringify(task));
   const baselineTask = useRef(structuredClone(task));
   const editedFields = useRef(new Set<string>());
-  const dirty = JSON.stringify(draft) !== baseline.current || timeDraft !== null;
+  const draftSignature = useMemo(() => JSON.stringify(draft), [draft]);
+  const taskSignature = useMemo(() => JSON.stringify(task), [task]);
+  const dirty = draftSignature !== baseline.current || timeDraft !== null;
   useEffect(() => {
     const warnBeforeClose = (event: BeforeUnloadEvent) => {
       if (!open || !dirty) return;
@@ -141,7 +144,7 @@ export default function TaskCard({
     return () => window.removeEventListener("beforeunload", warnBeforeClose);
   }, [dirty, open]);
   useEffect(() => {
-    if (!open || JSON.stringify(task) === JSON.stringify(baselineTask.current)) return;
+    if (!open || taskSignature === JSON.stringify(baselineTask.current)) return;
     const previous = baselineTask.current;
     const nextDraft = structuredClone(draft);
     const nextBaseline = structuredClone(task);
@@ -227,6 +230,15 @@ export default function TaskCard({
       setSaveError("保存失败，修改仍然保留，请重试。");
     } finally {
       setSaving(false);
+    }
+  }
+  async function restoreTask() {
+    if (restoring) return;
+    setRestoring(true);
+    try {
+      await onCommit({ ...task, enabled: true });
+    } finally {
+      setRestoring(false);
     }
   }
   function discardDraft() {
@@ -504,7 +516,9 @@ export default function TaskCard({
           {handingOff || cloudPending || (uncertain && !auditing && !siteAudit) ? (
             <button className="btn btn-ghost btn-sm" onClick={() => setOpen(true)}>{uncertain ? "查看结果" : "查看进度"}</button>
           ) : !task.enabled && !needsAuth ? (
-            <button className="btn btn-ghost btn-sm" disabled={blocked} onClick={() => { onChange({ enabled: true }); onCommit(); }}>恢复</button>
+            <button className="btn btn-ghost btn-sm" disabled={blocked || restoring} onClick={() => { void restoreTask(); }}>
+              {restoring ? "恢复中…" : "恢复"}
+            </button>
           ) : manual ? (
             <button type="button" className="btn btn-ghost btn-sm" disabled={!target || !task.enabled || task.cloud}
               onClick={() => {

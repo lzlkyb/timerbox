@@ -13,7 +13,6 @@ import {
   type Status,
   type TaskConfig,
   type TaskKind,
-  type TaskPatch,
 } from "../../api";
 import { taskCanRun, checkinAuth, siteVerification, zeppAccountLabel, zeppAccountState, zeppResultAccount } from "../../checkin";
 import ScheduleOverview from "../../ScheduleOverview";
@@ -60,7 +59,6 @@ interface Props {
   taskPreset?: TaskCreatePreset | null;
   onRunAll: (ids: string[]) => void;
   onCancelBind: () => void;
-  onChangeTask: (id: string, patch: TaskPatch) => void;
   onCommit: (taskDraft?: TaskConfig) => Promise<boolean>;
   onChangeSchedule: (id: string, patch: Partial<Schedule>) => void;
   onRun: (task: TaskConfig, force?: boolean) => Promise<void>;
@@ -105,7 +103,6 @@ export default function PlanView({
   taskPreset,
   onRunAll,
   onCancelBind,
-  onChangeTask,
   onCommit,
   onChangeSchedule,
   onRun,
@@ -130,7 +127,7 @@ export default function PlanView({
   const day = useLocalDay();
   const dailyDay = useLocalDay("Asia/Shanghai");
   const { byTask } = useMemo(() => latestRuns(logs), [logs]);
-  const statusOf = new Map(status?.tasks.map(t => [t.task_id, t]));
+  const statusOf = useMemo(() => new Map(status?.tasks.map(t => [t.task_id, t])), [status?.tasks]);
   const dashboard = useMemo(() => {
     const data = cloud.dashboard;
     if (!cloud.cloud?.logged_in || !data) return null;
@@ -140,7 +137,10 @@ export default function PlanView({
   }, [cloud.cloud?.logged_in, cloud.dashboard, cloud.dashboardError]);
   const device = cloud.cloud?.device_id ?? null;
   const cloudData = useMemo(() => snapshots(dashboard), [dashboard]);
-  const orphans = connections.filter(c => !tasks.some(t => t.kind === "site-checkin" && t.connection === c.id));
+  const orphans = useMemo(
+    () => connections.filter(c => !tasks.some(t => t.kind === "site-checkin" && t.connection === c.id)),
+    [connections, tasks],
+  );
   const remote = (dashboard?.tasks ?? []).filter(t => t.executor === "cloud" && t.device_id !== device);
   const search = query.trim().toLowerCase();
   const match = (text: string) => text.toLowerCase().includes(search);
@@ -300,7 +300,6 @@ export default function PlanView({
               connections={connections}
               templates={templates}
               binding={status?.binding != null}
-              onChange={(patch) => onChangeTask(task.id, patch)}
               onCommit={onCommit}
               onChangeSchedule={(patch) => onChangeSchedule(task.id, patch)}
               onRun={(force) => onRun(task, force)}
