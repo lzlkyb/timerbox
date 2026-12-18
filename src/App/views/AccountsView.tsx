@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import "./secondary.css";
-import { Check, CircleAlert, ShieldCheck, Info, Plus, Trash2, UserRound, UsersRound, Search, Gift } from "lucide-react";
+import { Check, CircleAlert, ShieldCheck, Info, Plus, Trash2, UsersRound, Search, Gift } from "lucide-react";
 import { api, maskUser, type Account, type BindProgress, type DailySite, type RunRecord, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
 import AccountAddModal from "./AccountAddModal";
+import SiteLogo from "../../brand/SiteLogo";
+import { siteBrand } from "../../brand/sites";
 import { ZeppSteps } from "../../ZeppSteps";
 import AccountAssets from "./AccountAssets";
 import PasswordField from "../../PasswordField";
@@ -200,7 +202,7 @@ export default function AccountsView({
           <h2 className="secondary-heading">按任务绑定的账号 · {visibleDaily.length}</h2>
           <div className="panel">{visibleDaily.map(task => <article className="site-account" key={task.id}>
             <div className="account-identity">
-              <span className="task-tile tile-daily-checkin"><Gift size={18} aria-hidden="true" /></span>
+              {siteBrand(task.site) ? <SiteLogo brand={siteBrand(task.site)!} /> : <span className="task-tile tile-daily-checkin"><Gift size={18} aria-hidden="true" /></span>}
               <div><strong>{task.name}</strong><p>{dailySite[task.site]} · {task.cloud ? "云端" : "本机"} · {task.enabled ? task.schedule.times.join(" / ") || "未设时间" : "已暂停"}</p><p className="account-login-label">账号标识：{dailyIdentity(task) || "首次执行后显示账号回执"}</p>
                 {(task.site === "workbuddy" || task.site === "workbuddy-ai") && <WorkbuddyExpiry taskId={task.id} />}
               </div>
@@ -220,6 +222,7 @@ export default function AccountsView({
                 <article className="site-account" key={connection.id}>
                   <div>
                     <div className="secondary-line">
+                      {siteBrand(connection.template) && <SiteLogo brand={siteBrand(connection.template)!} size="sm" />}
                       <strong>{template?.label ?? connection.template} · {connection.account_label || "账号未获取"}</strong>
                       <span className={"secondary-badge " + (expired ? "is-error" : pending ? "warn" : "ok")}>
                         {expired ? <CircleAlert size={14} /> : <ShieldCheck size={14} />}
@@ -262,7 +265,7 @@ export default function AccountsView({
             return (
               <div className="account" key={account.id}>
                 <div className="account-identity">
-                  <UserRound size={18} aria-hidden="true" />
+                  <SiteLogo brand={siteBrand("zepp")!} size="sm" />
                   <div>
                     <strong>{name}</strong> <small>{account.enabled ? "已启用" : "已停用"}</small>
                     {(account.enabled || bound.length > 0) && related(bound)}

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, CalendarCheck, Footprints, KeyRound, Monitor, X } from "lucide-react";
+import { ArrowLeft, CalendarCheck, KeyRound, Monitor, X } from "lucide-react";
 import { useModalFocus } from "../../useModalFocus";
 import type { DailySite } from "../../api";
 import { ackZeppSteps, ZeppSteps, type ZeppChecks } from "../../ZeppSteps";
+import SiteLogo from "../../brand/SiteLogo";
+import { siteBrand } from "../../brand/sites";
 import PasswordField from "../../PasswordField";
 
 interface Props {
@@ -79,17 +81,17 @@ export default function AccountAddModal({
         {step === "choose" ? <div className="modal-body account-add-choices">
           <p className="account-add-intro">选择要使用的平台。账号信息只在对应流程中填写。</p>
           <button type="button" className="account-add-choice" onClick={() => setStep("zepp")}>
-            <span className="account-add-icon"><Footprints size={18} aria-hidden="true" /></span>
+            <span className="account-add-icon"><SiteLogo brand={siteBrand("zepp")!} size="sm" /></span>
             <span><strong>Zepp Life 刷步账号</strong><small>单独保存账号，用于创建刷步任务。</small></span>
           </button>
           <div className="account-add-group-label">签到平台账号</div>
           <div className="account-add-platforms">
-            <button type="button" onClick={() => onAddDaily("workbuddy")}><strong>WorkBuddy</strong><small>账号登录</small></button>
-            <button type="button" onClick={() => onAddDaily("workbuddy-ai")}><strong>WorkBuddy 国际版</strong><small>账号登录</small></button>
-            <button type="button" onClick={() => onAddDaily("xingchi")}><strong>星驰 API</strong><small>登录一次，长期自动续期</small></button>
-            <button type="button" onClick={() => onAddDaily("agentrouter-claim")}><strong>AgentRouter · 自动领取</strong><small>自动领取并核对到账</small></button>
-            <button type="button" onClick={() => onAddDaily("agentrouter")}><strong>AgentRouter · 仅核验</strong><small>只检查到账状态，不自动领取</small></button>
-            <button type="button" onClick={() => onAddDaily("jianzhile")}><strong>简直了</strong><small>账号登录</small></button>
+            <button type="button" onClick={() => onAddDaily("workbuddy")}><span className="account-add-platform"><SiteLogo brand={siteBrand("workbuddy")!} size="sm" /><strong>WorkBuddy</strong></span><small>账号登录</small></button>
+            <button type="button" onClick={() => onAddDaily("workbuddy-ai")}><span className="account-add-platform"><SiteLogo brand={siteBrand("workbuddy")!} size="sm" /><strong>WorkBuddy 国际版</strong></span><small>账号登录</small></button>
+            <button type="button" onClick={() => onAddDaily("xingchi")}><span className="account-add-platform"><SiteLogo brand={siteBrand("xingchi")!} size="sm" /><strong>星驰 API</strong></span><small>登录一次，长期自动续期</small></button>
+            <button type="button" onClick={() => onAddDaily("agentrouter-claim")}><span className="account-add-platform"><SiteLogo brand={siteBrand("agentrouter")!} size="sm" /><strong>AgentRouter · 自动领取</strong></span><small>自动领取并核对到账</small></button>
+            <button type="button" onClick={() => onAddDaily("agentrouter")}><span className="account-add-platform"><SiteLogo brand={siteBrand("agentrouter")!} size="sm" /><strong>AgentRouter · 仅核验</strong></span><small>只检查到账状态，不自动领取</small></button>
+            <button type="button" onClick={() => onAddDaily("jianzhile")}><span className="account-add-platform"><SiteLogo brand={siteBrand("jianzhile")!} size="sm" /><strong>简直了</strong></span><small>账号登录</small></button>
           </div>
           <p className="account-add-hint"><CalendarCheck size={15} aria-hidden="true" />签到平台授权时会同时设置签到任务。</p>
           <button type="button" className="account-add-choice" onClick={onAddWebsite}>

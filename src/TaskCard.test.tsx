@@ -542,6 +542,46 @@ describe("由云端执行", () => {
   });
 });
 
+describe("站点官方标识", () => {
+  it("日常签到任务按站点显示官方标识，而不是统一的钥匙图标", async () => {
+    const workbuddy: TaskConfig = { ...checkinTask({ template: "custom:relay.example" }), kind: "daily-checkin", site: "workbuddy" };
+    await mount(workbuddy, [], false, { templates: [] });
+    const logo = host.querySelector<HTMLImageElement>(".task-identity .site-logo img");
+    expect(logo, "WorkBuddy 任务应显示官方标识").not.toBeNull();
+    expect(logo!.getAttribute("src")).toMatch(/^data:image\/svg\+xml/);
+    expect(host.querySelector(".task-identity .tile-site-checkin")).toBeNull();
+  });
+
+  it("AgentRouter 与简直了共用官方图，但主色环不同，列表中能区分", async () => {
+    const ar: TaskConfig = { ...checkinTask({ template: "custom:relay.example" }), kind: "daily-checkin", site: "agentrouter" };
+    await mount(ar, [], false, { templates: [] });
+    const arLogo = host.querySelector<HTMLElement>(".task-identity .site-logo")!;
+    const arSrc = arLogo.querySelector("img")!.getAttribute("src")!;
+    const arRing = arLogo.style.getPropertyValue("--site-logo-ring");
+
+    const jzl: TaskConfig = { ...checkinTask({ template: "custom:relay.example" }), kind: "daily-checkin", site: "jianzhile" };
+    await mount(jzl, [], false, { templates: [] });
+    const jzlLogo = host.querySelector<HTMLElement>(".task-identity .site-logo")!;
+    expect(jzlLogo.querySelector("img")!.getAttribute("src")).toBe(arSrc);
+    expect(jzlLogo.style.getPropertyValue("--site-logo-ring")).not.toBe(arRing);
+    expect(arLogo.classList.contains("is-ring")).toBe(true);
+    expect(jzlLogo.classList.contains("is-ring")).toBe(true);
+  });
+
+  it("刷步与 Zepp 账号显示 Zepp 官方标识，云端任务沿用原图块", async () => {
+    await mount(zeppTask);
+    expect(host.querySelector<HTMLImageElement>(".task-identity .site-logo img")!.getAttribute("src"))
+      .toMatch(/^data:image\/png/);
+  });
+
+  it("没有官方标识的站点回退到原有线条图块", async () => {
+    const relayTask = checkinTask({ template: relay.id });
+    await mount(relayTask, [conn({ template: relay.id })], false, { templates: [relay] });
+    expect(host.querySelector(".task-identity .site-logo")).toBeNull();
+    expect(host.querySelector(".task-identity .task-tile.tile-site-checkin")).not.toBeNull();
+  });
+});
+
 describe("本机试用的站点签到", () => {
   it("简直了在授权后直接定时核对，保留人工签到入口", async () => {
     const template = "jianzhile.assisted";

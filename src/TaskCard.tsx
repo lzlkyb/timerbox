@@ -34,6 +34,8 @@ import { stepErrors } from "./zeppPresets";
 import { StepCompact } from "./TaskCard/StepPreview";
 import { balanceText, stepText, uncertainStep, zeppDeviceStatus } from "./执行明细";
 import { useTwoStep } from "./useTwoStep";
+import SiteLogo from "./brand/SiteLogo";
+import { siteBrand } from "./brand/sites";
 import { useLocalDay } from "./useNow";
 import type { Notify } from "./App/useToast";
 
@@ -411,6 +413,12 @@ export default function TaskCard({
 
   const cloudPending = task.cloud && (info.busy || sending);
   const blocked = switching || handingOff || isRunning || cloudPending;
+  const brandId = manual ? manual.site
+    : task.kind === "zepp-step" ? "zepp-step"
+    : checkin ? checkin.template
+    : task.kind === "daily-checkin" ? task.site
+    : undefined;
+  const brand = siteBrand(brandId);
   const Tile = manual ? Bell : task.kind === "zepp-step" ? Footprints : checkin ? KeyRound : Gift;
   const next = handingOff ? "交接中" : !task.enabled ? "已暂停" : !timeText ? "未设时间"
     : task.cloud ? nextCloudTime(snapshot?.task?.next_run_at) : needsAuth ? "待授权" : pending ? "待验证"
@@ -480,7 +488,7 @@ export default function TaskCard({
     <div className="task" data-task-id={task.id}>
       <div className="task-head">
         <div className="task-identity">
-          <span className={"task-tile tile-" + task.kind} aria-hidden="true"><Tile size={19} /></span>
+          {brand ? <SiteLogo brand={brand} /> : <span className={"task-tile tile-" + task.kind} aria-hidden="true"><Tile size={19} /></span>}
           <div className="task-main">
             <button className="task-name" onClick={() => setOpen(true)}>{task.name || KIND_LABEL[task.kind]}</button>
             <div className="task-tags">

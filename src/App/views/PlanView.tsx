@@ -25,6 +25,8 @@ import { useLocalDay } from "../../useNow";
 import { snapshots, cloudProgress, taskKey, taskResult } from "../../planState";
 import BatchPreview from "../../TaskCard/BatchPreview";
 import RemoteTask from "../../TaskCard/RemoteTask";
+import SiteLogo from "../../brand/SiteLogo";
+import { siteBrand } from "../../brand/sites";
 import TaskCreateModal, { type TaskCreatePlan, type TaskCreatePreset } from "./TaskCreateModal";
 
 const filters = [["all", "全部"], ["local", "本地"], ["cloud", "云端"], ["attention", "待处理"], ["paused", "已暂停"]] as const;
@@ -330,9 +332,10 @@ export default function PlanView({
                 const site =
                   templates.find((t) => t.id === connection.template)?.label ??
                   connection.template;
+                const brand = siteBrand(connection.template);
                 return (
                   <div className="orphan" key={connection.id}>
-                    <KeyRound size={16} aria-hidden="true" />
+                    {brand ? <SiteLogo brand={brand} size="sm" /> : <KeyRound size={16} aria-hidden="true" />}
                     {connection.auth_state !== "ok" && <span className="tag tag-warn">需重新授权</span>}
                     <span className="orphan-name">
                       {site} · {connection.account_label}

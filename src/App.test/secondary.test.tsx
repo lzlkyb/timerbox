@@ -28,6 +28,28 @@ it("同站点两个账号分别展示，按昵称搜索后能定位正确的计�
   expect(document.activeElement?.closest(".task")?.getAttribute("data-task-id")).toBe("work");
 });
 
+it("账号页的签到平台、站点授权与 Zepp 账号各显示对应官方标识", async () => {
+  const daily = { ...zepp, id: "wb", name: "WorkBuddy 签到", kind: "daily-checkin" as const, site: "workbuddy" as const };
+  backend.config = config({
+    tasks: [daily, { ...checkin, id: "ar-task" }],
+    site_connections: [connection],
+  });
+  await mount();
+  await click("账号");
+  const view = host.querySelector("#view-accounts")!;
+  // 按任务绑定的 WorkBuddy 行
+  const dailyLogo = [...view.querySelectorAll("article.site-account .account-identity .site-logo img")]
+    .map((img) => img.getAttribute("src") || "");
+  expect(dailyLogo.some((src) => src.startsWith("data:image/svg+xml"))).toBe(true);
+  // 站点授权行（AgentRouter）：标识 + 独立主色环
+  const ring = view.querySelector<HTMLElement>("article.site-account .secondary-line .site-logo.is-ring");
+  expect(ring?.style.getPropertyValue("--site-logo-ring")).toBe("#0064fa");
+  // Zepp Life 账号列表：不再用通用人形线条图标
+  const zeppRow = view.querySelector(".account-list .account .account-identity");
+  expect(zeppRow?.querySelector(".site-logo img")?.getAttribute("src")).toMatch(/^data:image\/png/);
+  expect(zeppRow?.querySelector("svg")).toBeNull();
+});
+
 it("WorkBuddy 任务在账号页显示登录授权剩余天数", async () => {
   const daily = { ...zepp, id: "wb", name: "WorkBuddy 签到", kind: "daily-checkin" as const, site: "workbuddy" as const };
   backend.config = config({ tasks: [daily] });

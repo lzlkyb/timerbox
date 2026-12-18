@@ -21,6 +21,8 @@ import { useModalFocus } from "../../useModalFocus";
 import BaseDialog from "../../BaseDialog";
 import type { Notify } from "../useToast";
 import CheckinForm from "./CheckinForm";
+import SiteLogo from "../../brand/SiteLogo";
+import { siteBrand } from "../../brand/sites";
 import WorkbuddyLogin, { type WorkbuddyLoginHandle } from "./WorkbuddyLogin";
 import XingchiLogin, { type XingchiLoginHandle } from "./XingchiLogin";
 import { ackZeppSteps, ZeppSteps, zeppStepsAcked, type ZeppChecks } from "../../ZeppSteps";
@@ -374,14 +376,17 @@ export default function TaskCreateModal({
               ))}
               {kind === "daily-checkin" && <div className="checkin-form">
                 <label className="field"><span>签到平台</span>
-                  <select value={dailySite} onChange={(e) => { setDailySite(e.target.value as DailySite); setTarget(""); }}>
-                    <option value="workbuddy">WorkBuddy</option>
-                    <option value="workbuddy-ai">WorkBuddy 国际版</option>
-                    <option value="xingchi">星驰 API</option>
-                    <option value="agentrouter-claim">AgentRouter · 自动领取</option>
-                    <option value="agentrouter">AgentRouter · 只核验到账</option>
-                    <option value="jianzhile">简直了</option>
-                  </select>
+                  <span className="site-select">
+                    {siteBrand(dailySite) && <SiteLogo brand={siteBrand(dailySite)!} size="sm" />}
+                    <select value={dailySite} onChange={(e) => { setDailySite(e.target.value as DailySite); setTarget(""); }}>
+                      <option value="workbuddy">WorkBuddy</option>
+                      <option value="workbuddy-ai">WorkBuddy 国际版</option>
+                      <option value="xingchi">星驰 API</option>
+                      <option value="agentrouter-claim">AgentRouter · 自动领取</option>
+                      <option value="agentrouter">AgentRouter · 只核验到账</option>
+                      <option value="jianzhile">简直了</option>
+                    </select>
+                  </span>
                 </label>
                 {(dailyTasks.length > 0 || !compactLogin) && (
                   <label className="field"><span>账号任务</span>
@@ -483,9 +488,12 @@ export default function TaskCreateModal({
               </div>}
               {kind === "manual-checkin" && <div className="checkin-form">
                 <label className="field"><span>提醒目标</span>
-                  <select value={manualSite} onChange={(event) => setManualSite(event.target.value)}>
-                    {candidates.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-                  </select>
+                  <span className="site-select">
+                    {siteBrand(manualSite) && <SiteLogo brand={siteBrand(manualSite)!} size="sm" />}
+                    <select value={manualSite} onChange={(event) => setManualSite(event.target.value)}>
+                      {candidates.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </select>
+                  </span>
                 </label>
                 <p className="hint">{selected.origin} · 需自行签到并确认，暂不自动领取。{selected.note}</p>
               </div>}

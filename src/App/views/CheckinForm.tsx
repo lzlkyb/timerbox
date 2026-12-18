@@ -3,6 +3,8 @@ import { api, type ProbeReport, type SiteTemplate } from "../../api";
 import { CHECKIN_KIND_LABEL, hostOf } from "../../checkin";
 import type { NewCheckin } from "../meta";
 import type { Notify } from "../useToast";
+import SiteLogo from "../../brand/SiteLogo";
+import { siteBrand } from "../../brand/sites";
 
 interface Props {
   templates: SiteTemplate[];
@@ -103,31 +105,34 @@ export default function CheckinForm({
     <div className="checkin-form">
       <label className="field">
         <span>签到站点</span>
-        {value.task ? (
-          // 从任务卡片进来的：站点跟着那个任务走，改不了
-          <span className="checkin-value">{tpl.label}</span>
-        ) : templates.length > 1 ? (
-          <select
-            value={tpl.id}
-            onChange={(event) => {
-              const next = templates.find((t) => t.id === event.target.value);
-              onChange({
-                template: event.target.value,
-                method: next?.methods[0]?.id ?? "",
-              });
-            }}
-          >
-            {templates.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.label}
-                {t.id === "jianzhile.assisted" ? "（人工签到 · 自动核对）" : t.id === "seekai.daily-checkin" ? "（本机试用）" : ""}
-                {t.id.startsWith("custom:") ? "（自行添加）" : ""}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <span className="checkin-value">{tpl.label}</span>
-        )}
+        <span className="site-select">
+          {siteBrand(tpl.id) && <SiteLogo brand={siteBrand(tpl.id)!} size="sm" />}
+          {value.task ? (
+            // 从任务卡片进来的：站点跟着那个任务走，改不了
+            <span className="checkin-value">{tpl.label}</span>
+          ) : templates.length > 1 ? (
+            <select
+              value={tpl.id}
+              onChange={(event) => {
+                const next = templates.find((t) => t.id === event.target.value);
+                onChange({
+                  template: event.target.value,
+                  method: next?.methods[0]?.id ?? "",
+                });
+              }}
+            >
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                  {t.id === "jianzhile.assisted" ? "（人工签到 · 自动核对）" : t.id === "seekai.daily-checkin" ? "（本机试用）" : ""}
+                  {t.id.startsWith("custom:") ? "（自行添加）" : ""}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="checkin-value">{tpl.label}</span>
+          )}
+        </span>
       </label>
       {assisted ? (
         <p className="hint">仅在本机定时查状态。未签到时会提醒你在站内完成验证，随后自动核对。需站点支持状态查询。</p>

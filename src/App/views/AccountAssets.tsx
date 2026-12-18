@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import type { RunRecord } from "../../api";
 import { accountResults } from "../../accountResults";
 import { balanceText, creditText, dollarText } from "../../执行明细";
+import SiteLogo from "../../brand/SiteLogo";
+import { siteBrand } from "../../brand/sites";
 
 export function localDay() {
   const now = new Date();
@@ -60,6 +62,7 @@ export default function AccountAssets({ logs, query = "", accountKey = "", onVie
         const readAt = credits?.at || creditsReading?.time || "";
         return <article className="account-asset" key={group.key}>
           <div className="asset-title">
+            {siteBrand(latestCheckin.template_id) && <SiteLogo brand={siteBrand(latestCheckin.template_id)!} size="xs" />}
             <h3>{group.label}</h3>
             <span className="secondary-badge muted">{group.historical ? "历史记录" : "独立统计"}</span>
             {onViewLog && <button type="button" className="btn btn-ghost btn-sm asset-link" onClick={() => onViewLog(group.latest.id)}>查看执行明细</button>}

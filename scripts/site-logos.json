@@ -1,0 +1,47 @@
+{
+  "note": "站点官方标识的来源与校验清单。更新图标后运行 node scripts/refresh-site-logos.mjs --check。",
+  "logos": [
+    {
+      "file": "workbuddy.svg",
+      "label": "WorkBuddy",
+      "source": "https://assets.workbuddy.cn/web/workbuddy/7071fd0eac114633426ae85b231d4cb923ebc049/assets/logo.svg",
+      "captured": "2026-12-19",
+      "sha256": "10ccbc099e7bc3d5ff12c315c4edd7b21386aa7166c1ec19997b3d55010d5c7d"
+    },
+    {
+      "file": "xingchi.svg",
+      "label": "星驰 API",
+      "source": "https://xingchiapi.com/logo.svg",
+      "captured": "2026-12-19",
+      "sha256": "ce1f2ac07efcfff80904a9582578b5db8fdd14a3118a5c7b58f408ed06df18e1"
+    },
+    {
+      "file": "newapi.png",
+      "label": "AgentRouter / 简直了（New API 默认 logo）",
+      "source": "https://agentrouter.org/logo.png",
+      "captured": "2026-12-19",
+      "sha256": "32132a307cad98d7f93b0384de87411f087bb34c148c932dcd5eea92101cbec3"
+    },
+    {
+      "file": "zepp.png",
+      "label": "Zepp Life",
+      "source": "https://cdn.prod.website-files.com/607dba2ba33a21df7ea89f70/653f8134f29fc491d212f77d_Group%202161.png",
+      "captured": "2026-12-19",
+      "sha256": "134a4710e37c7933ffe43b45175e0a17c14f62607d426f86b3edf608aa685ec0"
+    },
+    {
+      "file": "seekai.png",
+      "label": "SeekAI",
+      "source": "https://seekai.cc/favicon.ico",
+      "captured": "2026-12-19",
+      "sha256": "30ec9b62c6669414438083f242f95dd48d1a16d4e4c4c97699b6629c82695b16"
+    },
+    {
+      "file": "toter.svg",
+      "label": "肖恩 AI（Toter）",
+      "source": "https://go.toter.me/brand/sean-ai-mark.svg",
+      "captured": "2026-12-19",
+      "sha256": "5fcf8a4a195554696842bd2a354ea20d92b4b8b4acf82aae3249debd15d4dfe7"
+    }
+  ]
+}
