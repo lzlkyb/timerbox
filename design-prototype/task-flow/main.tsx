@@ -16,9 +16,16 @@ import { MODE_LABEL, MODE_HINT, THEME_MODES, applyTheme, type ThemeMode } from '
 import { api, KIND_LABEL, type Account, type DailyBinding, type RunRecord, type Schedule, type SiteTemplate, type Status, type TaskConfig, type TaskKind } from '../../src/api';
 import { previewSchedule } from '../../src/timeEditor';
 import { defaultStepSettings } from '../../src/zeppPlan';
-import Editor, { LeaveDialog } from './Editor';
+import Editor from './Editor';
 import AgentPanel from './AgentPanel';
 import './agent.css';
+import petIdle from './pet-assets/idle.png?inline';
+import petWalk from './pet-assets/walk.png?inline';
+import petWave from './pet-assets/wave.png?inline';
+import petClick from './pet-assets/click.png?inline';
+import petSuccess from './pet-assets/success.png?inline';
+import petError from './pet-assets/error.png?inline';
+import petRest from './pet-assets/rest.png?inline';
 
 const KEY = 'timerbox.design.current-ui.v1';
 const days = [0,1,2,3,4,5,6];
@@ -35,10 +42,16 @@ const sampleAccounts: Account[] = [
 ];
 const templates: SiteTemplate[] = [{ id: 'agentrouter.daily-login', label: 'AgentRouter', version: 1, origin: 'https://agentrouter.org', action: { Relogin: {} }, methods: [{ id: 'github', label: 'GitHub', verified: false }] }];
 const wait = () => new Promise(resolve => setTimeout(resolve, 350));
-function FloatingPet({ onOpen }: { onOpen: () => void }) {
-  return <button type="button" className="floating-pet" aria-label="和盒仔聊天" title="和盒仔聊天" onClick={onOpen}>
-    <span className="floating-pet-bubble">嗨，我在这儿</span>
-    <span className="floating-pet-walk" aria-hidden="true"><i className="pet-antenna"/><i className="pet-ear pet-ear-left"/><i className="pet-ear pet-ear-right"/><i className="pet-eye pet-eye-left"/><i className="pet-eye pet-eye-right"/><i className="pet-mouth"/><i className="pet-arm pet-arm-left"/><i className="pet-arm pet-arm-right"/><i className="pet-leg pet-leg-left"/><i className="pet-leg pet-leg-right"/><i className="pet-shadow"/></span>
+type PetMood = 'idle' | 'walk' | 'click' | 'success' | 'error' | 'rest';
+const petArt: Record<PetMood | 'wave', string> = { idle: petIdle, walk: petWalk, wave: petWave, click: petClick, success: petSuccess, error: petError, rest: petRest };
+function FloatingPet({ mood, onOpen, onActivity, anchored = false }: { mood: PetMood; onOpen: () => void; onActivity: () => void; anchored?: boolean }) {
+  const [hovered, setHovered] = useState(false);
+  const shownMood = (mood === 'idle' || mood === 'walk') ? hovered ? 'wave' : 'idle' : mood;
+  const message = mood === 'success' ? '耶，完成啦！' : mood === 'error' ? '我来帮你看看' : mood === 'rest' ? '呼……休息一下' : '盒仔玥玥 · 点我聊天';
+  return <button type="button" className={'floating-pet' + (anchored ? ' is-anchored' : '') + (!['idle', 'walk'].includes(mood) ? ' is-reacting' : '')} aria-label="和盒仔玥玥聊天" title="和盒仔玥玥聊天" onClick={onOpen} onMouseEnter={() => { setHovered(true); onActivity(); }} onMouseLeave={() => setHovered(false)} onFocus={() => { setHovered(true); onActivity(); }} onBlur={() => setHovered(false)}>
+    <span className="floating-pet-bubble">{message}</span>
+    <span className={'floating-pet-art pet-art-' + shownMood} style={{ backgroundImage: `url("${petArt[shownMood]}")` }} aria-hidden="true"/>
+    <span className="floating-pet-shadow" aria-hidden="true"/>
   </button>;
 }
 function load(): TaskConfig[] { try { const data = JSON.parse(localStorage.getItem(KEY) || 'null'); return Array.isArray(data) && data.every(t => t.id && t.schedule && t.kind) ? data : structuredClone(initial); } catch { return structuredClone(initial); } }
@@ -72,8 +85,7 @@ export function PreviewApp() {
   const [editing, setEditing] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
-  const [createDirty, setCreateDirty] = useState(false);
-  const [leaveCreate, setLeaveCreate] = useState(false);
+  const [petMood, setPetMood] = useState<PetMood>('idle');
   const [newCheckin, setNewCheckin] = useState<NewCheckin | null>(null);
   const [toast, setToast] = useState<{ text: string; tone?: string } | null>(null);
   const [note, setNote] = useState('');
@@ -87,31 +99,35 @@ export function PreviewApp() {
   const createDirtyRef = useRef(false);
   const toastTimer = useRef<number | undefined>(undefined);
   const runTimer = useRef<number | undefined>(undefined);
-  function notify(text: string, tone?: 'info' | 'error') { setToast({ text, tone }); clearTimeout(toastTimer.current); toastTimer.current = window.setTimeout(() => setToast(null), 4500); }
+  const petMoodTimer = useRef<number | undefined>(undefined);
+  const petRestTimer = useRef<number | undefined>(undefined);
+  function showPetMood(mood: PetMood, duration = 1600) {
+    clearTimeout(petMoodTimer.current); setPetMood(mood);
+    if (duration > 0) petMoodTimer.current = window.setTimeout(() => setPetMood('idle'), duration);
+  }
+  function notify(text: string, tone?: 'info' | 'error') { setToast({ text, tone }); clearTimeout(toastTimer.current); toastTimer.current = window.setTimeout(() => setToast(null), 4500); if (tone === 'error') showPetMood('error', 2200); }
   useEffect(() => { applyTheme(mode); }, [mode]);
-  useEffect(() => () => { clearTimeout(toastTimer.current); clearTimeout(runTimer.current); }, []);
+  useEffect(() => {
+    const restLater = () => { clearTimeout(petRestTimer.current); petRestTimer.current = window.setTimeout(() => showPetMood('rest', 0), 60000); };
+    const wake = () => { setPetMood(mood => mood === 'rest' ? 'idle' : mood); restLater(); };
+    restLater(); window.addEventListener('pointerdown', wake); window.addEventListener('keydown', wake);
+    return () => { window.removeEventListener('pointerdown', wake); window.removeEventListener('keydown', wake); clearTimeout(petRestTimer.current); };
+  }, []);
+  useEffect(() => () => { clearTimeout(toastTimer.current); clearTimeout(runTimer.current); clearTimeout(petMoodTimer.current); clearTimeout(petRestTimer.current); }, []);
   useEffect(() => {
     if (!creating) return;
-    const mark = () => { createDirtyRef.current = true; setCreateDirty(true); };
+    const mark = () => { createDirtyRef.current = true; };
     const form = checkinForm.current;
     form?.addEventListener('input', mark, true);
     form?.addEventListener('change', mark, true);
     return () => { form?.removeEventListener('input', mark, true); form?.removeEventListener('change', mark, true); };
   }, [creating]);
-  useEffect(() => {
-    const guard = (e: BeforeUnloadEvent) => { if (creating && createDirty) { e.preventDefault(); e.returnValue = ''; } };
-    window.addEventListener('beforeunload', guard); return () => window.removeEventListener('beforeunload', guard);
-  }, [creating, createDirty]);
   async function persist(next: TaskConfig[]) {
     await wait();
     localStorage.setItem(KEY, JSON.stringify(next));
     taskRef.current = next; setTasks(next);
   }
-  function closeCreate() { setCreating(false); createDirtyRef.current = false; setCreateDirty(false); setLeaveCreate(false); setNewCheckin(null); }
-  function requestCloseCreate() {
-    const namedDraft = checkinForm.current?.querySelector<HTMLInputElement>('.create-name input')?.value.trim();
-    if (createDirtyRef.current || createDirty || namedDraft) setLeaveCreate(true); else closeCreate();
-  }
+  function closeCreate() { setCreating(false); createDirtyRef.current = false; setNewCheckin(null); }
   async function addTask(kind: TaskKind, target?: string, binding?: DailyBinding, plan?: TaskCreatePlan) {
     const picked = kind === 'zepp-step' ? plan?.account_ids ?? ['acc-1'] : [''];
     const added = picked.map((account_id, index): TaskConfig => {
@@ -154,7 +170,7 @@ export function PreviewApp() {
         results: [{ user: '演示账号', success: true, step: 18962, cloud_step: 18962, device: '本机', message: '原型模拟执行完成', elapsed_ms: 800, from_cache: false }] };
         setLogs(items => [record, ...items]);
         if (index + 1 < queue.length) execute(index + 1);
-        else { setRunning(null); notify('演示执行完成，可在执行日志查看'); }
+        else { setRunning(null); showPetMood('success', 1800); notify('演示执行完成，可在执行日志查看'); }
       }, 800);
     }
     execute(0);
@@ -176,9 +192,9 @@ export function PreviewApp() {
       <section id="view-plan" hidden={view !== 'plan'} aria-label="任务计划">
         <div className="page-head"><div className="plan-title"><h1>任务计划</h1><time>{new Date().toLocaleDateString('zh-CN',{ month:'long', day:'numeric', weekday:'long' })}</time></div><div className="page-actions">
           <button className="btn btn-ghost" disabled={!!running || !tasks.some(t => t.enabled && !t.cloud)} onClick={() => run(tasks.filter(t => t.enabled && !t.cloud))}><Play size={15}/>执行本机任务</button>
-          <button className="btn btn-primary" onClick={() => { setCreating(true); setCreateDirty(false); }}><Plus size={16}/>新建任务</button>
+          <button className="btn btn-primary" onClick={() => { createDirtyRef.current = false; setCreating(true); }}><Plus size={16}/>新建任务</button>
         </div></div>
-        <ScheduleOverview tasks={tasks} remote={[]} device={null} cloudData={new Map()} status={status} last={null} onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/>
+        <div className="schedule-pet-anchor"><ScheduleOverview tasks={tasks} remote={[]} device={null} cloudData={new Map()} status={status} last={null} onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/><FloatingPet anchored mood={petMood} onActivity={() => { if (petMood === 'rest') setPetMood('idle'); }} onOpen={() => { showPetMood('click', 420); window.setTimeout(() => { setAgentOpen(true); setPetMood('idle'); }, 420); }}/></div>
         <div className="task-list-toolbar"><div className="task-filter" role="group" aria-label="任务筛选">{filters.map(([f,label]) => <button key={f} aria-pressed={filter === f} data-count={tasks.filter(t => include(t,f)).length} onClick={() => setFilter(f)}>{label}</button>)}</div>
           <label className="task-search"><Search size={15}/><input type="search" aria-label="搜索任务或账号" placeholder="搜索任务或账号" value={query} onChange={e => setQuery(e.target.value)}/></label></div>
         <div className="plan-workspace"><div className="panel task-list">
@@ -193,22 +209,19 @@ export function PreviewApp() {
           {!visible.length && <div className="empty"><Search size={24}/><strong>没有符合筛选条件的任务</strong><button className="btn btn-ghost btn-sm" onClick={() => { setQuery(''); setFilter('all'); }}>显示全部任务</button></div>}
         </div></div>
       </section>
-      <AccountsView active={view === 'accounts'} accounts={accounts} tasks={tasks} onViewTask={openTask} showAdd={showAccount} onOpenAdd={() => setShowAccount(true)} onAddDaily={() => notify('请让盒仔帮你创建任务')} onAddWebsite={() => notify('本次设计稿暂不演示添加站点')} onCloseAdd={() => { setShowAccount(false); setDraftPassword(''); }} draftUser={draftUser} draftPassword={draftPassword} onDraftUser={setDraftUser} onDraftPassword={setDraftPassword}
+      <AccountsView active={view === 'accounts'} accounts={accounts} tasks={tasks} onViewTask={openTask} showAdd={showAccount} onOpenAdd={() => setShowAccount(true)} onAddDaily={() => notify('请让盒仔玥玥帮你创建任务')} onAddWebsite={() => notify('本次设计稿暂不演示添加站点')} onCloseAdd={() => { setShowAccount(false); setDraftPassword(''); }} draftUser={draftUser} draftPassword={draftPassword} onDraftUser={setDraftUser} onDraftPassword={setDraftPassword}
         onAdd={() => { if (!draftUser.trim()) return; setAccounts(a => [...a, { id: crypto.randomUUID(), user: draftUser, password: '', enabled: true }]); setDraftUser(''); setDraftPassword(''); setShowAccount(false); notify('演示账号已添加'); }}
         onSavePassword={() => notify('设计稿不保存账号密码')} onToggle={(user, enabled) => { setAccounts(a => a.map(x => x.user === user ? { ...x, enabled } : x)); notify('账号状态已更新'); }} onRemove={() => notify('本次设计稿暂不演示移除账号')} confirmRemove={null}/>
       <LogsView active={view === 'logs'} logs={logs} last={logs[0] || null} tasks={tasks} onViewTask={openTask} onClear={() => { setLogs([]); notify('演示日志已清空'); }}/>
     </div></main>
     <footer className="app-footer"><div className="footer-inner shell-width"><span className="footer-status"><Clock3 size={14}/>{tasks.filter(t => t.enabled).length} 项定时计划 · {accounts.filter(a => a.enabled).length} 个已启用账号</span><div className="footer-actions">
       <span className="prototype-meta">交互设计稿 · 演示数据</span><button className="footer-button" onClick={() => setReset(true)}><RotateCcw size={14}/>重置演示</button><button className="footer-button" onClick={() => setView('logs')}><FileText size={14}/>日志文件</button></div></div></footer>
-    {creating && <div onInputCapture={() => { createDirtyRef.current = true; setCreateDirty(true); }} onChangeCapture={() => { createDirtyRef.current = true; setCreateDirty(true); }} onClickCapture={e => { if ((e.target as HTMLElement).closest('.week-pill,.create-types button,.time-editor button[aria-label^="删除"]')) { createDirtyRef.current = true; setCreateDirty(true); } }}>
-      <TaskCreateModal accounts={accounts} tasks={tasks} templates={templates} onTemplates={() => {}} newCheckin={newCheckin} onNewCheckin={setNewCheckin} onAddTask={addTask} onReload={async () => {}} onCreateCheckin={async plan => { await addTask('site-checkin', undefined, undefined, plan); }} onClose={requestCloseCreate} onNotify={notify} checkinForm={checkinForm}/>
-    </div>}
-    <FloatingPet onOpen={() => setAgentOpen(true)}/>
-    {agentOpen && <AgentPanel tasks={tasks} accounts={accounts} logs={logs} onClose={() => setAgentOpen(false)} onOpenTask={id => { setAgentOpen(false); if (id) openTask(id); }} onCreate={async draft => {
+    {creating && <TaskCreateModal accounts={accounts} tasks={tasks} templates={templates} onTemplates={() => {}} newCheckin={newCheckin} onNewCheckin={setNewCheckin} onAddTask={addTask} onReload={async () => {}} onCreateCheckin={async plan => { await addTask('site-checkin', undefined, undefined, plan); }} onClose={closeCreate} onNotify={notify} checkinForm={checkinForm}/>}
+    {view !== 'plan' && <FloatingPet mood={petMood} onActivity={() => { if (petMood === 'rest') setPetMood('idle'); }} onOpen={() => { showPetMood('click', 420); window.setTimeout(() => { setAgentOpen(true); setPetMood('idle'); }, 420); }}/>}
+    {agentOpen && <AgentPanel tasks={tasks} accounts={accounts} onClose={() => setAgentOpen(false)} onOpenTask={id => { setAgentOpen(false); if (id) openTask(id); }} onCreate={async draft => {
       await addTask('zepp-step', undefined, undefined, { name: draft.name, schedule: { times: [draft.time], weekdays: draft.weekdays, jitter_mins: 10 }, account_ids: [draft.accountId] });
     }} onNotify={notify}/>}
     {selected && <Editor key={selected.id} task={selected} accounts={accounts} close={() => setEditing(null)} save={async value => { await persist(taskRef.current.map(t => t.id === value.id ? value : t)); notify('已保存，新的计划已生效'); }} remove={() => { void persist(taskRef.current.filter(t => t.id !== selected.id)).then(() => { setEditing(null); notify('任务已删除'); }).catch(() => notify('删除失败，请重试','error')); }}/ >}
-    {leaveCreate && <LeaveDialog cancel={() => setLeaveCreate(false)} discard={closeCreate}/>}
     {note && <BaseDialog className="prototype-confirm" aria-label="设计稿范围" onDismiss={() => setNote('')}><h2>交互设计稿</h2><p>{note}</p><div className="modal-actions"><button className="btn btn-primary" onClick={() => setNote('')}>知道了</button></div></BaseDialog>}
     {reset && <BaseDialog className="prototype-confirm" aria-label="重置演示" onDismiss={() => setReset(false)}><h2>恢复初始演示数据？</h2><p>此设计稿中保存的任务修改会被清除。</p><div className="modal-actions"><button className="btn btn-ghost" onClick={() => setReset(false)}>取消</button><button className="btn btn-primary" onClick={() => { void persist(structuredClone(initial)).then(() => { setReset(false); setAccounts(sampleAccounts); setLogs([]); setFilter('all'); setQuery(''); notify('已恢复初始演示数据'); }).catch(() => notify('重置失败，请重试', 'error')); }}>恢复初始数据</button></div></BaseDialog>}
     {toast && !editing && <div className="prototype-toast" role={toast.tone === 'error' ? 'alert' : 'status'}><Check size={16}/>{toast.text}<button className="icon-btn" aria-label="关闭提示" onClick={() => setToast(null)}><X size={14}/></button></div>}

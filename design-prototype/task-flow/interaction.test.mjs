@@ -25,9 +25,15 @@ async function start(saved) {
     close() { dom.window.close(); assert.deepEqual(errors, []); }
   };
 }
+async function openPrompt(t, label) {
+  const button = [...t.d.querySelectorAll('.agent-prompts button')].find(b => b.querySelector('strong')?.textContent.trim() === label);
+  assert.ok(button, 'prompt exists ' + label);
+  button.click(); await pause(25);
+}
 async function openConversation(t) {
-  t.d.querySelector('.floating-pet').click(); await pause(25);
-  await t.click('帮我创建一个刷步任务', t.d.querySelector('.agent-panel'));
+  t.d.querySelector('.floating-pet').click(); await pause(480);
+  await openPrompt(t, '创建一个新任务');
+  await t.click('开始描述任务', t.d.querySelector('.agent-panel'));
 }
 
 test('real app shell and create modal retain current component structure', async () => {
@@ -102,7 +108,7 @@ test('conversation exposes AI parsing status and local fallback without exposing
 test('global AI manager opens with current page context and safe capability copy', async () => {
   const t = await start();
   try {
-    t.d.querySelector('.floating-pet').click(); await pause(25);
+    t.d.querySelector('.floating-pet').click(); await pause(480);
     assert.ok(t.d.querySelector('.agent-panel'));
     assert.match(t.d.querySelector('.agent-context').textContent, /任务计划/);
     assert.match(t.d.querySelector('.agent-body').textContent, /密码、令牌和完整日志不会发送/);
@@ -110,16 +116,31 @@ test('global AI manager opens with current page context and safe capability copy
   } finally { t.close(); }
 });
 
+test('anime pet switches to a wave on hover and reacts briefly before opening chat', async () => {
+  const t = await start();
+  try {
+    const pet = t.d.querySelector('.floating-pet');
+    assert.ok(pet.querySelector('.floating-pet-art').style.backgroundImage.startsWith('url("data:image/png;base64,'));
+    pet.dispatchEvent(new t.dom.window.MouseEvent('mouseover', { bubbles: true })); await pause(25);
+    assert.ok(pet.querySelector('.pet-art-wave'));
+    pet.dispatchEvent(new t.dom.window.MouseEvent('mouseout', { bubbles: true })); await pause(25);
+    pet.click(); await pause(80);
+    assert.ok(pet.classList.contains('is-reacting'));
+    assert.ok(pet.querySelector('.pet-art-click'));
+    await pause(380); assert.ok(t.d.querySelector('.agent-panel'));
+  } finally { t.close(); }
+});
+
 test('global AI manager shows query results and routes creation into the same panel', async () => {
   const t = await start();
   try {
-    t.d.querySelector('.floating-pet').click(); await pause(25);
-    await t.click('看看今天的执行安排', t.d.querySelector('.agent-panel'));
+    t.d.querySelector('.floating-pet').click(); await pause(480);
+    await openPrompt(t, '查看今天的安排');
     assert.ok(t.d.querySelector('.agent-result-card'));
     assert.equal(t.d.querySelectorAll('.agent-task-row').length, 3);
-    t.d.querySelector('.agent-panel button[aria-label="关闭盒仔"]').click(); await pause(25);
-    t.d.querySelector('.floating-pet').click(); await pause(25);
-    await t.input(t.d.querySelector('[aria-label="向盒仔提问"]'), '创建一个刷步任务');
+    t.d.querySelector('.agent-panel button[aria-label="关闭盒仔玥玥"]').click(); await pause(25);
+    t.d.querySelector('.floating-pet').click(); await pause(480);
+    await t.input(t.d.querySelector('[aria-label="向盒仔玥玥提问"]'), '创建一个刷步任务');
     t.d.querySelector('[aria-label="发送消息"]').click(); await pause(30);
     assert.ok(t.d.querySelector('.agent-action-card'));
     await t.click('开始描述任务', t.d.querySelector('.agent-panel'));
@@ -131,8 +152,9 @@ test('global AI manager shows query results and routes creation into the same pa
 test('global AI manager keeps task creation inside the reviewed conversation', async () => {
   const t = await start();
   try {
-    t.d.querySelector('.floating-pet').click(); await pause(25);
-    await t.click('帮我创建一个刷步任务', t.d.querySelector('.agent-panel'));
+    t.d.querySelector('.floating-pet').click(); await pause(480);
+    await openPrompt(t, '创建一个新任务');
+    await t.click('开始描述任务', t.d.querySelector('.agent-panel'));
     assert.ok(t.d.querySelector('.conversation-card'));
     assert.ok(t.d.querySelector('.agent-panel'));
     assert.ok(t.d.querySelector('.agent-panel .conversation-card-embedded'));
@@ -258,10 +280,10 @@ test('new task dirty close keeps the form mounted until discard', async () => {
   try {
     await t.click('新建任务'); await t.input(t.d.querySelector('.create-name input'), '保留新建草稿');
     t.d.querySelector('.create-card button[aria-label="关闭"]').click(); await pause(25);
-    assert.ok(t.d.querySelector('.prototype-confirm'));
+    assert.ok(t.d.querySelector('.task-unsaved-dialog'));
     await t.click('继续编辑'); assert.equal(t.d.querySelector('.create-name input').value, '保留新建草稿');
     t.d.querySelector('.create-card button[aria-label="关闭"]').click(); await pause(25);
-    await t.click('放弃修改'); assert.equal(t.d.querySelector('.create-card'), null);
+    await t.click('放弃创建'); assert.equal(t.d.querySelector('.create-card'), null);
     assert.equal(t.d.querySelectorAll('.task-head').length, 4);
   } finally { t.close(); }
 });

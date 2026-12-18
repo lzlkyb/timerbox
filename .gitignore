@@ -46,3 +46,6 @@ cloud/data/
 cloud/secrets/
 cloud/backups/
 cloud/.env
+
+# 盒仔素材：生图原稿与处理中间产物，只保留最终成品
+docs/hezi/_gen/
