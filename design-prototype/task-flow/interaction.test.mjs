@@ -25,6 +25,10 @@ async function start(saved) {
     close() { dom.window.close(); assert.deepEqual(errors, []); }
   };
 }
+async function openConversation(t) {
+  t.d.querySelector('.floating-pet').click(); await pause(25);
+  await t.click('帮我创建一个刷步任务', t.d.querySelector('.agent-panel'));
+}
 
 test('real app shell and create modal retain current component structure', async () => {
   const t = await start();
@@ -61,15 +65,16 @@ test('create saves selected accounts and schedule, closes and provides feedback'
 test('conversation creates a reviewed workweek task through the existing task service', async () => {
   const t = await start();
   try {
-    await t.click('对话创建');
-    await t.click('工作日早上 9 点给主账号刷步');
+    await openConversation(t);
+    await t.click('工作日早上 9 点给主账号刷步'); await pause(520);
     assert.ok(t.d.querySelector('.conversation-draft'));
     assert.equal(t.d.querySelector('.conversation-draft select').value, 'acc-1');
     assert.equal(t.d.querySelector('.conversation-draft input[type="time"]').value, '09:00');
     assert.equal(t.d.querySelectorAll('.draft-days button[aria-pressed="true"]').length, 5);
     assert.equal(t.saved(), null);
     await t.click('确认并启用'); await pause(450);
-    assert.equal(t.d.querySelector('.conversation-card'), null);
+    assert.ok(t.d.querySelector('.agent-panel'));
+    assert.ok(t.d.querySelector('.conversation-success'));
     const task = t.saved().at(-1);
     assert.equal(task.kind, 'zepp-step');
     assert.equal(task.account_id, 'acc-1');
@@ -77,18 +82,76 @@ test('conversation creates a reviewed workweek task through the existing task se
   } finally { t.close(); }
 });
 
+test('conversation exposes AI parsing status and local fallback without exposing credentials', async () => {
+  const t = await start();
+  try {
+    await openConversation(t);
+    assert.match(t.d.querySelector('.conversation-head').textContent, /AI 解析已启用/);
+    await t.click('AI 解析已启用');
+    assert.match(t.d.querySelector('.ai-info-panel').textContent, /密码、令牌和执行日志不会发送/);
+    await t.click('切换本地规则');
+    assert.match(t.d.querySelector('.conversation-head').textContent, /本地规则/);
+    await t.input(t.d.querySelector('[aria-label="描述你想创建的任务"]'), '每天早上 9 点给主账号刷步');
+    t.d.querySelector('[aria-label="发送"]').click(); await pause(220);
+    assert.ok(t.d.querySelector('.conversation-draft'));
+    assert.match(t.d.querySelector('.conversation-draft').textContent, /AI 生成的任务草稿/);
+    assert.equal(t.saved(), null);
+  } finally { t.close(); }
+});
+
+test('global AI manager opens with current page context and safe capability copy', async () => {
+  const t = await start();
+  try {
+    t.d.querySelector('.floating-pet').click(); await pause(25);
+    assert.ok(t.d.querySelector('.agent-panel'));
+    assert.match(t.d.querySelector('.agent-context').textContent, /任务计划/);
+    assert.match(t.d.querySelector('.agent-body').textContent, /密码、令牌和完整日志不会发送/);
+    assert.equal(t.d.querySelectorAll('.agent-prompts button').length, 3);
+  } finally { t.close(); }
+});
+
+test('global AI manager shows query results and routes creation into the same panel', async () => {
+  const t = await start();
+  try {
+    t.d.querySelector('.floating-pet').click(); await pause(25);
+    await t.click('看看今天的执行安排', t.d.querySelector('.agent-panel'));
+    assert.ok(t.d.querySelector('.agent-result-card'));
+    assert.equal(t.d.querySelectorAll('.agent-task-row').length, 3);
+    t.d.querySelector('.agent-panel button[aria-label="关闭盒仔"]').click(); await pause(25);
+    t.d.querySelector('.floating-pet').click(); await pause(25);
+    await t.input(t.d.querySelector('[aria-label="向盒仔提问"]'), '创建一个刷步任务');
+    t.d.querySelector('[aria-label="发送消息"]').click(); await pause(30);
+    assert.ok(t.d.querySelector('.agent-action-card'));
+    await t.click('开始描述任务', t.d.querySelector('.agent-panel'));
+    assert.ok(t.d.querySelector('.agent-panel .conversation-card'));
+    assert.ok(t.d.querySelector('.agent-panel .conversation-card-embedded'));
+  } finally { t.close(); }
+});
+
+test('global AI manager keeps task creation inside the reviewed conversation', async () => {
+  const t = await start();
+  try {
+    t.d.querySelector('.floating-pet').click(); await pause(25);
+    await t.click('帮我创建一个刷步任务', t.d.querySelector('.agent-panel'));
+    assert.ok(t.d.querySelector('.conversation-card'));
+    assert.ok(t.d.querySelector('.agent-panel'));
+    assert.ok(t.d.querySelector('.agent-panel .conversation-card-embedded'));
+    assert.equal(t.saved(), null);
+  } finally { t.close(); }
+});
+
 test('conversation asks for a missing account and supports follow-up edits', async () => {
   const t = await start();
   try {
-    await t.click('对话创建');
+    await openConversation(t);
     await t.input(t.d.querySelector('[aria-label="描述你想创建的任务"]'), '每天早上 9 点刷步');
-    t.d.querySelector('[aria-label="发送"]').click(); await pause(25);
+    t.d.querySelector('[aria-label="发送"]').click(); await pause(520);
     assert.equal(t.d.querySelector('.conversation-draft select').value, '');
     assert.equal(t.d.querySelector('.conversation-actions .btn-primary').disabled, true);
     const select = t.d.querySelector('.conversation-draft select');
     select.value = 'acc-2'; select.dispatchEvent(new t.dom.window.Event('change', { bubbles: true })); await pause(25);
     await t.input(t.d.querySelector('[aria-label="描述你想创建的任务"]'), '改成晚上 8 点');
-    t.d.querySelector('[aria-label="发送"]').click(); await pause(25);
+    t.d.querySelector('[aria-label="发送"]').click(); await pause(520);
     assert.equal(t.d.querySelector('.conversation-draft input[type="time"]').value, '20:00');
     await t.click('确认并启用'); await pause(450);
     assert.equal(t.saved().at(-1).account_id, 'acc-2');
@@ -99,9 +162,9 @@ test('conversation asks for a missing account and supports follow-up edits', asy
 test('conversation reads Chinese number words in a time', async () => {
   const t = await start();
   try {
-    await t.click('对话创建');
+    await openConversation(t);
     await t.input(t.d.querySelector('[aria-label="描述你想创建的任务"]'), '每天早上九点半给主账号刷步');
-    t.d.querySelector('[aria-label="发送"]').click(); await pause(25);
+    t.d.querySelector('[aria-label="发送"]').click(); await pause(520);
     assert.equal(t.d.querySelector('.conversation-draft input[type="time"]').value, '09:30');
   } finally { t.close(); }
 });
@@ -109,12 +172,12 @@ test('conversation reads Chinese number words in a time', async () => {
 test('conversation keeps an incomplete draft while asking for the execution time', async () => {
   const t = await start();
   try {
-    await t.click('对话创建');
+    await openConversation(t);
     await t.input(t.d.querySelector('[aria-label="描述你想创建的任务"]'), '每天给主账号刷步');
-    t.d.querySelector('[aria-label="发送"]').click(); await pause(25);
+    t.d.querySelector('[aria-label="发送"]').click(); await pause(520);
     assert.equal(t.d.querySelector('.conversation-draft input[type="time"]').value, '');
     await t.input(t.d.querySelector('[aria-label="描述你想创建的任务"]'), '早上九点');
-    t.d.querySelector('[aria-label="发送"]').click(); await pause(25);
+    t.d.querySelector('[aria-label="发送"]').click(); await pause(520);
     assert.equal(t.d.querySelector('.conversation-draft input[type="time"]').value, '09:00');
     assert.equal(t.d.querySelector('.conversation-draft select').value, 'acc-1');
   } finally { t.close(); }
@@ -123,9 +186,9 @@ test('conversation keeps an incomplete draft while asking for the execution time
 test('conversation explains one-time schedules that the current task model cannot represent', async () => {
   const t = await start();
   try {
-    await t.click('对话创建');
+    await openConversation(t);
     await t.input(t.d.querySelector('[aria-label="描述你想创建的任务"]'), '明天早上 9 点给主账号刷步');
-    t.d.querySelector('[aria-label="发送"]').click(); await pause(25);
+    t.d.querySelector('[aria-label="发送"]').click(); await pause(520);
     assert.equal(t.d.querySelector('.conversation-draft'), null);
     assert.match(t.d.querySelector('.conversation-messages').textContent, /只支持按星期重复/);
     assert.equal(t.saved(), null);

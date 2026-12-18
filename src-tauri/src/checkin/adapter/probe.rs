@@ -2,8 +2,14 @@ use super::*;
 
 /// 读一次登录态接口的结论。
 pub(super) enum SelfProbe {
-    /// 已登录，带着用户对象
+    /// 已登录，带着登录态接口返回的用户对象（可信、带余额）
     LoggedIn(Value),
+    /// 登录态接口读不到 JSON（被阿里云 WAF 挡成 200 + HTML 挑战页等），
+    /// 身份取自站点前端存在 `localStorage.user` 的用户对象。
+    ///
+    /// 只用于核对账号，**不**能拿它读余额：官网那个对象里的 `quota` 可能是缺失值 0，
+    /// 当成余额会把「读不到」显示成「余额为零」。到账一律只认签到流水。
+    LoggedInLocal(Value),
     LoggedOut,
     /// 读不出结论：限流、站点出错、请求没发出去。这**不是**「没登录」——
     /// 当成没登录，一次限流就会变成「需要重新授权」，或者跳过退出直接再登一次。
@@ -14,20 +20,79 @@ pub(super) fn probe_self(flow: &mut Flow, session: &str, input: &RunInput) -> Se
     match judge_self(&flow.eval(session, &js_fetch("GET", &input.tpl.self_api), API_TIMEOUT)) {
         Ok(Some(data)) => SelfProbe::LoggedIn(data.clone()),
         Ok(None) => SelfProbe::LoggedOut,
-        Err(why) => SelfProbe::Unsure(why),
+        Err(why) => {
+            // 登录态接口被 WAF 拦成 HTML 挑战页：SPA 已把用户对象写进 localStorage，
+            // 用它核对账号；「读不到」绝不能当成「未登录」。
+            if input.tpl.agentrouter()
+                && let Some(user) = local_user(flow, session)
+            {
+                return SelfProbe::LoggedInLocal(user);
+            }
+            SelfProbe::Unsure(why)
+        }
+    }
+}
+
+/// 读页面 `localStorage.user` 里的用户对象。没有、不是 JSON 对象或没有账号标识时返回 `None`。
+fn local_user(flow: &mut Flow, session: &str) -> Option<Value> {
+    let mut v = flow.eval(session, js_local_user(), API_TIMEOUT).ok()?;
+    let obj = v.as_object()?;
+    if obj.is_empty() {
+        return None;
+    }
+    // 展示名统一落在 `display_name`：官网 localStorage 里的对象有时只有 username。
+    if v["display_name"]
+        .as_str()
+        .is_none_or(|s| s.trim().is_empty())
+        && let Some(name) = v["username"].as_str().filter(|s| !s.trim().is_empty())
+    {
+        v["display_name"] = Value::String(name.to_string());
+    }
+    Some(v)
+}
+
+/// 绑定（没有捕获授权回调时的兜底）用：确认站点登录态并带回用户对象。
+///
+/// 登录态接口正常时以它为准；被 WAF 拦成非 JSON 时（仅 AgentRouter）退到
+/// 页面 `localStorage.user` —— 否则 GitHub 授权后没捕获到回调的路径在 WAF 下
+/// 永远确认不了登录。明确说未登录（JSON success=false / 401）时不走这个兜底。
+pub(crate) fn bind_user(flow: &mut Flow, session: &str, tpl: &SiteTemplate) -> Option<Value> {
+    let read = flow.eval(session, &js_fetch("GET", &tpl.self_api), API_TIMEOUT);
+    match judge_self(&read) {
+        Ok(Some(data)) => Some(data.clone()),
+        Ok(None) => None,
+        Err(_) if tpl.agentrouter() => local_user(flow, session),
+        Err(_) => None,
     }
 }
 
 /// 登录态接口的一次应答说明了什么。
 ///
 /// 返回 `Ok(Some(用户对象))`：已登录；`Ok(None)`：站点明确说了没登录
-/// （200 却没成功、401、403）；`Err`：说明不了问题（限流、站点出错、没拿到响应）。
+/// （200 JSON 却没成功、401/403 JSON）；`Err`：说明不了问题（限流、站点出错、
+/// 没拿到响应，或者 200 返回的不是 JSON —— 比如 WAF 的 HTML 挑战页）。
+/// 把「读不到」判成「没登录」会跳过退出、重复登录，并把已到账的流水写成待确认。
 pub(super) fn judge_self(read: &Result<Value>) -> Result<Option<&Value>, String> {
     let v = match read {
         Ok(v) => v,
         Err(e) => return Err(e.to_string()),
     };
     let status = v["status"].as_i64().unwrap_or(0);
+    // 正常响应是 JSON 对象；解析失败时 js_fetch 把 body 留成 null 并带回 ct / text 开头。
+    if matches!(status, 200 | 401 | 403) && !v["body"].is_object() && !v["body"].is_array() {
+        let ct = v["ct"].as_str().unwrap_or("");
+        let head = v["text"].as_str().unwrap_or("");
+        let kind = if !ct.is_empty() {
+            ct
+        } else if !head.is_empty() {
+            "内容不是 JSON"
+        } else {
+            "响应为空或不是 JSON"
+        };
+        return Err(format!(
+            "站点返回了非 JSON 响应（{kind}），可能被 WAF 或人机验证拦截"
+        ));
+    }
     if status == 200 && v["body"]["success"] == true {
         return Ok(Some(&v["body"]["data"]));
     }

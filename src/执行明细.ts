@@ -3,6 +3,12 @@ import { checkinLabel, checkinTone } from "./checkin";
 
 const numbers = new Intl.NumberFormat("zh-CN", { maximumSignificantDigits: 17 });
 const fmt = (n: number) => numbers.format(n);
+// 积分余额是浮点求和，与云端 fmt_credit 一致：最多两位小数，去掉多余的 0（100 不显示成 100.00）。
+const creditNumbers = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+export const creditText = (value: number) => creditNumbers.format(Math.round(value * 100) / 100);
+// 美元金额统一两位小数（与站点后台和官方显示一致），不暴露微单位换算精度。
+const usdNumbers = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const dollarText = (value: number) => "$" + usdNumbers.format(value);
 const join = (parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(" · ");
 const stamp = (at?: string | null) => at ? "（" + at + "）" : "";
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -16,8 +22,13 @@ export function uncertainStep(row: AccountResult) {
   return !row.success && row.message.startsWith("结果待核实");
 }
 
+/** 按任务规则跳过（已达上限 / 目标已达成 / 最小间隔未到）：不算失败，也不算待核实。 */
+export function skippedStep(row: AccountResult) {
+  return row.skipped === true || (!row.success && row.message.startsWith("已跳过："));
+}
+
 export function stepText(row: AccountResult, full = false) {
-  if (uncertainStep(row)) return "";
+  if (uncertainStep(row) || skippedStep(row)) return "";
   const { reading, step, cloud_step: after } = row;
   const before = reading?.before;
   const target = count(step) ? fmt(step) + " 步" : "";
@@ -40,17 +51,16 @@ export function balanceText(result: CheckinResult, full = false) {
   const after = b?.after?.quota;
   if (b && ["agentrouter.daily-login", "agentrouter-audit-checkin", "agentrouter-claim-checkin"].includes(result.template_id)) {
     const amount = b.today_usd;
-    const usd = (n: number) => "$" + fmt(Math.round(n * 1e6) / 1e6);
     const total = (label: string, value?: number | null) =>
-      full && typeof value === "number" && Number.isFinite(value) && value >= 0 && label + usd(value);
+      full && typeof value === "number" && Number.isFinite(value) && value >= 0 && label + dollarText(value);
     const unit = b.after?.per_unit;
     return join([
-      (result.outcome.code === "checked-in" || result.outcome.code === "already-checked-in") && typeof amount === "number" && Number.isFinite(amount) && amount > 0 && "今日签到到账 " + usd(amount),
+      (result.outcome.code === "checked-in" || result.outcome.code === "already-checked-in") && typeof amount === "number" && Number.isFinite(amount) && amount > 0 && "今日签到到账 " + dollarText(amount),
       total("本月签到 ", b.month_usd),
       total("可查流水累计 ", b.ledger_usd),
-      full && count(before) && b.before && b.before.per_unit > 0 && "执行前余额 " + usd(before / b.before.per_unit) + stamp(b.before_at),
-      full && count(before) && count(after) && typeof unit === "number" && unit > 0 && unit === b.before?.per_unit && (after >= before ? "余额净增 " : "余额净减 ") + usd(Math.abs(after - before) / unit),
-      count(after) && typeof unit === "number" && unit > 0 && "剩余 " + usd(after / unit) + (full ? stamp(b.after_at) : ""),
+      full && count(before) && b.before && b.before.per_unit > 0 && "执行前余额 " + dollarText(before / b.before.per_unit) + stamp(b.before_at),
+      full && count(before) && count(after) && typeof unit === "number" && unit > 0 && unit === b.before?.per_unit && (after >= before ? "余额净增 " : "余额净减 ") + dollarText(Math.abs(after - before) / unit),
+      count(after) && typeof unit === "number" && unit > 0 && "剩余 " + dollarText(after / unit) + (full ? stamp(b.after_at) : ""),
     ]);
   }
   const claimed = result.outcome.code === "checked-in";
@@ -65,7 +75,7 @@ export function balanceText(result: CheckinResult, full = false) {
     count(before) && (full || !count(after)) && "执行前余额 " + fmt(before) + " 额度" + (full ? stamp(b?.before_at) : ""),
     comparable && (full || !hasReward) && change("余额", before, after, "额度"),
     count(after) && "剩余 " + fmt(after) + " 额度" + (full ? stamp(b?.after_at) : ""),
-    hasCredits && "剩余 " + fmt(credits!.remaining) + " 积分" + (full ? stamp(credits!.at) : ""),
+    hasCredits && "剩余 " + creditText(credits!.remaining) + " 积分" + (full ? stamp(credits!.at) : ""),
     full && claimed && !count(after) && !hasCredits && "执行后余额未获取",
   ]);
 }
@@ -79,11 +89,12 @@ export function runVerdict(run: Pick<LastRun, "success" | "failed" | "results" |
       summary: join([status, balanceText(run.checkin)]) };
   }
   const count = run.results?.filter(uncertainStep).length ?? 0;
+  const skipped = run.results?.filter(skippedStep).length ?? 0;
   const failures = Math.max(0, run.failed - count);
   const status = failures ? run.success ? "部分失败" : "失败"
-    : count ? "结果待核实" : run.success ? "成功" : "无结果";
+    : count ? "结果待核实" : run.success ? "成功" : skipped ? "已跳过" : "无结果";
   const summary = run.results?.length === 1 ? join([status, stepText(run.results[0])])
-    : join(["成功 " + run.success, "失败 " + failures, count > 0 && "待核实 " + count]);
+    : join(["成功 " + run.success, "失败 " + failures, count > 0 && "待核实 " + count, skipped > 0 && "跳过 " + skipped]);
   return { status, pending: count > 0, failed: failures > 0, summary };
 }
 

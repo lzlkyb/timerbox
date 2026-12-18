@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AppConfig, SiteCheckinTask, ZeppStepTask } from "./api";
 import { GAP_LIMIT, JITTER_LIMIT, STEP_LIMIT, normalizeConfig } from "./normalize";
+import { defaultStepSettings } from "./zeppPlan";
 
 function task(over: Partial<ZeppStepTask> = {}): ZeppStepTask {
   return {
@@ -8,6 +9,7 @@ function task(over: Partial<ZeppStepTask> = {}): ZeppStepTask {
     name: "刷步",
     kind: "zepp-step",
     account_id: "acc-1",
+    ...defaultStepSettings(),
     enabled: true,
     cloud: false,
     schedule: { times: ["08:30"], weekdays: [], jitter_mins: 10 },

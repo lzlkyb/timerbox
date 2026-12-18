@@ -129,6 +129,12 @@ impl CloudState {
         self.server_snapshot_schema >= 3 && self.zepp_accounts_migrated
     }
 
+    /// 云端已经支持刷步的扩展参数（固定/分段/递增、上限、补写、指定设备、每日浮动等）。
+    /// 旧云端（schema ≤ 3）会忽略这些参数并按旧行为执行，所以新模式不能发过去。
+    pub fn supports_step_modes(&self) -> bool {
+        self.server_snapshot_schema >= 4
+    }
+
     /// 从「现在」开始读云端执行记录：更早的不回放。
     pub fn start_cloud_runs_at(&mut self, now: i64) {
         // 0 是「还没开始读」的记号，时钟再离谱也不能存成它

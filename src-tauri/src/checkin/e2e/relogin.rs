@@ -63,6 +63,62 @@ fn agentrouter_recovers_one_idle_click_and_requires_matching_rewards() {
     assert_eq!(st(&sb.site).logins, 3);
 }
 
+/// `/api/user/self` 被 WAF 挡成 200 + HTML 滑块页时（真实 AgentRouter 的现状）：
+/// 身份改从页面 localStorage.user 核对，到账仍只认 `/api/log/self` 流水。
+/// 已登录时要先退出再重登；已到账的不能再被写成「待确认」。
+#[test]
+fn agentrouter_waf_blocked_self_still_audits_and_logs_out() {
+    if !guard() {
+        return;
+    }
+    let sb = sandbox_with(Kind::Relogin, vec![], |t| {
+        t.id = "mock.agentrouter".into();
+        t.methods.push(
+            template::find("agentrouter.daily-login")
+                .unwrap()
+                .method("site")
+                .unwrap()
+                .clone(),
+        );
+    });
+    let conn = bound(&sb, "github");
+    next_day(&sb, &conn);
+    st(&sb.site).waf_self = true;
+
+    // 第二天：self 被拦，localStorage 有用户对象 → 先退出（logouts=1）→ 重登 → 流水到账
+    let first = run(&sb, &conn, "定时");
+    assert!(
+        matches!(first.outcome, CheckinOutcome::CheckedIn { .. }),
+        "被 WAF 拦截不能判成未登录或待确认，得到 {}",
+        first.outcome.message()
+    );
+    assert_eq!(first.balance.today_usd.unwrap().as_f64(), Some(8.0));
+    assert_eq!(st(&sb.site).logouts, 1, "已登录时仍要先走站点退出");
+    assert_eq!(st(&sb.site).logins, 2);
+
+    // 同一天再执行：已到账 → 不退出不重登
+    reopen_today(&sb, &conn);
+    let again = run(&sb, &conn, "手动");
+    assert!(
+        matches!(again.outcome, CheckinOutcome::AlreadyCheckedIn { .. }),
+        "{}",
+        again.outcome.message()
+    );
+    assert_eq!(st(&sb.site).logouts, 1);
+    assert_eq!(st(&sb.site).logins, 2);
+
+    // 流水查不到（hide_reward）且 self 被拦：仍记待确认，不编造成功
+    next_day(&sb, &conn);
+    st(&sb.site).hide_reward = true;
+    let pending = run(&sb, &conn, "定时");
+    assert!(
+        matches!(pending.outcome, CheckinOutcome::Unconfirmed { .. }),
+        "{}",
+        pending.outcome.message()
+    );
+    assert!(pending.balance.today_usd.is_none());
+}
+
 /// 主链路：绑定当天不再自动重登；第二天先退出再登录并拿到回执；
 /// 浏览器关掉再打开之后，站点与提供方的会话都还在；用完的浏览器进程已退出。
 #[test]

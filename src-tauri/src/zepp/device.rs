@@ -157,6 +157,12 @@ fn get_bound_device_at(base: &str, app_token: &str, user_id: &str) -> Result<Opt
         Some(it) => it,
         None => return Ok(None),
     };
+    let device = parse_device_item(it)?;
+    Ok(Some(device))
+}
+
+/// 解析设备列表里的第一台（或指定）设备；校验 deviceid/mac 与假 ID 规则。
+fn parse_device_item(it: &serde_json::Value) -> Result<Device> {
     // 历史上这里兜底成 FAKE_DEVICE_ID，结果云端返回 success 但微信/支付宝不同步。
     // 宁可直接失败，也不要用假 ID 提交 —— 假成功比失败更难排查。
     let raw = it
@@ -173,7 +179,7 @@ fn get_bound_device_at(base: &str, app_token: &str, user_id: &str) -> Result<Opt
             device_id
         ));
     }
-    Ok(Some(Device {
+    Ok(Device {
         device_id,
         display_name: it
             .get("displayName")
@@ -181,7 +187,67 @@ fn get_bound_device_at(base: &str, app_token: &str, user_id: &str) -> Result<Opt
             .unwrap_or("")
             .to_string(),
         device_type: it.get("device_type").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
-    }))
+    })
+}
+
+/// 列出账号下所有可用设备（供「指定设备」下拉选择）。返回顺序与默认挑选规则一致：
+/// device_type==0 的手环/手表在前，其余在后。
+pub fn list_devices(app_token: &str, user_id: &str, auto_bind: bool) -> Result<Vec<Device>> {
+    let list = list_devices_at(DEFAULT_BASE, app_token, user_id)?;
+    if !list.is_empty() || !auto_bind {
+        return Ok(list);
+    }
+    // 没有设备且允许自动绑定：绑定虚拟设备后重新列一次，让下拉里能直接选到它
+    let user_id = normalize_user_id(user_id);
+    let bound = bind_virtual_device_at(DEFAULT_BASE, app_token, user_id)?;
+    Ok(vec![bound])
+}
+
+fn list_devices_at(base: &str, app_token: &str, user_id: &str) -> Result<Vec<Device>> {
+    let user_id = normalize_user_id(user_id);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let client = FallbackClient::blocking(|b| b.timeout(Duration::from_secs(10)))?;
+    let resp = client.send(|c| {
+        c.get(format!("{base}/v1/device/lists.json"))
+            .query(&[
+                ("t", now.to_string()),
+                ("callid", now.to_string()),
+                ("userid", user_id.to_string()),
+                ("device", "android_35".to_string()),
+                ("device_type", "android_phone".to_string()),
+                ("enableMultiDevice", "false".to_string()),
+                ("v", "2.0".to_string()),
+                ("lang", "zh_CN".to_string()),
+                ("channel", "Normal".to_string()),
+                ("country", "CN".to_string()),
+                ("timezone", "Asia/Shanghai".to_string()),
+                ("cv", "50813_6.14.0".to_string()),
+            ])
+            .header("Accept", "application/json")
+            .header("Accept-Language", "zh-CN,zh;q=0.8")
+            .header("Connection", "keep-alive")
+            .header("app_name", "com.xiaomi.hm.health")
+            .header("appname", "com.xiaomi.hm.health")
+            .header("appplatform", "android_phone")
+            .header("apptoken", app_token)
+            .header("User-Agent", UA)
+    })?;
+    let body: serde_json::Value = resp.json()?;
+    if body.get("code").and_then(|v| v.as_i64()) != Some(1) {
+        return Err(anyhow!("查询设备列表失败: {}", body));
+    }
+    let items = body
+        .get("data")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| anyhow!("设备列表响应缺少 data 数组"))?;
+    let mut out: Vec<Device> = Vec::new();
+    for it in items {
+        if let Ok(d) = parse_device_item(it) {
+            out.push(d);
+        }
+    }
+    out.sort_by_key(|d| u8::from(d.device_type != 0));
+    Ok(out)
 }
 
 /// 给没有设备的账号绑定一个虚拟测试设备（小米手环 2），并回读确认已启用。

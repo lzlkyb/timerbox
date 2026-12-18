@@ -4,10 +4,15 @@ use super::*;
 pub(super) fn defaults_are_reasonable() {
     let c = AppConfig::default();
     assert_eq!(c.tasks.len(), 1);
-    let (lo, hi, verify, auto_bind) = c.tasks[0].spec.step_range().unwrap();
-    assert_eq!((lo, hi), (18000, 25000));
-    assert!(verify);
-    assert!(auto_bind, "默认开启自动绑设备");
+    let step = c.tasks[0].spec.step_settings().unwrap();
+    assert_eq!((step.min_step, step.max_step), (18000, 25000));
+    assert!(step.verify);
+    assert!(step.auto_bind, "默认开启自动绑设备");
+    assert_eq!(step.step_mode, crate::zepp::StepMode::Range);
+    assert_eq!(step.ramp_floor_pct, 60);
+    assert_eq!(step.ramp_end, "22:00");
+    assert!(step.keep_higher);
+    assert!(!step.needs_schema4(), "默认设置不该要求云端 schema 4");
     assert!(c.autostart);
     assert_eq!(c.tasks[0].schedule.times.len(), 3);
 }

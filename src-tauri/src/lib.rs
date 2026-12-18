@@ -383,6 +383,8 @@ pub fn run() {
             commands::set_account_enabled,
             commands::add_task,
             commands::add_zepp_tasks,
+            commands::zepp_list_devices,
+            commands::zepp_min_gap_block,
             commands::preview_checkin,
             commands::add_manual_checkin,
             commands::confirm_manual_checkin,

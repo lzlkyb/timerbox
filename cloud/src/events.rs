@@ -33,6 +33,11 @@ pub(crate) async fn after_run_on(
     detail: &str,
 ) -> anyhow::Result<()> {
     let task = &job.task_local_id;
+    // 按任务规则跳过（已达单日上限、今日目标已达成、最小间隔未到）是预期行为，
+    // 不打扰用户：既不发 info 也不发告警。
+    if outcome == "skipped" {
+        return Ok(());
+    }
     let (level, title, body) = match outcome {
         "checked-in" if job.kind == "zepp-step" => (
             "info",

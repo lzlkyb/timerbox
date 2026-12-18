@@ -198,11 +198,12 @@ describe("新建任务弹窗", () => {
     await click("创建 2 条任务");
 
     expect(calls("add_task")).toHaveLength(0);
-    expect(argsOf("add_zepp_tasks")).toEqual({
+    expect(argsOf("add_zepp_tasks")).toMatchObject({
       name: "晚间刷步",
       plan: {
         schedule: { times: ["08:30", "12:39", "22:49"], weekdays: [0, 1, 2, 3, 4, 5, 6], jitter_mins: 10 },
         account_ids: ["acc-1", "acc-2"],
+        zepp: { step_mode: "range", min_step: 18000, max_step: 25000, verify: true, auto_bind: true },
       },
     });
     expect(backend.config.tasks.map((t) => t.id)).toEqual(["zepp-step-1", "zepp-step-2"]);

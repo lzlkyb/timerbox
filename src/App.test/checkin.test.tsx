@@ -713,12 +713,36 @@ describe("本机签到提醒", () => {
   });
 });
 
-it("验收中的授权仅可单独执行，不能全部执行", async () => {
-  backend.config = config({ tasks: [checkin], site_connections: [{ ...connection, verification: { first_day: "2026-12-13", verified_day: null } }] });
+it("其他站点验收中的授权仅可单独执行，不能全部执行", async () => {
+  const relay: SiteTemplate = {
+    id: "custom:relay.example",
+    version: 1,
+    label: "Relay",
+    origin: "https://relay.example",
+    action: { Click: { status: { api: "/api/user/self" } } },
+    methods: [{ id: "github", label: "GitHub", verified: false }],
+  };
+  backend.templates = [tpl, relay];
+  backend.config = config({
+    tasks: [{ ...checkin, template: relay.id }],
+    site_connections: [{ ...connection, template: relay.id, verification: { first_day: "2026-12-13", verified_day: null } }],
+  });
   await mount();
   expect(host.textContent).toContain("已验证 1 天");
   expect(button("执行本机任务")?.disabled).toBe(true);
   expect(button("执行")?.disabled).toBe(false);
+});
+
+it("AgentRouter 的 GitHub 授权绑定后即可执行，不再卡在等待验收", async () => {
+  backend.config = config({
+    tasks: [checkin],
+    site_connections: [{ ...connection, login_method: "github", verification: { first_day: "2026-12-13", verified_day: null } }],
+  });
+  await mount();
+  expect(host.textContent).not.toContain("已验证 1 天");
+  expect(host.textContent).not.toContain("待验证");
+  expect(button("执行")?.disabled).toBe(false);
+  expect(button("执行本机任务")?.disabled).toBe(false);
 });
 
 it("独立签到可以单独查询，不触发任务", async () => {

@@ -104,12 +104,14 @@ export function checkinAuth(
   return { state: "bound", connection };
 }
 
-// 与后端批量预览共用的验收规则。站内登录只核验到账，其他登录方式仍需跨日验收。
+// 与后端批量预览共用的验收规则。AgentRouter 绑定后即按计划自动重登并核对流水
+// （站内登录只读核验）；其他站点仍需跨日验收才进入定时。
 export function siteVerification(task: TaskConfig, auth: CheckinAuth | null) {
   const template = task.kind === "site-checkin" ? task.template : null;
   const assisted = template === "jianzhile.assisted";
-  const siteAudit = template === "agentrouter.daily-login" && auth?.state === "bound" && auth.connection.login_method === "site";
-  const pending = !task.cloud && !assisted && !siteAudit && auth?.state === "bound" && !auth.connection.verification?.verified_day;
+  const agentrouter = template === "agentrouter.daily-login";
+  const siteAudit = agentrouter && auth?.state === "bound" && auth.connection.login_method === "site";
+  const pending = !task.cloud && !assisted && !agentrouter && auth?.state === "bound" && !auth.connection.verification?.verified_day;
   return { assisted, siteAudit, pending };
 }
 

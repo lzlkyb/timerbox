@@ -16,10 +16,11 @@ fn cfg() -> AppConfig {
                 },
                 spec: TaskSpec::ZeppStep {
                     account_id: String::new(),
-                    min_step: 100,
-                    max_step: 200,
-                    verify: true,
-                    auto_bind: true,
+                    step: crate::config::StepSettings {
+                        min_step: 100,
+                        max_step: 200,
+                        ..Default::default()
+                    },
                 },
             },
             TaskConfig {
@@ -426,10 +427,11 @@ fn zepp_account_id_is_sent_only_when_the_cloud_supports_it() {
     // 没绑定账号的任务不带这个字段
     c.tasks[0].spec = TaskSpec::ZeppStep {
         account_id: String::new(),
-        min_step: 100,
-        max_step: 200,
-        verify: true,
-        auto_bind: true,
+        step: crate::config::StepSettings {
+            min_step: 100,
+            max_step: 200,
+            ..Default::default()
+        },
     };
     let unbound = snapshot_with_capability(&c, false, true);
     assert!(

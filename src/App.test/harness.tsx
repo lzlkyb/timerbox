@@ -18,6 +18,7 @@ import type {
   TaskConfig,
 } from "../api";
 import App from "../App";
+import { defaultStepSettings } from "../zeppPlan";
 
 // 直接 `export const x = vi.hoisted(...)` 会被 hoist 转换拒掉（hoisted 变量不能带 export）
 const hoisted = vi.hoisted(() => ({
@@ -58,6 +59,7 @@ export const zepp: TaskConfig = {
   schedule: { times: ["08:30"], weekdays: [1], jitter_mins: 0 },
   kind: "zepp-step",
   account_id: account.id,
+  ...defaultStepSettings(),
   min_step: 100,
   max_step: 200,
   verify: true,
@@ -518,11 +520,11 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       };
       return null;
     case "add_zepp_tasks": {
-      const plan = args.plan as { schedule: TaskConfig["schedule"]; account_ids: string[] };
+      const plan = args.plan as { schedule: TaskConfig["schedule"]; account_ids: string[]; zepp?: Partial<ReturnType<typeof defaultStepSettings>> };
       const base = backend.config.tasks.length;
       const ids = plan.account_ids.map((account_id, index) => {
         const id = "zepp-step-" + (base + index + 1);
-        backend.config.tasks.push({ id, kind: "zepp-step", name: String(args.name), enabled: true, cloud: false, schedule: plan.schedule, account_id, min_step: 18000, max_step: 25000, verify: true, auto_bind: true });
+        backend.config.tasks.push({ id, kind: "zepp-step", name: String(args.name), enabled: true, cloud: false, schedule: plan.schedule, account_id, ...defaultStepSettings(), ...(plan.zepp ?? {}) });
         return id;
       });
       return ids;
@@ -555,6 +557,12 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         creds: (backend.cloud?.creds ?? []).map((c) => ({ ...c, label: c.current })),
       };
       return JSON.parse(JSON.stringify(backend.cloud));
+    case "zepp_min_gap_block":
+      return null;
+    case "zepp_list_devices":
+      return [];
+    case "run_task":
+      return null;
     default:
       return null;
   }

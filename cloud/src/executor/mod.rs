@@ -106,6 +106,12 @@ pub enum Verdict {
     Skipped {
         detail: String,
     },
+    /// 按任务规则跳过（已达单日上限、今日目标已达成、最小间隔未到等）。
+    /// 写一条 `skipped` 运行记录（不算失败、不发失败通知），作业以 `done` 收尾。
+    SkippedByRule {
+        detail: String,
+        balance: Option<Value>,
+    },
 }
 
 pub fn status_label(status: &str) -> String {
@@ -232,13 +238,22 @@ pub fn balance_text(balance_json: Option<&str>) -> Option<String> {
     } else if let Ok(b) = serde_json::from_value::<BalanceReading>(v["balance"].clone()) {
         let claimed = v["claimed"] == true;
         if let Some(amount) = &b.today_usd {
-            parts.push(format!("今日签到到账 USD {amount}"));
+            parts.push(format!(
+                "今日签到到账 USD {}",
+                fmt_usd(amount.as_f64().unwrap_or_default())
+            ));
         }
         if let Some(amount) = &b.month_usd {
-            parts.push(format!("本月签到 USD {amount}"));
+            parts.push(format!(
+                "本月签到 USD {}",
+                fmt_usd(amount.as_f64().unwrap_or_default())
+            ));
         }
         if let Some(amount) = &b.ledger_usd {
-            parts.push(format!("可查流水累计 USD {amount}"));
+            parts.push(format!(
+                "可查流水累计 USD {}",
+                fmt_usd(amount.as_f64().unwrap_or_default())
+            ));
         }
         if claimed && b.today_usd.is_none() && b.reward.is_none() && !b.delayed {
             parts.push("奖励数额未知".into());
@@ -267,7 +282,11 @@ pub fn balance_text(balance_json: Option<&str>) -> Option<String> {
             if (b.today_usd.is_some() || v["audit"] == true)
                 && let Some(usd) = after.dollars()
             {
-                parts.push(format!("剩余 USD {usd}{}", stamp(b.after_at.as_deref())));
+                parts.push(format!(
+                    "剩余 USD {}{}",
+                    fmt_usd(usd),
+                    stamp(b.after_at.as_deref())
+                ));
             } else {
                 parts.push(format!(
                     "剩余 {} 额度{}",
@@ -308,6 +327,11 @@ fn fmt_credit(value: f64) -> String {
     }
 }
 
+/// 美元金额统一两位小数，与桌面端和站点后台的显示口径一致。
+fn fmt_usd(value: f64) -> String {
+    format!("{value:.2}")
+}
+
 fn same_day(r: &crate::readings::StepReading) -> bool {
     r.business_day.len() == 10
         && [&r.before_at, &r.after_at]
@@ -339,6 +363,19 @@ mod tests {
             Some("剩余 0 额度")
         );
         assert_eq!(balance_text(Some("bad")), None);
+    }
+
+    #[test]
+    fn usd_amounts_stay_at_two_decimals() {
+        let v = serde_json::json!({"claimed":true,"balance":{
+            "today_usd":0.123456,"month_usd":25.859,"ledger_usd":8.0,
+            "after":{"quota":3_000_000,"per_unit":500_000},"after_at":"2026-12-18 09:00:00"
+        }});
+        let text = balance_text(Some(&v.to_string())).unwrap();
+        assert!(text.contains("今日签到到账 USD 0.12"), "{text}");
+        assert!(text.contains("本月签到 USD 25.86"), "{text}");
+        assert!(text.contains("可查流水累计 USD 8.00"), "{text}");
+        assert!(text.contains("剩余 USD 6.00"), "{text}");
     }
 
     #[test]

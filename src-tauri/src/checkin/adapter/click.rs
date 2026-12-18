@@ -41,7 +41,13 @@ pub(super) fn click_checkin(
         {
             obs.balance.record_before(balance_of(input.tpl, &data));
         }
-        SelfProbe::LoggedOut | SelfProbe::LoggedIn(_) => {
+        SelfProbe::LoggedInLocal(data)
+            if !input.conn.account_id.is_empty()
+                && account_id_of(&data, &input.tpl.identity_id) == input.conn.account_id =>
+        {
+            // 登录态接口被 WAF 拦住，身份取自 localStorage；这个来源不记余额
+        }
+        SelfProbe::LoggedOut | SelfProbe::LoggedIn(_) | SelfProbe::LoggedInLocal(_) => {
             return RunStep::Done(CheckinOutcome::NeedsAuth {
                 reason: "站点登录已失效或与绑定账号不一致".into(),
             });

@@ -34,24 +34,25 @@ pub fn get_config(state: State<AppState>) -> Result<AppConfig, String> {
 
 #[tauri::command]
 pub fn save_config(app: AppHandle, state: State<AppState>, cfg: AppConfig) -> Result<(), String> {
-    // 刷步任务由云端执行时，云端拿着它的步数区间与回读开关。记下保存前的值，稍后比较。
-    let before: Vec<(String, Option<config::StepRange>)> = {
+    // 刷步任务由云端执行时，云端拿着它的整份步数设置（区间、模式、折算、上限、回读…）。
+    // 记下保存前的值，稍后比较：任何一项改了都要把新的那份传给云端。
+    let before: Vec<(String, Option<config::StepSettings>)> = {
         let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.tasks
             .iter()
-            .map(|t| (t.id.clone(), t.spec.step_range()))
+            .map(|t| (t.id.clone(), t.spec.step_settings()))
             .collect()
     };
     let saved = save_config_core(&state, cfg)?;
     // 这些参数在这次保存里改了：把新的那份传给云端（后台线程，不占界面线程）
     for task in saved.tasks.iter().filter(|t| t.cloud) {
-        let Some(range) = task.spec.step_range() else {
+        let Some(settings) = task.spec.step_settings() else {
             continue;
         };
         let changed = before
             .iter()
             .find(|(id, _)| id == &task.id)
-            .is_none_or(|(_, was)| *was != Some(range));
+            .is_none_or(|(_, was)| *was != Some(settings));
         if changed {
             crate::cloud::creds::refresh_zepp(app.clone(), task.id.clone());
         }
@@ -178,10 +179,7 @@ mod tests {
             cloud: true,
             spec: crate::config::TaskSpec::ZeppStep {
                 account_id: posted.accounts[0].id.clone(),
-                min_step: 18_000,
-                max_step: 25_000,
-                verify: true,
-                auto_bind: true,
+                step: crate::config::StepSettings::default(),
             },
             ..TaskConfig::default_zepp_step()
         });

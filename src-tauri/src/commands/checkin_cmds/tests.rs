@@ -381,20 +381,59 @@ fn unbinding_keeps_the_task_switch_but_drops_it_from_the_schedule() {
     let cfg = state.config.lock().unwrap().clone();
     assert_eq!(
         crate::app_state::tracks_of(&cfg).len(),
-        0,
-        "新连接要重新验收"
+        1,
+        "AgentRouter 绑定 GitHub 后即可进入调度，不再等跨日验收"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 同一次运行里也必须凑够两天 + 足够长的间隔：连点两次不能自证。
+/// AgentRouter 的 GitHub / Linux DO 授权在专用浏览器里保存着登录会话，绑定成功
+/// 即可进入本机定时；只有授权失效（待重新授权）时才不进调度。
+#[test]
+fn agentrouter_github_binding_runs_on_schedule_without_day_two_proof() {
+    use crate::checkin::acceptance::eligible;
+    let task = checkin_task("t1", "c1", true);
+    for method in ["github", "linuxdo", "site"] {
+        let mut c = bound("c1", "42", Vec::new());
+        c.auth_state = AUTH_OK.into();
+        c.login_method = method.into();
+        let cfg = config::AppConfig {
+            site_connections: vec![c.clone()],
+            ..Default::default()
+        };
+        assert!(
+            eligible(&cfg, &task, false),
+            "{method} 登录绑定后应直接可调度"
+        );
+        assert!(c.verification.verified_day.is_none());
+        c.auth_state = crate::config::AUTH_NEEDS_REAUTH.into();
+        assert!(
+            !eligible(
+                &config::AppConfig {
+                    site_connections: vec![c],
+                    ..Default::default()
+                },
+                &task,
+                true
+            ),
+            "授权失效后不能再调度"
+        );
+    }
+}
+
+/// 其他站点仍按两日证据验收：同一次运行里必须凑够两天 + 足够长的间隔。
 #[test]
 fn verification_needs_a_gap_when_the_process_keeps_running() {
     use crate::checkin::acceptance::{eligible, record_at};
-    let tpl = template::find("agentrouter.daily-login").unwrap();
+    let tpl = template::find("anyrouter.daily-checkin").unwrap();
     let mut c = bound("c1", "42", Vec::new());
+    c.template = tpl.id.clone();
     c.auth_state = AUTH_OK.into();
-    let task = checkin_task("t1", "c1", true);
+    let mut task = checkin_task("t1", "c1", true);
+    task.spec = TaskSpec::SiteCheckin {
+        template: tpl.id.clone(),
+        connection: "c1".into(),
+    };
     let cfg = |conn| config::AppConfig {
         site_connections: vec![conn],
         ..Default::default()
@@ -429,10 +468,15 @@ fn verification_needs_a_gap_when_the_process_keeps_running() {
 #[test]
 fn verification_accepts_a_restart_right_away() {
     use crate::checkin::acceptance::{eligible, record_at};
-    let tpl = template::find("agentrouter.daily-login").unwrap();
+    let tpl = template::find("anyrouter.daily-checkin").unwrap();
     let mut c = bound("c1", "42", Vec::new());
+    c.template = tpl.id.clone();
     c.auth_state = AUTH_OK.into();
-    let task = checkin_task("t1", "c1", true);
+    let mut task = checkin_task("t1", "c1", true);
+    task.spec = TaskSpec::SiteCheckin {
+        template: tpl.id.clone(),
+        connection: "c1".into(),
+    };
     let before = config::AppConfig {
         site_connections: vec![c.clone()],
         ..Default::default()

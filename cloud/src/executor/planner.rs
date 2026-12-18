@@ -134,7 +134,7 @@ async fn advance(
         .flatten()
         .filter_map(Value::as_u64)
         .collect();
-    let jitter = schedule["jitter_mins"].as_u64().unwrap_or(0).min(30) as i64;
+    let jitter = schedule["jitter_mins"].as_u64().unwrap_or(0).min(120) as i64;
     // 每周一次的时点若正好落在夏令时缺口，还需再找一周。
     for offset in 0..=14 {
         let day = today + Days::new(offset);

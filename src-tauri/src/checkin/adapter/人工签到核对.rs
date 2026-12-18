@@ -43,7 +43,7 @@ fn wait_for_confirmation(browser: &mut Browser, input: &RunInput) -> Result<Stri
             if signed {
                 // 窗口交给用户后可能切换了账号，不能将另一账号的结果记入当前任务。
                 return match probe_self(flow, session, input) {
-                    SelfProbe::LoggedIn(data)
+                    SelfProbe::LoggedIn(data) | SelfProbe::LoggedInLocal(data)
                         if account_id_of(&data, &input.tpl.identity_id)
                             == input.conn.account_id =>
                     {

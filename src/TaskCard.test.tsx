@@ -1,9 +1,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, RunRecord, SiteCheckinTask, SiteConnection, SiteTemplate, TaskConfig } from "./api";
+import type { Account, RunRecord, SiteCheckinTask, SiteConnection, SiteTemplate, TaskConfig, ZeppStepTask } from "./api";
 import TaskCard from "./TaskCard";
 import { AUTO_DISARM_MS } from "./useTwoStep";
+import { defaultStepSettings } from "./zeppPlan";
 
 const tpl: SiteTemplate = {
   id: "agentrouter.daily-login",
@@ -28,7 +29,7 @@ function checkinTask(over: Partial<SiteCheckinTask> = {}): SiteCheckinTask {
   };
 }
 
-const zeppTask: TaskConfig = {
+const zeppTask: ZeppStepTask = {
   id: "zepp-step",
   name: "刷步",
   enabled: true,
@@ -36,6 +37,7 @@ const zeppTask: TaskConfig = {
   schedule: { times: ["08:30"], weekdays: [0], jitter_mins: 0 },
   kind: "zepp-step",
   account_id: "acc-1",
+  ...defaultStepSettings(),
   min_step: 0,
   max_step: 10000,
   verify: true,
@@ -132,6 +134,14 @@ async function expand() {
   const target = host.querySelector<HTMLButtonElement>(".expand-task");
   expect(target, "找不到展开设置的按钮").not.toBeNull();
   await act(async () => { target!.click(); });
+}
+
+/** 展开刷步设置里的某个折叠分组（如「设备与自动绑定」） */
+async function openGroup(title: string) {
+  const head = [...host.querySelectorAll<HTMLButtonElement>(".step-group-head")]
+    .find((b) => b.textContent?.includes(title));
+  expect(head, `找不到折叠分组：${title}`).toBeDefined();
+  await act(async () => { head!.click(); });
 }
 
 /** 标签行里的文字：类型、站点授权状态 */
@@ -302,6 +312,7 @@ describe("刷步任务卡", () => {
     const onCommit = vi.fn(async () => true);
     await mount(zeppTask, [], false, { onChange, onCommit });
     await expand();
+    await openGroup("设备与自动绑定");
     const toggle = host.querySelector<HTMLInputElement>('input[aria-label="自动绑定测试设备"]');
     expect(toggle, "编辑抽屉里应有自动绑定测试设备的开关").not.toBeNull();
     expect(toggle!.checked).toBe(true);
@@ -315,6 +326,7 @@ describe("刷步任务卡", () => {
   it("关闭自动绑定后卡片上仍显示为关闭", async () => {
     await mount({ ...zeppTask, auto_bind: false });
     await expand();
+    await openGroup("设备与自动绑定");
     const toggle = host.querySelector<HTMLInputElement>('input[aria-label="自动绑定测试设备"]')!;
     expect(toggle.checked).toBe(false);
     expect(host.querySelector(".muted")?.textContent).toBeDefined();

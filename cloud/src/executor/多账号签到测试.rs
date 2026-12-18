@@ -224,6 +224,11 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
             assert_eq!(v["balance"]["ledger_usd"], json!(uid as f64));
             let text = balance_text(Some(&v.to_string())).unwrap();
             assert!(text.contains("本月签到 USD") && text.contains("可查流水累计 USD"));
+            assert!(text.contains(&format!("本月签到 USD {uid}.00")), "{text}");
+            assert!(
+                text.contains(&format!("可查流水累计 USD {uid}.00")),
+                "{text}"
+            );
             assert_eq!(v["balance"]["after"]["quota"], uid * 500000);
             assert_eq!(v["claimed"], false);
             assert_eq!(v["account"], row.task_local_id);
@@ -236,7 +241,7 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
             assert!(
                 balance_text(Some(&v.to_string()))
                     .unwrap()
-                    .starts_with("剩余 USD 3")
+                    .starts_with("剩余 USD 3.00")
             );
         } else if row.task_local_id.ends_with("good") {
             let values = row.readings.unwrap();

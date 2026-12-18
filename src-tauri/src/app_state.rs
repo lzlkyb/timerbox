@@ -276,10 +276,7 @@ mod tests {
             cloud: true,
             spec: crate::config::TaskSpec::ZeppStep {
                 account_id: "acc-1".into(),
-                min_step: 18_000,
-                max_step: 25_000,
-                verify: true,
-                auto_bind: true,
+                step: crate::config::StepSettings::default(),
             },
             ..crate::config::TaskConfig::default_zepp_step()
         });

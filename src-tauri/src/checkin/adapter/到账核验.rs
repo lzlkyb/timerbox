@@ -19,7 +19,7 @@ pub(super) fn read(
 pub(crate) fn binding_evidence(flow: &mut Flow, session: &str, uid: &str) -> CheckinOutcome {
     match read(flow, session, uid, &mut Default::default()) {
         Evidence::Paid { usd, .. } => CheckinOutcome::AlreadyCheckedIn {
-            evidence: format!("今日签到到账 USD {usd}，已核实流水"),
+            evidence: format!("今日签到到账 USD {usd:.2}，已核实流水"),
         },
         _ => CheckinOutcome::Unconfirmed {
             detail: agent::PENDING.into(),
@@ -46,26 +46,45 @@ pub(super) fn after_login(
     ) {
         return step;
     }
-    if let SelfProbe::LoggedIn(data) = probe_self(flow, main, input) {
-        if account_id_of(&data, &input.tpl.identity_id) != input.conn.account_id {
-            return RunStep::Done(CheckinOutcome::NeedsAuth {
-                reason: "重登后的账号与绑定账号不一致，未读取奖励".into(),
-            });
+    // 登录态接口正常时，余额与账号都以它为准；被 WAF 拦成 HTML 时，账号用
+    // 页面 localStorage 的用户对象核对（那个对象的 quota 不可信，不记余额）；
+    // 连它也读不到时仍读一次流水兜底 —— 流水逐条比对 user_id，别的账号的记录
+    // 不会被算成这个账号的到账。
+    let probe = probe_self(flow, main, input);
+    let can_audit = match &probe {
+        SelfProbe::LoggedIn(data) => {
+            if account_id_of(data, &input.tpl.identity_id) != input.conn.account_id {
+                return RunStep::Done(CheckinOutcome::NeedsAuth {
+                    reason: "重登后的账号与绑定账号不一致，未读取奖励".into(),
+                });
+            }
+            obs.balance.record_after(balance_of(input.tpl, data));
+            true
         }
-        obs.balance.record_after(balance_of(input.tpl, &data));
-        if let Evidence::Paid { at, .. } =
+        SelfProbe::LoggedInLocal(data) => {
+            if account_id_of(data, &input.tpl.identity_id) != input.conn.account_id {
+                return RunStep::Done(CheckinOutcome::NeedsAuth {
+                    reason: "重登后的账号与绑定账号不一致，未读取奖励".into(),
+                });
+            }
+            true
+        }
+        SelfProbe::LoggedOut => false,
+        SelfProbe::Unsure(_) => true,
+    };
+    if can_audit
+        && let Evidence::Paid { at, .. } =
             read(flow, main, &input.conn.account_id, &mut obs.balance)
-        {
-            return RunStep::Done(if at >= started {
-                CheckinOutcome::CheckedIn {
-                    receipt: agent::CONFIRMED.into(),
-                }
-            } else {
-                CheckinOutcome::AlreadyCheckedIn {
-                    evidence: agent::CONFIRMED.into(),
-                }
-            });
-        }
+    {
+        return RunStep::Done(if at >= started {
+            CheckinOutcome::CheckedIn {
+                receipt: agent::CONFIRMED.into(),
+            }
+        } else {
+            CheckinOutcome::AlreadyCheckedIn {
+                evidence: agent::CONFIRMED.into(),
+            }
+        });
     }
     match step {
         RunStep::Done(_) => RunStep::Done(CheckinOutcome::Unconfirmed {
@@ -85,7 +104,7 @@ pub(super) fn preview(browser: &mut Browser, input: &RunInput) -> StatusVerdict 
         return unavailable("无法打开站点，未查询流水", false);
     };
     match probe_self(&mut flow, &main, input) {
-        SelfProbe::LoggedIn(data)
+        SelfProbe::LoggedIn(data) | SelfProbe::LoggedInLocal(data)
             if account_id_of(&data, &input.tpl.identity_id) == input.conn.account_id =>
         {
             let result = binding_evidence(&mut flow, &main, &input.conn.account_id);

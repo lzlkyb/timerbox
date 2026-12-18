@@ -82,18 +82,9 @@ pub(super) fn sanitize_task(t: &mut TaskConfig) -> Result<(), String> {
     t.schedule.jitter_mins = t.schedule.jitter_mins.min(MAX_JITTER_MINS);
 
     match &mut t.spec {
-        TaskSpec::ZeppStep {
-            account_id,
-            min_step,
-            max_step,
-            ..
-        } => {
+        TaskSpec::ZeppStep { account_id, step } => {
             *account_id = account_id.trim().to_string();
-            if *min_step > *max_step {
-                std::mem::swap(min_step, max_step);
-            }
-            *min_step = (*min_step).min(MAX_STEP_LIMIT);
-            *max_step = (*max_step).min(MAX_STEP_LIMIT);
+            step.sanitize();
         }
         // 授权引用可以指向一个已不存在的连接（用户解绑后），此时任务显示「待授权」。
         // 这里只拦「根本没有引用」的脏数据。

@@ -56,16 +56,16 @@ function keepEdits(mine: TaskConfig, remote: TaskConfig): TaskConfig {
   // 类型都变了就没什么可叠的
   if (mine.kind !== remote.kind) return remote;
   if (mine.kind === "zepp-step" && remote.kind === "zepp-step") {
+    // 刷步的全部步数设置（旧字段 + 新模式/上限/回读/设备/节奏）都是本地草稿优先
+    const { kind: _mk, account_id, schedule, name, cloud: _mc, enabled: _me, id: _mi, ...step } =
+      mine as typeof mine & Record<string, unknown>;
     return {
       ...remote,
-      name: mine.name,
-      schedule: mine.schedule,
-      account_id: mine.account_id,
-      min_step: mine.min_step,
-      max_step: mine.max_step,
-      verify: mine.verify,
-      auto_bind: mine.auto_bind ?? true,
-    };
+      ...step,
+      name,
+      schedule,
+      account_id: account_id ?? "",
+    } as TaskConfig;
   }
   return { ...remote, name: mine.name, schedule: mine.schedule };
 }

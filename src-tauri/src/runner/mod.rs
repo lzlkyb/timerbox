@@ -2,16 +2,20 @@
 //! 接上 token 缓存避免重复登录，产出结构化结果供 UI 展示。
 
 use crate::readings::StepReading;
-use chrono::Local;
+use chrono::{DateTime, Local, NaiveDateTime};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::config::{self, Account, AppConfig};
+use crate::config::{self, Account, AppConfig, StepSettings};
 use crate::token_cache::{self, CachedToken, TokenMap};
-use crate::zepp::{auth, device, step_range, submit};
+use crate::zepp::{auth, device, strategy::Decision, submit};
+
+mod target;
+
+pub use target::{decide, min_gap_block};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountResult {
@@ -26,47 +30,112 @@ pub struct AccountResult {
     pub elapsed_ms: u64,
     /// 本次是否用了缓存 token（未重新登录）
     pub from_cache: bool,
+    /// 本次按规则跳过（已达上限等），不算失败
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
 }
 
-/// 选定本次写入的步数：区间内随机，并对「同日已写入更多」做兜底。
-/// 08:30 与 12:39 都被 0.6 下限拉到同一区间 [10800,15000]，
-/// 中午随机到偏小值时会把云端总量覆盖成更小的数（用户看到步数倒退）。
-/// 开启回读校验时先用云端当日值比较，保证只增不减。
-fn pick_step(lo: u32, hi: u32, verify: bool, app_token: &str, user_id: &str) -> (u32, StepReading) {
+/// 一次刷步所需的任务上下文。
+#[derive(Debug, Clone)]
+pub struct StepParams {
+    pub settings: StepSettings,
+    pub task_id: String,
+    /// 计划时点（用于算「今日剩余次数」）
+    pub times: Vec<String>,
+    pub now: DateTime<Local>,
+    /// 手动二次确认越过最小间隔
+    pub force: bool,
+}
+
+impl StepParams {
+    pub fn new(settings: StepSettings, task_id: &str, times: Vec<String>) -> Self {
+        Self {
+            settings,
+            task_id: task_id.to_string(),
+            times,
+            now: Local::now(),
+            force: false,
+        }
+    }
+}
+
+/// 读当日步数、按设置决策目标。返回 `Ok(Ok(target))`、`Ok(Err(Skip))` 或 `Err(Fail)`。
+enum Chosen {
+    Write(u32, StepReading),
+    Skip(String),
+}
+
+fn choose_step(p: &StepParams, app_token: &str, user_id: &str) -> Result<Chosen, String> {
+    let s = &p.settings;
     let mut reading = StepReading {
         business_day: submit::beijing_today(),
         ..Default::default()
     };
-    let base = rand::thread_rng().gen_range(lo..=hi);
-    if !verify {
-        return (base, reading);
+    let mut cur = None;
+    if s.verify {
+        reading.capture(submit::read_today_steps(app_token, user_id), beijing_now());
+        cur = reading.before.and_then(|v| u32::try_from(v).ok());
     }
-    reading.capture(submit::read_today_steps(app_token, user_id), beijing_now());
-    let target = match reading.before {
-        Some(cur) if cur.min(u32::MAX as u64) as u32 >= base => {
-            let bump = rand::thread_rng().gen_range(150..=800u32);
-            (cur.min(u32::MAX as u64) as u32).saturating_add(bump)
-        }
-        _ => base,
-    };
-    (target, reading)
+    let mut rng = rand::thread_rng();
+    let decision = decide(s, &p.task_id, p.now, &p.times, cur, &mut |lo, hi| {
+        rng.gen_range(lo..=hi.max(lo))
+    });
+    match decision {
+        Decision::Target(t) => Ok(Chosen::Write(t, reading)),
+        Decision::Skip(msg) => Ok(Chosen::Skip(msg)),
+        Decision::Fail(msg) => Err(msg),
+    }
 }
 
-/// 单次刷步的参数。从全局配置里拆出来：任务化之后这些值属于任务，不属于应用。
-#[derive(Debug, Clone, Copy)]
-pub struct StepParams {
-    pub min_step: u32,
-    pub max_step: u32,
-    pub verify: bool,
-    /// 账号从未绑定过设备时，自动绑定一个虚拟测试设备再提交（否则微信/支付宝不同步）
-    pub auto_bind: bool,
+/// 设备选择的失败分类：查询失败可能是 token 失效（值得重新登录再试）；
+/// 绑定失败与指定设备缺失重试没有意义，直接失败。
+enum DeviceError {
+    Query(String),
+    Bind(String),
+    Missing(String),
+    Unbound,
+}
+
+fn describe_device_error(e: anyhow::Error) -> DeviceError {
+    if device::is_bind_failure(&e) {
+        DeviceError::Bind(e.to_string())
+    } else {
+        DeviceError::Query(format!("查询设备失败: {e}"))
+    }
+}
+
+/// 选定本次提交到哪台设备。`desired` 非空时只认这台，找不到直接失败、不回退。
+fn select_device(
+    app_token: &str,
+    user_id: &str,
+    auto_bind: bool,
+    desired: &str,
+) -> Result<device::Ensured, DeviceError> {
+    let desired = desired.trim();
+    if desired.is_empty() {
+        return match device::ensure_bound_device(app_token, user_id, auto_bind) {
+            Ok(Some(d)) => Ok(d),
+            Ok(None) => Err(DeviceError::Unbound),
+            Err(e) => Err(describe_device_error(e)),
+        };
+    }
+    let list = device::list_devices(app_token, user_id, false).map_err(describe_device_error)?;
+    match list.into_iter().find(|d| d.device_id == desired) {
+        Some(d) => Ok(device::Ensured {
+            device: d,
+            auto_bound: false,
+        }),
+        None => Err(DeviceError::Missing(format!(
+            "指定设备 {desired} 不在已绑定列表"
+        ))),
+    }
 }
 
 /// 对单个账号刷一次。优先用缓存 token，失效则完整登录重试一次。
-fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> AccountResult {
+fn run_account(account: &Account, p: &StepParams, tokens: &mut TokenMap) -> AccountResult {
     let started = Instant::now();
     let masked = config::mask_user(&account.user);
-    let (lo, hi) = step_range(p.min_step, p.max_step);
+    let settings = &p.settings;
 
     let cached = tokens.get(&account.user).cloned();
     let mut from_cache = false;
@@ -74,19 +143,22 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
     // 第一路：尝试缓存 token（app_token 查设备成功即视为有效）
     let mut app_token = String::new();
     let mut user_id = String::new();
-    let mut dev: Option<device::Device> = None;
-    let mut auto_bound = false;
+    let mut dev: Option<device::Ensured> = None;
     if let Some(c) = &cached {
-        match device::ensure_bound_device(&c.app_token, &c.user_id, p.auto_bind) {
-            Ok(Some(e)) => {
+        match select_device(
+            &c.app_token,
+            &c.user_id,
+            settings.auto_bind,
+            &settings.device_id,
+        ) {
+            Ok(e) => {
                 app_token = c.app_token.clone();
                 // 历史缓存里 user_id 可能带 JSON 引号，提交与查询都用去掉引号的纯 ID
                 user_id = c.user_id.trim().trim_matches('"').to_string();
-                auto_bound = e.auto_bound;
-                dev = Some(e.device);
+                dev = Some(e);
                 from_cache = true;
             }
-            Ok(None) => {
+            Err(DeviceError::Unbound) => {
                 return fail(
                     &masked,
                     started,
@@ -94,12 +166,12 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
                     from_cache,
                 );
             }
-            // 绑定失败不重试：不能因为缓存路径出错就重新登录再绑一次
-            Err(e) if device::is_bind_failure(&e) => {
-                return fail(&masked, started, &e.to_string(), from_cache);
+            // 绑定失败与指定设备缺失不重试：重登一次会得到同样的结果
+            Err(DeviceError::Bind(message)) | Err(DeviceError::Missing(message)) => {
+                return fail(&masked, started, &message, from_cache);
             }
             // token 失效或查询失败：清缓存走完整登录
-            Err(_) => {}
+            Err(DeviceError::Query(_)) => {}
         }
     }
 
@@ -110,12 +182,14 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
             Ok(t) => {
                 app_token = t.app_token;
                 user_id = t.user_id;
-                match device::ensure_bound_device(&app_token, &user_id, p.auto_bind) {
-                    Ok(Some(e)) => {
-                        auto_bound = e.auto_bound;
-                        dev = Some(e.device);
-                    }
-                    Ok(None) => {
+                match select_device(
+                    &app_token,
+                    &user_id,
+                    settings.auto_bind,
+                    &settings.device_id,
+                ) {
+                    Ok(e) => dev = Some(e),
+                    Err(DeviceError::Unbound) => {
                         return fail(
                             &masked,
                             started,
@@ -123,13 +197,8 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
                             from_cache,
                         );
                     }
-                    Err(e) => {
-                        let message = if device::is_bind_failure(&e) {
-                            e.to_string()
-                        } else {
-                            format!("查询设备失败: {e}")
-                        };
-                        return fail(&masked, started, &message, from_cache);
+                    Err(DeviceError::Bind(m) | DeviceError::Missing(m) | DeviceError::Query(m)) => {
+                        return fail(&masked, started, &m, from_cache);
                     }
                 }
             }
@@ -139,20 +208,22 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
         }
     }
 
-    // 两条路都失败时会提前 return，走到这里 dev 必然有值。但仍用解构而不是
-    // unwrap：上面任何一处控制流改动都不该让一个本该「返回失败」的路径变成 panic，
-    // 而 panic 在 execute() 里会毒化调用方的状态。
     let Some(dev) = dev else {
         return fail(&masked, started, "未取得绑定设备", from_cache);
     };
-    let (step, reading) = pick_step(lo, hi, p.verify, &app_token, &user_id);
 
-    if let Err(e) = submit::post_step(step, &app_token, &user_id, &dev.device_id) {
+    let (step, reading) = match choose_step(p, &app_token, &user_id) {
+        Ok(Chosen::Write(step, reading)) => (step, reading),
+        Ok(Chosen::Skip(msg)) => return skipped(&masked, started, &msg, from_cache, &dev.device),
+        Err(msg) => return fail(&masked, started, &msg, from_cache),
+    };
+
+    if let Err(e) = submit::post_step(step, &app_token, &user_id, &dev.device.device_id) {
         // 缓存 token 提交失败：清缓存、重新登录重试一次
         if from_cache {
             token_cache::invalidate(tokens, &account.user);
             tokens.remove(&account.user);
-            return retry_fresh(account, p, tokens, started, &masked, lo, hi);
+            return retry_fresh(account, p, tokens, started, &masked);
         }
         return AccountResult {
             step: Some(step),
@@ -166,7 +237,6 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
         };
     }
 
-    // 记缓存、回读校验：两路（缓存 token、重新登录重试）提交成功后的收尾是同一套
     submitted(
         Written {
             account,
@@ -174,9 +244,9 @@ fn run_account(account: &Account, p: StepParams, tokens: &mut TokenMap) -> Accou
             reading,
             app_token: &app_token,
             user_id: &user_id,
-            dev: &dev,
+            dev: &dev.device,
             from_cache,
-            auto_bound,
+            auto_bound: dev.auto_bound,
             note: "",
         },
         p,
@@ -208,10 +278,9 @@ enum Readback {
     Unreadable(String),
 }
 
-/// 回读最多试几次、隔多久。写完立刻读，云端的汇总偶尔慢半拍，会读到写入前的旧值；
-/// 多等一两拍能免掉一批「其实写进去了」的误报。
+/// 回读默认次数与间隔（旧默认值，供未配置时兜底；实际取值见 [`readback_times`]）。
+#[cfg(test)]
 const READBACK_ATTEMPTS: u32 = 3;
-const READBACK_DELAY: Duration = Duration::from_secs(1);
 
 /// 一次回读算不算对上。
 fn judge(read: anyhow::Result<Option<u64>>, step: u32) -> Readback {
@@ -223,10 +292,10 @@ fn judge(read: anyhow::Result<Option<u64>>, step: u32) -> Readback {
     }
 }
 
-/// 回读几次：有一次对上就算通过，都没对上按最后一次的结论算。
-fn read_back(delay: Duration, mut read: impl FnMut() -> Readback) -> Readback {
+/// 回读若干次：有一次对上就算通过，都没对上按最后一次的结论算。
+fn read_back(attempts: u32, delay: Duration, mut read: impl FnMut() -> Readback) -> Readback {
     let mut last = Readback::Unreadable("还没有回读".into());
-    for attempt in 0..READBACK_ATTEMPTS {
+    for attempt in 0..attempts.max(1) {
         if attempt > 0 {
             thread::sleep(delay);
         }
@@ -238,10 +307,18 @@ fn read_back(delay: Duration, mut read: impl FnMut() -> Readback) -> Readback {
     last
 }
 
+fn readback_times(p: &StepParams) -> (u32, Duration) {
+    let s = &p.settings;
+    (
+        u32::from(s.readback_retries.clamp(1, 5)),
+        Duration::from_secs(u64::from(s.readback_interval_secs.clamp(1, 10))),
+    )
+}
+
 /// 提交成功之后的收尾，两路共用：记下 token 缓存、回读校验、组装结果。
 fn submitted(
     w: Written<'_>,
-    p: StepParams,
+    p: &StepParams,
     tokens: &mut TokenMap,
     started: Instant,
 ) -> AccountResult {
@@ -259,29 +336,57 @@ fn submitted(
             saved_at: now,
         },
     );
+    let (attempts, delay) = readback_times(p);
     // 没开校验就不回读：接口说成功就是成功
-    let readback = p.verify.then(|| {
-        read_back(READBACK_DELAY, || {
+    let mut readback = p.settings.verify.then(|| {
+        read_back(attempts, delay, || {
             judge(submit::read_today_steps(w.app_token, w.user_id), w.step)
         })
     });
+    let mut step = w.step;
+    let mut note_owned = String::new();
+    // 回读对不上时按新目标补写一次（最多一次），再回读一次
+    if let Some(Readback::Mismatch(cur)) = &readback
+        && p.settings.repost_on_mismatch
+        && let Ok(cur) = u32::try_from(*cur)
+    {
+        let s = &p.settings;
+        let bump = rand::thread_rng().gen_range(s.inc_min..=s.inc_max.max(s.inc_min));
+        let mut next = cur.saturating_add(bump);
+        if s.daily_cap > 0 {
+            next = next.min(s.daily_cap);
+        }
+        if next > cur {
+            match submit::post_step(next, w.app_token, w.user_id, &w.dev.device_id) {
+                Ok(()) => {
+                    step = next;
+                    note_owned = format!(" · 回读对不上，已补写为 {next} 步");
+                    readback = Some(read_back(attempts, delay, || {
+                        judge(submit::read_today_steps(w.app_token, w.user_id), next)
+                    }));
+                }
+                Err(e) => note_owned = format!(" · 回读对不上，补写失败（{e}）"),
+            }
+        }
+    }
     let masked = config::mask_user(&w.account.user);
     let mut note = String::new();
     if w.auto_bound {
         note.push_str(" · 已自动绑定测试设备");
     }
     note.push_str(w.note);
+    note.push_str(&note_owned);
     let mut result = after_submit(
         &masked,
         started,
-        w.step,
+        step,
         &w.dev.display_name,
         w.from_cache,
         readback,
         &note,
     );
     let mut reading = w.reading;
-    reading.after_at = p.verify.then(beijing_now);
+    reading.after_at = p.settings.verify.then(beijing_now);
     result.reading = Some(reading);
     result
 }
@@ -329,26 +434,30 @@ fn after_submit(
         message,
         elapsed_ms: started.elapsed().as_millis() as u64,
         from_cache,
+        skipped: false,
     }
 }
 
 /// 缓存 token 提交失败后的重新登录重试。
 fn retry_fresh(
     account: &Account,
-    p: StepParams,
+    p: &StepParams,
     tokens: &mut TokenMap,
     started: Instant,
     masked: &str,
-    lo: u32,
-    hi: u32,
 ) -> AccountResult {
     let t = match auth::login(&account.user, &account.password) {
         Ok(t) => t,
         Err(e) => return fail(masked, started, &format!("重新登录失败: {}", e), false),
     };
-    let ensured = match device::ensure_bound_device(&t.app_token, &t.user_id, p.auto_bind) {
-        Ok(Some(e)) => e,
-        Ok(None) => {
+    let ensured = match select_device(
+        &t.app_token,
+        &t.user_id,
+        p.settings.auto_bind,
+        &p.settings.device_id,
+    ) {
+        Ok(e) => e,
+        Err(DeviceError::Unbound) => {
             return fail(
                 masked,
                 started,
@@ -356,13 +465,16 @@ fn retry_fresh(
                 false,
             );
         }
-        Err(e) if device::is_bind_failure(&e) => {
-            return fail(masked, started, &e.to_string(), false);
+        Err(DeviceError::Bind(m) | DeviceError::Missing(m) | DeviceError::Query(m)) => {
+            return fail(masked, started, &m, false);
         }
-        Err(e) => return fail(masked, started, &format!("查询设备失败: {}", e), false),
     };
     let dev = ensured.device;
-    let (step, reading) = pick_step(lo, hi, p.verify, &t.app_token, &t.user_id);
+    let (step, reading) = match choose_step(p, &t.app_token, &t.user_id) {
+        Ok(Chosen::Write(step, reading)) => (step, reading),
+        Ok(Chosen::Skip(msg)) => return skipped(masked, started, &msg, false, &dev),
+        Err(msg) => return fail(masked, started, &msg, false),
+    };
     if let Err(e) = submit::post_step(step, &t.app_token, &t.user_id, &dev.device_id) {
         return AccountResult {
             step: Some(step),
@@ -400,7 +512,46 @@ fn fail(masked: &str, started: Instant, message: &str, from_cache: bool) -> Acco
         message: message.to_string(),
         elapsed_ms: started.elapsed().as_millis() as u64,
         from_cache,
+        skipped: false,
     }
+}
+
+/// 按设置跳过写入（已达上限等）：不算失败，不计入失败通知。
+fn skipped(
+    masked: &str,
+    started: Instant,
+    message: &str,
+    from_cache: bool,
+    dev: &device::Device,
+) -> AccountResult {
+    AccountResult {
+        user: masked.to_string(),
+        success: false,
+        step: None,
+        cloud_step: None,
+        reading: None,
+        device: dev.display_name.clone(),
+        message: format!("已跳过：{message}"),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        from_cache,
+        skipped: true,
+    }
+}
+
+/// 上次成功写入的时间（用于最小间隔）。读运行日志，任一成功结果即算。
+pub fn last_success_time(data_dir: &Path, task_id: &str) -> Option<NaiveDateTime> {
+    let records = crate::run_log::load(data_dir);
+    for rec in &records {
+        if rec.task_id != task_id {
+            continue;
+        }
+        let success = rec.results.iter().any(|r| r.success)
+            || rec.checkin.as_ref().is_some_and(|c| c.success() > 0);
+        if success && let Ok(at) = NaiveDateTime::parse_from_str(&rec.time, "%Y-%m-%d %H:%M:%S") {
+            return Some(at);
+        }
+    }
+    None
 }
 
 /// 只跑任务绑定的那一个账号（一条刷步任务 = 一个账号）。
@@ -409,7 +560,7 @@ fn fail(masked: &str, started: Instant, message: &str, from_cache: bool) -> Acco
 pub fn run_bound(
     config: &AppConfig,
     account_id: &str,
-    p: StepParams,
+    p: &StepParams,
     data_dir: &Path,
 ) -> Vec<AccountResult> {
     let Some(account) = config

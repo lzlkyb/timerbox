@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 刷步目标策略扩展：凭据 payload 新增 `step_mode`（`range`/`fixed`/`segments`/`incremental`）、`fixed_step`、`segments`、`ramp_floor_pct`、`ramp_end`、`daily_cap`、`inc_min`/`inc_max`、`keep_higher`、`readback_retries`/`readback_interval_secs`、`repost_on_mismatch`、`device_id`、`min_gap_mins`、`daily_swing_pct`、`daily_goal`、`stagger_mins`；缺少或类型不对的字段回落旧默认并记告警，旧客户端 payload 行为逐字节不变。执行按任务时区与时间表决策：固定/分段/区间折算、单日上限截断与跳过、只增不减追加、每日递增与今日目标等分自愈（读不到现值不盲写）、回读重试与补写一次、指定设备不存在不回退、最小间隔不足跳过；按规则跳过写 `skipped` 运行记录且不算失败、不发失败通知。快照协议 `SNAPSHOT_SCHEMA` 3→4（新增 `supports_step_modes()` 能力位，仅用于新客户端协商）；客户端随机延迟上限同步放宽到 120 分钟。无数据迁移，旧客户端连新服务端完全兼容。
+
 ## 0.7.0
 
 - WorkBuddy 积分余额：签到/已签时额外只读调用 `POST /billing/meter/get-user-resource-summary`（路径不带 `/v2`），按 `data.Packages[].CycleRemainCapacity` 求和得到剩余积分（与 App 顶部一致）；带 `enterpriseId` 的企业账号改调 `/v2/billing/meter/get-enterprise-user-usage` 取 `limitNum - credit`。结果写入运行读数的 `balance.credits`（`remaining` + 读取时间 `at`），读不到时不影响签到结论；执行详情、看板、桌面端账号资产都显示「剩余 N 积分」。旧记录没有该字段，旧客户端忽略即可；无迁移，不改 API 版本与快照协议。

@@ -11,6 +11,7 @@ import {
   zeppAccountLabel,
   zeppResultAccount,
 } from "./checkin";
+import { defaultStepSettings } from "./zeppPlan";
 
 function conn(over: Partial<SiteConnection> = {}): SiteConnection {
   return {
@@ -51,6 +52,7 @@ function zeppTask(over: Partial<ZeppStepTask> = {}): ZeppStepTask {
     schedule: { times: ["08:30"], weekdays: [0], jitter_mins: 0 },
     kind: "zepp-step",
     account_id: "acc-1",
+    ...defaultStepSettings(),
     min_step: 0,
     max_step: 10000,
     verify: true,

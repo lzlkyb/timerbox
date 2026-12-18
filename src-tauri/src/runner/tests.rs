@@ -22,15 +22,19 @@ fn run_bound_only_runs_the_bound_enabled_account() {
         ],
         ..AppConfig::default()
     };
-    let p = StepParams {
-        min_step: 100,
-        max_step: 200,
-        verify: false,
-        auto_bind: true,
-    };
-    assert!(run_bound(&cfg, "acc-off", p, &dir).is_empty());
-    assert!(run_bound(&cfg, "acc-gone", p, &dir).is_empty());
-    assert!(run_bound(&cfg, "", p, &dir).is_empty());
+    let p = StepParams::new(
+        StepSettings {
+            min_step: 100,
+            max_step: 200,
+            verify: false,
+            ..Default::default()
+        },
+        "task-1",
+        vec![],
+    );
+    assert!(run_bound(&cfg, "acc-off", &p, &dir).is_empty());
+    assert!(run_bound(&cfg, "acc-gone", &p, &dir).is_empty());
+    assert!(run_bound(&cfg, "", &p, &dir).is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -95,7 +99,7 @@ fn judge_compares_the_cloud_total_with_what_was_written() {
 #[test]
 fn a_readback_that_matches_right_away_passes() {
     let mut reads = 0;
-    let r = read_back(Duration::ZERO, || {
+    let r = read_back(READBACK_ATTEMPTS, Duration::ZERO, || {
         reads += 1;
         Readback::Matched
     });
@@ -107,7 +111,7 @@ fn a_readback_that_matches_right_away_passes() {
 fn a_slow_cloud_summary_is_waited_for_not_failed() {
     // 写完立刻读会读到写入前的旧值：等一拍再读，别把这种误报成失败
     let mut reads = 0;
-    let r = read_back(Duration::ZERO, || {
+    let r = read_back(READBACK_ATTEMPTS, Duration::ZERO, || {
         reads += 1;
         match reads {
             1 => Readback::Mismatch(3_000),
@@ -121,12 +125,41 @@ fn a_slow_cloud_summary_is_waited_for_not_failed() {
 #[test]
 fn a_readback_that_never_matches_is_a_mismatch() {
     let mut reads = 0;
-    let r = read_back(Duration::ZERO, || {
+    let r = read_back(READBACK_ATTEMPTS, Duration::ZERO, || {
         reads += 1;
         Readback::Mismatch(3_000)
     });
     assert_eq!(r, Readback::Mismatch(3_000));
     assert_eq!(reads, READBACK_ATTEMPTS);
+}
+
+#[test]
+fn readback_attempts_and_interval_come_from_settings() {
+    let p = StepParams::new(
+        StepSettings {
+            readback_retries: 5,
+            readback_interval_secs: 2,
+            ..Default::default()
+        },
+        "t",
+        vec![],
+    );
+    let (attempts, delay) = readback_times(&p);
+    assert_eq!(attempts, 5);
+    assert_eq!(delay, Duration::from_secs(2));
+    // 非法值夹回范围
+    let p = StepParams::new(
+        StepSettings {
+            readback_retries: 0,
+            readback_interval_secs: 99,
+            ..Default::default()
+        },
+        "t",
+        vec![],
+    );
+    let (attempts, delay) = readback_times(&p);
+    assert_eq!(attempts, 1);
+    assert_eq!(delay, Duration::from_secs(10));
 }
 
 /// 首次自动绑定虚拟设备：成功回执要明确说出来，用户才知道为什么新账号这次能同步。
@@ -144,12 +177,16 @@ fn auto_bound_device_is_called_out_in_the_message() {
         device_type: 0,
     };
     let mut tokens = TokenMap::new();
-    let p = StepParams {
-        min_step: 100,
-        max_step: 200,
-        verify: false,
-        auto_bind: true,
-    };
+    let p = StepParams::new(
+        StepSettings {
+            min_step: 100,
+            max_step: 200,
+            verify: false,
+            ..Default::default()
+        },
+        "task-1",
+        vec![],
+    );
     let r = submitted(
         Written {
             account: &account,
@@ -165,7 +202,7 @@ fn auto_bound_device_is_called_out_in_the_message() {
             auto_bound: true,
             note: "",
         },
-        p,
+        &p,
         &mut tokens,
         Instant::now(),
     );

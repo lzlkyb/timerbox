@@ -136,6 +136,53 @@ fn site_message_is_bounded() {
     );
 }
 
+/// 登录态接口被 WAF 拦成 200 + HTML 挑战页时，不能被判成「未登录」：
+/// 那样会跳过退出直接重登，还会把已到账的流水改写成待确认。
+#[test]
+fn html_challenge_is_unsure_not_logged_out() {
+    use serde_json::json;
+    let challenge = Ok(json!({
+        "status": 200,
+        "body": null,
+        "ct": "text/html",
+        "text": "<!doctype html><html><head><title>aliyun_waf</title></head>"
+    }));
+    let why = judge_self(&challenge).unwrap_err();
+    assert!(why.contains("非 JSON"), "{why}");
+    assert!(why.contains("text/html"), "{why}");
+
+    // 明确说没登录（401/403 JSON）仍是 LoggedOut
+    for code in [401, 403] {
+        let out = Ok(
+            json!({"status": code, "body": {"success": false, "message": "未登录"}, "ct": "application/json", "text": ""}),
+        );
+        assert!(matches!(judge_self(&out), Ok(None)), "HTTP {code}");
+    }
+    // 200 JSON 但 success 不是 true：站点明确拒绝
+    let denied = Ok(
+        json!({"status": 200, "body": {"success": false}, "ct": "application/json", "text": ""}),
+    );
+    assert!(matches!(judge_self(&denied), Ok(None)));
+
+    // 200 但响应为空 / 非 JSON：同样说明不了问题
+    let empty = Ok(json!({"status": 200, "body": null, "ct": "", "text": ""}));
+    assert!(judge_self(&empty).is_err());
+    let plain = Ok(json!({"status": 200, "body": null, "ct": "text/plain", "text": "oops"}));
+    assert!(judge_self(&plain).is_err());
+    // 旧形状（没有 ct/text 字段）的 200 非 JSON 也不能再被当成未登录
+    let legacy = Ok(json!({"status": 200, "body": null}));
+    assert!(judge_self(&legacy).is_err());
+}
+
+/// 页面脚本要读站点前端的 localStorage.user，解析失败返回 null。
+#[test]
+fn local_user_script_reads_spa_user_object() {
+    let script = crate::checkin::browser::flow::js_local_user();
+    assert!(script.contains("localStorage.getItem('user')"));
+    assert!(script.contains("JSON.parse"));
+    assert!(script.contains("return null"));
+}
+
 #[test]
 fn only_explicit_today_state_allows_a_decision() {
     let invalid = Ok(serde_json::json!({"status":500,"body":{"success":true,"data":{"id":42}}}));

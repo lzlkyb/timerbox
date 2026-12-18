@@ -298,7 +298,7 @@ export default function App() {
             onChangeTask={tasks.patchTask}
             onCommit={tasks.commitCfg}
             onChangeSchedule={tasks.patchSchedule}
-            onRun={async (task) => { await tasks.runTask(task); if (task.cloud) await cloud.refreshDashboard().catch(() => {}); }}
+            onRun={async (task, force) => { await tasks.runTask(task, force); if (task.cloud) await cloud.refreshDashboard().catch(() => {}); }}
             onRemove={(task) => void tasks.removeTask(task)}
             onBind={site.bindFromTask}
             onUnbind={(task) => void site.unbindSite(task)}

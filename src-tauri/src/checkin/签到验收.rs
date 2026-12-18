@@ -105,8 +105,11 @@ pub fn eligible(cfg: &AppConfig, task: &TaskConfig, manual: bool) -> bool {
         && tpl.method(&conn.login_method).is_some()
         && tpl.entry_for(&conn.origin).is_some()
         && (manual
+            // AgentRouter 的 GitHub / Linux DO 与站内登录一样：专用浏览器里保存着
+            // 登录会话，绑定成功即可按计划自动重登并核对到账流水；授权失效时由执行
+            // 结果自动暂停任务并提示重新授权，不再先卡在「待验证」等跨日证据。
+            || tpl.agentrouter()
             || tpl.assisted()
-            || (tpl.agentrouter() && conn.login_method == "site")
             || (conn.verification.verified_day.is_some()
                 && conn.verification.scope == scope(conn, &tpl)))
 }

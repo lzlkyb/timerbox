@@ -71,9 +71,9 @@ describe("随机延迟", () => {
   it("越界时不提交并在字段内提示，失焦也不保存", async () => {
     const onBlur = vi.fn();
     await render(<Host onBlur={onBlur} />);
-    await type(custom(), "50");
+    await type(custom(), "150");
     expect(custom().getAttribute("aria-invalid")).toBe("true");
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("范围 0–30 分钟");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("范围 0–120 分钟");
     await act(async () => { custom().focus(); custom().blur(); });
     expect(onBlur).not.toHaveBeenCalled();
 

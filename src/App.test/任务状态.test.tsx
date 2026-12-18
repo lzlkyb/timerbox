@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import type { RunRecord } from "../api";
+import type { RunRecord, SiteTemplate } from "../api";
 import { runSummary } from "../执行明细";
 import { taskResult } from "../planState";
 import {
@@ -94,12 +94,22 @@ it("刷步按读数业务日判断，旧记录回退到日志日期", () => {
   expect(taskResult(zepp, log, undefined, row.user, "2026-12-16").attention).toBe(false);
 });
 
-it("当天有待核实回执仍可再次只读核验，普通登录方式仍需验收", async () => {
+const relay: SiteTemplate = {
+  id: "custom:relay.example",
+  version: 1,
+  label: "Relay",
+  origin: "https://relay.example",
+  action: { Click: { status: { api: "/api/user/self" } } },
+  methods: [{ id: "github", label: "GitHub", verified: false }],
+};
+
+it("当天有待核实回执仍可再次只读核验，其他站点仍需跨日验收", async () => {
   vi.setSystemTime(new Date(today + "T12:00:00"));
-  const normal = { ...checkin, id: "normal", connection: "other" };
+  const normal = { ...checkin, id: "normal", connection: "other", template: relay.id };
+  backend.templates = [tpl, relay];
   backend.config = config({ tasks: [checkin, normal], site_connections: [
     { ...connection, login_method: "site", verification: undefined },
-    { ...connection, id: "other", verification: undefined },
+    { ...connection, id: "other", template: relay.id, verification: undefined },
   ] });
   backend.logs = [receipt];
   await mount();
@@ -107,6 +117,18 @@ it("当天有待核实回执仍可再次只读核验，普通登录方式仍需�
   expect(action()?.disabled).toBe(false);
   expect(summary()).toContain("待确认");
   expect(host.querySelector('[data-task-id="normal"] .task-result')?.textContent).toContain("待验证");
+});
+
+it("AgentRouter 绑定 GitHub 后无需跨日验收，可单独或批量执行", async () => {
+  backend.config = config({ tasks: [checkin], site_connections: [{ ...connection, login_method: "github", verification: undefined }] });
+  mocks.invoke.mockImplementation((name, args) => name === "preview_run_now" ? Promise.resolve([checkin.id]) : answer(name, args));
+  await mount();
+  expect(attention()).toBe("0");
+  expect(action()?.disabled).toBe(false);
+  expect(host.querySelector(".task-result")?.textContent).not.toContain("待验证");
+  expect(button("执行本机任务")?.disabled).toBe(false);
+  await click("执行本机任务");
+  expect(button("确认执行 1 项")?.disabled).toBe(false);
 });
 
 it("AgentRouter 站内只读核验无需跨日验收，可单独或批量执行", async () => {

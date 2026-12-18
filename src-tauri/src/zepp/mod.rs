@@ -1,31 +1,33 @@
 pub mod aes;
 pub mod auth;
 pub mod device;
+#[path = "../../../cloud/src/zepp_策略.rs"]
+pub mod strategy;
 pub mod submit;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use chrono::{Local, Timelike};
 use rand::Rng;
 
 pub use auth::Tokens;
 pub use device::Device;
+pub use strategy::{Decision, DecisionInput, StepMode, StepSegment, StepSettings};
 
-/// 按当前时刻计算步数随机区间：rate = min(当前分钟/(22*60), 1)，下限 0.6。
-/// 下限保证全天随机值都过 1w。
+/// 按当前时刻计算步数随机区间（仅区间模式的旧口径，等价于默认 StepSettings）。
+/// `rate = clamp(分钟数 / ramp_end, ramp_floor, 1.0)`，默认 0.6 下限、22:00 满额。
 /// 入参顺序不做假设：min > max 时自动交换，保证返回值恒满足 lo <= hi
 /// （否则调用方 `hi - lo` 会 u32 下溢，debug 下直接 panic）。
 pub fn step_range(min_step: u32, max_step: u32) -> (u32, u32) {
-    let (base_lo, base_hi) = if min_step <= max_step {
-        (min_step, max_step)
-    } else {
-        (max_step, min_step)
+    let s = StepSettings {
+        min_step,
+        max_step,
+        ramp_floor_pct: 60,
+        ramp_end: "22:00".into(),
+        ..Default::default()
     };
     let now = Local::now();
-    let minutes = now.hour() as f64 * 60.0 + now.minute() as f64;
-    let rate = (minutes / (22.0 * 60.0)).clamp(0.6, 1.0);
-    let lo = (rate * base_lo as f64) as u32;
-    let hi = (rate * base_hi as f64) as u32;
-    if lo > hi { (hi, lo) } else { (lo, hi) }
+    let minutes = now.hour() * 60 + now.minute();
+    strategy::step_bounds(&s, minutes)
 }
 
 pub struct StepResult {
@@ -40,7 +42,7 @@ pub fn run_once(user: &str, password: &str, min_step: u32, max_step: u32) -> Res
     // 测试模式：已有 token 缓存时可直接注入，Phase 1 先走完整登录
     let tokens = auth::login(user, password)?;
     let device = device::ensure_bound_device(&tokens.app_token, &tokens.user_id, true)?
-        .ok_or_else(|| anyhow!("账号没有绑定任何设备"))?
+        .ok_or_else(|| anyhow::anyhow!("账号没有绑定任何设备"))?
         .device;
     let (lo, hi) = step_range(min_step, max_step);
     let step = rand::thread_rng().gen_range(lo..=hi);

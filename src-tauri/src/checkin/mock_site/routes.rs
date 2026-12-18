@@ -53,6 +53,15 @@ pub(super) fn handle(state: &Arc<Mutex<MockState>>, req: &Request) -> Option<Res
             )
         }
         ("GET", "/api/user/self") => {
+            if s.waf_self {
+                // 阿里云 WAF 的滑块挑战页：HTTP 200、text/html、不是 JSON。
+                return html(
+                    r#"<!doctype html><html><head><title>aliyun_waf</title></head><body>
+<script>var aliyun_waf_aa = 1; /* 滑块验证挑战页，不含 arg1 */</script>
+<div id="nocaptcha"></div></body></html>"#
+                        .into(),
+                );
+            }
             if s.logged_in(&req.cookies) {
                 json(
                     200,

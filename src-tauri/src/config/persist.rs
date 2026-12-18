@@ -317,10 +317,13 @@ pub(super) fn migrate_legacy(val: &mut serde_json::Value) {
         },
         spec: TaskSpec::ZeppStep {
             account_id: String::new(),
-            min_step,
-            max_step,
-            verify,
-            auto_bind: true,
+            step: crate::zepp::strategy::StepSettings {
+                min_step,
+                max_step,
+                verify,
+                auto_bind: true,
+                ..Default::default()
+            },
         },
     };
     let tasks = obj

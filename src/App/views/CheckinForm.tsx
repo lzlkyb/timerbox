@@ -255,8 +255,8 @@ export default function CheckinForm({
         {seekai && "请在两个不同日期分别点「执行」并取得签到成功回执，期间重启 TimerBox。已签到不计入验证。"}
         {tpl.id === "agentrouter.daily-login" && (value.method === "site"
           ? "站内登录由本人完成，本机只定时核对今日流水，不保存密码。"
-          : "本机通过浏览器授权，按今日奖励流水确认到账。")}
-        {!assisted && !seekai && value.method !== "site" && tpl.methods.every((m) => !m.verified) &&
+          : "本机通过浏览器授权，绑定后按计划自动重登并核对今日奖励流水。")}
+        {!assisted && !seekai && tpl.id !== "agentrouter.daily-login" && value.method !== "site" && tpl.methods.every((m) => !m.verified) &&
           "这些登录方式待实测。当前账号需在两个不同日期取得签到证据，期间重启 TimerBox，之后才按计划执行。"}
         {tpl.alt_origins?.length
           ? "原域名打不开时，可以在「站点入口」里换用站点公布的备用域名；备用域名下的登录还没有实测过。"

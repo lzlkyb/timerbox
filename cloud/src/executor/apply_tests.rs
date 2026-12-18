@@ -94,6 +94,34 @@ async fn notification_failure_rolls_back_job_and_run() -> Result<()> {
 }
 
 #[tokio::test]
+async fn skipped_by_rule_is_done_with_record_but_no_notification() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pool = crate::db::connect(&dir.path().join("skipped.db")).await?;
+    let keys = Keyring::new([1; 32]);
+    let job = running(&pool).await?;
+    let verdict = Verdict::SkippedByRule {
+        detail: "今日目标已达成".into(),
+        balance: Some(serde_json::json!({"skipped": true})),
+    };
+    apply(&pool, &keys, &job, verdict, 3).await?;
+    let (status, detail, runs, notifications): (String, String, i64, i64) = sqlx::query_as(
+        "SELECT status, detail, (SELECT count(*) FROM runs), (SELECT count(*) FROM notifications) \
+         FROM cloud_jobs WHERE id = 'j'",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(status, "done", "按规则跳过不是失败");
+    assert!(detail.contains("今日目标已达成"), "{detail}");
+    assert_eq!(runs, 1, "留一条执行记录，用户回头能查到");
+    assert_eq!(notifications, 0, "跳过是预期行为，不打扰用户");
+    let outcome: String = sqlx::query_scalar("SELECT outcome FROM runs")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(outcome, "skipped");
+    Ok(())
+}
+
+#[tokio::test]
 async fn only_one_reservation_wins_the_last_slot() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let pool = crate::db::connect(&dir.path().join("quota.db")).await?;

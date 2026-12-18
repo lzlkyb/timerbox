@@ -43,65 +43,69 @@ pub(super) fn relogin(
 
     // 1) 仍是登录态：先走官网的退出动作。FAQ 写的是「退出后重新登录才会到账」，
     //    只在本地清掉会话而不通知站点，不算是官网意义上的退出。
-    match probe_self(&mut flow, &main, input) {
-        SelfProbe::LoggedIn(data) => {
-            if account_id_of(&data, &input.tpl.identity_id) != input.conn.account_id {
-                return RunStep::Done(CheckinOutcome::NeedsAuth {
-                    reason: "当前账号与绑定账号不一致，未退出或提交".into(),
-                });
-            }
-            let balance = balance_of(input.tpl, &data);
-            if agent {
-                match audit::read(&mut flow, &main, &input.conn.account_id, &mut obs.balance) {
-                    Evidence::Paid { .. } => {
-                        obs.balance.record_after(balance);
-                        return RunStep::Done(CheckinOutcome::AlreadyCheckedIn {
-                            evidence: agent::CONFIRMED.into(),
-                        });
-                    }
-                    Evidence::Unknown => {
-                        return RunStep::Done(CheckinOutcome::Retryable {
-                            detail: "未能核对当前账号的签到流水，未退出或重登".into(),
-                        });
-                    }
-                    Evidence::Missing if audit_only => {
-                        obs.balance.record_after(balance);
-                        return RunStep::Done(CheckinOutcome::UserActionRequired {
-                            detail: "暂未查到今日签到流水，请在任务详情点「重新登录并核对」".into(),
-                        });
-                    }
-                    Evidence::Missing => {}
-                }
-            }
-            obs.balance.record_before(balance);
-            let status = flow
-                .eval(&main, &js_fetch("GET", &input.tpl.logout_api), API_TIMEOUT)
-                .ok()
-                .and_then(|v| v["status"].as_i64())
-                .unwrap_or(0);
-            // 4xx 也算退完了：会话本来就已经失效。请求没发出去或站点出错才需要重来。
-            if status == 0 || status >= 500 {
-                return RunStep::Done(CheckinOutcome::Retryable {
-                    detail: format!("站点退出未完成（HTTP {status}）"),
-                });
-            }
-            let _ = flow.eval(
-                &main,
-                &js_clear_keys(&input.tpl.logout_clear_keys),
-                API_TIMEOUT,
-            );
-            // 重新加载登录页：页面内存里还是登录态，登录表单未必渲染出来
-            if let Err(e) = reload(&mut flow, &main, input) {
-                return pre_submit(e);
-            }
-        }
-        SelfProbe::LoggedOut if audit_only => {
+    //
+    //    登录态接口被 WAF 拦成 HTML 时，用页面 localStorage 里的用户对象核对账号
+    //    （不可信余额：官网那份对象的 quota 可能是缺失值 0，不能当余额记）。
+    let logged = match probe_self(&mut flow, &main, input) {
+        SelfProbe::LoggedIn(data) => Some((data, true)),
+        SelfProbe::LoggedInLocal(data) => Some((data, false)),
+        SelfProbe::LoggedOut => None,
+        SelfProbe::Unsure(why) => return read_failed(why),
+    };
+    if let Some((data, trusted)) = logged {
+        if account_id_of(&data, &input.tpl.identity_id) != input.conn.account_id {
             return RunStep::Done(CheckinOutcome::NeedsAuth {
-                reason: "站内登录已失效，请重新授权".into(),
+                reason: "当前账号与绑定账号不一致，未退出或提交".into(),
             });
         }
-        SelfProbe::LoggedOut => {}
-        SelfProbe::Unsure(why) => return read_failed(why),
+        let balance = trusted.then(|| balance_of(input.tpl, &data)).flatten();
+        if agent {
+            match audit::read(&mut flow, &main, &input.conn.account_id, &mut obs.balance) {
+                Evidence::Paid { .. } => {
+                    obs.balance.record_after(balance);
+                    return RunStep::Done(CheckinOutcome::AlreadyCheckedIn {
+                        evidence: agent::CONFIRMED.into(),
+                    });
+                }
+                Evidence::Unknown => {
+                    return RunStep::Done(CheckinOutcome::Retryable {
+                        detail: "未能核对当前账号的签到流水，未退出或重登".into(),
+                    });
+                }
+                Evidence::Missing if audit_only => {
+                    obs.balance.record_after(balance);
+                    return RunStep::Done(CheckinOutcome::UserActionRequired {
+                        detail: "暂未查到今日签到流水，请在任务详情点「重新登录并核对」".into(),
+                    });
+                }
+                Evidence::Missing => {}
+            }
+        }
+        obs.balance.record_before(balance);
+        let status = flow
+            .eval(&main, &js_fetch("GET", &input.tpl.logout_api), API_TIMEOUT)
+            .ok()
+            .and_then(|v| v["status"].as_i64())
+            .unwrap_or(0);
+        // 4xx 也算退完了：会话本来就已经失效。请求没发出去或站点出错才需要重来。
+        if status == 0 || status >= 500 {
+            return RunStep::Done(CheckinOutcome::Retryable {
+                detail: format!("站点退出未完成（HTTP {status}）"),
+            });
+        }
+        let _ = flow.eval(
+            &main,
+            &js_clear_keys(&input.tpl.logout_clear_keys),
+            API_TIMEOUT,
+        );
+        // 重新加载登录页：页面内存里还是登录态，登录表单未必渲染出来
+        if let Err(e) = reload(&mut flow, &main, input) {
+            return pre_submit(e);
+        }
+    } else if audit_only {
+        return RunStep::Done(CheckinOutcome::NeedsAuth {
+            reason: "站内登录已失效，请重新授权".into(),
+        });
     }
 
     let finder = if agent {

@@ -36,7 +36,7 @@ pub(super) fn site_checkin_and_zepp_tasks_roundtrip_together() {
     );
     assert_eq!(back.tasks[1].spec.kind_id(), SITE_CHECKIN_ID);
     assert_eq!(back.tasks[1].spec.label(), "签到");
-    assert!(back.tasks[1].spec.step_range().is_none());
+    assert!(back.tasks[1].spec.step_settings().is_none());
     // 任务只持有引用：配置里不出现任何会话或令牌字段
     assert!(!json.contains("cookie") && !json.contains("token"));
 }
@@ -152,10 +152,7 @@ pub(super) fn zepp_needs_a_bound_enabled_account_and_one_cloud_task_per_account(
     cfg.accounts = vec![account("a@b.c", true), account("+8613800138000", true)];
     cfg.tasks[0].spec = TaskSpec::ZeppStep {
         account_id: cfg.accounts[0].id.clone(),
-        min_step: 18_000,
-        max_step: 25_000,
-        verify: true,
-        auto_bind: true,
+        step: StepSettings::default(),
     };
     assert_eq!(cfg.cloud_blocker(&cfg.tasks[0]), None);
     // 同一账号再来一条云端刷步任务：拒绝
@@ -188,10 +185,7 @@ pub(super) fn saving_refuses_to_keep_a_task_in_the_cloud_once_its_precondition_b
     };
     cfg.tasks[0].spec = TaskSpec::ZeppStep {
         account_id: cfg.accounts[0].id.clone(),
-        min_step: 18_000,
-        max_step: 25_000,
-        verify: true,
-        auto_bind: true,
+        step: StepSettings::default(),
     };
     cfg.tasks[0].cloud = true;
     sanitize(&mut cfg).expect("绑定的账号启用且有密码 + 云端刷步：合法");

@@ -12,17 +12,15 @@ pub(super) fn zepp_account<'a>(
         .map_err(|reason| cfg.cloud_blocker(task).unwrap_or(reason))
 }
 
-/// 刷步任务的凭据：绑定的那个账号，加上这个任务的步数区间与是否回读。
+/// 刷步任务的凭据：绑定的那个账号，加上这个任务的全部步数设置（模式、区间、折算、
+/// 上限、回读、设备、节奏）。云端拿着这一份照着做：登录、算目标、写、回读。
 ///
-/// 云端拿着这一份照着做：登录、按区间随机、回读。所以区间或回读开关在本地改了，
-/// 要重新上传一次（见 [`refresh_zepp`]）。
+/// 旧字段 `min_step/max_step/verify/auto_bind` 保留原名放在顶层，旧云端只认这四项也不会坏；
+/// 新字段由新云端解析，缺省即旧行为。
 pub fn zepp_payload(cfg: &AppConfig, task: &TaskConfig) -> Result<Value, String> {
     let TaskSpec::ZeppStep {
-        min_step,
-        max_step,
-        verify,
-        auto_bind,
-        ..
+        account_id: _,
+        step,
     } = &task.spec
     else {
         return Err("这不是刷步任务".into());
@@ -31,13 +29,30 @@ pub fn zepp_payload(cfg: &AppConfig, task: &TaskConfig) -> Result<Value, String>
     if account.user.trim().is_empty() || account.password.is_empty() {
         return Err("Zepp 账号或密码是空的，先补上再开启云端执行".into());
     }
+    // 注意：stagger_mins 不进 payload（它只影响桌面端批量建任务时的时间表）
     Ok(json!({
         "username": account.user.trim(),
         "password": account.password,
-        "min_step": min_step,
-        "max_step": max_step,
-        "verify": verify,
-        "auto_bind": auto_bind,
+        "min_step": step.min_step,
+        "max_step": step.max_step,
+        "verify": step.verify,
+        "auto_bind": step.auto_bind,
+        "step_mode": step.step_mode,
+        "fixed_step": step.fixed_step,
+        "segments": step.segments,
+        "ramp_floor_pct": step.ramp_floor_pct,
+        "ramp_end": step.ramp_end,
+        "daily_cap": step.daily_cap,
+        "inc_min": step.inc_min,
+        "inc_max": step.inc_max,
+        "keep_higher": step.keep_higher,
+        "readback_retries": step.readback_retries,
+        "readback_interval_secs": step.readback_interval_secs,
+        "repost_on_mismatch": step.repost_on_mismatch,
+        "device_id": step.device_id,
+        "min_gap_mins": step.min_gap_mins,
+        "daily_swing_pct": step.daily_swing_pct,
+        "daily_goal": step.daily_goal,
     }))
 }
 

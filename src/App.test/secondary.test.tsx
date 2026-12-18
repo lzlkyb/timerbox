@@ -171,7 +171,7 @@ it("账号资产默认收起到 5 行，可展开，WorkBuddy 显示剩余积分
     ...pending, id: "asset-" + index, task_id: "work", task_name: "工作账号", binding_id: "b-" + index,
     checkin: { ...signed, site: "WorkBuddy", template_id: "workbuddy-checkin", account: "昵称" + index,
       outcome: { code: "checked-in", receipt: "签到成功" },
-      balance: { reward: { amount: 100, unit: "积分" }, credits: { remaining: 1200 + index, at: "2026-12-17 09:00:00" } } },
+      balance: { reward: { amount: 100, unit: "积分" }, credits: { remaining: index ? 1200 + index : 595.32000656, at: "2026-12-17 09:00:00" } } },
   }));
   await mount();
   await click("账号");
@@ -180,9 +180,28 @@ it("账号资产默认收起到 5 行，可展开，WorkBuddy 显示剩余积分
   const more = host.querySelector<HTMLButtonElement>("#view-accounts .asset-more")!;
   expect(more.textContent).toContain("展开其余 2 个账号");
   expect(assets[0].textContent).toContain("剩余积分");
-  expect(assets[0].textContent).toContain("1,200 积分");
+  expect(assets[0].textContent).toContain("595.32 积分");
+  expect(assets[0].textContent).not.toContain("595.32000656");
+  expect(assets[1].textContent).toContain("1,201 积分");
   await press(more, "展开其余");
   expect(host.querySelectorAll("#view-accounts .account-asset")).toHaveLength(7);
+});
+
+it("AgentRouter 账号资产余额按美元显示两位小数", async () => {
+  const daily = { ...zepp, kind: "daily-checkin" as const, site: "agentrouter" as const };
+  backend.config = config({ tasks: [{ ...daily, id: "ar", name: "AgentRouter 签到" }] });
+  backend.logs = [{
+    ...pending, id: "ar-0", task_id: "ar", task_name: "AgentRouter 签到",
+    checkin: { ...signed, site: "AgentRouter", template_id: "agentrouter.daily-login", account: "me",
+      outcome: { code: "checked-in", receipt: "签到成功" },
+      balance: { after: { quota: 150_000, per_unit: 500_000 }, after_at: "2026-12-18 09:00:00" } },
+  }];
+  await mount();
+  await click("账号");
+  const asset = host.querySelector("#view-accounts .account-asset");
+  expect(asset?.textContent).toContain("余额");
+  expect(asset?.textContent).toContain("$0.30");
+  expect(asset?.textContent).not.toContain("$0.300000");
 });
 
 it("外观偏好生效，通知测试和诊断仅响应主动点击", async () => {

@@ -5,16 +5,42 @@ pub fn js_fetch(method: &str, path: &str) -> String {
     format!(
         r#"(async () => {{
   try {{
-    const r = await fetch({path}, {{ method: {method}, credentials: 'include', cache: 'no-store' }});
+    // 站点前端（axios 默认头）给每个请求都带上 New-API-User，其值取 localStorage.user.id。
+    // 不带时 new-api 的会话接口（/api/user/self、/api/log/self、/api/user/logout）会回 401
+    // 「未提供 New-Api-User」，已登录会被误判成未登录。
+    const headers = {{}};
+    try {{
+      const uid = JSON.parse(localStorage.getItem('user') || 'null')?.id;
+      if (uid !== undefined && uid !== null) headers['New-API-User'] = String(uid);
+    }} catch (e) {{}}
+    const r = await fetch({path}, {{ method: {method}, credentials: 'include', cache: 'no-store', headers }});
     const t = await r.text();
     let body = null;
     try {{ body = JSON.parse(t); }} catch {{}}
-    return {{ status: r.status, body }};
+    // 非 JSON（比如阿里云 WAF 的 200 + HTML 滑块页）不能静默当成「空响应」：
+    // 把 content-type 和开头一小段原文带回来，判断才能区分「站点说未登录」与「读不到」。
+    const ct = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    return {{ status: r.status, body, ct, text: body === null ? t.slice(0, 120) : '' }};
   }} catch (e) {{
     return {{ status: 0, error: String(e) }};
   }}
 }})()"#
     )
+}
+
+/// 构造一段页面脚本：读站点前端存在 `localStorage.user` 里的登录用户对象。
+///
+/// AgentRouter 的 `/api/user/self` 可能被阿里云 WAF 挡成 200 HTML 滑块页，
+/// 但 SPA 登录后已把用户对象写进 localStorage；读不到或不是对象时返回 null。
+pub fn js_local_user() -> &'static str {
+    r#"(() => {
+  try {
+    const raw = localStorage.getItem('user');
+    if (!raw) return null;
+    const u = JSON.parse(raw);
+    return u && typeof u === 'object' && !Array.isArray(u) ? u : null;
+  } catch (e) { return null; }
+})()"#
 }
 
 /// 构造一段页面脚本：清掉指定的 localStorage 键。

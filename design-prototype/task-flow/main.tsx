@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { useEffect, useRef, useState } from 'react';
-import { Check, Clock3, Cloud, FileText, MessageCircle, Play, Plus, RotateCcw, Search, X } from 'lucide-react';
+import { Check, Clock3, Cloud, FileText, Play, Plus, RotateCcw, Search, X } from 'lucide-react';
 import '../../src/tokens.css';
 import '../../src/App.css';
 import './preview.css';
@@ -8,7 +8,6 @@ import logo from '../../public/timerbox.svg?raw';
 import TaskCard from '../../src/TaskCard';
 import ScheduleOverview from '../../src/ScheduleOverview';
 import TaskCreateModal, { type TaskCreatePlan } from '../../src/App/views/TaskCreateModal';
-import ConversationCreate from './ConversationCreate';
 import AccountsView from '../../src/App/views/AccountsView';
 import LogsView from '../../src/App/views/LogsView';
 import BaseDialog from '../../src/BaseDialog';
@@ -16,16 +15,19 @@ import { VIEWS, THEME_ICONS, type NewCheckin } from '../../src/App/meta';
 import { MODE_LABEL, MODE_HINT, THEME_MODES, applyTheme, type ThemeMode } from '../../src/theme';
 import { api, KIND_LABEL, type Account, type DailyBinding, type RunRecord, type Schedule, type SiteTemplate, type Status, type TaskConfig, type TaskKind } from '../../src/api';
 import { previewSchedule } from '../../src/timeEditor';
+import { defaultStepSettings } from '../../src/zeppPlan';
 import Editor, { LeaveDialog } from './Editor';
+import AgentPanel from './AgentPanel';
+import './agent.css';
 
 const KEY = 'timerbox.design.current-ui.v1';
 const days = [0,1,2,3,4,5,6];
 const schedule = (times: string[]): Schedule => ({ times, weekdays: days, jitter_mins: 10 });
 const initial: TaskConfig[] = [
-  { id: 'sample-1', name: '每日刷步 · 主号', enabled: true, cloud: false, schedule: schedule(['08:30','12:39','22:49']), kind: 'zepp-step', account_id: 'acc-1', min_step: 18000, max_step: 22000, verify: true },
-  { id: 'sample-2', name: '每日刷步 · 备用号', enabled: true, cloud: false, schedule: schedule(['09:00','22:30']), kind: 'zepp-step', account_id: 'acc-2', min_step: 12000, max_step: 16000, verify: true },
+  { ...defaultStepSettings(), id: 'sample-1', name: '每日刷步 · 主号', enabled: true, cloud: false, schedule: schedule(['08:30','12:39','22:49']), kind: 'zepp-step', account_id: 'acc-1', min_step: 18000, max_step: 22000, verify: true },
+  { ...defaultStepSettings(), id: 'sample-2', name: '每日刷步 · 备用号', enabled: true, cloud: false, schedule: schedule(['09:00','22:30']), kind: 'zepp-step', account_id: 'acc-2', min_step: 12000, max_step: 16000, verify: true },
   { id: 'sample-3', name: 'AgentRouter · 每日核验', enabled: true, cloud: false, schedule: { ...schedule(['09:10']), jitter_mins: 0 }, kind: 'daily-checkin', site: 'agentrouter' },
-  { id: 'sample-4', name: '晚间刷步', enabled: false, cloud: false, schedule: schedule(['21:30']), kind: 'zepp-step', account_id: 'acc-1', min_step: 15000, max_step: 19000, verify: true },
+  { ...defaultStepSettings(), id: 'sample-4', name: '晚间刷步', enabled: false, cloud: false, schedule: schedule(['21:30']), kind: 'zepp-step', account_id: 'acc-1', min_step: 15000, max_step: 19000, verify: true },
 ];
 const sampleAccounts: Account[] = [
   { id: 'acc-1', user: '13800001234', password: '', enabled: true },
@@ -33,6 +35,12 @@ const sampleAccounts: Account[] = [
 ];
 const templates: SiteTemplate[] = [{ id: 'agentrouter.daily-login', label: 'AgentRouter', version: 1, origin: 'https://agentrouter.org', action: { Relogin: {} }, methods: [{ id: 'github', label: 'GitHub', verified: false }] }];
 const wait = () => new Promise(resolve => setTimeout(resolve, 350));
+function FloatingPet({ onOpen }: { onOpen: () => void }) {
+  return <button type="button" className="floating-pet" aria-label="和盒仔聊天" title="和盒仔聊天" onClick={onOpen}>
+    <span className="floating-pet-bubble">嗨，我在这儿</span>
+    <span className="floating-pet-walk" aria-hidden="true"><i className="pet-antenna"/><i className="pet-ear pet-ear-left"/><i className="pet-ear pet-ear-right"/><i className="pet-eye pet-eye-left"/><i className="pet-eye pet-eye-right"/><i className="pet-mouth"/><i className="pet-arm pet-arm-left"/><i className="pet-arm pet-arm-right"/><i className="pet-leg pet-leg-left"/><i className="pet-leg pet-leg-right"/><i className="pet-shadow"/></span>
+  </button>;
+}
 function load(): TaskConfig[] { try { const data = JSON.parse(localStorage.getItem(KEY) || 'null'); return Array.isArray(data) && data.every(t => t.id && t.schedule && t.kind) ? data : structuredClone(initial); } catch { return structuredClone(initial); } }
 function timeStatus(t: TaskConfig) {
   const now = new Date();
@@ -63,7 +71,7 @@ export function PreviewApp() {
   const [filter, setFilter] = useState('all');
   const [editing, setEditing] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [conversation, setConversation] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
   const [createDirty, setCreateDirty] = useState(false);
   const [leaveCreate, setLeaveCreate] = useState(false);
   const [newCheckin, setNewCheckin] = useState<NewCheckin | null>(null);
@@ -76,11 +84,20 @@ export function PreviewApp() {
   const [draftUser, setDraftUser] = useState('');
   const [draftPassword, setDraftPassword] = useState('');
   const checkinForm = useRef<HTMLFormElement>(null);
+  const createDirtyRef = useRef(false);
   const toastTimer = useRef<number | undefined>(undefined);
   const runTimer = useRef<number | undefined>(undefined);
   function notify(text: string, tone?: 'info' | 'error') { setToast({ text, tone }); clearTimeout(toastTimer.current); toastTimer.current = window.setTimeout(() => setToast(null), 4500); }
   useEffect(() => { applyTheme(mode); }, [mode]);
   useEffect(() => () => { clearTimeout(toastTimer.current); clearTimeout(runTimer.current); }, []);
+  useEffect(() => {
+    if (!creating) return;
+    const mark = () => { createDirtyRef.current = true; setCreateDirty(true); };
+    const form = checkinForm.current;
+    form?.addEventListener('input', mark, true);
+    form?.addEventListener('change', mark, true);
+    return () => { form?.removeEventListener('input', mark, true); form?.removeEventListener('change', mark, true); };
+  }, [creating]);
   useEffect(() => {
     const guard = (e: BeforeUnloadEvent) => { if (creating && createDirty) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', guard); return () => window.removeEventListener('beforeunload', guard);
@@ -90,13 +107,16 @@ export function PreviewApp() {
     localStorage.setItem(KEY, JSON.stringify(next));
     taskRef.current = next; setTasks(next);
   }
-  function closeCreate() { setCreating(false); setCreateDirty(false); setLeaveCreate(false); setNewCheckin(null); }
-  function requestCloseCreate() { if (createDirty) setLeaveCreate(true); else closeCreate(); }
+  function closeCreate() { setCreating(false); createDirtyRef.current = false; setCreateDirty(false); setLeaveCreate(false); setNewCheckin(null); }
+  function requestCloseCreate() {
+    const namedDraft = checkinForm.current?.querySelector<HTMLInputElement>('.create-name input')?.value.trim();
+    if (createDirtyRef.current || createDirty || namedDraft) setLeaveCreate(true); else closeCreate();
+  }
   async function addTask(kind: TaskKind, target?: string, binding?: DailyBinding, plan?: TaskCreatePlan) {
     const picked = kind === 'zepp-step' ? plan?.account_ids ?? ['acc-1'] : [''];
     const added = picked.map((account_id, index): TaskConfig => {
       const base = { id: 'demo-' + crypto.randomUUID(), name: (plan?.name || KIND_LABEL[kind]) + (picked.length > 1 ? ' · ' + (index + 1) : ''), enabled: true, cloud: false, schedule: plan?.schedule ?? schedule(['09:00']) };
-      if (kind === 'zepp-step') return { ...base, kind, account_id, min_step: 18000, max_step: 22000, verify: true };
+      if (kind === 'zepp-step') return { ...defaultStepSettings(), ...base, kind, account_id, min_step: 18000, max_step: 22000, verify: true };
       if (kind === 'site-checkin') return { ...base, kind, template: newCheckin?.template || templates[0].id, connection: 'demo-connection' };
       if (kind === 'daily-checkin') return { ...base, name: plan?.name || binding?.alias || base.name, kind, site: binding?.site || 'workbuddy' };
       return { ...base, kind, site: target || 'workbuddy' };
@@ -156,7 +176,6 @@ export function PreviewApp() {
       <section id="view-plan" hidden={view !== 'plan'} aria-label="任务计划">
         <div className="page-head"><div className="plan-title"><h1>任务计划</h1><time>{new Date().toLocaleDateString('zh-CN',{ month:'long', day:'numeric', weekday:'long' })}</time></div><div className="page-actions">
           <button className="btn btn-ghost" disabled={!!running || !tasks.some(t => t.enabled && !t.cloud)} onClick={() => run(tasks.filter(t => t.enabled && !t.cloud))}><Play size={15}/>执行本机任务</button>
-          <button className="btn btn-ghost" onClick={() => setConversation(true)}><MessageCircle size={15}/>对话创建</button>
           <button className="btn btn-primary" onClick={() => { setCreating(true); setCreateDirty(false); }}><Plus size={16}/>新建任务</button>
         </div></div>
         <ScheduleOverview tasks={tasks} remote={[]} device={null} cloudData={new Map()} status={status} last={null} onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/>
@@ -174,20 +193,20 @@ export function PreviewApp() {
           {!visible.length && <div className="empty"><Search size={24}/><strong>没有符合筛选条件的任务</strong><button className="btn btn-ghost btn-sm" onClick={() => { setQuery(''); setFilter('all'); }}>显示全部任务</button></div>}
         </div></div>
       </section>
-      <AccountsView active={view === 'accounts'} accounts={accounts} tasks={tasks} onViewTask={openTask} showAdd={showAccount} onOpenAdd={() => setShowAccount(true)} onCloseAdd={() => { setShowAccount(false); setDraftPassword(''); }} draftUser={draftUser} draftPassword={draftPassword} onDraftUser={setDraftUser} onDraftPassword={setDraftPassword}
+      <AccountsView active={view === 'accounts'} accounts={accounts} tasks={tasks} onViewTask={openTask} showAdd={showAccount} onOpenAdd={() => setShowAccount(true)} onAddDaily={() => notify('请让盒仔帮你创建任务')} onAddWebsite={() => notify('本次设计稿暂不演示添加站点')} onCloseAdd={() => { setShowAccount(false); setDraftPassword(''); }} draftUser={draftUser} draftPassword={draftPassword} onDraftUser={setDraftUser} onDraftPassword={setDraftPassword}
         onAdd={() => { if (!draftUser.trim()) return; setAccounts(a => [...a, { id: crypto.randomUUID(), user: draftUser, password: '', enabled: true }]); setDraftUser(''); setDraftPassword(''); setShowAccount(false); notify('演示账号已添加'); }}
-        onUpdate={() => {}} onSavePassword={() => notify('设计稿不保存账号密码')} onToggle={(user, enabled) => { setAccounts(a => a.map(x => x.user === user ? { ...x, enabled } : x)); notify('账号状态已更新'); }} onRemove={() => notify('本次设计稿暂不演示移除账号')} confirmRemove={null}/>
+        onSavePassword={() => notify('设计稿不保存账号密码')} onToggle={(user, enabled) => { setAccounts(a => a.map(x => x.user === user ? { ...x, enabled } : x)); notify('账号状态已更新'); }} onRemove={() => notify('本次设计稿暂不演示移除账号')} confirmRemove={null}/>
       <LogsView active={view === 'logs'} logs={logs} last={logs[0] || null} tasks={tasks} onViewTask={openTask} onClear={() => { setLogs([]); notify('演示日志已清空'); }}/>
     </div></main>
     <footer className="app-footer"><div className="footer-inner shell-width"><span className="footer-status"><Clock3 size={14}/>{tasks.filter(t => t.enabled).length} 项定时计划 · {accounts.filter(a => a.enabled).length} 个已启用账号</span><div className="footer-actions">
       <span className="prototype-meta">交互设计稿 · 演示数据</span><button className="footer-button" onClick={() => setReset(true)}><RotateCcw size={14}/>重置演示</button><button className="footer-button" onClick={() => setView('logs')}><FileText size={14}/>日志文件</button></div></div></footer>
-    {creating && <div onChangeCapture={() => setCreateDirty(true)} onClickCapture={e => { if ((e.target as HTMLElement).closest('.week-pill,.create-types button,.time-editor button[aria-label^="删除"]')) setCreateDirty(true); }}>
+    {creating && <div onInputCapture={() => { createDirtyRef.current = true; setCreateDirty(true); }} onChangeCapture={() => { createDirtyRef.current = true; setCreateDirty(true); }} onClickCapture={e => { if ((e.target as HTMLElement).closest('.week-pill,.create-types button,.time-editor button[aria-label^="删除"]')) { createDirtyRef.current = true; setCreateDirty(true); } }}>
       <TaskCreateModal accounts={accounts} tasks={tasks} templates={templates} onTemplates={() => {}} newCheckin={newCheckin} onNewCheckin={setNewCheckin} onAddTask={addTask} onReload={async () => {}} onCreateCheckin={async plan => { await addTask('site-checkin', undefined, undefined, plan); }} onClose={requestCloseCreate} onNotify={notify} checkinForm={checkinForm}/>
     </div>}
-    {conversation && <ConversationCreate accounts={accounts} onClose={() => setConversation(false)} onCreate={async draft => {
+    <FloatingPet onOpen={() => setAgentOpen(true)}/>
+    {agentOpen && <AgentPanel tasks={tasks} accounts={accounts} logs={logs} onClose={() => setAgentOpen(false)} onOpenTask={id => { setAgentOpen(false); if (id) openTask(id); }} onCreate={async draft => {
       await addTask('zepp-step', undefined, undefined, { name: draft.name, schedule: { times: [draft.time], weekdays: draft.weekdays, jitter_mins: 10 }, account_ids: [draft.accountId] });
-      setConversation(false);
-    }}/>}
+    }} onNotify={notify}/>}
     {selected && <Editor key={selected.id} task={selected} accounts={accounts} close={() => setEditing(null)} save={async value => { await persist(taskRef.current.map(t => t.id === value.id ? value : t)); notify('已保存，新的计划已生效'); }} remove={() => { void persist(taskRef.current.filter(t => t.id !== selected.id)).then(() => { setEditing(null); notify('任务已删除'); }).catch(() => notify('删除失败，请重试','error')); }}/ >}
     {leaveCreate && <LeaveDialog cancel={() => setLeaveCreate(false)} discard={closeCreate}/>}
     {note && <BaseDialog className="prototype-confirm" aria-label="设计稿范围" onDismiss={() => setNote('')}><h2>交互设计稿</h2><p>{note}</p><div className="modal-actions"><button className="btn btn-primary" onClick={() => setNote('')}>知道了</button></div></BaseDialog>}

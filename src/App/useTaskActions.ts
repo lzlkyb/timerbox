@@ -123,7 +123,7 @@ export function useTaskActions({
     window.setTimeout(() => setPendingRun((cur) => (cur === token ? null : cur)), 15_000);
   }
 
-  async function runTask(t: TaskConfig) {
+  async function runTask(t: TaskConfig, force = false) {
     if (running) return;
     if (t.cloud) {
       try {
@@ -136,7 +136,7 @@ export function useTaskActions({
     }
     holdRunning(t.id);
     try {
-      await api.runTask(t.id);
+      await api.runTask(t.id, force);
     } catch (e) {
       setPendingRun((cur) => (cur === t.id ? null : cur));
       notify(`触发失败: ${e}`, "error");

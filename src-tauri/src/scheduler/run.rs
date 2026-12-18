@@ -69,7 +69,8 @@ pub(super) fn run_loop(
                     // 补跑属于「那个已经过去的执行点」，所以带上它的计划实例
                     let slot_ts = slot_ts_of_day(&slot, now);
                     let plan = slot_ts.map(|slot_ts| PlanInstance { slot_ts });
-                    let summary = crate::commands::trigger_task_with(app, &task_id, "补跑", plan);
+                    let summary =
+                        crate::commands::trigger_task_with(app, &task_id, "补跑", plan, false);
                     // 只要真的跑了账号就记标记（含失败），否则失败后会反复补跑打云端
                     if summary.total > 0 {
                         schedule_retry(
@@ -196,7 +197,7 @@ pub(super) fn run_loop(
         };
         log::info!("触发任务 {}（{}）", due.task_id, trigger);
         let plan = due.slot_ts.map(|slot_ts| PlanInstance { slot_ts });
-        let summary = crate::commands::trigger_task_with(app, &due.task_id, trigger, plan);
+        let summary = crate::commands::trigger_task_with(app, &due.task_id, trigger, plan, false);
         schedule_retry(
             sched,
             &due.task_id,

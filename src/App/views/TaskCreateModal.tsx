@@ -28,6 +28,10 @@ import { ackZeppSteps, ZeppSteps, zeppStepsAcked, type ZeppChecks } from "../../
 import { TimeEditor } from "../../TimePicker";
 import { parseTimes, previewSchedule } from "../../timeEditor";
 import RandomDelay from "../../RandomDelay";
+import { defaultStepSettings, stepSettingsOf, type StepSettings } from "../../zeppPlan";
+import { staggerTimes, stepErrors } from "../../zeppPresets";
+import NumberField from "../../NumberField";
+import ZeppFields from "../../TaskCard/ZeppFields";
 import WeekdayPicker, { weekdayText } from "../../WeekdayPicker";
 import "./TaskCreateModal.css";
 
@@ -36,6 +40,8 @@ export interface TaskCreatePlan {
   schedule: Schedule;
   /** 仅新建刷步任务使用：界面多选的账号 ID，保存时按账号拆成 N 条任务 */
   account_ids?: string[];
+  /** 新建刷步任务时一次带上的步数设置（含错峰 stagger_mins）；不传走后端默认 */
+  zepp?: StepSettings;
 }
 
 export interface TaskCreatePreset {
@@ -69,7 +75,9 @@ function statusHint(t: SiteTemplate): string | null {
     case "stale":
       return `「${t.label}」有一段时间没有成功记录，站点可能已经改版。`;
     case "pending":
-      return `「${t.label}」的签到方式待验证。先在任务卡单独执行，重启 TimerBox 后在另一天再执行一次。`;
+      return t.id === "agentrouter.daily-login"
+        ? `「${t.label}」的签到方式待验证。绑定后按计划自动重登并核对到账流水。`
+        : `「${t.label}」的签到方式待验证。先在任务卡单独执行，重启 TimerBox 后在另一天再执行一次。`;
     default:
       return null;
   }
@@ -144,13 +152,16 @@ export default function TaskCreateModal({
   function togglePicked(id: string) {
     setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
+  // 新建刷步任务的步数设置：一次带参，保存时写进每个账号拆出的任务
+  const [step, setStep] = useState<StepSettings>(() => defaultStepSettings());
+  const currentStep = stepSettingsOf(step as unknown as Record<string, unknown>);
 
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [, setFormRevision] = useState(0);
   // Only credentials are uncontrolled. Expanding advanced options must not count as editing.
   const formSignature = () => JSON.stringify(Array.from(cardRef.current?.querySelectorAll<HTMLInputElement>('input[name="login"], input[name="password"], input[name="access"], input[name="accountId"]') ?? [])
     .map((field) => [field.name, field.type === "password" ? field.value.length > 0 : field.value]));
-  const signature = () => JSON.stringify({ kind, drafts: Object.keys(KIND_LABEL).map((key) => drafts[key as TaskKind] ?? initialDraft(key as TaskKind)), manualSite, dailySite, strategy, target, alias, picked, newCheckin, fields: formSignature() });
+  const signature = () => JSON.stringify({ kind, drafts: Object.keys(KIND_LABEL).map((key) => drafts[key as TaskKind] ?? initialDraft(key as TaskKind)), manualSite, dailySite, strategy, target, alias, picked, newCheckin, step: kind === "zepp-step" ? step : null, fields: formSignature() });
   const initialState = useRef<string | null>(null);
   useLayoutEffect(() => { initialState.current = signature(); }, []);
   const isDirty = () => initialState.current !== null && signature() !== initialState.current;
@@ -192,12 +203,15 @@ export default function TaskCreateModal({
   // 执行时间默认 09:00。
   const loginSite = workbuddy || xingchi;
   const compactLogin = kind === "daily-checkin" && loginSite && creating;
+  const stepProblem = kind === "zepp-step" ? stepErrors(currentStep)[0] ?? null : null;
   const blocked = busy || wbBusy || current?.cloud || (creating && !times.length) ||
     (kind === "zepp-step" && picked.length === 0) ||
+    (kind === "zepp-step" && stepProblem !== null) ||
     (kind === "site-checkin" && !templates.some((t) => t.id === newCheckin?.template && t.methods.length));
   /** 主按钮为什么点不了：直接写在按钮旁边，用户不用猜 */
   const blockedReason = busy || wbBusy ? null
     : kind === "zepp-step" && enabledZepp.length > 0 && picked.length === 0 ? "请至少选择一个执行账号"
+    : stepProblem ? stepProblem
     : kind === "site-checkin" && !templates.some((t) => t.id === newCheckin?.template && t.methods.length) ? "当前没有可用的签到模板"
     : creating && !times.length ? "请填写有效的执行时间"
     : null;
@@ -239,7 +253,7 @@ export default function TaskCreateModal({
     const plan: TaskCreatePlan = {
       name: draft.name.trim() || undefined,
       schedule,
-      ...(kind === "zepp-step" ? { account_ids: picked } : {}),
+      ...(kind === "zepp-step" ? { account_ids: picked, zepp: currentStep } : {}),
     };
     const form = event.currentTarget;
     setBusy(true);
@@ -490,6 +504,19 @@ export default function TaskCreateModal({
                 </div>
               </>}
               {compactLogin && <p className="hint">默认每天 09:00 执行，登录后可在任务详情里调整时间与名称。</p>}
+              {kind === "zepp-step" && enabledZepp.length > 0 && (
+                <div className="create-zepp">
+                  <strong className="create-zepp-title">步数设置</strong>
+                  <ZeppFields
+                    spec={{ ...currentStep, kind: "zepp-step", account_id: "" }}
+                    schedule={schedule}
+                    taskId={undefined}
+                    onChange={(patch) => setStep((prev) => ({ ...prev, ...(patch as Partial<StepSettings>) }))}
+                    onChangeSchedule={(patch) => edit({ jitter: patch.jitter_mins ?? draft.jitter })}
+                    onCommit={() => {}}
+                  />
+                </div>
+              )}
               {creating && <>
                 <button className="create-advanced" type="button" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
                   <ChevronDown size={16} aria-hidden="true" />高级选项
@@ -518,6 +545,20 @@ export default function TaskCreateModal({
                       <RandomDelay value={draft.jitter} onChange={(jitter) => edit({ jitter })} />
                     </div>
                   </div>
+                  {kind === "zepp-step" && picked.length > 1 && (
+                    <div className="field">
+                      <span>多账号错峰（每个账号顺延的分钟数，0 = 同时）</span>
+                      <NumberField
+                        label="多账号错峰分钟数" unit="分钟" min={0} max={15}
+                        value={currentStep.stagger_mins}
+                        onChange={(stagger_mins) => setStep((prev) => ({ ...prev, stagger_mins }))}
+                      />
+                      <p className="hint">
+                        第 1 个账号按原时间，第 2 个顺延 {currentStep.stagger_mins} 分钟、第 3 个顺延 {currentStep.stagger_mins * 2} 分钟……
+                        例：{picked.slice(0, 3).map((_, i) => staggerTimes(times, i, currentStep.stagger_mins).join("/") || "—").join(" · ")}
+                      </p>
+                    </div>
+                  )}
                 </>}
               </>}
             </fieldset>
@@ -536,6 +577,12 @@ export default function TaskCreateModal({
               {busy ? kind === "daily-checkin" ? "正在验证…" : kind === "site-checkin" ? "正在开始绑定…" : "正在创建…" : action}
             </button>
           </div>
+          {creating && kind === "zepp-step" && picked.length > 0 && times.length > 0 && (
+            <p className="hint create-quota">
+              将创建 {picked.length} 条任务，每天共 {picked.length * times.length} 次计划执行
+              {picked.length * times.length > 30 ? "；云端免费套餐每天 30 次，超出部分需升级或改用本机执行" : "（云端免费套餐每天 30 次）"}
+            </p>
+          )}
         </form>
       </div>
     </div>

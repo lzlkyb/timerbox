@@ -340,7 +340,7 @@ pub fn start(app: AppHandle) {
             // 云端能力还没确认、旧账号还没迁移、或默认凭据待清理时刷新一次
             {
                 let now = store::load(&data_dir);
-                if now.server_snapshot_schema < 3
+                if now.server_snapshot_schema < 4
                     || !now.zepp_accounts_migrated
                     || now.zepp_default_pending_cleanup
                 {

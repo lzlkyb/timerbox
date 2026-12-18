@@ -65,7 +65,7 @@ export function useSiteActions({
         kind === "daily-checkin" && binding ? [await api.bindDaily(binding, plan)]
           : kind === "manual-checkin" ? [await api.addManualCheckin(site ?? "", plan)]
             : kind === "zepp-step" && plan?.account_ids?.length
-              ? await api.addZeppTasks(plan.name ?? "", { schedule: plan.schedule, account_ids: plan.account_ids })
+              ? await api.addZeppTasks(plan.name ?? "", { schedule: plan.schedule, account_ids: plan.account_ids, ...(plan.zepp ? { zepp: plan.zepp } : {}) })
               : [await api.addTask("", kind, plan)];
       await loadAll();
       setShowAddTask(false);

@@ -1,5 +1,11 @@
 use super::*;
 
+/// 「立即执行全部」是一次用户主动触发的执行，但没有针对单个任务的二次确认入口，
+/// 所以最小间隔照常生效（被拦时跳过并记日志）。
+fn trigger_one(app: &AppHandle, task_id: &str, trigger: &str) -> RunSummary {
+    trigger_task_with(app, task_id, trigger, None, false)
+}
+
 /// 执行所有「可运行」的任务。托盘「立即执行全部」与界面的「全部执行一次」用。
 ///
 /// 同一时刻只排一次：托盘菜单连点几下、或界面和托盘各点一次，不该让所有任务
@@ -49,7 +55,7 @@ pub fn trigger_selection(
 
     let mut total = RunSummary::empty();
     for id in ids {
-        let s = trigger_task(app, &id, trigger);
+        let s = trigger_one(app, &id, trigger);
         total.total += s.total;
         total.success += s.success;
         total.failed += s.failed;

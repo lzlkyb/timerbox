@@ -40,25 +40,26 @@ pub use recover::*;
 
 /// 按任务类型分派（刷步）。新增刷步参数只在这里加一条分支，
 /// 调度/日志/UI/补跑/重试全都复用现成骨架。
-fn execute(spec: &TaskSpec, cfg: &AppConfig, data_dir: &std::path::Path) -> Vec<AccountResult> {
-    let TaskSpec::ZeppStep {
-        account_id,
-        min_step,
-        max_step,
-        verify,
-        auto_bind,
-    } = spec
-    else {
+fn execute(
+    task: &TaskConfig,
+    spec: &TaskSpec,
+    cfg: &AppConfig,
+    data_dir: &std::path::Path,
+    force: bool,
+) -> Vec<AccountResult> {
+    let TaskSpec::ZeppStep { account_id, step } = spec else {
         return Vec::new();
     };
+    let now = chrono::Local::now();
     runner::run_bound(
         cfg,
         account_id,
-        StepParams {
-            min_step: *min_step,
-            max_step: *max_step,
-            verify: *verify,
-            auto_bind: *auto_bind,
+        &StepParams {
+            settings: step.clone(),
+            task_id: task.id.clone(),
+            times: task.schedule.times.clone(),
+            now,
+            force,
         },
         data_dir,
     )
@@ -66,16 +67,20 @@ fn execute(spec: &TaskSpec, cfg: &AppConfig, data_dir: &std::path::Path) -> Vec<
 
 /// 执行指定任务。持 run_lock 防止并发；跑完写日志、更新状态、推事件。
 pub fn trigger_task(app: &AppHandle, task_id: &str, trigger: &str) -> RunSummary {
-    trigger_task_with(app, task_id, trigger, None)
+    trigger_task_with(app, task_id, trigger, None, false)
 }
 
 /// [`trigger_task`] 的带计划实例版本：调度器用它把「这一次是哪个执行点」传进来，
 /// 签到任务靠它去重。手动运行没有计划实例。
+///
+/// `force` 只给手动执行用：用户在弹出的二次确认里点了「仍要执行」，
+/// 越过刷步任务的 `min_gap_mins` 最小间隔。定时/补跑/云端触发一律 false。
 pub fn trigger_task_with(
     app: &AppHandle,
     task_id: &str,
     trigger: &str,
     plan: Option<PlanInstance>,
+    force: bool,
 ) -> RunSummary {
     let state = app.state::<AppState>();
     // MutexGuard<()> 不携带数据，毒化没有实际风险；一次 panic 之后不能永久拒绝执行
@@ -140,7 +145,7 @@ pub fn trigger_task_with(
                 skip(app, &task.id, trigger, &reason);
                 return RunSummary::empty();
             }
-            run_zepp(&state, &cfg, &task, trigger)
+            run_zepp(&state, &cfg, &task, trigger, force)
         }
         TaskSpec::SiteCheckin { connection, .. } => {
             run_checkin(&state, &cfg, &task, connection, trigger, plan)
@@ -233,10 +238,71 @@ fn refresh_mac_status(app: &AppHandle) {
     }
 }
 
-fn run_zepp(state: &AppState, cfg: &AppConfig, task: &TaskConfig, trigger: &str) -> RunOutcome {
-    let results = execute(&task.spec, cfg, &state.data_dir);
+fn run_zepp(
+    state: &AppState,
+    cfg: &AppConfig,
+    task: &TaskConfig,
+    trigger: &str,
+    force: bool,
+) -> RunOutcome {
+    // 最小间隔：定时/补跑/重试一律跳过并记日志；手动执行只有用户确认「仍要执行」
+    // 才会带着 force 进来，跳过这层直接放行（执行详情里注明越过）。
+    if let TaskSpec::ZeppStep { account_id, step } = &task.spec {
+        let now = chrono::Local::now();
+        let last = runner::last_success_time(&state.data_dir, &task.id);
+        if let Some(reason) = runner::min_gap_block(step, last, now, force) {
+            let user = cfg
+                .zepp_account_of(account_id)
+                .map(|a| config::mask_user(&a.user))
+                .unwrap_or_else(|_| "Zepp 账号".into());
+            let result = AccountResult {
+                user,
+                success: false,
+                step: None,
+                cloud_step: None,
+                reading: None,
+                device: String::new(),
+                message: format!("已跳过：{reason}"),
+                elapsed_ms: 0,
+                from_cache: false,
+                skipped: true,
+            };
+            let record = run_log::make_record(&task.id, &task.name, trigger, vec![result.clone()]);
+            let last = LastRun {
+                time: runner::beijing_now(),
+                trigger: trigger.to_string(),
+                task_id: task.id.clone(),
+                task_name: task.name.clone(),
+                results: vec![result],
+                success: 0,
+                failed: 0,
+                checkin: None,
+            };
+            return RunOutcome {
+                retryable: false,
+                retry_after: None,
+                record,
+                last,
+                pause_for: None,
+            };
+        }
+    }
+    let mut results = execute(task, &task.spec, cfg, &state.data_dir, force);
+    // 用户点「仍要执行」越过最小间隔的，详情里留下痕迹，事后能看出这一次不是正常定时触发的
+    if force
+        && let TaskSpec::ZeppStep { step, .. } = &task.spec
+        && step.min_gap_mins > 0
+    {
+        for r in results.iter_mut().filter(|r| !r.skipped) {
+            r.message.push_str(&format!(
+                " · 手动越过最小间隔（{} 分钟）",
+                step.min_gap_mins
+            ));
+        }
+    }
     let success = results.iter().filter(|r| r.success).count();
-    let failed = results.len() - success;
+    // 按规则跳过（已达上限 / 未到最小间隔等）不算失败，也不触发失败通知
+    let failed = results.iter().filter(|r| !r.success && !r.skipped).count();
     let record = run_log::make_record(&task.id, &task.name, trigger, results.clone());
     let last = LastRun {
         time: runner::beijing_now(),
@@ -249,7 +315,7 @@ fn run_zepp(state: &AppState, cfg: &AppConfig, task: &TaskConfig, trigger: &str)
         checkin: None,
     };
     RunOutcome {
-        retryable: !last.results.is_empty() && success == 0,
+        retryable: !last.results.is_empty() && success == 0 && failed > 0,
         retry_after: None,
         record,
         last,
@@ -279,9 +345,9 @@ fn run_checkin(
         ),
         None => busy_result(cfg, connection),
     };
+    // 定时执行成功也累计验收记录（只用于展示「本机已验证」；AgentRouter 已不再
+    // 以两日证据作为调度准入）。
     if result.outcome.is_success()
-        && plan.is_none()
-        && trigger == "手动"
         && result.template_id != "jianzhile.assisted"
         && (result.template_id != "seekai.daily-checkin"
             || matches!(result.outcome, CheckinOutcome::CheckedIn { .. }))

@@ -93,6 +93,12 @@ pub(super) async fn apply(
         ),
         // 任务已停用：作业到此为止，不写运行记录也不通知（用户主动停的，不算失败）
         Verdict::Skipped { .. } => ("failed", None, None),
+        // 按任务规则跳过（上限 / 目标已达成 / 最小间隔）：写一条 skipped 记录，不算失败
+        Verdict::SkippedByRule { detail, balance } => (
+            "done",
+            Some(("skipped", detail.clone(), balance.clone(), None)),
+            None,
+        ),
         Verdict::Retry { after, detail } => {
             let after = (*after).clamp(60, 3 * 3600);
             if job.attempts >= MAX_ATTEMPTS {
@@ -146,6 +152,8 @@ pub(super) async fn apply(
         // 回读失败的诊断包含用户步数，外部通知只提示用户查看日志。
         let notification = if matches!(verdict, Verdict::ReadbackFailed { .. }) {
             "回读校验未通过，请在执行日志查看详情"
+        } else if matches!(verdict, Verdict::SkippedByRule { .. }) {
+            "按任务规则跳过，不算失败"
         } else {
             &detail
         };

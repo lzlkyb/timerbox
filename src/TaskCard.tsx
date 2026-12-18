@@ -29,11 +29,24 @@ import Receipt, { type ReceiptControl } from "./TaskCard/任务回执";
 import { displayTime, nextCloudTime, taskResult, type CloudSnapshot } from "./planState";
 import { parseTimes } from "./timeEditor";
 import WeekdayPicker, { weekdayText as formatWeekdays } from "./WeekdayPicker";
-import { STEP_LIMIT } from "./normalize";
+import { stepSettingsOf } from "./zeppPlan";
+import { stepErrors } from "./zeppPresets";
+import { StepCompact } from "./TaskCard/StepPreview";
 import { balanceText, stepText, uncertainStep, zeppDeviceStatus } from "./执行明细";
 import { useTwoStep } from "./useTwoStep";
 import { useLocalDay } from "./useNow";
 import type { Notify } from "./App/useToast";
+
+/** 从最近一次回执里取「今日已写入步数」，供预览用；不是今天的回执不算。 */
+function latestCurrent(record?: RunRecord): number | null {
+  if (!record || !record.time) return null;
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  if (!record.time.startsWith(today)) return null;
+  const row = record.results.find((r) => r.success && typeof r.cloud_step === "number") ?? record.results.find((r) => r.success && typeof r.step === "number");
+  const v = row?.cloud_step ?? row?.step;
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
 
 interface Props {
   receipt?: ReceiptControl;
@@ -59,7 +72,8 @@ interface Props {
   onChange: (patch: TaskPatch) => void;
   onCommit: (taskDraft?: TaskConfig) => Promise<boolean>;
   onChangeSchedule: (patch: Partial<Schedule>) => void;
-  onRun: () => void | Promise<void>;
+  /** `force` 只在最小间隔二次确认点「仍要执行」时为 true */
+  onRun: (force?: boolean) => void | Promise<void>;
   onConfirmManual?: (id: string, day: string) => Promise<void>;
   onRemove: () => void;
   /** 签到任务：绑定账号，或给已有授权重新登录 */
@@ -192,8 +206,9 @@ export default function TaskCard({
     if (parsedTimes.error) { setSaveError("请检查执行时间格式"); return; }
     if (!parsedTimes.times.length) { setSaveError("请至少设置一个执行时间"); return; }
     if (!draft.schedule.weekdays.length) { setSaveError("请至少选择一天"); return; }
-    if (draft.kind === "zepp-step" && (!Number.isFinite(draft.min_step) || !Number.isFinite(draft.max_step) || draft.min_step < 0 || draft.max_step > STEP_LIMIT || draft.min_step > draft.max_step)) {
-      setSaveError("步数范围需在 0–100000 之间，最小值不能大于最大值"); return;
+    if (draft.kind === "zepp-step") {
+      const errors = stepErrors(stepSettingsOf(draft as unknown as Record<string, unknown>));
+      if (errors.length) { setSaveError(errors[0]); return; }
     }
     setSaving(true);
     setSaveError(null);
@@ -330,15 +345,31 @@ export default function TaskCard({
   }
 
   const [sending, setSending] = useState(false);
+  /** 手动执行被最小间隔拦住时的二次确认文案；非 null 即弹出确认框 */
+  const [gapBlock, setGapBlock] = useState<string | null>(null);
   function run() {
     if (task.cloud && cloud && !cloud.cloud?.paired) setLocationAction("run");
     else void submitRun();
   }
 
-  async function submitRun() {
+  async function submitRun(force = false) {
     if (sending || handingOff || switching || running || !canRun) return;
     setSending(true);
-    try { await onRun(); } finally { setSending(false); }
+    try {
+      // 本地刷步任务先问一句会不会被最小间隔拦住：拦住就弹确认，不直接跑
+      if (!force && !task.cloud && task.kind === "zepp-step") {
+        try {
+          const blocked = await api.zeppMinGapBlock(task.id);
+          if (blocked) {
+            setGapBlock(blocked);
+            return;
+          }
+        } catch {
+          // 预检失败不挡执行：后端 run_zepp 执行前还会再判一次
+        }
+      }
+      await onRun(force);
+    } finally { setSending(false); }
   }
 
   /** 时间点由 TimePicker 直接给出合法值，先写入抽屉草稿，用户确认后再落盘。 */
@@ -456,6 +487,14 @@ export default function TaskCard({
         <button className="task-meta" onClick={showSchedule}>
           <strong>{next}</strong>
           <span>{timeText ? [weekdayText, shortTime, task.schedule.jitter_mins ? jitterText : ""].filter(Boolean).join(" · ") : "未设置执行时间"}</span>
+          {task.kind === "zepp-step" && task.enabled && timeText && (
+            <StepCompact
+              settings={stepSettingsOf(task as unknown as Record<string, unknown>)}
+              schedule={task.schedule}
+              taskId={task.id}
+              current={latestCurrent(record)}
+            />
+          )}
         </button>
         <button className="task-result" aria-expanded={receipt?.selected} title="查看执行回执" onClick={receipt?.toggle ?? (() => setOpen(true))}>
           <strong className={tone}>{tone === "ok" ? <CircleCheck size={14} aria-hidden="true" /> : tone === "warn" ? <CircleAlert size={14} aria-hidden="true" /> : <History size={14} aria-hidden="true" />}{notice || headline}</strong>
@@ -582,7 +621,7 @@ export default function TaskCard({
             <div className="field">
               <span>人工确认</span>
               <div className="field-row">
-                <button type="button" className="btn btn-ghost btn-sm" onClick={onRun} disabled={!canRun || running || confirmed}>测试提醒</button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => void onRun()} disabled={!canRun || running || confirmed}>测试提醒</button>
                 <button type="button" className="btn btn-primary btn-sm" onClick={() => void confirmToday()}
                   disabled={!canRun || !target || confirming || confirmed || !onConfirmManual}>
                   {confirmed ? "今日已手动确认" : "我已完成今日签到"}
@@ -676,6 +715,8 @@ export default function TaskCard({
             <ZeppFields
               spec={draft}
               schedule={draft.schedule}
+              taskId={task.id}
+              current={latestCurrent(record)}
               onChange={patchDraft}
               onChangeSchedule={patchDraftSchedule}
               onCommit={() => {}}
@@ -722,6 +763,20 @@ export default function TaskCard({
           }}
         />
       )}
+      {gapBlock && <BaseDialog className="task-gap-dialog" aria-label="距上次执行不足最小间隔" onDismiss={() => setGapBlock(null)} blocked={sending}>
+        <h2>距上次成功写入不足最小间隔</h2>
+        <p>{gapBlock}</p>
+        <p className="hint">定时触发遇到这种情况会直接跳过（不算失败）。这次是你手动点的，仍要执行就会照常写入，并在执行详情里注明越限。</p>
+        <div className="modal-actions">
+          <button type="button" className="btn btn-ghost" disabled={sending} onClick={() => setGapBlock(null)}>取消</button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={sending}
+            onClick={() => { setGapBlock(null); void submitRun(true); }}
+          >仍要执行</button>
+        </div>
+      </BaseDialog>}
     </div>
   );
 }

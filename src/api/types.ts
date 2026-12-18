@@ -1,3 +1,6 @@
+import type { StepMode, StepSegment, StepSettings } from "../zeppPlan";
+export type { StepMode, StepSegment, StepSettings };
+
 export interface Account {
   /** 稳定标识：任务绑定与云端凭据主体都用它，改账号/密码/启停都不变 */
   id: string;
@@ -29,8 +32,18 @@ export interface DailyBinding { site: DailySite; accountId?: string; password?: 
 export type LoginStrategy = "token" | "password";
 /** 支持账号密码直连的站点：登录接口没开人机验证的那几家。 */
 export const PASSWORD_SITES: DailySite[] = ["agentrouter", "agentrouter-claim", "jianzhile"];
+/**
+ * 刷步任务的步数设置：旧字段 min_step/max_step/verify/auto_bind 与新字段平铺在同一层。
+ * `auto_bind` 允许缺省（旧配置 / 旧测试夹具不带它），读的时候按 `?? true` 处理，
+ * 因此这里从 `StepSettings` 的必填字段里摘掉再做成可选。
+ */
+export interface ZeppStepSpec extends Omit<StepSettings, "auto_bind"> {
+  kind: "zepp-step";
+  account_id: string;
+  auto_bind?: boolean;
+}
 export type TaskSpec =
-  | { kind: "zepp-step"; account_id: string; min_step: number; max_step: number; verify: boolean; auto_bind?: boolean }
+  | ZeppStepSpec
   | { kind: "site-checkin"; template: string; connection: string }
   | { kind: "daily-checkin"; site: DailySite }
   | { kind: "manual-checkin"; site: string; confirmed_day?: string | null };
@@ -62,13 +75,18 @@ export type TaskConfig = ZeppStepTask | SiteCheckinTask | ManualCheckinTask | (T
  * 任务上可以直接改的字段。
  * 签到任务的模板与授权引用不在其中：它们只经绑定、解绑命令变更。
  */
+type ZeppEditable =
+  | keyof StepSettings
+  | "account_id";
 export type TaskPatch = Partial<Pick<TaskBase, "name" | "enabled">> &
-  Partial<Pick<Extract<TaskSpec, { kind: "zepp-step" }>, "account_id" | "min_step" | "max_step" | "verify" | "auto_bind">>;
+  Partial<Pick<ZeppStepSpec, "account_id"> & Pick<StepSettings, Exclude<ZeppEditable, "account_id">>>;
 
 /** 新建刷步任务：界面多选账号，保存时按账号拆成 N 条单账号任务 */
 export interface ZeppTaskPlan {
   schedule: Schedule;
   account_ids: string[];
+  /** 批量创建时一次性带给每个账号任务的步数设置；不传走默认 */
+  zepp?: StepSettings;
 }
 
 /** 把平铺的 TaskConfig 收成带 kind 判别的 spec，便于按类型分支 */
@@ -81,11 +99,7 @@ export function specOf(t: TaskConfig): TaskSpec {
     return { kind: t.kind, site: t.site, confirmed_day: t.confirmed_day };
   }
   return {
-    kind: t.kind,
-    account_id: t.account_id,
-    min_step: t.min_step,
-    max_step: t.max_step,
-    verify: t.verify,
+    ...(t as ZeppStepSpec),
     auto_bind: t.auto_bind ?? true,
   };
 }
@@ -121,6 +135,16 @@ export interface AccountResult {
   message: string;
   elapsed_ms: number;
   from_cache: boolean;
+  /** 按规则跳过（已达上限 / 目标已达成 / 最小间隔未到等）：不算失败 */
+  skipped?: boolean;
+}
+
+/** 「指定设备」下拉里的一个选项（后端 `zepp_list_devices` 返回） */
+export interface ZeppDeviceView {
+  device_id: string;
+  display_name: string;
+  is_default: boolean;
+  selected: boolean;
 }
 
 export interface RunRecord {

@@ -210,13 +210,7 @@ fn drive(
         last_commit = commit;
         if navigated || Instant::now() >= probe_at {
             probe_at = Instant::now() + probe_every;
-            let logged = flow
-                .eval(
-                    &session,
-                    &js_fetch("GET", &tpl.self_api),
-                    Duration::from_secs(20),
-                )
-                .is_ok_and(|v| v["status"] == 200 && v["body"]["success"] == true);
+            let logged = crate::checkin::adapter::bind_user(&mut flow, &session, tpl).is_some();
             logged_streak = if logged { logged_streak + 1 } else { 0 };
             // 还没登录：拉长间隔，别在用户填验证码的时候一直打扰站点。
             // 一探测到登录态就改回密集探测 —— 「连续三次」的确认不该让人多等。
@@ -226,17 +220,11 @@ fn drive(
                 (probe_every * 2).min(PROBE_MAX)
             };
             if logged_streak >= 3 {
-                let v = flow
-                    .eval(
-                        &session,
-                        &js_fetch("GET", &tpl.self_api),
-                        Duration::from_secs(20),
-                    )
-                    .map_err(|e| format!("读取站点账号失败: {e}"))?;
-                if v["status"] != 200 || v["body"]["success"] != true {
+                let Some(data) = crate::checkin::adapter::bind_user(&mut flow, &session, tpl)
+                else {
                     return Err("无法确认当前站点登录状态".into());
-                }
-                let Some((account_id, account_label)) = identity_of(tpl, &v["body"]["data"]) else {
+                };
+                let Some((account_id, account_label)) = identity_of(tpl, &data) else {
                     return Err("站点没有返回可识别的账号".into());
                 };
                 check_same_account(opts, &account_id)?;

@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 
 pub const API_VERSION: u32 = 1;
-pub const SNAPSHOT_SCHEMA: u32 = 3;
+pub const SNAPSHOT_SCHEMA: u32 = 4;
 pub const REVISION: &str = env!("TIMERBOX_REVISION");
 pub const BUILT_AT: &str = env!("TIMERBOX_BUILT_AT");
 

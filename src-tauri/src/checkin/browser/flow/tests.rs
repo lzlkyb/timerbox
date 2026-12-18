@@ -69,6 +69,22 @@ fn failed_receipt_also_respects_the_method() {
     assert!(!failed_hits(&hits, "/api/user/checkin", Some("POST")));
 }
 
+/// new-api 的会话接口要求 `New-API-User` 头（站点前端 axios 默认头）。
+/// 页面内请求必须带上 `localStorage.user.id`，否则已登录会被 401 误判成未登录。
+#[test]
+fn page_fetch_carries_the_new_api_user_header() {
+    let script = js_fetch("GET", "/api/user/self");
+    assert!(
+        script.contains("New-API-User"),
+        "脚本必须带 New-API-User 头: {script}"
+    );
+    assert!(
+        script.contains("localStorage.getItem('user')"),
+        "uid 取站点存的 user 对象"
+    );
+    assert!(script.contains("headers"), "头要传进 fetch 的 init");
+}
+
 /// 站点限流的 `Retry-After` 只认秒数；日期写法或坏值当作没给。
 #[test]
 fn retry_after_reads_seconds_only() {

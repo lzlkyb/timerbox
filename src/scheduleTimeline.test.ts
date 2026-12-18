@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { TaskConfig } from "./api";
 import { dailySlots, splitNextRun } from "./scheduleTimeline";
+import { defaultStepSettings } from "./zeppPlan";
 
 function task(name: string, times: string[], weekdays = [5], enabled = true): TaskConfig {
   return {
-    id: name, name, enabled, cloud: false, kind: "zepp-step", account_id: "acc-1", min_step: 0, max_step: 10000, verify: true,
+    id: name, name, enabled, cloud: false, kind: "zepp-step", account_id: "acc-1", ...defaultStepSettings(), min_step: 0, max_step: 10000, verify: true,
     schedule: { times, weekdays, jitter_mins: 30 },
   };
 }

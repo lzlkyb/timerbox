@@ -1,0 +1,128 @@
+/* 刷步设置：预设、目标方式、预览时间线与折叠分组 */
+
+.zepp-fields { display: grid; gap: 14px; min-width: 0; }
+.zepp-fields .hint { margin: 0; }
+
+.step-preset-label { color: var(--text-2); font-size: var(--fs-xs); font-weight: 600; }
+.step-presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; }
+.step-preset {
+  display: grid;
+  gap: 2px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: var(--text-2);
+  text-align: start;
+  transition: border-color var(--t-fast), background var(--t-fast), color var(--t-fast);
+}
+.step-preset strong { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.step-preset small { color: var(--text-3); font-size: 11px; line-height: 1.35; }
+.step-preset:hover { border-color: var(--border-strong); }
+.step-preset[aria-pressed="true"] { border-color: var(--accent-line); background: var(--accent-soft); }
+.step-preset[aria-pressed="true"] strong { color: var(--accent-ink); }
+
+.step-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.step-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  cursor: pointer;
+  transition: border-color var(--t-fast), background var(--t-fast);
+}
+.step-mode-option:hover { border-color: var(--border-strong); }
+.step-mode-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.step-mode-option input { flex: none; margin: 2px 0 0; accent-color: var(--accent); }
+.step-mode-option span { display: grid; gap: 1px; min-width: 0; }
+.step-mode-option strong { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.step-mode-option small { color: var(--text-3); font-size: 11px; line-height: 1.4; }
+
+.step-inc-row { align-items: center; }
+.step-inc-row .number-field input { width: 86px; }
+
+/* 分时段编辑器 */
+.step-segments { display: grid; gap: 6px; min-width: 0; }
+.step-seg-head, .step-seg-row {
+  display: grid;
+  grid-template-columns: minmax(112px, 1.15fr) minmax(0, 1fr) minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 6px;
+}
+.step-seg-head { color: var(--text-3); font-size: 11px; }
+.step-seg-row .number-field input { width: 100%; min-width: 0; }
+.step-seg-time { display: flex; align-items: center; gap: 4px; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.step-seg-time input { width: 58px; padding: 5px 6px; text-align: center; }
+.step-seg-time input.is-error { border-color: var(--danger); }
+.step-segments .icon-btn { width: 30px; height: 30px; }
+.step-segments .field-row { gap: 8px; }
+.step-segments .muted { font-size: 11px; }
+
+.step-errors, .step-warnings { display: grid; gap: 4px; margin: 0; padding: 8px 11px 8px 26px; border-radius: var(--r-sm); font-size: var(--fs-xs); line-height: 1.5; }
+.step-errors { color: var(--danger); background: var(--danger-soft); }
+.step-warnings { color: var(--warn); background: var(--warn-soft); }
+
+/* 折叠分组 */
+.step-more { display: grid; gap: 6px; }
+.step-group { border: 1px solid var(--border-subtle); border-radius: var(--r-sm); background: var(--surface-2); }
+.step-group-head {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 9px 11px; color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; text-align: start;
+}
+.step-group-head svg { transition: transform var(--t-fast); flex: none; }
+.step-group.is-open .step-group-head svg { transform: rotate(180deg); }
+.step-group-body { display: grid; gap: 11px; padding: 2px 11px 12px; }
+
+/* 预览 */
+.step-preview { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--stage); }
+.step-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.step-preview-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0; min-width: 0; color: var(--text-2); font-size: var(--fs-sm); }
+.step-preview-line strong { color: var(--text); font-weight: 600; }
+.step-preview-line span { color: var(--text-3); font-size: var(--fs-xs); }
+.step-timeline ol { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.step-timeline li {
+  display: grid;
+  grid-template-columns: 62px 68px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.step-timeline li.is-next { background: var(--surface-1); box-shadow: inset 0 0 0 1px var(--border-subtle); }
+.step-timeline li.is-skip { color: var(--text-3); }
+.step-timeline .step-time { font-weight: 650; color: var(--text); }
+.step-timeline .step-mode { color: var(--text-3); }
+.step-timeline .step-value { color: var(--text-2); overflow-wrap: anywhere; }
+.step-timeline .step-tag { color: var(--accent-ink); font-weight: 650; }
+.step-timeline .step-final { margin: 2px 0 0; color: var(--text-2); font-size: var(--fs-xs); font-weight: 600; }
+
+.step-compact {
+  display: inline-block;
+  margin-top: 2px;
+  color: var(--ok);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+/* 折叠态预测在 .task-meta 按钮里：覆盖 .task-meta span 的灰色，保留下方的绿色强调 */
+.task-meta .step-compact { color: var(--ok); font-weight: 600; }
+
+/* 新建弹窗里的刷步设置与配额提示 */
+.create-zepp { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border-subtle); min-width: 0; }
+.create-zepp-title { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.create-zepp .step-preview { background: var(--surface-2); }
+.create-quota { margin: 0 20px 12px; }
+
+@media (max-width: 520px) {
+  .step-modes { grid-template-columns: minmax(0, 1fr); }
+  .step-seg-head { display: none; }
+  .step-seg-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .step-seg-time { grid-column: 1 / -1; }
+  .step-timeline li { grid-template-columns: 58px minmax(0, 1fr); }
+  .step-timeline .step-mode { display: none; }
+}

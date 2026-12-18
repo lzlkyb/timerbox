@@ -72,10 +72,13 @@ fn zepp_payload_carries_the_one_account_and_this_tasks_range() {
         cloud: true,
         spec: TaskSpec::ZeppStep {
             account_id: "acc-a@b.c".into(),
-            min_step: 7_000,
-            max_step: 8_000,
-            verify: false,
-            auto_bind: true,
+            step: crate::config::StepSettings {
+                min_step: 7_000,
+                max_step: 8_000,
+                verify: false,
+                auto_bind: true,
+                ..Default::default()
+            },
         },
         ..TaskConfig::default_zepp_step()
     };
@@ -83,19 +86,61 @@ fn zepp_payload_carries_the_one_account_and_this_tasks_range() {
     cfg.accounts = vec![account("a@b.c", true), account("+8613800138000", false)];
 
     let payload = zepp_payload(&cfg, &cfg.tasks[0]).unwrap();
-    assert_eq!(
-        payload,
-        json!({
-            "username": "a@b.c",
-            "password": "pw",
-            "min_step": 7_000,
-            "max_step": 8_000,
-            "verify": false,
-            "auto_bind": true,
-        })
+    // 旧字段保留原名，旧云端只认这四项也不会坏
+    assert_eq!(payload["username"], "a@b.c");
+    assert_eq!(payload["password"], "pw");
+    assert_eq!(payload["min_step"], 7_000);
+    assert_eq!(payload["max_step"], 8_000);
+    assert_eq!(payload["verify"], false);
+    assert_eq!(payload["auto_bind"], true);
+    // 新字段一并上传（新云端才认；缺省即旧行为）
+    assert_eq!(payload["step_mode"], "range");
+    assert_eq!(payload["ramp_floor_pct"], 60);
+    assert_eq!(payload["ramp_end"], "22:00");
+    assert_eq!(payload["keep_higher"], true);
+    assert_eq!(payload["inc_min"], 150);
+    assert_eq!(payload["inc_max"], 800);
+    assert_eq!(payload["readback_retries"], 3);
+    assert_eq!(payload["readback_interval_secs"], 1);
+    assert_eq!(payload["daily_cap"], 0);
+    assert_eq!(payload["daily_goal"], 0);
+    assert_eq!(payload["min_gap_mins"], 0);
+    assert_eq!(payload["daily_swing_pct"], 0);
+    assert_eq!(payload["device_id"], "");
+    assert!(
+        payload.get("stagger_mins").is_none(),
+        "错峰只影响桌面端建任务的时间表"
     );
     // 标签只以脱敏形式出现
     assert_eq!(config::mask_user(text(&payload, "username")), "a***c");
+}
+
+/// 新模式与约束必须原样传到云端，不能悄悄丢掉。
+#[test]
+fn zepp_payload_carries_extended_step_settings() {
+    let mut cfg = AppConfig::default();
+    cfg.tasks[0] = TaskConfig {
+        cloud: true,
+        spec: TaskSpec::ZeppStep {
+            account_id: "acc-a@b.c".into(),
+            step: crate::config::StepSettings {
+                step_mode: crate::zepp::StepMode::Incremental,
+                daily_goal: 20_000,
+                daily_cap: 22_000,
+                min_gap_mins: 60,
+                device_id: "DAA1D0C6E83F0273".into(),
+                ..Default::default()
+            },
+        },
+        ..TaskConfig::default_zepp_step()
+    };
+    cfg.accounts = vec![account("a@b.c", true)];
+    let p = zepp_payload(&cfg, &cfg.tasks[0]).unwrap();
+    assert_eq!(p["step_mode"], "incremental");
+    assert_eq!(p["daily_goal"], 20_000);
+    assert_eq!(p["daily_cap"], 22_000);
+    assert_eq!(p["min_gap_mins"], 60);
+    assert_eq!(p["device_id"], "DAA1D0C6E83F0273");
 }
 
 #[test]
@@ -109,10 +154,7 @@ fn zepp_payload_requires_the_bound_enabled_account() {
     let mut missing = zepp_task(true);
     missing.spec = TaskSpec::ZeppStep {
         account_id: "acc-gone".into(),
-        min_step: 18_000,
-        max_step: 25_000,
-        verify: true,
-        auto_bind: true,
+        step: crate::config::StepSettings::default(),
     };
     let err = zepp_payload(&cfg, &missing).unwrap_err();
     assert!(err.contains("已不存在"), "{err}");
@@ -122,10 +164,7 @@ fn zepp_payload_requires_the_bound_enabled_account() {
     let mut disabled = zepp_task(true);
     disabled.spec = TaskSpec::ZeppStep {
         account_id: cfg.accounts[1].id.clone(),
-        min_step: 18_000,
-        max_step: 25_000,
-        verify: true,
-        auto_bind: true,
+        step: crate::config::StepSettings::default(),
     };
     let err = zepp_payload(&cfg, &disabled).unwrap_err();
     assert!(err.contains("已停用"), "{err}");
@@ -135,10 +174,7 @@ fn zepp_payload_requires_the_bound_enabled_account() {
     let mut bound = zepp_task(true);
     bound.spec = TaskSpec::ZeppStep {
         account_id: cfg.accounts[0].id.clone(),
-        min_step: 18_000,
-        max_step: 25_000,
-        verify: true,
-        auto_bind: true,
+        step: crate::config::StepSettings::default(),
     };
     assert!(zepp_payload(&cfg, &bound).unwrap_err().contains("缺少密码"));
 }

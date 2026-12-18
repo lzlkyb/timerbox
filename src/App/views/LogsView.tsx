@@ -2,7 +2,7 @@ import "./secondary.css";
 import { memo, useLayoutEffect, useMemo, useState } from "react";
 import { Check, CircleAlert, History, Minus, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
 import type { LastRun, RunRecord, TaskConfig } from "../../api";
-import { balanceText, runVerdict, stepText, uncertainStep } from "../../执行明细";
+import { balanceText, runVerdict, skippedStep, stepText, uncertainStep } from "../../执行明细";
 import { checkinDetail, checkinTone, retryText } from "../../checkin";
 import { useTwoStep } from "../../useTwoStep";
 import { accountKeys, accountResults, checkinAccount } from "../../accountResults";
@@ -63,7 +63,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
       if (filter.account && row.key !== filter.account || byDevice && row.device !== filter.device) return false;
       if (record.checkin || filter.status === "全部") return true;
       const result = record.results[index];
-      return filter.status === "待核实" ? uncertainStep(result) : !result.success && !uncertainStep(result);
+      return filter.status === "待核实" ? uncertainStep(result) : !result.success && !uncertainStep(result) && !skippedStep(result);
     });
   });
 
@@ -232,10 +232,10 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
                 ) : (
                   record.results.map((result, index) => (
                     <div className="log-row" key={index}>
-                      {result.success ? <Check size={15} className="ok" aria-label="成功" /> : <CircleAlert size={15} className={uncertainStep(result) ? "warn" : "is-error"} aria-label={uncertainStep(result) ? "待核实" : "失败"} />}
+                      {result.success ? <Check size={15} className="ok" aria-label="成功" /> : skippedStep(result) ? <Minus size={15} aria-label="已跳过" /> : <CircleAlert size={15} className={uncertainStep(result) ? "warn" : "is-error"} aria-label={uncertainStep(result) ? "待核实" : "失败"} />}
                       <span className="log-user">{result.user}</span>
                       <span className="log-msg">
-                        {!uncertainStep(result) && <span className="log-note">{stepText(result, true)}</span>}
+                        {!uncertainStep(result) && !skippedStep(result) && <span className="log-note">{stepText(result, true)}</span>}
                         {result.message}
                         <small>{result.device && result.device + " · "}{result.elapsed_ms} ms</small>
                       </span>

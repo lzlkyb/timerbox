@@ -214,8 +214,8 @@ export default function AccountsView({
             {visibleSites.map(({ connection, linked, expired }) => {
               const confirming = confirmRemoveConnection === connection.id;
               const template = templates.find(t => t.id === connection.template);
-              const auditOnly = connection.template === "agentrouter.daily-login" && connection.login_method === "site";
-              const pending = !auditOnly && connection.verification && !connection.verification.verified_day;
+              // AgentRouter 绑定后即可按计划自动执行，不再需要跨日验收
+              const pending = connection.template !== "agentrouter.daily-login" && connection.verification && !connection.verification.verified_day;
               return (
                 <article className="site-account" key={connection.id}>
                   <div>

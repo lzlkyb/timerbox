@@ -244,6 +244,20 @@ pub(super) fn legacy_multi_zepp_blocker(
     })
 }
 
+/// 旧云端（快照协议 < 4）不认识刷步扩展参数（固定/分段/递增、上限、补写、指定设备、
+/// 最小间隔、每日浮动等）。配置了这些行为的任务不能悄悄降级成区间随机执行。
+pub(super) fn legacy_step_modes_blocker(task: &TaskConfig, st: &CloudState) -> Option<String> {
+    if st.supports_step_modes() {
+        return None;
+    }
+    let TaskSpec::ZeppStep { step, .. } = &task.spec else {
+        return None;
+    };
+    step.needs_schema4().then(|| {
+        "任务用了新版步数设置（固定/分时段/递增等），当前云端版本不支持，请先升级云端服务".into()
+    })
+}
+
 /// 开启某个任务的云端执行：检查前提 → 取凭据 → 上传 → 上传成功才改配置。
 ///
 /// 任何一步失败都返回错误，配置原样不动。站点签到会开一次无头浏览器读会话，
@@ -284,6 +298,9 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
         return Err("云端刷步账号迁移还没有完成，请稍后重试（可在设置页查看凭据问题）".into());
     }
     if let Some(reason) = legacy_multi_zepp_blocker(&cfg, task, &st) {
+        return Err(reason);
+    }
+    if let Some(reason) = legacy_step_modes_blocker(task, &st) {
         return Err(reason);
     }
     let _daily_guard = matches!(task.spec, TaskSpec::DailyCheckin { .. })

@@ -63,7 +63,7 @@ interface Props {
   onChangeTask: (id: string, patch: TaskPatch) => void;
   onCommit: (taskDraft?: TaskConfig) => Promise<boolean>;
   onChangeSchedule: (id: string, patch: Partial<Schedule>) => void;
-  onRun: (task: TaskConfig) => Promise<void>;
+  onRun: (task: TaskConfig, force?: boolean) => Promise<void>;
   onRemove: (task: TaskConfig) => void;
   onBind: (task: SiteCheckinTask, mode: "bind" | "reauth") => void;
   onUnbind: (task: SiteCheckinTask) => void;
@@ -303,7 +303,7 @@ export default function PlanView({
               onChange={(patch) => onChangeTask(task.id, patch)}
               onCommit={onCommit}
               onChangeSchedule={(patch) => onChangeSchedule(task.id, patch)}
-              onRun={() => onRun(task)}
+              onRun={(force) => onRun(task, force)}
               onConfirmManual={onConfirmManual}
               onRemove={() => onRemove(task)}
               onBind={onBind}

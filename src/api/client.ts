@@ -14,8 +14,9 @@ export const api = {
   /** 执行全部启用任务 */
   previewRunNow: () => invoke<string[]>("preview_run_now"),
   runNow: (taskIds: string[]) => invoke<void>("run_now", { taskIds }),
-  /** 执行单个任务 */
-  runTask: (taskId: string) => invoke<void>("run_task", { taskId }),
+  /** 执行单个任务。`force` 只在最小间隔二次确认点「仍要执行」时传 true */
+  runTask: (taskId: string, force = false) =>
+    force ? invoke<void>("run_task", { taskId, force: true }) : invoke<void>("run_task", { taskId }),
   getStatus: () => invoke<Status>("get_status"),
   getLogs: () => invoke<RunRecord[]>("get_logs"),
   clearLogs: () => invoke<void>("clear_logs"),
@@ -31,6 +32,12 @@ export const api = {
   /** 新建刷步任务：按选中的账号拆成 N 条任务，返回各任务 id */
   addZeppTasks: (name: string, plan: ZeppTaskPlan & { schedule: Schedule }) =>
     invoke<string[]>("add_zepp_tasks", { name, plan }),
+  /** 列出刷步任务绑定账号已绑定的设备（指定设备下拉用），不自动绑设备 */
+  zeppListDevices: (taskId: string) =>
+    invoke<import("./types").ZeppDeviceView[]>("zepp_list_devices", { taskId }),
+  /** 手动执行前检查最小间隔：会被拦时返回原因，界面弹「仍要执行」二次确认 */
+  zeppMinGapBlock: (taskId: string) =>
+    invoke<string | null>("zepp_min_gap_block", { taskId }),
   assistCheckin: (taskId: string) => invoke<string>("preview_checkin", { taskId, assist: true }),
   previewCheckin: (taskId: string) => invoke<string>("preview_checkin", { taskId }),
   bindDaily: (binding: import("./types").DailyBinding, plan?: TaskCreatePlan) => invoke<string>("bind_daily", { ...binding, plan }),

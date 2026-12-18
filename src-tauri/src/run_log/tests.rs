@@ -84,6 +84,7 @@ fn checkin_and_step_records_coexist() {
             message: "ok".into(),
             elapsed_ms: 1,
             from_cache: false,
+            skipped: false,
         }],
     );
     let checkin = make_checkin_record(

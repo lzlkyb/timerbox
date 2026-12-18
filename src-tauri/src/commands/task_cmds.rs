@@ -24,6 +24,9 @@ pub struct TaskCreatePlan {
 pub struct ZeppTaskPlan {
     pub schedule: config::Schedule,
     pub account_ids: Vec<String>,
+    /// 批量建刷步任务时一次性带上的步数设置；不传走默认（区间 18000–25000）。
+    #[serde(default)]
+    pub zepp: Option<config::StepSettings>,
 }
 
 fn validate_schedule(schedule: &config::Schedule) -> Result<(), String> {
@@ -44,9 +47,26 @@ fn validate_schedule(schedule: &config::Schedule) -> Result<(), String> {
         return Err("请至少选择一个有效星期".into());
     }
     if schedule.jitter_mins > config::MAX_JITTER_MINS {
-        return Err("随机延迟不能超过 30 分钟".into());
+        return Err(format!("随机延迟不能超过 {} 分钟", config::MAX_JITTER_MINS));
     }
     Ok(())
+}
+
+/// 把每个时间点往后顺延 `minutes` 分钟；顺延后越过 23:59 的丢掉（当天不跨日）。
+fn shift_times(times: &[String], minutes: u32) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in times {
+        let Some(m) = crate::scheduler::parse_hhmm(t) else {
+            continue;
+        };
+        let shifted = m + i64::from(minutes);
+        if shifted < 1440 {
+            out.push(format!("{:02}:{:02}", shifted / 60, shifted % 60));
+        }
+    }
+    out.sort();
+    out.dedup();
+    if out.is_empty() { times.to_vec() } else { out }
 }
 
 fn validate_task_name(name: &str) -> Result<(), String> {
@@ -142,26 +162,34 @@ pub fn add_zepp_tasks_core(
     let base = if name.is_empty() { "刷步" } else { name };
     // 单选且用户自己起了名字：保留原名；多选或没起名：带上脱敏账号区分
     let keep_name = chosen.len() == 1 && !name.is_empty();
+    let step_base = plan.zepp.clone().unwrap_or_default();
     let mut ids = Vec::new();
-    for (account_id, user) in &chosen {
+    for (index, (account_id, user)) in chosen.iter().enumerate() {
         let id = new_task_id(ZEPP_STEP_ID);
         let shown = if keep_name {
             base.to_string()
         } else {
             config::zepp_split_name(base, user)
         };
+        // 多账号错峰：第 n 个账号的时间表顺延 n × stagger 分钟（不跨日）。
+        let schedule = if index == 0 || step_base.stagger_mins == 0 {
+            plan.schedule.clone()
+        } else {
+            let shift = u32::from(step_base.stagger_mins) * index as u32;
+            config::Schedule {
+                times: shift_times(&plan.schedule.times, shift),
+                ..plan.schedule.clone()
+            }
+        };
         cfg.tasks.push(TaskConfig {
             id: id.clone(),
             name: shown,
             enabled: true,
             cloud: false,
-            schedule: plan.schedule.clone(),
+            schedule,
             spec: TaskSpec::ZeppStep {
                 account_id: account_id.clone(),
-                min_step: 18000,
-                max_step: 25000,
-                verify: true,
-                auto_bind: true,
+                step: step_base.clone(),
             },
         });
         ids.push(id);
@@ -329,6 +357,7 @@ mod tests {
                 jitter_mins: 4,
             },
             account_ids: account_ids.iter().map(|id| id.to_string()).collect(),
+            zepp: None,
         }
     }
 
@@ -406,8 +435,12 @@ mod tests {
             assert!(ids[0].starts_with("zepp-step"));
             assert!(matches!(
                 &task.spec,
-                TaskSpec::ZeppStep { account_id, min_step: 18000, max_step: 25000, verify: true, auto_bind: true }
+                TaskSpec::ZeppStep { account_id, step }
                     if account_id == account
+                        && step.min_step == 18000
+                        && step.max_step == 25000
+                        && step.verify
+                        && step.auto_bind
             ));
         }
         std::fs::remove_dir_all(dir).unwrap();

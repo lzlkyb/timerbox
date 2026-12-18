@@ -113,7 +113,8 @@ pub fn make_record(
     results: Vec<AccountResult>,
 ) -> RunRecord {
     let success = results.iter().filter(|r| r.success).count();
-    let failed = results.len() - success;
+    // 按规则跳过（已达单日上限、最小间隔等）不是失败，不该让任务看起来像失败
+    let failed = results.iter().filter(|r| !r.success && !r.skipped).count();
     RunRecord {
         id: uuid::Uuid::new_v4().to_string(),
         time: crate::runner::beijing_now(),
@@ -310,6 +311,7 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
                 message,
                 elapsed_ms: 0,
                 from_cache: false,
+                skipped: false,
             });
             record.success = usize::from(success);
             record.failed = usize::from(!success);

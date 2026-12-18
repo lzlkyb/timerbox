@@ -1,22 +1,7 @@
 use super::*;
+use chrono::Utc;
 
-pub(super) fn pick_device(body: &Value) -> Result<Option<(String, String)>> {
-    if body["code"].as_i64() != Some(1) {
-        return Err(anyhow!(
-            "查询设备列表失败: {}",
-            body["message"].as_str().unwrap_or("")
-        ));
-    }
-    let items = body["data"]
-        .as_array()
-        .ok_or_else(|| anyhow!("设备列表响应缺少 data 数组"))?;
-    let Some(it) = items
-        .iter()
-        .find(|it| it["device_type"].as_i64() == Some(0))
-        .or_else(|| items.first())
-    else {
-        return Ok(None);
-    };
+fn parse_device(it: &Value) -> Result<(String, String)> {
     let raw = it["deviceid"]
         .as_str()
         .or_else(|| it["mac"].as_str())
@@ -28,10 +13,52 @@ pub(super) fn pick_device(body: &Value) -> Result<Option<(String, String)>> {
     if device_id == FAKE_DEVICE_ID {
         return Err(anyhow!("云端返回的正是模板里的假设备 ID，无法同步"));
     }
-    Ok(Some((
+    Ok((
         device_id,
         it["displayName"].as_str().unwrap_or_default().to_string(),
-    )))
+    ))
+}
+
+#[cfg(test)]
+pub(super) fn pick_device(body: &Value) -> Result<Option<(String, String)>> {
+    pick_device_for(body, "")
+}
+
+/// 从设备列表里选一台。`desired` 非空时只认这台，找不到返回 `Err`（不回退、不自动绑定）；
+/// 为空时沿用旧规则：`device_type==0` 的第一台，否则第一台。
+pub(super) fn pick_device_for(body: &Value, desired: &str) -> Result<Option<(String, String)>> {
+    if body["code"].as_i64() != Some(1) {
+        return Err(anyhow!(
+            "查询设备列表失败: {}",
+            body["message"].as_str().unwrap_or("")
+        ));
+    }
+    let items = body["data"]
+        .as_array()
+        .ok_or_else(|| anyhow!("设备列表响应缺少 data 数组"))?;
+    let desired = desired.trim();
+    if !desired.is_empty() {
+        let found = items.iter().find(|it| {
+            it["deviceid"]
+                .as_str()
+                .or_else(|| it["mac"].as_str())
+                .map(|s| s.replace(':', "").to_uppercase())
+                .as_deref()
+                == Some(desired)
+        });
+        return match found {
+            Some(it) => parse_device(it).map(Some),
+            None => Err(anyhow!("指定设备 {desired} 不在已绑定列表")),
+        };
+    }
+    let Some(it) = items
+        .iter()
+        .find(|it| it["device_type"].as_i64() == Some(0))
+        .or_else(|| items.first())
+    else {
+        return Ok(None);
+    };
+    parse_device(it).map(Some)
 }
 
 /// 虚拟设备 ID 与 MAC 由 userId 的 MD5 派生（与桌面端、常见第三方站点一致）。
@@ -52,11 +79,21 @@ pub(super) fn virtual_device_for(user_id: &str) -> (String, String) {
 
 /// 先用已绑定设备；一个设备都没有且允许时，自动绑定一个虚拟测试设备并回读确认已启用。
 /// 返回 `(device_id, display_name, auto_bound)`。`auto_bind=false` 或绑定失败时不会用模板假 ID 凑数。
+///
+/// `desired` 非空时只认指定设备：列表里找不到直接报错，不自动绑定也不回退到其他设备。
 pub(super) async fn ensure_bound_device(
     ep: &ZeppEndpoints,
     tokens: &Tokens,
     auto_bind: bool,
+    desired: &str,
 ) -> Result<Option<(String, String, bool)>> {
+    let desired = desired.trim();
+    if !desired.is_empty() {
+        let (id, name) = get_bound_device_for(ep, tokens, desired)
+            .await?
+            .ok_or_else(|| anyhow!("指定设备 {desired} 不在已绑定列表"))?;
+        return Ok(Some((id, name, false)));
+    }
     if let Some((id, name)) = get_bound_device(ep, tokens).await? {
         return Ok(Some((id, name, false)));
     }
@@ -70,6 +107,14 @@ pub(super) async fn ensure_bound_device(
 pub(super) async fn get_bound_device(
     ep: &ZeppEndpoints,
     tokens: &Tokens,
+) -> Result<Option<(String, String)>> {
+    get_bound_device_for(ep, tokens, "").await
+}
+
+pub(super) async fn get_bound_device_for(
+    ep: &ZeppEndpoints,
+    tokens: &Tokens,
+    desired: &str,
 ) -> Result<Option<(String, String)>> {
     let now = Utc::now().timestamp().to_string();
     let resp = client()
@@ -97,7 +142,8 @@ pub(super) async fn get_bound_device(
         .header("User-Agent", UA_MIFIT)
         .send()
         .await?;
-    pick_device(&resp.json().await.context("设备列表响应不是 JSON")?)
+    let body: Value = resp.json().await.context("设备列表响应不是 JSON")?;
+    pick_device_for(&body, desired)
 }
 
 /// 给没有设备的账号绑定一个虚拟测试设备（小米手环 2），并回读确认已启用。

@@ -113,6 +113,7 @@ pub(super) async fn run_task(
         });
     };
     let task: Option<(String, String, Option<String>, bool, String)> = sqlx::query_as(
+        // kind, timezone, connection, enabled, zepp_account
         "SELECT kind, timezone, connection_local_id, enabled, zepp_account_id FROM tasks \
          WHERE tenant_id = ? AND device_id = ? AND local_id = ? AND executor = 'cloud'
            AND EXISTS (SELECT 1 FROM tenants WHERE id = tasks.tenant_id AND status = 'active')
@@ -329,7 +330,33 @@ pub(super) async fn run_task(
         )
         .await?
     } else {
-        zepp::run(pool, cfg, tenant, &opened.payload, &job.business_day).await?
+        let schedule: Value =
+            sqlx::query_scalar("SELECT schedule_json FROM tasks WHERE tenant_id = ? AND device_id = ? AND local_id = ?")
+                .bind(job.tenant_id)
+                .bind(device_id)
+                .bind(&job.task_local_id)
+                .fetch_optional(pool)
+                .await?
+                .and_then(|raw: String| serde_json::from_str(&raw).ok())
+                .unwrap_or(Value::Null);
+        let times: Vec<String> = schedule["times"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let input = zepp::RunInput {
+            payload: &opened.payload,
+            business_day: &job.business_day,
+            timezone: &timezone,
+            times: &times,
+            task_local_id: &job.task_local_id,
+            device_id: Some(device_id),
+        };
+        zepp::run(pool, cfg, tenant, &input).await?
     };
     Ok(with_account(verdict, &opened.label))
 }
@@ -350,6 +377,9 @@ fn with_account(mut verdict: Verdict, label: &str) -> Verdict {
             }
             v["account"] = Value::String(label.to_owned())
         }
+        Verdict::SkippedByRule {
+            balance: Some(v), ..
+        } => v["account"] = Value::String(label.to_owned()),
         _ => {}
     }
     verdict

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { RunRecord } from "../../api";
 import { accountResults } from "../../accountResults";
-import { balanceText } from "../../执行明细";
+import { balanceText, creditText, dollarText } from "../../执行明细";
 
 export function localDay() {
   const now = new Date();
@@ -67,11 +67,11 @@ export default function AccountAssets({ logs, query = "", accountKey = "", onVie
           <div className="asset-metrics">
             {balance && <span className="asset-metric">
               <small>余额</small>
-              <b>{usd ? "$" + (balance.quota / balance.per_unit).toLocaleString("zh-CN", { maximumFractionDigits: 6 }) : numeric(balance.quota)}{!usd && <i> 额度</i>}</b>
+              <b>{usd ? dollarText(balance.quota / balance.per_unit) : numeric(balance.quota)}{!usd && <i> 额度</i>}</b>
             </span>}
             {credits && <span className="asset-metric">
               <small>剩余积分</small>
-              <b>{numeric(credits.remaining)}<i> 积分</i></b>
+              <b>{creditText(credits.remaining)}<i> 积分</i></b>
             </span>}
             {rewardSummary.map(reward => <span className="asset-metric" key={reward.unit}>
               <small>今日{reward.unit}</small>

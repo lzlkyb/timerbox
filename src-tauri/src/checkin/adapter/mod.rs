@@ -8,7 +8,7 @@
 //! 之后发生的任何异常都归为 [`RunStep::Unknown`]（动作已发出、结果不明），
 //! 而不是「失败，可以重来」。
 
-use crate::checkin::browser::flow::{js_clear_keys, js_fetch, js_find_clickable};
+use crate::checkin::browser::flow::{js_clear_keys, js_fetch, js_find_clickable, js_local_user};
 use crate::checkin::browser::{Browser, Flow, LaunchOptions, TargetKind, main_page};
 use crate::checkin::result::{Balance, BalanceReading, CheckinOutcome};
 use crate::checkin::template::{Action, LoginMethod, SiteTemplate, StatusQuery};
@@ -253,7 +253,7 @@ pub(crate) fn with_bound_session<T>(
         open_page(&mut flow, input, page).map_err(|e| format!("无法打开站点页面: {e}"))?;
     let expired = "登录已失效，请先重新连接站点账号";
     match probe_self(&mut flow, &session, input) {
-        SelfProbe::LoggedIn(data) => {
+        SelfProbe::LoggedIn(data) | SelfProbe::LoggedInLocal(data) => {
             let got = account_id_of(&data, &input.tpl.identity_id);
             if got.is_empty() || got != input.conn.account_id {
                 // 会话还有效，但登录的换了个人：同样不能当成绑定账号的会话交出去

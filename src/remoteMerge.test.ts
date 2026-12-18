@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AppConfig, SiteCheckinTask, ZeppStepTask } from "./api";
 import { SETTINGS_EDIT, accountEdit, mergeRemote, taskEdit, type PendingEdits } from "./remoteMerge";
+import { defaultStepSettings } from "./zeppPlan";
 
 const zepp: ZeppStepTask = {
   id: "zepp-step",
@@ -10,6 +11,7 @@ const zepp: ZeppStepTask = {
   schedule: { times: ["08:30"], weekdays: [1], jitter_mins: 0 },
   kind: "zepp-step",
   account_id: "acc-1",
+  ...defaultStepSettings(),
   min_step: 100,
   max_step: 200,
   verify: true,

@@ -18,6 +18,7 @@ mod run_cmds;
 mod status_cmds;
 mod system_cmds;
 mod task_cmds;
+mod zepp_cmds;
 
 pub use account_cmds::*;
 pub use checkin_cmds::*;
@@ -29,3 +30,4 @@ pub use run_cmds::*;
 pub use status_cmds::*;
 pub use system_cmds::*;
 pub use task_cmds::*;
+pub use zepp_cmds::*;

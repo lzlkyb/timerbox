@@ -192,7 +192,10 @@ pub(super) fn legacy_config_migrates_to_one_zepp_task_with_exact_times() {
     );
     assert_eq!(t.schedule.weekdays, vec![1, 3, 5]);
     assert_eq!(t.schedule.jitter_mins, 25);
-    assert_eq!(t.spec.step_range(), Some((20000, 26000, false, true)));
+    let step = t.spec.step_settings().unwrap();
+    assert_eq!((step.min_step, step.max_step), (20000, 26000));
+    assert!(!step.verify);
+    assert!(step.auto_bind);
     assert!(!c.autostart, "自启开关不能因为迁移而丢");
     assert_eq!(c.sleep_gap_secs, 20);
     assert_eq!(c.accounts.len(), 1, "账号不能因为迁移而丢");
@@ -261,6 +264,8 @@ pub(super) fn pre_checkin_config_loads_unchanged() {
     );
     assert!(c.site_connections.is_empty(), "旧配置没有站点授权");
     assert_eq!(c.tasks.len(), 1);
-    assert_eq!(c.tasks[0].spec.step_range(), Some((1, 2, true, true)));
+    let step = c.tasks[0].spec.step_settings().unwrap();
+    assert_eq!((step.min_step, step.max_step), (1, 2));
+    assert!(step.verify && step.auto_bind);
     assert!(c.tasks[0].spec.needs_zepp_account());
 }

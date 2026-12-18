@@ -9,3 +9,5 @@
 @import "./styles/modal.css";
 /* 共用交互控件（密码显隐、数字输入、随机延迟、星期选择与触屏热区） */
 @import "./controls.css";
+/* 刷步设置：预设、目标方式、预览时间线与折叠分组 */
+@import "./styles/zepp.css";

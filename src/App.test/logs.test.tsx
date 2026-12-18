@@ -34,8 +34,26 @@ describe("执行日志里的余额与限流提示", () => {
     await click("执行日志");
 
     const note = host.querySelector(".log-note")?.textContent ?? "";
-    expect(note).toContain("执行前余额 $0.5");
+    expect(note).toContain("执行前余额 $0.50");
     expect(note).toContain("站点要求至少等 2 分钟");
+  });
+
+  it("美元金额统一保留两位小数，不显示微单位尾差", () => {
+    const agent: CheckinResult = {
+      ...signed,
+      template_id: "agentrouter-audit-checkin",
+      outcome: { code: "checked-in", receipt: "签到成功" },
+      balance: {
+        today_usd: 0.123456, month_usd: 25.859, ledger_usd: 8,
+        after: { quota: 3_000_000, per_unit: 500_000 }, after_at: "2026-12-18 09:00:00",
+      },
+    };
+    const text = balanceText(agent, true);
+    expect(text).toContain("今日签到到账 $0.12");
+    expect(text).toContain("本月签到 $25.86");
+    expect(text).toContain("可查流水累计 $8.00");
+    expect(text).toContain("剩余 $6.00");
+    expect(text).not.toContain("0.123456");
   });
 
   it("未提供数值时如实标明未知", async () => {
@@ -81,6 +99,11 @@ it("奖励与余额净变化分开，已签、手工确认与待核实不计奖�
   const already = { ...standard, outcome: { code: "already-checked-in" as const, evidence: "已签" } };
   expect(balanceText({ ...already, balance: credits })).toBe("剩余 1,234.5 积分");
   expect(balanceText({ ...already, balance: credits }, true)).toContain("剩余 1,234.5 积分（2026-12-17 09:00:00）");
+  // 积分余额是浮点求和，最多两位小数并与官方一致，不暴露浮点尾差
+  expect(balanceText({ ...already, balance: { credits: { remaining: 595.32000656, at: "2026-12-18 09:00:00" } } })).toBe("剩余 595.32 积分");
+  expect(balanceText({ ...already, balance: { credits: { remaining: 3476.41000015, at: "2026-12-18 09:00:00" } } })).toBe("剩余 3,476.41 积分");
+  expect(balanceText({ ...already, balance: { credits: { remaining: 100, at: "2026-12-18 09:00:00" } } })).toBe("剩余 100 积分");
+  expect(balanceText({ ...already, balance: { credits: { remaining: 99.999, at: "2026-12-18 09:00:00" } } })).toBe("剩余 100 积分");
   for (const outcome of [{ code: "already-checked-in", evidence: "已签" }, { code: "user-confirmed", detail: "手动" }, { code: "needs-verification", detail: "核实" }] as const) {
     expect(balanceText({ ...result, outcome }, true)).not.toContain("获得");
   }

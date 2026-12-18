@@ -8,20 +8,16 @@ pub(super) fn sanitize_swaps_reversed_range_and_clamps() {
     };
     // 默认配置的第一个任务一定是刷步，所以这里用解构直接取出来；
     // 将来默认配置变了，这个断言会先于测试失败。
-    let TaskSpec::ZeppStep {
-        min_step, max_step, ..
-    } = &mut c.tasks[0].spec
-    else {
+    let TaskSpec::ZeppStep { step, .. } = &mut c.tasks[0].spec else {
         panic!("默认配置的第一个任务应是刷步");
     };
-    *min_step = 30_000;
-    *max_step = 25_000;
+    step.min_step = 30_000;
+    step.max_step = 25_000;
     sanitize(&mut c).unwrap();
     assert_eq!(c.sleep_gap_secs, MAX_GAP_SECS);
-    assert_eq!(
-        c.tasks[0].spec.step_range(),
-        Some((25_000, 30_000, true, true))
-    );
+    let step = c.tasks[0].spec.step_settings().unwrap();
+    assert_eq!((step.min_step, step.max_step), (25_000, 30_000));
+    assert!(step.verify && step.auto_bind);
 }
 
 #[test]

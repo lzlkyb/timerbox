@@ -54,6 +54,9 @@ pub struct MockState {
     pub auto_login_provider: bool,
     pub ignore_first_click: bool,
     pub hide_reward: bool,
+    /// `/api/user/self` 返回 200 + HTML 挑战页（模拟阿里云 WAF 拦截）：
+    /// 只拦这一条，`/api/log/self` 等其余接口照常，像真实的 AgentRouter 一样。
+    pub waf_self: bool,
     /// 已经签过当天时，回调接口用 message 明说「今日已签到」
     pub explicit_already: bool,
     /// 登录页不渲染登录按钮 —— 站点改版

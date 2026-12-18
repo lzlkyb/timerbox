@@ -54,7 +54,7 @@ export default function RandomDelay({ value, onChange, onBlur }: Props) {
             value={raw}
             onFocus={() => { focused.current = true; }}
             onChange={(event) => {
-              const cleaned = event.target.value.replace(/\D/g, "").slice(0, 2);
+              const cleaned = event.target.value.replace(/\D/g, "").slice(0, 3);
               setRaw(cleaned);
               if (cleaned !== "") {
                 const n = Number(cleaned);
