@@ -116,6 +116,8 @@ fn settings_read_public_build_info_and_accept_older_responses() {
         assert!(request.authorization.is_empty());
         let result = serde_json::to_value(meta).unwrap();
         assert_eq!(result["agentrouter_claim"], true);
+        // 旧服务端不返回 register_open 时按未开放处理，不能丢掉字段变成 null
+        assert_eq!(result["register_open"], false);
         if with_build {
             assert_eq!(result["snapshot_schema"], 3);
             assert_eq!(result["revision"], "abc1234");
@@ -125,6 +127,21 @@ fn settings_read_public_build_info_and_accept_older_responses() {
             assert!(result["revision"].is_null() && result["built_at"].is_null());
         }
     }
+}
+
+#[test]
+fn registration_open_flag_survives_meta_deserialization() {
+    let (client, _) = fake_cloud(|_| {
+        let body = json!({
+            "service": "timerbox-cloud", "version": "0.7.0", "api_version": 1,
+            "registration": "open", "register_open": true, "snapshot_schema": 3
+        });
+        (200, body.to_string())
+    });
+    let meta = tauri::async_runtime::block_on(crate::commands::test_cloud(client.base)).unwrap();
+    let result = serde_json::to_value(meta).unwrap();
+    assert_eq!(result["registration"], "open");
+    assert_eq!(result["register_open"], true);
 }
 
 #[test]
@@ -319,6 +336,43 @@ fn admin_overview_uses_the_session_bearer_and_decodes_the_shape() {
 }
 
 #[test]
+fn admin_overview_keeps_server_labels_and_tenant_source() {
+    let (client, _) = fake_cloud(|_| {
+        (
+            200,
+            json!({
+                "registration": "open",
+                "registration_label": "开放注册",
+                "smtp_configured": true,
+                "key_version": 2,
+                "tenants": [{"id": 1, "email": "user@example.com", "is_admin": false,
+                             "status": "disabled", "source": "invite", "status_label": "已封禁",
+                             "source_label": "邀请注册", "created_at": 7}],
+                "sites": [{"site": "api.example.com", "daily_cap": 200, "status": "paused",
+                           "status_label": "已暂停", "used_today": 3}],
+                "audit": [{"tenant_id": 1, "at": 9, "actor": "admin@example.com",
+                           "action": "keys.rotate", "action_label": "轮换密钥",
+                           "detail": "重包 0 条密文到第 2 版", "detail_label": "已重包 0 条"}],
+                "workers": [{"name": "scheduler", "label": "调度器", "up": true,
+                             "restarts": 0, "errors": 0, "last_poll_seconds": 1}]
+            })
+            .to_string(),
+        )
+    });
+    let overview = client.admin_overview().unwrap();
+    let value = serde_json::to_value(&overview).unwrap();
+    // 这些字段由服务端附带，桌面端必须原样转给界面，不能反序列化时丢掉。
+    assert_eq!(value["registration_label"], "开放注册");
+    assert_eq!(value["tenants"][0]["source"], "invite");
+    assert_eq!(value["tenants"][0]["status_label"], "已封禁");
+    assert_eq!(value["tenants"][0]["source_label"], "邀请注册");
+    assert_eq!(value["sites"][0]["status_label"], "已暂停");
+    assert_eq!(value["audit"][0]["action_label"], "轮换密钥");
+    assert_eq!(value["audit"][0]["detail_label"], "已重包 0 条");
+    assert_eq!(value["workers"][0]["label"], "调度器");
+}
+
+#[test]
 fn admin_overview_decodes_optional_metrics_when_present() {
     let (client, _) = fake_cloud(|_| {
         (
@@ -405,6 +459,50 @@ fn admin_actions_post_to_the_expected_paths_with_their_bodies() {
     assert_eq!(out.key_version, 2);
     let req = got.recv().unwrap();
     assert_eq!(req.target, "/api/app/admin/rotate-keys");
+}
+
+#[test]
+fn admin_password_actions_post_to_the_expected_paths_and_keep_the_one_time_secret() {
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"ok": true, "temporary_password": "Tmp-9f3k2x"}).to_string(),
+        )
+    });
+    let temp = client.admin_set_user_password(7, "reset", "").unwrap();
+    assert_eq!(temp.as_deref(), Some("Tmp-9f3k2x"));
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/tenants/7/password");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["mode"], "reset");
+
+    let (client, got) = fake_cloud(|_| (200, json!({"ok": true}).to_string()));
+    assert_eq!(
+        client
+            .admin_set_user_password(7, "set", "new-pass-1234")
+            .unwrap(),
+        None
+    );
+    let body: Value = serde_json::from_str(&got.recv().unwrap().body).unwrap();
+    assert_eq!(body["mode"], "set");
+    assert_eq!(body["password"], "new-pass-1234");
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"ok": true, "session_expired": true}).to_string(),
+        )
+    });
+    assert!(
+        client
+            .admin_change_own_password("old-pass-1234", "new-pass-1234")
+            .unwrap()
+    );
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/account/password");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["old_password"], "old-pass-1234");
+    assert_eq!(body["new_password"], "new-pass-1234");
 }
 
 #[test]

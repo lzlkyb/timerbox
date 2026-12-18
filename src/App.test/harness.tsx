@@ -324,6 +324,8 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
     }
     case "workbuddy_login_state":
       return 7;
+    case "get_log_path":
+      return "/tmp/timerbox.log";
     case "add_manual_checkin":
       backend.config.tasks.push({
         id: "manual-1", kind: "manual-checkin", name: "签到提醒", site: String(args.site),
@@ -454,6 +456,16 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       }
       return { rotated: 0, key_version: 2 };
     }
+    case "set_cloud_user_password":
+      return args.mode === "reset" ? "Temp-9f3k2" : null;
+    case "change_cloud_admin_password":
+      backend.cloud = {
+        ...(backend.cloud ?? cloudState()),
+        logged_in: false,
+        account_email: "",
+        account_is_admin: false,
+      };
+      return JSON.parse(JSON.stringify(backend.cloud));
     case "trigger_cloud_task":
       return { status: "queued" };
     case "trigger_remote_cloud_task":

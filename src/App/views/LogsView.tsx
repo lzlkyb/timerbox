@@ -5,7 +5,7 @@ import type { LastRun, RunRecord, TaskConfig } from "../../api";
 import { balanceText, runVerdict, stepText, uncertainStep } from "../../执行明细";
 import { checkinDetail, checkinTone, retryText } from "../../checkin";
 import { useTwoStep } from "../../useTwoStep";
-import { accountResults, checkinAccount } from "../../accountResults";
+import { accountKeys, accountResults, checkinAccount } from "../../accountResults";
 import AccountAssets, { localDay } from "./AccountAssets";
 
 interface Props {
@@ -21,11 +21,11 @@ interface Props {
 const filters = ["全部", "失败", "待核实"] as const;
 const empty = { status: "全部", account: "", device: "", date: "", query: "" };
 
-function describe(record: RunRecord) {
+function describe(record: RunRecord, accountKey?: string) {
   const { failed, pending, status, summary: totals } = runVerdict(record);
   const source = record.trigger === "云端" ? "云端" : "本机";
   const identity = checkinAccount(record);
-  const rows = record.checkin ? [{ user: record.checkin.account, device: "", key: identity!.key, label: identity!.label }]
+  const rows = record.checkin ? [{ user: record.checkin.account, device: "", key: accountKey ?? identity!.key, label: identity!.label }]
     : record.results.map(row => ({ ...row, key: row.user, label: "Zepp Life · " + row.user }));
   const summary = record.checkin ? balanceText(record.checkin) || checkinDetail(record.checkin.outcome)
     : rows.length === 1 ? stepText(record.results[0]) || record.results[0].message : totals;
@@ -35,7 +35,10 @@ function describe(record: RunRecord) {
 function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: Props) {
   const [filter, setFilter] = useState(empty);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const items = useMemo(() => logs.map(describe).sort((a, b) => b.record.time.localeCompare(a.record.time)), [logs]);
+  const items = useMemo(() => {
+    const keys = accountKeys(logs);
+    return logs.map(record => describe(record, keys.get(record.id))).sort((a, b) => b.record.time.localeCompare(a.record.time));
+  }, [logs]);
   const accountGroups = useMemo(() => accountResults(logs, localDay()), [logs]);
   const accounts = new Map<string, string>();
   const devices = new Set<string>(filter.device ? [filter.device] : []);

@@ -82,7 +82,7 @@ export default function AccountAssets({ logs, query = "", accountKey = "", onVie
           </div>
           {!hasAny && <p className="asset-note">该站点回执未提供余额与奖励</p>}
           {detail && <p className="asset-note">{detail}</p>}
-          {group.historical && <p className="asset-note">旧记录缺少授权标识，按原任务保留，未与新授权合并。</p>}
+          {group.historical && <p className="asset-note">旧记录缺少账号信息和授权标识，已单独保留。</p>}
         </article>;
       })}
     </div>}

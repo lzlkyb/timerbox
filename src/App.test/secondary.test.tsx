@@ -28,6 +28,15 @@ it("同站点两个账号分别展示，按昵称搜索后能定位正确的计�
   expect(document.activeElement?.closest(".task")?.getAttribute("data-task-id")).toBe("work");
 });
 
+it("WorkBuddy 任务在账号页显示登录授权剩余天数", async () => {
+  const daily = { ...zepp, id: "wb", name: "WorkBuddy 签到", kind: "daily-checkin" as const, site: "workbuddy" as const };
+  backend.config = config({ tasks: [daily] });
+  await mount();
+  await click("账号");
+  expect(host.querySelector("#view-accounts")?.textContent).toContain("登录授权还剩 7 天");
+  expect(argsOf("workbuddy_login_state")).toMatchObject({ taskId: "wb" });
+});
+
 it("相同掩码按授权分开，异常筛选保留受影响任务，重新授权使用原连接", async () => {
   backend.config = config({
     site_connections: [{ ...connection, auth_state: "needs-auth" }, { ...connection, id: "c2" }],
@@ -124,7 +133,7 @@ it("从计划定位日志时清除冲突筛选、展开结果，返回原任务"
   expect(onViewTask).toHaveBeenCalledWith(checkin.id);
 });
 
-it("同平台相同昵称按授权筛选，账号页资产可直达回执且换授权不继承身份", async () => {
+it("同一账号反复授权仍算一个账号，日志筛选和资产卡不拆行", async () => {
   const daily = { ...zepp, kind: "daily-checkin" as const, site: "workbuddy" as const };
   backend.config = config({ tasks: [{ ...daily, id: "work", name: "工作账号" }], daily_bindings: { work: "new-binding" } });
   backend.logs = ["b1", "b2"].map((binding_id, index) => ({
@@ -138,15 +147,15 @@ it("同平台相同昵称按授权筛选，账号页资产可直达回执且换�
   expect(host.querySelectorAll("#view-logs .account-asset")).toHaveLength(0);
   await action("#view-logs", "筛选");
   const accountSelect = host.querySelector<HTMLSelectElement>('select[aria-label="筛选账号"]')!;
-  expect([...accountSelect.options].map(option => option.textContent)).toEqual(["全部账号", "WorkBuddy · 相同昵称 · 账号 1", "WorkBuddy · 相同昵称 · 账号 2"]);
-  const target = accountSelect.options[2].value;
+  expect([...accountSelect.options].map(option => option.textContent)).toEqual(["全部账号", "WorkBuddy · 相同昵称"]);
+  const target = accountSelect.options[1].value;
   await select("筛选账号", target);
-  expect([...host.querySelectorAll("#view-logs .log-item")].map(row => row.id)).toEqual(["run-same-1"]);
+  expect([...host.querySelectorAll("#view-logs .log-item")].map(row => row.id)).toEqual(["run-same-0", "run-same-1"]);
   expect(host.querySelectorAll("#view-logs .account-asset")).toHaveLength(1);
-  expect(host.querySelector("#view-logs .account-asset h3")?.textContent).toBe("WorkBuddy · 相同昵称 · 账号 2");
+  expect(host.querySelector("#view-logs .account-asset h3")?.textContent).toBe("WorkBuddy · 相同昵称");
   await click("账号");
   expect(host.querySelector("#view-accounts .account-login-label")?.textContent).toContain("首次执行后显示账号回执");
-  expect(host.querySelectorAll("#view-accounts .account-asset")).toHaveLength(2);
+  expect(host.querySelectorAll("#view-accounts .account-asset")).toHaveLength(1);
   expect(host.querySelector("#view-accounts")?.textContent).not.toContain("站点暂未提供");
   const viewLog = host.querySelector<HTMLButtonElement>("#view-accounts .account-asset .btn");
   await press(viewLog, "查看执行明细");
@@ -190,6 +199,7 @@ it("外观偏好生效，通知测试和诊断仅响应主动点击", async () =
   expect(calls("plugin:notification|notify")).toHaveLength(1);
   await action("#view-settings", "打开日志文件");
   expect(calls("open_log_file")).toHaveLength(1);
+  expect(host.querySelector("#view-settings")?.textContent).toContain("/tmp/timerbox.log");
   expect(calls("export_diagnostics")).toHaveLength(0);
   await action("#view-settings", "导出诊断");
   expect(calls("export_diagnostics")).toHaveLength(1);

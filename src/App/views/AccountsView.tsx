@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import "./secondary.css";
 import { Check, CircleAlert, ShieldCheck, Info, Plus, Trash2, UserRound, UsersRound, Search, Gift } from "lucide-react";
-import { maskUser, type Account, type BindProgress, type DailySite, type RunRecord, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
+import { api, maskUser, type Account, type BindProgress, type DailySite, type RunRecord, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
 import AccountAddModal from "./AccountAddModal";
 import { ZeppSteps } from "../../ZeppSteps";
 import AccountAssets from "./AccountAssets";
@@ -38,6 +38,29 @@ interface Props {
   onRemove: (user: string) => void;
   /** 移除已进入待确认态的账号：按钮要显式变成「确认移除」 */
   confirmRemove: string | null;
+}
+
+/**
+ * WorkBuddy 一键登录的授权剩余天数。后端按任务保存的续期令牌算剩余时间；
+ * 旧手工令牌没有有效期信息（返回 null），此时不显示提示。
+ */
+function WorkbuddyExpiry({ taskId }: { taskId: string }) {
+  const [days, setDays] = useState<number | null | undefined>(undefined);
+  useEffect(() => {
+    let alive = true;
+    setDays(undefined);
+    void api.workbuddyLoginState(taskId).then((left) => {
+      if (alive) setDays(left);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [taskId]);
+  if (typeof days !== "number") return null;
+  const text = days <= 0
+    ? "登录授权已到期，请重新登录"
+    : days === 1
+      ? "登录授权明天到期"
+      : `登录授权还剩 ${days} 天`;
+  return <p className={"account-login-label" + (days <= 0 ? " is-error" : "")} role={days <= 0 ? "alert" : undefined}>{text}</p>;
 }
 
 /** 账号：密码单向下行（读回来的永远是空串，输入新值才提交） */
@@ -178,7 +201,9 @@ export default function AccountsView({
           <div className="panel">{visibleDaily.map(task => <article className="site-account" key={task.id}>
             <div className="account-identity">
               <span className="task-tile tile-daily-checkin"><Gift size={18} aria-hidden="true" /></span>
-              <div><strong>{task.name}</strong><p>{dailySite[task.site]} · {task.cloud ? "云端" : "本机"} · {task.enabled ? task.schedule.times.join(" / ") || "未设时间" : "已暂停"}</p><p className="account-login-label">账号标识：{dailyIdentity(task) || "首次执行后显示账号回执"}</p></div>
+              <div><strong>{task.name}</strong><p>{dailySite[task.site]} · {task.cloud ? "云端" : "本机"} · {task.enabled ? task.schedule.times.join(" / ") || "未设时间" : "已暂停"}</p><p className="account-login-label">账号标识：{dailyIdentity(task) || "首次执行后显示账号回执"}</p>
+                {(task.site === "workbuddy" || task.site === "workbuddy-ai") && <WorkbuddyExpiry taskId={task.id} />}
+              </div>
             </div>
             {onViewTask && <button className="btn btn-ghost btn-sm" onClick={() => onViewTask(task.id)}>查看计划</button>}
           </article>)}</div>

@@ -423,6 +423,8 @@ pub fn run() {
             commands::set_cloud_registration,
             commands::set_cloud_site_limit,
             commands::rotate_cloud_keys,
+            commands::set_cloud_user_password,
+            commands::change_cloud_admin_password,
             commands::trigger_cloud_task,
             commands::trigger_remote_cloud_task,
             commands::set_cloud_origin,
@@ -495,4 +497,108 @@ fn closing_last_window_keeps_scheduler_but_explicit_quit_and_restart_work() {
     assert!(!prevent_exit(false, true, None, true));
     assert!(!prevent_exit(false, true, Some(0), false));
     assert!(!prevent_exit(true, false, Some(0), true));
+}
+
+/// 扫源码里的真实命令属性行（不是注释里的示例）。属性与 `fn` 之间可能夹
+/// `#[allow(...)]` 等其它属性，所以向下看几行找函数名。
+#[cfg(test)]
+fn tauri_command_names(src: &str) -> Vec<String> {
+    let lines: Vec<&str> = src.lines().collect();
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let mark = line.trim();
+        if mark != "#[tauri::command]" && !mark.starts_with("#[tauri::command(") {
+            continue;
+        }
+        for next in lines.iter().skip(i + 1).take(8) {
+            let t = next.trim();
+            if t.starts_with("//") {
+                continue;
+            }
+            if let Some(pos) = t.find("fn ") {
+                let name: String = t[pos + 3..]
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                if !name.is_empty() {
+                    out.push(name);
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+fn collect_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// 守卫接线而不是行为：每个 `#[tauri::command]` 都必须出现在 `generate_handler!` 里。
+///
+/// 漏注册时编译、clippy、其它单测全绿，只有用户真去点时前端才收到「命令不存在」。
+/// 抽名函数与下界断言一起守住「扫描逻辑失效后空转通过」。
+#[test]
+fn all_tauri_commands_are_registered_in_invoke_handler() {
+    let lib = include_str!("lib.rs");
+    let block = lib
+        .split(".invoke_handler(tauri::generate_handler![")
+        .nth(1)
+        .expect("必须保留 invoke_handler(generate_handler![...])")
+        .split("])")
+        .next()
+        .unwrap();
+    let registered: Vec<&str> = block.lines().map(str::trim).collect();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_rs(&root, &mut files);
+    let mut checked = 0;
+    let mut missing = Vec::new();
+    for file in files {
+        let name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if name == "tests.rs" || name.ends_with("_tests.rs") || name.contains("测试") {
+            continue;
+        }
+        let Ok(src) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        for cmd in tauri_command_names(&src) {
+            checked += 1;
+            let suffix = format!("::{cmd},");
+            if !registered
+                .iter()
+                .any(|line| line.ends_with(&suffix) || *line == format!("{cmd},"))
+            {
+                missing.push(format!("{}::{cmd}", file.display()));
+            }
+        }
+    }
+    assert!(
+        checked >= 80,
+        "对账样本只有 {checked} 条，扫描逻辑可能已失效，别让它空转通过"
+    );
+    assert!(
+        missing.is_empty(),
+        "声明了但没进 generate_handler!，前端一调就报「命令不存在」：{missing:#?}"
+    );
+}
+
+#[test]
+fn tauri_command_scanner_reads_attributes_and_ignores_docs_and_plain_fns() {
+    let src = "#[tauri::command]\n#[allow(clippy::too_many_arguments)]\npub async fn foo_bar(a: i32) {}\n\npub fn plain() {}\n/// #[tauri::command]\nfn documented() {}\n";
+    assert_eq!(tauri_command_names(src), vec!["foo_bar"]);
 }

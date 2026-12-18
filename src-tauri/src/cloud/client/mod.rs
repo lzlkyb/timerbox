@@ -30,6 +30,10 @@ pub struct Meta {
     #[serde(default)]
     pub agentrouter_claim: bool,
     pub registration: String,
+    /// 云端是否开放自助注册。露给前端决定要不要显示「注册新账号」；
+    /// 旧服务端没有这个字段，按未开放处理。
+    #[serde(default)]
+    pub register_open: bool,
     pub revision: Option<String>,
     pub built_at: Option<String>,
 }

@@ -386,4 +386,91 @@ describe("云端中心管理员分区", () => {
     expect(after).toContain("已把 0 条密文重新封装到第 2 版密钥");
     expect(after).toContain("当前凭据密钥版本：2");
   });
+
+  it("管理员可重置普通用户密码，临时密码只显示一次并可复制", async () => {
+    backend.cloud = cloudState({
+      logged_in: true,
+      paired: true,
+      account_email: "admin@example.com",
+      device_id: 1,
+    });
+    backend.cloudDashboard = {
+      email: "admin@example.com",
+      is_admin: true,
+      admin_api: true,
+      tasks: [],
+      devices: [],
+      runs: [],
+      jobs: [],
+    };
+    backend.cloudAdmin = adminOverview();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    await openCloudCenter();
+    await press(host.querySelector<HTMLButtonElement>("#cloud-tab-admin"), "管理");
+    await adminSection("用户与邀请");
+
+    // 管理员自己没有「重置密码」入口
+    expect(
+      [...host.querySelectorAll<HTMLButtonElement>(".cloud-admin button")].filter(
+        (item) => item.textContent?.trim() === "重置密码",
+      ),
+    ).toHaveLength(1);
+    await adminClick("重置密码");
+    expect(host.querySelector("dialog")?.textContent).toContain("重置 user@example.com 的密码？");
+    expect(calls("set_cloud_user_password")).toHaveLength(0);
+    await click("确认重置");
+    expect(calls("set_cloud_user_password")).toHaveLength(1);
+    expect(calls("set_cloud_user_password")[0][1]).toEqual({
+      tenantId: 2,
+      mode: "reset",
+      password: "",
+    });
+    await settle();
+    const page = host.querySelector(".cloud-admin")!;
+    expect(page.textContent).toContain("user@example.com 的临时密码");
+    expect(page.textContent).toContain("Temp-9f3k2");
+    await adminClick("复制密码");
+    expect(writeText).toHaveBeenCalledWith("Temp-9f3k2");
+  });
+
+  it("管理员修改自己的密码后回到登录页", async () => {
+    backend.cloud = cloudState({
+      logged_in: true,
+      paired: true,
+      account_email: "admin@example.com",
+      device_id: 1,
+    });
+    backend.cloudDashboard = {
+      email: "admin@example.com",
+      is_admin: true,
+      admin_api: true,
+      tasks: [],
+      devices: [],
+      runs: [],
+      jobs: [],
+    };
+    backend.cloudAdmin = adminOverview();
+    await openCloudCenter();
+    await press(host.querySelector<HTMLButtonElement>("#cloud-tab-admin"), "管理");
+    await adminSection("平台设置");
+    const oldInput = host.querySelector<HTMLInputElement>("#cloud-admin-own-old")!;
+    const newInput = host.querySelector<HTMLInputElement>("#cloud-admin-own-new")!;
+    await type(oldInput, "old-pass-1234");
+    await type(newInput, "short");
+    await adminClick("修改密码");
+    expect(calls("change_cloud_admin_password")).toHaveLength(0);
+    expect(host.querySelector(".cloud-admin")?.textContent).toContain("新密码至少 10 位");
+
+    await type(newInput, "new-pass-1234");
+    await adminClick("修改密码");
+    expect(calls("change_cloud_admin_password")).toHaveLength(1);
+    expect(calls("change_cloud_admin_password")[0][1]).toEqual({
+      oldPassword: "old-pass-1234",
+      newPassword: "new-pass-1234",
+    });
+    await settle();
+    expect(host.querySelector("#view-cloud")?.textContent).toContain("登录 TimerBox 云端");
+    expect(backend.cloud?.logged_in).toBe(false);
+  });
 });

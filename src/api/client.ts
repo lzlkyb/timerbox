@@ -180,6 +180,12 @@ export const api = {
   setCloudSiteLimit: (site: string, dailyCap: number | null, status: string) =>
     invoke<void>("set_cloud_site_limit", { site, dailyCap, status }),
   rotateCloudKeys: () => invoke<CloudAdminRotate>("rotate_cloud_keys"),
+  /** 管理员给普通用户改密/重置：reset 模式返回只显示这一次的临时密码 */
+  setCloudUserPassword: (tenantId: number, mode: "reset" | "set", password = "") =>
+    invoke<string | null>("set_cloud_user_password", { tenantId, mode, password }),
+  /** 管理员修改自己的密码；服务端吊销全部会话，返回未登录状态 */
+  changeCloudAdminPassword: (oldPassword: string, newPassword: string) =>
+    invoke<CloudState>("change_cloud_admin_password", { oldPassword, newPassword }),
   triggerCloudTask: (id: string) => invoke<{ status: string }>("trigger_cloud_task", { id }),
   triggerRemoteCloudTask: (deviceId: number, id: string) =>
     invoke<{ status: string }>("trigger_remote_cloud_task", { deviceId, id }),

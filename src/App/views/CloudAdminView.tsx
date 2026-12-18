@@ -32,7 +32,7 @@ const ADMIN_SECTIONS: { id: AdminSection; label: string; icon: typeof Users }[] 
 ];
 
 /** 云端管理员分区：租户与邀请、注册方式、站点配额、密钥轮换、最近审计。 */
-export default function CloudAdminView() {
+export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?: () => void }) {
   const [overview, setOverview] = useState<CloudAdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -42,6 +42,11 @@ export default function CloudAdminView() {
   const [copied, setCopied] = useState(false);
   const [confirmBan, setConfirmBan] = useState<CloudAdminTenant | null>(null);
   const [confirmRotate, setConfirmRotate] = useState(false);
+  const [confirmReset, setConfirmReset] = useState<CloudAdminTenant | null>(null);
+  const [tempPassword, setTempPassword] = useState<{ email: string; password: string } | null>(null);
+  const [copiedPassword, setCopiedPassword] = useState(false);
+  const [oldPassword, setOldPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
   const [registration, setRegistration] = useState("invite");
   const [site, setSite] = useState("");
   const [dailyCap, setDailyCap] = useState("200");
@@ -156,6 +161,49 @@ export default function CloudAdminView() {
     });
   }
 
+  async function resetUserPassword(tenant: CloudAdminTenant) {
+    await act("reset-" + tenant.id, async () => {
+      const temp = await api.setCloudUserPassword(tenant.id, "reset");
+      setConfirmReset(null);
+      setTempPassword(temp ? { email: tenant.email, password: temp } : null);
+      setCopiedPassword(false);
+      setNotice({
+        kind: "success",
+        text: temp ? `已重置 ${tenant.email} 的密码，临时密码只显示这一次。` : `已重置 ${tenant.email} 的密码。`,
+      });
+      await load();
+    });
+  }
+
+  async function copyTempPassword() {
+    if (!tempPassword) return;
+    try {
+      if (!navigator.clipboard?.writeText) {
+        setNotice({ kind: "error", text: "当前环境不支持自动复制，请手动选中密码复制。" });
+        return;
+      }
+      await navigator.clipboard.writeText(tempPassword.password);
+      setCopiedPassword(true);
+    } catch {
+      setNotice({ kind: "error", text: "复制失败，请手动选中密码复制。" });
+    }
+  }
+
+  async function changeOwnPassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (newPassword.length < 10) {
+      setNotice({ kind: "error", text: "新密码至少 10 位" });
+      return;
+    }
+    await act("own-password", async () => {
+      await api.changeCloudAdminPassword(oldPassword, newPassword);
+      setOldPassword("");
+      setNewPassword("");
+      setNotice({ kind: "success", text: "密码已修改，请用新密码重新登录。" });
+      onSessionExpired?.();
+    });
+  }
+
   async function copyInvite() {
     if (!invite) return;
     try {
@@ -259,6 +307,17 @@ export default function CloudAdminView() {
                 </div>
               )}
             </div>
+            {tempPassword && (
+              <div className="cloud-admin-code" role="status">
+                <strong>{tempPassword.email} 的临时密码</strong>
+                <code>{tempPassword.password}</code>
+                <small>只显示这一次；该用户的旧登录已失效，登录后请立即修改密码。</small>
+                <button className="btn btn-ghost btn-sm" type="button" onClick={() => void copyTempPassword()}>
+                  {copiedPassword ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                  {copiedPassword ? "已复制" : "复制密码"}
+                </button>
+              </div>
+            )}
             <div className="cloud-admin-list-tools">
               <label className="cloud-admin-search">
                 <span>搜索用户</span>
@@ -286,6 +345,16 @@ export default function CloudAdminView() {
                 <span className={"tag" + (tenant.status === "active" ? " tag-online" : "")}>
                   {tenant.status_label ?? (tenant.status === "active" ? "正常" : "已封禁")}
                 </span>
+                {!tenant.is_admin && (
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    type="button"
+                    disabled={!!busy}
+                    onClick={() => setConfirmReset(tenant)}
+                  >
+                    重置密码
+                  </button>
+                )}
                 {!tenant.is_admin && (
                   <button
                     className="btn btn-ghost btn-sm"
@@ -413,6 +482,41 @@ export default function CloudAdminView() {
               {busy === "rotate" ? "轮换中…" : "轮换密钥"}
             </button>
           </div>
+
+          <div className="panel cloud-list cloud-admin-panel">
+            <h2>修改我的密码</h2>
+            <p className="cloud-admin-hint">
+              新密码至少 10 位。保存后服务端会吊销全部登录会话，这台电脑也需要用新密码重新登录。
+            </p>
+            <form className="cloud-admin-form" onSubmit={(event) => void changeOwnPassword(event)}>
+              <label htmlFor="cloud-admin-own-old">
+                当前密码
+                <input
+                  id="cloud-admin-own-old"
+                  type="password"
+                  autoComplete="current-password"
+                  value={oldPassword}
+                  onChange={(event) => setOldPassword(event.target.value)}
+                  required
+                />
+              </label>
+              <label htmlFor="cloud-admin-own-new">
+                新密码
+                <input
+                  id="cloud-admin-own-new"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={10}
+                  value={newPassword}
+                  onChange={(event) => setNewPassword(event.target.value)}
+                  required
+                />
+              </label>
+              <button className="btn btn-sm" type="submit" disabled={!!busy}>
+                {busy === "own-password" ? "保存中…" : "修改密码"}
+              </button>
+            </form>
+          </div>
           </section>}
 
           {section === "audit" && <section id="cloud-admin-audit" role="tabpanel" aria-label="安全审计">
@@ -445,6 +549,17 @@ export default function CloudAdminView() {
           onConfirm={() => void setTenantStatus(confirmBan, "disabled")}
         >
           <p>封禁后该租户会立即退出登录，现有会话与设备令牌都会失效，云端任务不再执行。</p>
+        </ConfirmDialog>
+      )}
+      {confirmReset && (
+        <ConfirmDialog
+          title={`重置 ${confirmReset.email} 的密码？`}
+          confirmLabel="确认重置"
+          busy={busy === "reset-" + confirmReset.id}
+          onCancel={() => setConfirmReset(null)}
+          onConfirm={() => void resetUserPassword(confirmReset)}
+        >
+          <p>系统会生成一个临时密码并只显示这一次，该用户现有的登录会话会立即失效。</p>
         </ConfirmDialog>
       )}
       {confirmRotate && (

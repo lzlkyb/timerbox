@@ -37,6 +37,9 @@ pub struct AdminDay {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminWorker {
     pub name: String,
+    /// 服务端附带的中文名称
+    #[serde(default)]
+    pub label: Option<String>,
     pub up: bool,
     pub restarts: u64,
     pub errors: u64,
@@ -49,6 +52,13 @@ pub struct AdminTenant {
     pub email: String,
     pub is_admin: bool,
     pub status: String,
+    /// 注册来源：open / invite / admin
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub status_label: Option<String>,
+    #[serde(default)]
+    pub source_label: Option<String>,
     pub created_at: i64,
 }
 
@@ -57,6 +67,8 @@ pub struct AdminSite {
     pub site: String,
     pub daily_cap: i64,
     pub status: String,
+    #[serde(default)]
+    pub status_label: Option<String>,
     pub used_today: i64,
 }
 
@@ -66,12 +78,18 @@ pub struct AdminAudit {
     pub at: i64,
     pub actor: String,
     pub action: String,
+    #[serde(default)]
+    pub action_label: Option<String>,
     pub detail: String,
+    #[serde(default)]
+    pub detail_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdminOverview {
     pub registration: String,
+    #[serde(default)]
+    pub registration_label: Option<String>,
     pub smtp_configured: bool,
     pub key_version: i64,
     pub tenants: Vec<AdminTenant>,
@@ -120,6 +138,37 @@ impl CloudClient {
     pub fn admin_set_registration(&self, mode: &str) -> Result<(), String> {
         self.post("/api/app/admin/registration", &json!({"mode": mode}))?;
         Ok(())
+    }
+
+    /// 管理员给普通用户改密或重置。`mode = "reset"` 时服务端随机生成临时密码，
+    /// 只在本次响应返回一次；`mode = "set"` 时使用调用方给的 `password`。
+    pub fn admin_set_user_password(
+        &self,
+        tenant_id: i64,
+        mode: &str,
+        password: &str,
+    ) -> Result<Option<String>, String> {
+        let v = self.post(
+            &format!("/api/app/admin/tenants/{tenant_id}/password"),
+            &json!({"mode": mode, "password": password}),
+        )?;
+        Ok(v["temporary_password"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned))
+    }
+
+    /// 管理员改自己的密码。成功后服务端会吊销该账号的全部会话；返回是否已吊销。
+    pub fn admin_change_own_password(
+        &self,
+        old_password: &str,
+        new_password: &str,
+    ) -> Result<bool, String> {
+        let v = self.post(
+            "/api/app/admin/account/password",
+            &json!({"old_password": old_password, "new_password": new_password}),
+        )?;
+        Ok(v["session_expired"].as_bool().unwrap_or(false))
     }
 
     pub fn admin_set_site(

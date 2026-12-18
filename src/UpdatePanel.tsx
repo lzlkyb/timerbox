@@ -174,7 +174,7 @@ export default function UpdatePanel({ update }: { update: UpdateController }) {
                       {phase === "staged" && <p className="update-cached">{state.offline ? "当前离线，将使用已通过签名校验的本地安装包。" : state.cached
                         ? "安装包已在本地（" + humanSize(state.total) + "），无需重新下载。"
                         : "安装包已准备好，安装完成后将自动重启。"}</p>}
-                      {info && !failed && !upToDate && <ReleaseNotes info={info} expanded={phase === "available"} />}
+                      {info && !failed && !upToDate && <ReleaseNotes info={info} />}
                     </>
                   )}
                 </div>

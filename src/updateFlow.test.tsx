@@ -312,7 +312,7 @@ describe("真实更新状态与按钮链", () => {
     expect(document.activeElement).toBe(badge);
   });
 
-  it("版本、分类和折叠说明使用清单内容，下载开始时收起", async () => {
+  it("版本、分类和折叠说明使用清单内容，下载时仍默认展开", async () => {
     await mount();
     const info = { ...available.info!, currentVersion: "0.2.4", body: "### 更新摘要\n简短说明\n### 修复\n- **登录** 恢复窗口\n- 任务列表", date: "2026-12-14" };
     await emit({ ...available, info });
@@ -321,8 +321,9 @@ describe("真实更新状态与按钮链", () => {
     expect(host.querySelector(".update-head")?.textContent).toContain("2 条更新");
     expect(host.querySelectorAll(".notes-label")).toHaveLength(2);
     expect(host.querySelector(".notes-list strong")?.textContent).toBe("登录");
+    expect(host.querySelector(".update-notes-view details")?.hasAttribute("open")).toBe(true);
     await emit({ ...available, info, phase: "downloading" });
-    expect(host.querySelector(".update-notes-view details")?.hasAttribute("open")).toBe(false);
+    expect(host.querySelector(".update-notes-view details")?.hasAttribute("open")).toBe(true);
   });
 
   it("已下载后点稍后，同版本重新广播仍不弹窗", async () => {

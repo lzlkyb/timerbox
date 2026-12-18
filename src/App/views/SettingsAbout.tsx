@@ -24,8 +24,14 @@ interface Props {
  */
 export default function SettingsAbout({ focusSignal, update }: Props) {
   const [error, setError] = useState("");
+  const [logPath, setLogPath] = useState("");
   const [open, setOpen] = useState(false);
   const historyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let alive = true;
+    void api.getLogPath().then((path) => { if (alive) setLogPath(path); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
   useEffect(() => {
     if (!focusSignal) return;
     setOpen(true);
@@ -73,6 +79,7 @@ export default function SettingsAbout({ focusSignal, update }: Props) {
       </div>
       <div className="setting-row">
         <div><strong>诊断日志</strong><p>导出仅含版本、平台、错误统计和界面异常时间，不含账号与日志正文。</p>
+          {logPath && <p>日志文件：<code>{logPath}</code></p>}
           {error && <p className="is-error" role="alert">{error}</p>}
         </div>
         <button className="btn btn-ghost btn-sm" onClick={() => {

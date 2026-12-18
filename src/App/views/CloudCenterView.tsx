@@ -282,7 +282,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
               {!(issuesOnly ? jobIssues : jobs).length && <p className="cloud-center-empty">暂无符合条件的云端作业。</p>}
             </div>
           )}
-          {dashboard && adminReady && current === "admin" && <CloudAdminView />}
+          {dashboard && adminReady && current === "admin" && <CloudAdminView onSessionExpired={cloud.reload} />}
           {dashboard?.is_admin && !dashboard.admin_api && (
             <div className="panel cloud-admin-note">
               <ShieldCheck size={16} aria-hidden="true" />

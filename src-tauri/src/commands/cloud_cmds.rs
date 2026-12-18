@@ -55,7 +55,7 @@ pub struct CloudCred {
     pub current: String,
 }
 
-fn view(st: &CloudState, cfg: &AppConfig) -> CloudView {
+pub(super) fn view(st: &CloudState, cfg: &AppConfig) -> CloudView {
     CloudView {
         origin: st.origin.clone(),
         default_origin: store::DEFAULT_ORIGIN.to_string(),
@@ -82,7 +82,7 @@ fn view(st: &CloudState, cfg: &AppConfig) -> CloudView {
 }
 
 /// 读一份配置快照给面板用：只读，锁一下就走。
-fn cfg_of(state: &AppState) -> AppConfig {
+pub(super) fn cfg_of(state: &AppState) -> AppConfig {
     state
         .config
         .lock()
