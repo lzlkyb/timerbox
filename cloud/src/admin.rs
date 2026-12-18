@@ -35,6 +35,23 @@ pub struct AdminOverview {
     pub trends: Vec<AdminDay>,
     #[serde(default)]
     pub workers: Vec<crate::workers::WorkerSnapshot>,
+    /// Zepp 出站出口只读状态：每个出口绑了多少账号、是否正在限流冷却。
+    #[serde(default)]
+    pub zepp_egresses: Vec<AdminZeppEgress>,
+}
+
+/// 一个 Zepp 出口的只读状态。只含出口 id、类型、脱敏地址与统计，不含任何代理凭据。
+#[derive(Debug, Clone, Serialize)]
+pub struct AdminZeppEgress {
+    pub id: String,
+    /// direct / socks5 / http
+    pub kind: String,
+    /// 脱敏目标（如 socks5h://host:port）
+    pub summary: String,
+    /// 绑定到该出口的账号数
+    pub bound_accounts: i64,
+    /// 该出口还在冷却时剩余秒数；0 表示正常
+    pub cooldown_seconds: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -179,7 +196,30 @@ pub async fn overview(state: &AppState) -> anyhow::Result<AdminOverview> {
         stats,
         trends,
         workers: state.workers.snapshot(),
+        zepp_egresses: zepp_egresses(state).await?,
     })
+}
+
+async fn zepp_egresses(state: &AppState) -> anyhow::Result<Vec<AdminZeppEgress>> {
+    let counts = crate::zepp::ZeppEgressConfig::binding_counts(&state.pool).await?;
+    let now = chrono::Utc::now().timestamp();
+    Ok(state
+        .config
+        .zepp_egresses
+        .entries()
+        .iter()
+        .map(|e| AdminZeppEgress {
+            id: e.id().to_string(),
+            kind: e.kind().to_string(),
+            summary: e.summary().to_string(),
+            bound_accounts: counts.get(e.id()).copied().unwrap_or(0),
+            cooldown_seconds: state
+                .config
+                .zepp_cooldown
+                .remaining(e.id(), now)
+                .unwrap_or(0),
+        })
+        .collect())
 }
 
 async fn stats(pool: &SqlitePool) -> anyhow::Result<AdminStats> {

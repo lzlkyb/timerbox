@@ -226,89 +226,35 @@ pub(super) async fn run_task(
                 .await
                 .map(|v| with_account(v, &opened.label));
         }
-        if site.is_workbuddy() {
-            // WorkBuddy 两版的身份不止一个令牌：计费接口还要 `X-User-Id` 与 `X-Domain`。
-            let mut auth = crate::daily::WorkbuddyAuth::from_payload(&opened.payload);
-            if auth.uid.is_empty() {
-                return Ok(Verdict::NeedsAuth {
-                    detail: "这个账号是旧版授权，缺少用户 ID，请在桌面端重新登录".into(),
-                });
-            }
-            // 令牌快到期就先续期。续期失败按「要重新登录」处理：拿过期令牌去撞 401
-            // 会把一次本可续期的情况误报成授权失效。
-            if auth.needs_refresh(Utc::now().timestamp()) {
-                let (client, _) = http::client_for(site.origin(), false).await?;
-                match crate::workbuddy_login::refresh(&client, site, &auth).await {
-                    Ok(next) => {
-                        // 上游轮换了 refreshToken，必须整份存回去，否则下次续期用旧的会失败。
-                        if let Err(e) = credentials::rewrite_workbuddy(
-                            pool, keys, tenant, device_id, &cred_kind, &subject, &next,
-                        )
-                        .await
-                        {
-                            tracing::warn!("账号 {device_id}:{subject} 续期结果存回失败: {e:#}");
-                        }
-                        auth = next;
-                    }
-                    Err(e) => {
-                        tracing::warn!("账号 {device_id}:{subject} 续期失败: {e:#}");
-                        return Ok(Verdict::NeedsAuth {
-                            detail: "登录已过期，请在桌面端重新登录 WorkBuddy".into(),
-                        });
-                    }
-                }
-            }
-            let (client, _) = http::client_for(site.origin(), false).await?;
-            // token 拷一份再传：`Api` 要同时持有 `&str` 与 `WorkbuddyAuth`（后者已被移入）。
-            let bearer = auth.token.clone();
-            let api = crate::daily::Api::with_auth(site, client, &bearer, auth);
-            let verdict = run_daily(pool, tenant, &api, &account, password, job).await?;
-            return Ok(with_account(verdict, &opened.label));
-        }
-        if site == crate::daily::Site::Xingchi {
-            // 星驰是 sub2api：access_token 是短期 JWT，靠滚动 refresh_token 续命。
-            // **没有长期访问令牌**，所以「用户手填一个令牌」这种授权必然过期 ——
-            // 这里必须每次执行前续一次，否则第二天开始每天都会 401。
-            let mut auth = crate::xingchi_login::XingchiAuth::from_payload(&opened.payload);
-            if auth.refreshable() {
-                if auth.needs_refresh(Utc::now().timestamp()) {
-                    let (client, _) = http::client_for(site.origin(), false).await?;
-                    match crate::xingchi_login::renew(&client, site, &auth).await {
-                        Ok(next) => {
-                            // refresh_token 每次轮换，整份写回，否则下一次续期必然失败。
-                            if let Err(e) = credentials::rewrite_xingchi(
-                                pool, keys, tenant, device_id, &cred_kind, &subject, &next,
-                            )
-                            .await
-                            {
-                                tracing::warn!(
-                                    "账号 {device_id}:{subject} 星驰续期结果存回失败: {e:#}"
-                                );
-                                return Ok(Verdict::NeedsAuth {
-                                    detail: "星驰授权续期后无法保存，请在桌面端重新授权".into(),
-                                });
-                            }
-                            auth = next;
-                        }
-                        Err(e) => {
-                            tracing::warn!("账号 {device_id}:{subject} 星驰续期失败: {e:#}");
-                            return Ok(Verdict::NeedsAuth {
-                                detail: "星驰授权已过期，请在桌面端重新授权".into(),
-                            });
-                        }
-                    }
-                }
-            } else if crate::daily::valid(opened.payload["token"].as_str().unwrap_or_default()) {
-                // 老格式：只有手填的 access_token。它一定会过期，但此刻还能用，
-                // 就照常用；等它失效时下面的 401 会给出「重新授权」的提示。
-                tracing::info!(
-                    "账号 {device_id}:{subject} 的星驰凭据没有续期令牌，过期后需重新授权"
-                );
-            }
-            let token = auth.token.clone();
-            let (client, _) = http::client_for(site.origin(), false).await?;
-            let api = crate::daily::Api::new(site, client, &token);
-            let verdict = run_daily(pool, tenant, &api, &account, password, job).await?;
+        if site.is_workbuddy() || site == crate::daily::Site::Xingchi {
+            let refresh_origin = if site.is_workbuddy() {
+                crate::workbuddy_login::login_origin(site)
+                    .unwrap_or(site.origin())
+                    .to_string()
+            } else {
+                site.origin().to_string()
+            };
+            let ctx = site_auth::SiteCtx {
+                pool,
+                keys,
+                tenant,
+                device_id,
+                cred_kind: &cred_kind,
+                subject: &subject,
+                account: &account,
+                password,
+                job,
+                payload: &opened.payload,
+                site,
+                origin: site.origin().to_string(),
+                refresh_origin,
+                allow_private: cfg.allow_private_sites,
+            };
+            let verdict = if site.is_workbuddy() {
+                site_auth::run_workbuddy(&ctx).await?
+            } else {
+                site_auth::run_xingchi(&ctx).await?
+            };
             return Ok(with_account(verdict, &opened.label));
         }
         let (client, _) = http::client_for(site.origin(), false).await?;
@@ -354,9 +300,10 @@ pub(super) async fn run_task(
             timezone: &timezone,
             times: &times,
             task_local_id: &job.task_local_id,
+            cred_subject: &subject,
             device_id: Some(device_id),
         };
-        zepp::run(pool, cfg, tenant, &input).await?
+        zepp::run(pool, keys, cfg, tenant, &input).await?
     };
     Ok(with_account(verdict, &opened.label))
 }
@@ -479,7 +426,7 @@ async fn run_agent(
     })
 }
 
-async fn run_daily(
+pub(super) async fn run_daily(
     pool: &SqlitePool,
     tenant: TenantId,
     api: &crate::daily::Api,

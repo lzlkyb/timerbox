@@ -330,6 +330,17 @@ pub async fn refresh(
     auth: &WorkbuddyAuth,
 ) -> Result<WorkbuddyAuth> {
     let origin = login_origin(site).context("这个站点不支持续期")?;
+    refresh_at(client, site, origin, auth).await
+}
+
+/// [`refresh`] 的实际实现，`origin` 可注入（邮件/测试把续期地址指向本地 mock）。
+#[doc(hidden)]
+pub async fn refresh_at(
+    client: &reqwest::Client,
+    site: Site,
+    origin: &str,
+    auth: &WorkbuddyAuth,
+) -> Result<WorkbuddyAuth> {
     if auth.refresh_token.is_empty() {
         bail!("没有续期令牌，需要重新登录");
     }

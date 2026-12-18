@@ -2,6 +2,13 @@
 
 ## 未发布
 
+- Zepp 刷步新增登录令牌缓存：完整登录成功后把 `app_token` / `user_id` 用租户派生密钥加密存入新表 `zepp_tokens`（按租户、设备、凭据主体隔离），后续刷步直接复用；查设备或提交失败判定缓存失效时清掉缓存、重新完整登录并重跑一次。凭据更新 / 撤销、设备吊销、租户注销随外键或显式删除清理缓存，密钥轮换一并重封（解不开的缓存直接丢弃，下次重新登录）。新增迁移 `0017_zepp_tokens.sql`（只追加新表，旧镜像不读它，回滚无需处理）。目的是减少对 Zepp 登录接口的调用次数——上游按出口 IP 累计登录次数限流，同机所有租户共用出口。
+- Zepp 刷步缓存令牌续取：缓存里补存登录第二步返回的 `login_token`；当缓存的 `app_token` 失效（查设备或提交被拒）时，先用 `login_token` 调轻量接口 `/v1/client/app_tokens` 换新 `app_token`（不经过按出口 IP 严格限流的密码登录接口），续不到才回退完整登录。旧缓存缺 `login_token` 按缺失处理（下次完整登录补齐），复用现有 `zepp_tokens` 表、无新迁移、无 API/快照协议变化。
+- Zepp 登录收到 HTTP 429 时按限流退避：尊重 `Retry-After`（只认秒数写法），下限 1 小时（原固定 30 分钟会继续撞限流窗口）、上限 3 小时；同时触发当前出口的 Zepp 登录冷却（进程内存态，登录成功即解除），冷却期内走同一出口的其它 Zepp 作业直接排后重试，不再各自发登录请求。第二步客户端登录的 429 同样处理；其它登录错误保持原有 30 分钟重试，密码被拒仍为「需要重新授权」。
+- Zepp 出站出口池：可经环境变量 `TIMERBOX_ZEPP_EGRESSES`（JSON 数组，如 `[{"id":"vps1","proxy_url":"socks5h://user:pass@1.2.3.4:1080"}]`）追加 `socks5/socks5h/http/https` 代理出口；不配置时只有 `direct` 本机直连，行为与之前一致（不写绑定表）。配置多个出口后，每个刷步账号首次执行时按 `(租户, 设备, 凭据主体)` 稳定散列绑定到一个出口并存入新表 `zepp_egress_bindings`（新增迁移 `0018_zepp_egress_bindings.sql`），之后固定不变，换 IP 不会触发上游风控；出口从配置删除时自动改绑。登录、令牌续取、刷步全部经该出口发出；代理不可用时只按重试排后，**绝不静默回退直连**（防止代理故障把流量瞬间灌回共享 IP）。冷却与登录互斥按出口隔离：一个出口 429 不影响其它出口。代理地址与账号密码只从环境变量读、不进库、不进日志；管理概览新增只读字段 `zepp_egresses`（id、类型、脱敏目标、绑定账号数、冷却剩余秒数），`/admin/ops` 运维页新增只读的「Zepp 出站出口」区块，`/metrics` 新增 `timerbox_zepp_egress_accounts{egress=...}`。无 API 版本与快照协议变化。
+- WorkBuddy / 星驰授权失效时先续期再重试：凭据未记录 `expires_at`（旧格式或上游没回过期时间）时首次请求若回 401，只要凭据带 `refresh_token` 就先自动续期并整份写回，再用新令牌重试一次；续期本身失败（refresh token 失效或被拒）才判「需重新授权」，原有主动续期路径与提示不变。无 API 版本与快照协议变化。
+- 无 API 版本与快照协议变化，旧客户端完全兼容。
+
 ## 0.8.0
 
 - 刷步目标策略扩展：凭据 payload 新增 `step_mode`（`range`/`fixed`/`segments`/`incremental`）、`fixed_step`、`segments`、`ramp_floor_pct`、`ramp_end`、`daily_cap`、`inc_min`/`inc_max`、`keep_higher`、`readback_retries`/`readback_interval_secs`、`repost_on_mismatch`、`device_id`、`min_gap_mins`、`daily_swing_pct`、`daily_goal`、`stagger_mins`；缺少或类型不对的字段回落旧默认并记告警，旧客户端 payload 行为逐字节不变。执行按任务时区与时间表决策：固定/分段/区间折算、单日上限截断与跳过、只增不减追加、每日递增与今日目标等分自愈（读不到现值不盲写）、回读重试与补写一次、指定设备不存在不回退、最小间隔不足跳过；按规则跳过写 `skipped` 运行记录且不算失败、不发失败通知。快照协议 `SNAPSHOT_SCHEMA` 3→4（新增 `supports_step_modes()` 能力位，仅用于新客户端协商）；客户端随机延迟上限同步放宽到 120 分钟。无数据迁移，旧客户端连新服务端完全兼容。

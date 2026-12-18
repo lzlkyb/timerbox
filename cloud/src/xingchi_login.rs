@@ -173,9 +173,23 @@ pub async fn renew(
     site: Site,
     auth: &XingchiAuth,
 ) -> Result<XingchiAuth> {
-    let mut next = refresh(client, site, auth).await?;
+    renew_at(client, site, site.origin(), auth).await
+}
+
+/// [`renew`] 的实际实现，`origin` 可注入（测试把续期地址指向本地 mock）。
+#[doc(hidden)]
+pub async fn renew_at(
+    client: &reqwest::Client,
+    site: Site,
+    origin: &str,
+    auth: &XingchiAuth,
+) -> Result<XingchiAuth> {
+    if site != Site::Xingchi {
+        bail!("这个站点不支持续期");
+    }
+    let mut next = refresh_at(client, origin, auth).await?;
     if next.login.is_empty()
-        && let Some(login) = read_login(client, site.origin(), &next.token).await
+        && let Some(login) = read_login(client, origin, &next.token).await
     {
         next.login = login;
     }

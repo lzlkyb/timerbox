@@ -2,6 +2,9 @@
 
 use anyhow::{Result, bail};
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::zepp::{ZeppCooldown, ZeppEgressConfig};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -24,6 +27,12 @@ pub struct Config {
     pub allow_private_sites: bool,
     /// Zepp 接口地址。生产用默认常量；测试指向 mock。
     pub zepp: ZeppEndpoints,
+    /// Zepp 登录被上游限流（429）后的全站冷却。进程内存态，`Config` 克隆共享同一份；
+    /// 测试各自新建配置，互不影响。
+    pub zepp_cooldown: Arc<ZeppCooldown>,
+    /// Zepp 出站出口池。默认只有 `direct`（本机直连）；可经 `TIMERBOX_ZEPP_EGRESSES`
+    /// 追加 `socks5://` / `http://` 代理出口，多个出口之间按账号固定绑定、各自独立冷却。
+    pub zepp_egresses: ZeppEgressConfig,
     #[cfg(test)]
     pub daily_mock: Option<String>,
     /// 系统发信邮箱：开放注册的验证码从这里发。没配就不能开开放注册。
@@ -41,6 +50,8 @@ pub struct Config {
 pub struct ZeppEndpoints {
     pub api_user: String,
     pub account: String,
+    /// 用 `login_token` 换新 `app_token` 的轻量接口（`/v1/client/app_tokens`）。
+    pub account_cn: String,
     pub mifit: String,
 }
 
@@ -49,6 +60,7 @@ impl Default for ZeppEndpoints {
         Self {
             api_user: "https://api-user.zepp.com".into(),
             account: "https://account.huami.com".into(),
+            account_cn: "https://account-cn.huami.com".into(),
             mifit: "https://api-mifit-cn.huami.com".into(),
         }
     }
@@ -88,6 +100,8 @@ impl Config {
             allow_private_sites: std::env::var("TIMERBOX_ALLOW_PRIVATE_SITES")
                 .is_ok_and(|v| parse_bool(&v).unwrap_or(false)),
             zepp: ZeppEndpoints::default(),
+            zepp_cooldown: Default::default(),
+            zepp_egresses: crate::zepp::ZeppEgressConfig::from_env()?,
             #[cfg(test)]
             daily_mock: None,
             smtp: parse_smtp_env()?,
@@ -200,6 +214,8 @@ pub fn for_tests(db: PathBuf, master_key: PathBuf) -> Config {
         ephemeral_key: true,
         allow_private_sites: true,
         zepp: ZeppEndpoints::default(),
+        zepp_cooldown: Default::default(),
+        zepp_egresses: Default::default(),
         #[cfg(test)]
         daily_mock: None,
         smtp: None,

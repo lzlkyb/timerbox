@@ -38,6 +38,9 @@ hkdf = "0.12"
 reqwest = { version = "0.12", default-features = false, features = [
     "rustls-tls",
     "json",
+    # 出口池可能配 socks5:// 代理（异机 VPS + gost 等），需要 socks 特性；
+    # 只启用特性，不新增 crate 依赖。
+    "socks",
     # 阿里云盾挑战页会无条件 gzip：不开这个，读到的 body 是压缩字节，
     # 连页面里的 arg1 都找不出来，只会被判成「返回了网页」。
     "gzip",

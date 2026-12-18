@@ -46,6 +46,43 @@ pub async fn rotate(pool: &SqlitePool, keys: &Keyring) -> Result<(usize, i64)> {
         count += 1;
     }
 
+    let tokens: Vec<(i64, i64, i64, String, Vec<u8>)> = sqlx::query_as(
+        "SELECT tenant_id, device_id, key_version, subject, ciphertext FROM zepp_tokens",
+    )
+    .fetch_all(pool)
+    .await?;
+    for (tenant_id, device_id, version, subject, sealed) in tokens {
+        let tenant = TenantId(tenant_id);
+        let aad = crate::zepp::token_aad(&subject);
+        // 登录令牌只是减少登录次数的缓存：解不开就删掉，下次刷步重新登录即可，
+        // 不让一份坏缓存把整次密钥轮换卡住。
+        let Ok(plain) = keys.open_at(tenant, version, &aad, &sealed) else {
+            tracing::warn!("Zepp 登录令牌缓存解不开，已删除（下次刷步会重新登录）");
+            sqlx::query(
+                "DELETE FROM zepp_tokens WHERE tenant_id = ? AND device_id = ? AND subject = ?",
+            )
+            .bind(tenant.0)
+            .bind(device_id)
+            .bind(&subject)
+            .execute(pool)
+            .await?;
+            continue;
+        };
+        let resealed = keys.seal_at(tenant, next, &aad, &plain)?;
+        sqlx::query(
+            "UPDATE zepp_tokens SET ciphertext = ?, key_version = ? \
+             WHERE tenant_id = ? AND device_id = ? AND subject = ?",
+        )
+        .bind(resealed)
+        .bind(next)
+        .bind(tenant.0)
+        .bind(device_id)
+        .bind(&subject)
+        .execute(pool)
+        .await?;
+        count += 1;
+    }
+
     let channels: Vec<(i64, i64, i64, String, Vec<u8>)> =
         sqlx::query_as("SELECT id, tenant_id, key_version, kind, config_enc FROM channels")
             .fetch_all(pool)

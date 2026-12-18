@@ -113,6 +113,29 @@
   </section>
 
   <section class="panel">
+    <h2>Zepp 出站出口</h2>
+    <p class="muted small">刷步账号按固定出口访问 Zepp；每个出口独立限流冷却。只有配置了多个出口（<code>TIMERBOX_ZEPP_EGRESSES</code>）时才会把账号分散绑定到不同出口，不配置时全部走本机直连。这里只读展示，代理地址与凭据不会显示。</p>
+    {% if egresses.is_empty() %}
+      <p class="muted">没有配置出口。</p>
+    {% else %}
+      <table>
+        <thead><tr><th>出口</th><th>类型</th><th>目标</th><th>绑定账号</th><th>状态</th></tr></thead>
+        <tbody>
+        {% for e in egresses %}
+          <tr>
+            <td>{{ e.id }}</td>
+            <td>{{ e.kind }}</td>
+            <td>{{ e.summary }}</td>
+            <td>{{ e.bound_accounts }}</td>
+            <td>{{ e.state }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </section>
+
+  <section class="panel">
     <h2>密钥轮换</h2>
     <p class="muted small">当前凭据密钥版本：<b>{{ key_version }}</b>。点击后会把所有凭据与通知渠道的密文重新封装到下一版密钥，期间不需要停机。建议每 3 到 6 个月做一次，或在怀疑密钥泄露时立即执行。</p>
     <form method="post" action="/admin/rotate-keys">

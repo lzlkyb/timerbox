@@ -300,6 +300,18 @@ pub async fn upsert(
     .bind(account_key)
     .execute(pool)
     .await?;
+    if input.kind == KIND_ZEPP {
+        // 凭据更新（密码或账号可能换了）：旧的登录令牌作废，下次执行按新凭据重新登录。
+        // 不清的话会继续拿旧令牌刷步，改了密码也不生效。
+        sqlx::query(
+            "DELETE FROM zepp_tokens WHERE tenant_id = ? AND device_id = ? AND subject = ?",
+        )
+        .bind(tenant.0)
+        .bind(device)
+        .bind(&subject)
+        .execute(pool)
+        .await?;
+    }
     audit::record(
         pool,
         Some(tenant),
@@ -525,6 +537,34 @@ pub async fn revoke(
     };
     let deleted = done.rows_affected() > 0;
     if deleted {
+        // 撤销 Zepp 凭据时把它对应的登录令牌一并清掉：不然密文没了，缓存的 app_token
+        // 还留在库里能继续刷步，等于撤销没生效。
+        if kind == KIND_ZEPP {
+            match device {
+                Some(device) => {
+                    sqlx::query(
+                        "DELETE FROM zepp_tokens \
+                         WHERE tenant_id = ? AND device_id = ? AND subject = ?",
+                    )
+                    .bind(tenant.0)
+                    .bind(device)
+                    .bind(subject)
+                    .execute(pool)
+                    .await?;
+                }
+                None => {
+                    // 对应 `device_id IS NULL` 的旧凭据行；令牌表没有无归属的行，清空兜底
+                    sqlx::query(
+                        "DELETE FROM zepp_tokens \
+                         WHERE tenant_id = ? AND subject = ? AND device_id IS NULL",
+                    )
+                    .bind(tenant.0)
+                    .bind(subject)
+                    .execute(pool)
+                    .await?;
+                }
+            }
+        }
         audit::record(
             pool,
             Some(tenant),

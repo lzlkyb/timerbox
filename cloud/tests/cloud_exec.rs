@@ -193,6 +193,7 @@ async fn zepp_auto_bind_off_fails_instead_of_using_a_fake_device() {
     t.cfg.zepp = ZeppEndpoints {
         api_user: origin.clone(),
         account: origin.clone(),
+        account_cn: origin.clone(),
         mifit: origin,
     };
     let dev = cloud_device(&t, "zepp-step", None).await;
@@ -257,6 +258,7 @@ async fn zepp_tasks_use_the_account_they_bind() {
     t.cfg.zepp = ZeppEndpoints {
         api_user: origin.clone(),
         account: origin.clone(),
+        account_cn: origin.clone(),
         mifit: origin,
     };
     let dev = cloud_device(&t, "zepp-step", None).await;
@@ -320,5 +322,266 @@ async fn zepp_tasks_use_the_account_they_bind() {
                 "checked-in".to_string()
             ),
         ]
+    );
+}
+
+// ---------- Zepp 令牌缓存与 429 退避 ----------
+
+fn zepp_cred() -> credentials::CredentialInput {
+    credentials::CredentialInput {
+        kind: credentials::KIND_ZEPP.into(),
+        subject: executor::ZEPP_SUBJECT.into(),
+        label: "zepp@example.com".into(),
+        origin: String::new(),
+        payload: json!({
+            "username": "zepp@example.com",
+            "password": "pw",
+            "min_step": 5000,
+            "max_step": 6000,
+            "verify": true
+        }),
+    }
+}
+
+async fn cached_token_rows(t: &T) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM zepp_tokens WHERE tenant_id = ?")
+        .bind(t.tenant.0)
+        .fetch_one(&t.pool)
+        .await
+        .unwrap()
+}
+
+async fn job_run_at(t: &T, task: &str) -> i64 {
+    sqlx::query_scalar("SELECT run_at FROM cloud_jobs WHERE tenant_id = ? AND task_local_id = ?")
+        .bind(t.tenant.0)
+        .bind(task)
+        .fetch_one(&t.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn zepp_reuses_cached_token_instead_of_logging_in_again() {
+    let (t, shared) = zepp_ready().await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(job(&t, "zepp-step-1").await.0, "done");
+    assert_eq!(shared.lock().unwrap().code_calls, 1);
+    assert_eq!(shared.lock().unwrap().client_calls, 1);
+    assert_eq!(cached_token_rows(&t).await, 1, "登录成功应写一份令牌缓存");
+
+    // 下一轮：直接用缓存令牌，不登录
+    drop_job(&t, "zepp-step-1").await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "zepp-step-1").await;
+    assert_eq!(status, "done", "{detail}");
+    let g = shared.lock().unwrap();
+    assert_eq!(g.code_calls, 1, "缓存命中不该再打登录第一步");
+    assert_eq!(g.client_calls, 1, "缓存命中不该再打登录第二步");
+}
+
+#[tokio::test]
+async fn zepp_stale_app_token_is_refreshed_via_login_token_without_password_login() {
+    let (t, shared) = zepp_ready().await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(job(&t, "zepp-step-1").await.0, "done");
+    assert_eq!(shared.lock().unwrap().code_calls, 1);
+    assert_eq!(shared.lock().unwrap().client_calls, 1);
+
+    // 缓存的 app_token 失效（设备列表报错）→ 先用 login_token 调 app_tokens 换新的，
+    // 不碰密码登录接口，再跑一次
+    shared.lock().unwrap().token_stale = true;
+    drop_job(&t, "zepp-step-1").await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "zepp-step-1").await;
+    assert_eq!(status, "done", "{detail}");
+    let rows = cached_token_rows(&t).await;
+    let g = shared.lock().unwrap();
+    assert_eq!(g.app_token_calls, 1, "应走一次轻量续取");
+    assert_eq!(g.code_calls, 1, "有 login_token 时不该再打密码登录第一步");
+    assert_eq!(g.client_calls, 1, "有 login_token 时不该再打密码登录第二步");
+    drop(g);
+    assert_eq!(rows, 1, "新 app_token 应覆盖旧缓存");
+}
+
+#[tokio::test]
+async fn zepp_stale_login_token_falls_back_to_a_fresh_login() {
+    let (t, shared) = zepp_ready().await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(job(&t, "zepp-step-1").await.0, "done");
+
+    // app_token 失效，且 login_token 也失效（app_tokens 返回失败）→ 才完整登录
+    shared.lock().unwrap().token_stale = true;
+    shared.lock().unwrap().login_token_stale = true;
+    drop_job(&t, "zepp-step-1").await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "zepp-step-1").await;
+    assert_eq!(status, "done", "{detail}");
+    let rows = cached_token_rows(&t).await;
+    let g = shared.lock().unwrap();
+    assert_eq!(g.app_token_calls, 1, "先尝试过轻量续取");
+    assert_eq!(g.code_calls, 2, "续取失败后才完整登录一次");
+    assert_eq!(g.client_calls, 2);
+    drop(g);
+    assert_eq!(rows, 1, "新令牌应覆盖旧缓存");
+}
+
+#[tokio::test]
+async fn updating_the_credential_drops_the_cached_token() {
+    let (t, shared) = zepp_ready().await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(cached_token_rows(&t).await, 1);
+
+    // 重新上传凭据（可能改了密码）：旧令牌必须作废
+    credentials::upsert(
+        &t.pool,
+        &t.keys,
+        t.tenant,
+        device_id_of(&t).await,
+        "测试机",
+        &zepp_cred(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cached_token_rows(&t).await, 0);
+
+    drop_job(&t, "zepp-step-1").await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(job(&t, "zepp-step-1").await.0, "done");
+    assert_eq!(
+        shared.lock().unwrap().code_calls,
+        2,
+        "凭据更新后要按新凭据重新登录"
+    );
+}
+
+#[tokio::test]
+async fn revoking_the_credential_clears_the_cached_token() {
+    let (t, _shared) = zepp_ready().await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(cached_token_rows(&t).await, 1);
+
+    let removed = credentials::revoke(
+        &t.pool,
+        t.tenant,
+        Some(device_id_of(&t).await),
+        "a@example.com",
+        credentials::KIND_ZEPP,
+        executor::ZEPP_SUBJECT,
+    )
+    .await
+    .unwrap();
+    assert!(removed);
+    assert_eq!(
+        cached_token_rows(&t).await,
+        0,
+        "凭据撤销后缓存的令牌不能留下"
+    );
+}
+
+#[tokio::test]
+async fn revoking_the_device_clears_its_cached_tokens() {
+    let (t, _shared) = zepp_ready().await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(cached_token_rows(&t).await, 1);
+
+    assert!(
+        device::revoke(&t.pool, t.tenant, device_id_of(&t).await, "a@example.com")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        cached_token_rows(&t).await,
+        0,
+        "设备吊销后它的令牌缓存要随外键级联清掉"
+    );
+}
+
+#[tokio::test]
+async fn key_rotation_reseals_the_cached_token_and_it_still_works() {
+    let (t, shared) = zepp_ready().await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    assert_eq!(job(&t, "zepp-step-1").await.0, "done");
+
+    let (_, version) = rotation::rotate(&t.pool, &t.keys).await.unwrap();
+    let stored: i64 = sqlx::query_scalar("SELECT key_version FROM zepp_tokens WHERE tenant_id = ?")
+        .bind(t.tenant.0)
+        .fetch_one(&t.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, version, "轮换要把令牌缓存一起重封到新版本");
+
+    drop_job(&t, "zepp-step-1").await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "zepp-step-1").await;
+    assert_eq!(status, "done", "{detail}");
+    assert_eq!(
+        shared.lock().unwrap().code_calls,
+        1,
+        "重封后的缓存应继续可用"
+    );
+}
+
+#[tokio::test]
+async fn zepp_login_429_backs_off_at_least_an_hour_and_cools_down_the_site() {
+    let (t, shared) = zepp_ready().await;
+    shared.lock().unwrap().login_mode = "429".into();
+    // Retry-After=120 小于 1 小时下限：仍按 1 小时退避
+    shared.lock().unwrap().login_retry_after = "120".into();
+    let before = chrono::Utc::now().timestamp();
+
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "zepp-step-1").await;
+    assert_eq!(status, "queued", "{detail}");
+    assert!(detail.contains("429"), "实际：{detail}");
+    let wait = job_run_at(&t, "zepp-step-1").await - before;
+    assert!(
+        (3_500..=3_700).contains(&wait),
+        "429 应至少退避 1 小时，实际 {wait} 秒"
+    );
+
+    // 全站冷却期内，其它作业不该再打登录接口
+    drop_job(&t, "zepp-step-1").await;
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "zepp-step-1").await;
+    assert_eq!(status, "queued", "{detail}");
+    assert!(detail.contains("冷却"), "实际：{detail}");
+    assert_eq!(
+        shared.lock().unwrap().code_calls,
+        1,
+        "冷却期内不应继续请求上游"
+    );
+}
+
+#[tokio::test]
+async fn zepp_login_429_honors_a_longer_retry_after() {
+    let (t, shared) = zepp_ready().await;
+    shared.lock().unwrap().login_mode = "429".into();
+    shared.lock().unwrap().login_retry_after = "7200".into();
+    let before = chrono::Utc::now().timestamp();
+
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "zepp-step-1").await;
+    assert_eq!(status, "queued", "{detail}");
+    let wait = job_run_at(&t, "zepp-step-1").await - before;
+    assert!(
+        (7_100..=7_300).contains(&wait),
+        "上游给了更长的 Retry-After 应按它退避，实际 {wait} 秒"
+    );
+}
+
+#[tokio::test]
+async fn zepp_client_login_429_also_backs_off_and_cools_down() {
+    let (t, shared) = zepp_ready().await;
+    shared.lock().unwrap().login_mode = "429_client".into();
+    let before = chrono::Utc::now().timestamp();
+
+    executor::tick(&t.pool, &t.keys, &t.cfg).await.unwrap();
+    let (status, detail) = job(&t, "zepp-step-1").await;
+    assert_eq!(status, "queued", "{detail}");
+    assert!(detail.contains("429"), "实际：{detail}");
+    let wait = job_run_at(&t, "zepp-step-1").await - before;
+    assert!(
+        (3_500..=3_700).contains(&wait),
+        "第二步登录 429 同样应退避 1 小时，实际 {wait} 秒"
     );
 }

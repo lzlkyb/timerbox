@@ -60,6 +60,9 @@ services:
       TIMERBOX_SMTP_FROM: ${TIMERBOX_SMTP_FROM:-}
       # 不填就不提供 /metrics（404）；填了必须带 Bearer
       TIMERBOX_METRICS_TOKEN: ${TIMERBOX_METRICS_TOKEN:-}
+      # Zepp 出站出口池（JSON 数组，可选）。不填时全部走本机直连。
+      # 例：[{"id":"vps1","proxy_url":"socks5h://user:pass@1.2.3.4:1080"}]
+      TIMERBOX_ZEPP_EGRESSES: ${TIMERBOX_ZEPP_EGRESSES:-}
       TZ: Asia/Shanghai
       RUST_LOG: timerbox_cloud=info
     volumes:

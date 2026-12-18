@@ -22,7 +22,8 @@ pub use timerbox_cloud::config::{Config, ZeppEndpoints};
 pub use timerbox_cloud::crypto::Keyring;
 pub use timerbox_cloud::models::TenantId;
 pub use timerbox_cloud::{
-    auth, credentials, db, device, executor, notify, rotation, settings, state::AppState, web,
+    admin, auth, credentials, db, device, executor, notify, rotation, settings, state::AppState,
+    web, zepp,
 };
 
 // ---------- mock 上游 ----------
@@ -49,6 +50,20 @@ pub struct Mock {
     pub bound: bool,
     /// 收到过几次绑定虚拟设备的 POST
     pub binds: u32,
+    /// 登录第一步 `/v2/registrations/tokens` 被调了几次（看有没有复用缓存令牌）
+    pub code_calls: u32,
+    /// 登录第二步 `/v2/client/login` 被调了几次
+    pub client_calls: u32,
+    /// 轻量续取 `/v1/client/app_tokens` 被调了几次
+    pub app_token_calls: u32,
+    /// 缓存的 login_token 已失效：`app_tokens` 返回失败（调用方应回退完整登录）
+    pub login_token_stale: bool,
+    /// 登录接口行为："" 正常；"429" 第一步返回 429；"429_client" 第二步返回 429
+    pub login_mode: String,
+    /// 429 响应带的 Retry-After 头（空串不带）
+    pub login_retry_after: String,
+    /// 缓存的 app_token 已失效：设备列表返回失败；再次登录后自动恢复
+    pub token_stale: bool,
 }
 
 pub type Shared = Arc<Mutex<Mock>>;
@@ -59,6 +74,7 @@ pub fn upstream(shared: Shared) -> Router {
         .route("/api/user/self", get(na_self))
         .route("/v2/registrations/tokens", post(zp_code))
         .route("/v2/client/login", post(zp_login))
+        .route("/v1/client/app_tokens", get(zp_app_tokens))
         .route("/v1/device/lists.json", get(zp_devices))
         .route(
             "/users/{id}/devices",
@@ -113,7 +129,18 @@ pub async fn na_self() -> Json<Value> {
     Json(json!({"success": true, "data": {"quota": 1_000_000, "quota_per_unit": 500_000}}))
 }
 
-pub async fn zp_code() -> axum::response::Response {
+pub async fn zp_code(State(m): State<Shared>) -> axum::response::Response {
+    let mut g = m.lock().unwrap();
+    g.code_calls += 1;
+    if g.login_mode == "429" {
+        let mut resp = StatusCode::TOO_MANY_REQUESTS.into_response();
+        if let Ok(v) = g.login_retry_after.parse() {
+            resp.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        return resp;
+    }
+    // 重新登录后拿到的新令牌是有效的
+    g.token_stale = false;
     (
         StatusCode::SEE_OTHER,
         [(
@@ -125,21 +152,52 @@ pub async fn zp_code() -> axum::response::Response {
         .into_response()
 }
 
-pub async fn zp_login(State(m): State<Shared>) -> Json<Value> {
+pub async fn zp_login(State(m): State<Shared>) -> axum::response::Response {
     let mut g = m.lock().unwrap();
+    g.client_calls += 1;
+    if g.login_mode == "429_client" {
+        let mut resp = StatusCode::TOO_MANY_REQUESTS.into_response();
+        if let Ok(v) = g.login_retry_after.parse() {
+            resp.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        return resp;
+    }
     g.next_user_id = if g.next_user_id == 0 {
         42
     } else {
         g.next_user_id + 1
     };
+    // 完整登录成功：发下来的新 login_token / app_token 都是有效的
+    g.login_token_stale = false;
+    g.token_stale = false;
     let uid = g.next_user_id;
     Json(
         json!({"result": "ok", "token_info": {"login_token": "l", "app_token": "app", "user_id": uid}}),
     )
+    .into_response()
+}
+
+/// 用 `login_token` 换新 `app_token` 的轻量接口：不经过密码登录，不算一次完整登录
+pub async fn zp_app_tokens(State(m): State<Shared>) -> axum::response::Response {
+    let mut g = m.lock().unwrap();
+    g.app_token_calls += 1;
+    if g.login_token_stale || g.next_user_id == 0 {
+        return Json(json!({"result": "fail", "error_code": "0100"})).into_response();
+    }
+    // 换到了新的 app_token：后续设备 / 步数请求恢复可用
+    g.token_stale = false;
+    Json(json!({
+        "result": "ok",
+        "token_info": {"app_token": format!("app-{}", g.next_user_id)}
+    }))
+    .into_response()
 }
 
 pub async fn zp_devices(State(m): State<Shared>) -> Json<Value> {
     let g = m.lock().unwrap();
+    if g.token_stale {
+        return Json(json!({"code": 0, "message": "登录状态已过期"}));
+    }
     if g.no_device {
         return Json(json!({"code": 1, "data": []}));
     }
@@ -220,6 +278,103 @@ pub async fn zp_read(
     let summary = base64::engine::general_purpose::STANDARD
         .encode(json!({"stp": {"ttl": steps}}).to_string());
     Json(json!({"data": [{"summary": summary}]}))
+}
+
+/// 测试用 HTTP 代理出口的状态：记录收到多少请求、看到的代理认证头，以及是否直接回 429。
+#[derive(Default)]
+pub struct ProxyState {
+    pub requests: u32,
+    pub auth: String,
+    /// "" 正常转发；"429" 直接返回 429（模拟代理出口限流）
+    pub mode: String,
+}
+
+pub type SharedProxy = Arc<Mutex<ProxyState>>;
+
+/// 起一个最小 HTTP 正向代理：把绝对 URI 请求转发到 `upstream`（就是 mock 上游）。
+/// 用来验证「账号绑定到某个出口后，请求确实经该出口发出」。
+pub async fn spawn_proxy(upstream: String, state: SharedProxy) -> String {
+    let app = Router::new()
+        .fallback(proxy_forward)
+        .with_state((upstream, state));
+    spawn(app).await
+}
+
+async fn proxy_forward(
+    State((upstream, state)): State<(String, SharedProxy)>,
+    req: Request<Body>,
+) -> Response<Body> {
+    let (mode, auth, requests) = {
+        let mut g = state.lock().unwrap();
+        g.requests += 1;
+        if let Some(v) = req.headers().get("proxy-authorization") {
+            g.auth = v.to_str().unwrap_or_default().to_string();
+        }
+        (g.mode.clone(), g.auth.clone(), g.requests)
+    };
+    let _ = (auth, requests);
+    if mode == "429" {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "3600")],
+            "",
+        )
+            .into_response();
+    }
+    let target = format!(
+        "{}{}",
+        upstream.trim_end_matches('/'),
+        req.uri()
+            .path_and_query()
+            .map(|pq| pq.as_str())
+            .unwrap_or("/")
+    );
+    let method = req.method().clone();
+    let mut headers = req.headers().clone();
+    for name in [
+        "host",
+        "proxy-authorization",
+        "proxy-connection",
+        "connection",
+        "content-length",
+        "transfer-encoding",
+        "accept-encoding",
+    ] {
+        headers.remove(name);
+    }
+    let body = req.into_body().collect().await.unwrap().to_bytes();
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let res = client
+        .request(method, target)
+        .headers(headers)
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    let mut out = Response::builder().status(status);
+    for (name, value) in res.headers() {
+        if matches!(
+            name.as_str(),
+            "content-encoding" | "content-length" | "transfer-encoding"
+        ) {
+            continue;
+        }
+        out = out.header(name, value);
+    }
+    let bytes = res.bytes().await.unwrap();
+    out.body(Body::from(bytes)).unwrap()
+}
+
+/// 一个必然连不上的本地代理地址（先占端口再释放，连接会被立刻拒绝）。
+pub async fn dead_proxy_url() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    format!("http://{addr}")
 }
 
 pub async fn spawn(router: Router) -> String {
@@ -451,6 +606,7 @@ pub async fn zepp_ready() -> (T, Shared) {
     t.cfg.zepp = ZeppEndpoints {
         api_user: origin.clone(),
         account: origin.clone(),
+        account_cn: origin.clone(),
         mifit: origin,
     };
     let dev = cloud_device(&t, "zepp-step", None).await;

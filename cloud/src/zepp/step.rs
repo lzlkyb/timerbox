@@ -83,41 +83,44 @@ pub(super) fn virtual_device_for(user_id: &str) -> (String, String) {
 /// `desired` 非空时只认指定设备：列表里找不到直接报错，不自动绑定也不回退到其他设备。
 pub(super) async fn ensure_bound_device(
     ep: &ZeppEndpoints,
+    client: &reqwest::Client,
     tokens: &Tokens,
     auto_bind: bool,
     desired: &str,
 ) -> Result<Option<(String, String, bool)>> {
     let desired = desired.trim();
     if !desired.is_empty() {
-        let (id, name) = get_bound_device_for(ep, tokens, desired)
+        let (id, name) = get_bound_device_for(ep, client, tokens, desired)
             .await?
             .ok_or_else(|| anyhow!("指定设备 {desired} 不在已绑定列表"))?;
         return Ok(Some((id, name, false)));
     }
-    if let Some((id, name)) = get_bound_device(ep, tokens).await? {
+    if let Some((id, name)) = get_bound_device(ep, client, tokens).await? {
         return Ok(Some((id, name, false)));
     }
     if !auto_bind {
         return Ok(None);
     }
-    let device = bind_virtual_device(ep, tokens).await?;
+    let device = bind_virtual_device(ep, client, tokens).await?;
     Ok(Some((device.0, device.1, true)))
 }
 
 pub(super) async fn get_bound_device(
     ep: &ZeppEndpoints,
+    client: &reqwest::Client,
     tokens: &Tokens,
 ) -> Result<Option<(String, String)>> {
-    get_bound_device_for(ep, tokens, "").await
+    get_bound_device_for(ep, client, tokens, "").await
 }
 
 pub(super) async fn get_bound_device_for(
     ep: &ZeppEndpoints,
+    client: &reqwest::Client,
     tokens: &Tokens,
     desired: &str,
 ) -> Result<Option<(String, String)>> {
     let now = Utc::now().timestamp().to_string();
-    let resp = client()
+    let resp = client
         .get(format!("{}/v1/device/lists.json", ep.mifit))
         .query(&[
             ("t", now.as_str()),
@@ -150,11 +153,12 @@ pub(super) async fn get_bound_device_for(
 /// 绑定失败不重试：反复提交只会增加账号异常的风险。
 pub(super) async fn bind_virtual_device(
     ep: &ZeppEndpoints,
+    client: &reqwest::Client,
     tokens: &Tokens,
 ) -> Result<(String, String)> {
     let (device_id, mac) = virtual_device_for(&tokens.user_id);
     let display_name = "小米手环 2";
-    let resp = client()
+    let resp = client
         .post(format!("{}/users/{}/devices", ep.mifit, tokens.user_id))
         .header("apptoken", tokens.app_token.as_str())
         .header("appplatform", "android_phone")
@@ -183,7 +187,7 @@ pub(super) async fn bind_virtual_device(
     }
 
     // 回读确认：服务端已启用这个设备才允许继续上传
-    let list = client()
+    let list = client
         .get(format!("{}/users/{}/devices", ep.mifit, tokens.user_id))
         .query(&[("enable", "true")])
         .header("apptoken", tokens.app_token.as_str())
@@ -234,6 +238,7 @@ pub(super) fn build_data_json(step: u32, device_id: &str, day: &str) -> String {
 
 pub(super) async fn post_step(
     ep: &ZeppEndpoints,
+    client: &reqwest::Client,
     step: u32,
     tokens: &Tokens,
     device_id: &str,
@@ -252,7 +257,7 @@ pub(super) async fn post_step(
     );
     let mut last_err = anyhow!("提交步数失败（未知）");
     for attempt in 1..=3u32 {
-        let res = client()
+        let res = client
             .post(&url)
             .header("apptoken", tokens.app_token.as_str())
             .header("Content-Type", "application/x-www-form-urlencoded")
@@ -285,10 +290,11 @@ pub(super) async fn post_step(
 
 pub(super) async fn read_today_steps(
     ep: &ZeppEndpoints,
+    client: &reqwest::Client,
     tokens: &Tokens,
     day: &str,
 ) -> Result<Option<u64>> {
-    let resp = client()
+    let resp = client
         .get(format!("{}/v1/data/band_data.json", ep.mifit))
         .query(&[
             ("query_type", "detail"),

@@ -76,6 +76,8 @@ struct OpsView {
     /// 注册方式的中文展示名
     registration_label: String,
     sites: Vec<SiteRow>,
+    /// Zepp 出站出口只读状态（id / 类型 / 脱敏目标 / 绑定账号数 / 是否冷却）
+    egresses: Vec<EgressRow>,
     key_version: i64,
     audit: Vec<AuditRow>,
     message: String,
@@ -88,6 +90,17 @@ struct SiteRow {
     /// 已翻译的中文状态
     status: String,
     used_today: i64,
+}
+
+struct EgressRow {
+    id: String,
+    /// 已翻译的中文类型：本机直连 / SOCKS5 代理 / HTTP 代理
+    kind: String,
+    /// 脱敏目标，不含账号密码
+    summary: String,
+    bound_accounts: i64,
+    /// 正常 / 限流冷却中（剩余 N 分钟）
+    state: String,
 }
 
 struct AuditRow {
@@ -142,6 +155,26 @@ async fn render_with_recovery(
                 cap: s.daily_cap,
                 status: crate::labels::site_status_label(&s.status),
                 used_today: s.used_today,
+            })
+            .collect(),
+        egresses: data
+            .zepp_egresses
+            .into_iter()
+            .map(|e| EgressRow {
+                id: e.id,
+                kind: match e.kind.as_str() {
+                    "direct" => "本机直连".to_string(),
+                    "socks5" => "SOCKS5 代理".to_string(),
+                    "http" => "HTTP 代理".to_string(),
+                    other => other.to_string(),
+                },
+                summary: e.summary,
+                bound_accounts: e.bound_accounts,
+                state: if e.cooldown_seconds > 0 {
+                    format!("限流冷却中（剩余 {} 分钟）", (e.cooldown_seconds + 59) / 60)
+                } else {
+                    "正常".to_string()
+                },
             })
             .collect(),
         key_version: data.key_version,

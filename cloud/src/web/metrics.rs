@@ -134,6 +134,17 @@ async fn collect(pool: &sqlx::SqlitePool) -> anyhow::Result<String> {
             let _ = writeln!(out, "{metric}{{status=\"{k}\"}} {n}");
         }
     }
+    // Zepp 出口各绑了多少账号：多出口生效后用来确认分散情况（不含任何代理地址）。
+    let egress_rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT egress_id, COUNT(*) FROM zepp_egress_bindings GROUP BY egress_id")
+            .fetch_all(pool)
+            .await?;
+    for (egress, n) in egress_rows {
+        let _ = writeln!(
+            out,
+            "timerbox_zepp_egress_accounts{{egress=\"{egress}\"}} {n}"
+        );
+    }
     Ok(out)
 }
 

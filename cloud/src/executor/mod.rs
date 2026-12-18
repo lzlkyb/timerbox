@@ -32,6 +32,7 @@ mod daily_tests;
 mod dispatch;
 mod job;
 mod planner;
+mod site_auth;
 use dispatch::claim_due;
 pub use dispatch::run_forever;
 use planner::*;

@@ -10,6 +10,7 @@
 //! 域名是写死的常量（或运维在配置里改），不是租户输入，所以不需要 SSRF 检查。
 
 use crate::config::{Config, ZeppEndpoints};
+use crate::crypto::Keyring;
 use crate::executor::Verdict;
 use crate::models::TenantId;
 use crate::readings::{StepReading, sample_time};
@@ -19,18 +20,24 @@ use rand::Rng;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
-use std::sync::OnceLock;
 use std::time::Duration;
 
 #[path = "../zepp_策略.rs"]
 pub mod strategy;
 
+mod cooldown;
+mod egress;
 mod login;
 mod step;
+mod token_cache;
 
+pub use cooldown::ZeppCooldown;
+pub use egress::{DIRECT, Egress, ZeppEgressConfig};
 use login::*;
 use step::*;
 use strategy::{Decision, DecisionInput, StepMode, StepSettings};
+/// 供密钥轮换重封 `zepp_tokens` 时复用同一份 aad
+pub(crate) use token_cache::aad as token_aad;
 
 const TEMPLATE: &str = include_str!("../zepp_data_template.txt");
 
@@ -42,18 +49,6 @@ const UA_MIFIT: &str = "MiFit6.14.0 (2211133C; Android 15; Density/2.75)";
 
 /// 任务没带时区（旧快照）时的兜底时区，与旧行为一致。
 const TZ: chrono_tz::Tz = chrono_tz::Asia::Shanghai;
-
-fn client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            // 登录接口靠 303 的 Location 头传 code，必须禁止自动跟随
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
-            .build()
-            .expect("创建 HTTP 客户端")
-    })
-}
 
 fn normalize_user(user: &str) -> String {
     let u = user.trim();
@@ -167,6 +162,8 @@ pub struct RunInput<'a> {
     pub times: &'a [String],
     /// 任务在本机配置里的 id，用于每日浮动的稳定种子与最小间隔查询
     pub task_local_id: &'a str,
+    /// 凭据主体（刷步账号标识；旧任务为 default）。登录令牌缓存按它隔离。
+    pub cred_subject: &'a str,
     pub device_id: Option<i64>,
 }
 
@@ -186,6 +183,7 @@ enum Readback {
 
 async fn read_back(
     ep: &ZeppEndpoints,
+    client: &reqwest::Client,
     tokens: &Tokens,
     day: &str,
     step: u32,
@@ -197,7 +195,7 @@ async fn read_back(
         if attempt > 0 {
             tokio::time::sleep(delay).await;
         }
-        match read_today_steps(ep, tokens, day).await {
+        match read_today_steps(ep, client, tokens, day).await {
             Ok(Some(c)) if c == u64::from(step) => return Readback::Matched,
             Ok(Some(c)) => last = Readback::Mismatch(c),
             Ok(None) => last = Readback::Unreadable("云端没有返回当日数据".into()),
@@ -232,6 +230,7 @@ fn readback_failed(
 /// 跑一次刷步。
 pub async fn run(
     pool: &SqlitePool,
+    keys: &Keyring,
     cfg: &Config,
     tenant: TenantId,
     input: &RunInput<'_>,
@@ -281,37 +280,86 @@ pub async fn run(
         }
     }
 
-    let code = login_access_token(ep, username, password).await;
-    let code = match code {
-        Ok(c) => c,
-        Err(e) if e.to_string().contains("登录失败") => {
-            return Ok(Verdict::NeedsAuth {
-                detail: format!("Zepp 登录被拒绝：{e}"),
-            });
-        }
-        Err(e) => {
-            return Ok(Verdict::Retry {
-                after: 1800,
-                detail: format!("Zepp 登录没成功：{e}"),
-            });
-        }
+    // 按账号固定的出口：所有 Zepp 请求（登录、续取、刷步）都从同一个出口发出，
+    // 冷却与登录互斥也按出口隔离。
+    let egress = cfg
+        .zepp_egresses
+        .resolve(pool, tenant, input.device_id, input.cred_subject)
+        .await?;
+    tracing::debug!(
+        tenant = tenant.0,
+        task = input.task_local_id,
+        egress = egress.id(),
+        "Zepp 执行出口"
+    );
+
+    // 令牌优先用缓存；缓存没有才完整登录（登录受该出口的冷却与互斥保护）
+    let target = LoginTarget {
+        subject: input.cred_subject,
+        device_id: input.device_id,
+        username,
+        password,
     };
-    let tokens = match grant_login_tokens(ep, &code, username).await {
-        Ok(t) => t,
-        Err(e) => {
-            return Ok(Verdict::Retry {
-                after: 1800,
-                detail: format!("Zepp 客户端登录失败：{e}"),
-            });
-        }
+    let acquired = acquire_tokens(pool, keys, cfg, tenant, &target, &egress).await?;
+    let (tokens, from_cache) = match acquired {
+        Acquired::Tokens { tokens, from_cache } => (tokens, from_cache),
+        Acquired::Verdict(v) => return Ok(v),
     };
-    let device = match ensure_bound_device(ep, &tokens, s.auto_bind, &s.device_id).await {
+    let first = run_once(ep, egress.client(), &tokens, input, s, minutes).await;
+    match first {
+        Ok(verdict) => Ok(verdict),
+        // 用着缓存的令牌却失败（查设备被拒、提交被拒）：令牌可能已失效。
+        // 先用 login_token 轻量续取 app_token（不碰密码登录），续不到才完整登录后再跑一次。
+        Err(err) if from_cache => {
+            let reason = match &err {
+                StepError::Device(e) | StepError::Other(e) => e,
+            };
+            tracing::warn!("Zepp 缓存令牌执行失败，续取或重新登录后重试: {reason}");
+            if let Some(device_id) = input.device_id {
+                let _ = token_cache::clear(pool, tenant, device_id, input.cred_subject).await;
+            }
+            let acquired =
+                refresh_or_login(pool, keys, cfg, tenant, &target, &tokens, &egress).await?;
+            let tokens = match acquired {
+                Acquired::Tokens { tokens, .. } => tokens,
+                Acquired::Verdict(v) => return Ok(v),
+            };
+            finish(run_once(ep, egress.client(), &tokens, input, s, minutes).await)
+        }
+        Err(err) => finish(Err(err)),
+    }
+}
+
+/// 一次刷步尝试中途的失败：区分「查 / 绑设备失败」与其它错误，保持原有对外文案。
+enum StepError {
+    Device(anyhow::Error),
+    Other(anyhow::Error),
+}
+
+/// 把 [`run_once`] 的结果落成对外结论：查 / 绑设备失败原本就是一条失败结论，
+/// 其它错误照旧向上抛（执行器记为内部错误）。
+fn finish(result: std::result::Result<Verdict, StepError>) -> Result<Verdict> {
+    match result {
+        Ok(verdict) => Ok(verdict),
+        Err(StepError::Device(e)) => Ok(Verdict::Failed {
+            detail: format!("查询或绑定测试设备失败：{e}"),
+        }),
+        Err(StepError::Other(e)) => Err(e),
+    }
+}
+
+/// 拿着令牌把这一轮刷步跑完：查 / 绑设备 → 算目标步数 → 提交 → 回读校验。
+async fn run_once(
+    ep: &ZeppEndpoints,
+    client: &reqwest::Client,
+    tokens: &Tokens,
+    input: &RunInput<'_>,
+    s: &StepSettings,
+    minutes: u32,
+) -> std::result::Result<Verdict, StepError> {
+    let device = match ensure_bound_device(ep, client, tokens, s.auto_bind, &s.device_id).await {
         Ok(d) => d,
-        Err(e) => {
-            return Ok(Verdict::Failed {
-                detail: format!("查询或绑定测试设备失败：{e}"),
-            });
-        }
+        Err(e) => return Err(StepError::Device(e)),
     };
     let Some((device_id, device_name, auto_bound)) = device else {
         return Ok(Verdict::Failed {
@@ -327,7 +375,7 @@ pub async fn run(
     let mut cur = None;
     if s.verify {
         reading.capture(
-            read_today_steps(ep, &tokens, input.business_day).await,
+            read_today_steps(ep, client, tokens, input.business_day).await,
             sample_time(),
         );
         cur = reading.before.and_then(|v| u32::try_from(v).ok());
@@ -367,7 +415,9 @@ pub async fn run(
     } else {
         format!(" · 设备 {device_name}")
     };
-    post_step(ep, step, &tokens, &device_id, input.business_day).await?;
+    post_step(ep, client, step, tokens, &device_id, input.business_day)
+        .await
+        .map_err(StepError::Other)?;
 
     if !s.verify {
         return Ok(Verdict::Done {
@@ -379,7 +429,16 @@ pub async fn run(
     let attempts = u32::from(s.readback_retries.clamp(1, 5));
     let delay = Duration::from_secs(u64::from(s.readback_interval_secs.clamp(1, 10)));
     let mut step = step;
-    let mut readback = read_back(ep, &tokens, input.business_day, step, attempts, delay).await;
+    let mut readback = read_back(
+        ep,
+        client,
+        tokens,
+        input.business_day,
+        step,
+        attempts,
+        delay,
+    )
+    .await;
     // 回读对不上时按新目标补写一次（最多一次），再回读
     if let Readback::Mismatch(cur_step) = &readback
         && s.repost_on_mismatch
@@ -391,12 +450,20 @@ pub async fn run(
             next = next.min(s.daily_cap);
         }
         if next > cur_step {
-            match post_step(ep, next, &tokens, &device_id, input.business_day).await {
+            match post_step(ep, client, next, tokens, &device_id, input.business_day).await {
                 Ok(()) => {
                     step = next;
                     note.push_str(&format!(" · 回读对不上，已补写为 {next} 步"));
-                    readback =
-                        read_back(ep, &tokens, input.business_day, step, attempts, delay).await;
+                    readback = read_back(
+                        ep,
+                        client,
+                        tokens,
+                        input.business_day,
+                        step,
+                        attempts,
+                        delay,
+                    )
+                    .await;
                 }
                 Err(e) => note.push_str(&format!(" · 回读对不上，补写失败（{e}）")),
             }
