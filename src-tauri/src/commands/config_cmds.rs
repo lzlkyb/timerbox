@@ -88,6 +88,8 @@ fn save_config_core(state: &AppState, mut cfg: AppConfig) -> Result<AppConfig, S
     // 站点、授权和人工确认由专用命令维护。防止旧窗口覆盖当日确认或替换任务目标。
     cfg.site_templates = old.site_templates.clone();
     cfg.site_connections = old.site_connections.clone();
+    // AI 设置同理：由 AI 设置命令维护，界面回传的整份配置可能落后于后端
+    cfg.ai = old.ai.clone();
     for task in &mut cfg.tasks {
         let saved = old.tasks.iter().find(|t| t.id == task.id);
         match (saved.map(|t| &t.spec), &task.spec) {
@@ -194,6 +196,38 @@ mod tests {
             1,
             "云端任务不进时间表，新任务进了"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// AI 设置由专用命令维护：界面回传的整份配置里哪怕是默认值，也不能把它冲回去。
+    #[test]
+    fn a_stale_config_cannot_reset_the_ai_settings() {
+        let dir = tmp();
+        let cfg = AppConfig {
+            accounts: vec![account("a@b.c")],
+            ..AppConfig::default()
+        };
+        let state = AppState::new(dir.clone(), cfg);
+        crate::agent::settings::update_core(
+            &state,
+            crate::agent::settings::AiSettingsPatch {
+                allow_send: Some(false),
+                timeout_secs: Some(45),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 界面手上还是改设置之前的快照：ai 字段是默认值
+        let mut posted = state.config.lock().unwrap().clone();
+        posted.ai = Default::default();
+        posted.tasks[0].name = "改了名字".into();
+
+        let saved = save_config_core(&state, posted).unwrap();
+        assert!(!saved.ai.allow_send, "AI 设置以专用命令写入的为准");
+        assert_eq!(saved.ai.timeout_secs, 45);
+        assert_eq!(saved.tasks[0].name, "改了名字", "别的修改照常生效");
+        assert!(!config::load(&dir).ai.allow_send, "落盘的也是改过的值");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

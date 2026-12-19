@@ -29,7 +29,8 @@ pub struct ZeppTaskPlan {
     pub zepp: Option<config::StepSettings>,
 }
 
-fn validate_schedule(schedule: &config::Schedule) -> Result<(), String> {
+/// 校验一份时间表：时点、星期、随机延迟。新建任务和 AI 管家的计划预览共用。
+pub(crate) fn validate_schedule(schedule: &config::Schedule) -> Result<(), String> {
     if schedule.times.is_empty()
         || schedule.times.iter().any(|time| {
             time.len() != 5
@@ -69,11 +70,50 @@ fn shift_times(times: &[String], minutes: u32) -> Vec<String> {
     if out.is_empty() { times.to_vec() } else { out }
 }
 
-fn validate_task_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_task_name(name: &str) -> Result<(), String> {
     if name.chars().count() > 100 || name.chars().any(char::is_control) {
         return Err("任务名称不能超过 100 字或包含控制字符".into());
     }
     Ok(())
+}
+
+/// 校验并解析要绑定的账号：去空、去重，必须存在、启用且有密码。返回 (id, 账号名)。
+///
+/// 新建任务和 AI 管家的计划预览共用：两边对「账号能不能用」的判断不能各说各话。
+pub(crate) fn resolve_accounts(
+    cfg: &config::AppConfig,
+    account_ids: &[String],
+) -> Result<Vec<(String, String)>, String> {
+    let mut chosen: Vec<(String, String)> = Vec::new();
+    for raw in account_ids {
+        let id = raw.trim();
+        if id.is_empty() {
+            return Err("请选择要绑定的账号".into());
+        }
+        if chosen.iter().any(|(existing, _)| existing == id) {
+            continue;
+        }
+        let Some(account) = cfg.accounts.iter().find(|a| a.id == id) else {
+            return Err("选择的账号不存在，请刷新后重试".into());
+        };
+        if !account.enabled {
+            return Err(format!(
+                "账号 {} 已停用，请先启用或改选其他账号",
+                config::mask_user(&account.user)
+            ));
+        }
+        if account.password.is_empty() {
+            return Err(format!(
+                "账号 {} 缺少密码，请先补上密码",
+                config::mask_user(&account.user)
+            ));
+        }
+        chosen.push((id.to_string(), account.user.clone()));
+    }
+    if chosen.is_empty() {
+        return Err("请至少选择一个账号".into());
+    }
+    Ok(chosen)
 }
 
 impl TaskCreatePlan {
@@ -130,35 +170,7 @@ pub fn add_zepp_tasks_core(
     validate_schedule(&plan.schedule)?;
     let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = current.clone();
-    let mut chosen: Vec<(String, String)> = Vec::new();
-    for raw in &plan.account_ids {
-        let id = raw.trim();
-        if id.is_empty() {
-            return Err("请选择要绑定的账号".into());
-        }
-        if chosen.iter().any(|(existing, _)| existing == id) {
-            continue;
-        }
-        let Some(account) = cfg.accounts.iter().find(|a| a.id == id) else {
-            return Err("选择的账号不存在，请刷新后重试".into());
-        };
-        if !account.enabled {
-            return Err(format!(
-                "账号 {} 已停用，请先启用或改选其他账号",
-                config::mask_user(&account.user)
-            ));
-        }
-        if account.password.is_empty() {
-            return Err(format!(
-                "账号 {} 缺少密码，请先补上密码",
-                config::mask_user(&account.user)
-            ));
-        }
-        chosen.push((id.to_string(), account.user.clone()));
-    }
-    if chosen.is_empty() {
-        return Err("请至少选择一个账号".into());
-    }
+    let chosen = resolve_accounts(&cfg, &plan.account_ids)?;
     let base = if name.is_empty() { "刷步" } else { name };
     // 单选且用户自己起了名字：保留原名；多选或没起名：带上脱敏账号区分
     let keep_name = chosen.len() == 1 && !name.is_empty();

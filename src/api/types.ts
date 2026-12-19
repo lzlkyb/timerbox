@@ -117,6 +117,8 @@ export interface AppConfig {
   site_connections: SiteConnection[];
   /** 用户添加的站点（探测生成、确认后保存）。由添加/移除站点命令维护 */
   site_templates?: SiteTemplate[];
+  /** AI 管家的模型设置（不含密钥）。由 AI 设置命令维护，保存配置时后端以自己手里的为准 */
+  ai?: import("./agent").AgentAiSettings;
 }
 
 export interface AccountResult {

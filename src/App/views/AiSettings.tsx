@@ -1,0 +1,306 @@
+import { useEffect, useState } from "react";
+import { api, type AgentSettingsPatch, type AgentSettingsView } from "../../api";
+
+const TIMEOUTS = [15, 30, 60, 120];
+
+type Message = { kind: "success" | "error"; text: string };
+
+/**
+ * 状态徽标。配置过密钥不等于连得上：保存设置后先说「已配置模型」，
+ * 测试通过才说「已连接模型」——否则密钥填错了，徽标也一直写着已连接。
+ */
+function statusOf(view: AgentSettingsView, connected: boolean): { text: string; ok: boolean } {
+  if (view.mode === "model") {
+    return { text: connected ? "已连接模型" : "已配置模型 · 未测试", ok: true };
+  }
+  if (!view.hasApiKey) return { text: "需要配置密钥", ok: false };
+  return { text: "仅本地规则", ok: false };
+}
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/**
+ * AI 管家（盒仔玥玥）的模型设置：预设、地址、密钥、连接测试和发送范围。
+ * 密钥只进不出：保存后输入框清空，界面只知道「配置过没有」。
+ */
+export default function AiSettings({ active }: { active: boolean }) {
+  const [view, setView] = useState<AgentSettingsView | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [key, setKey] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [model, setModel] = useState("");
+  const [message, setMessage] = useState<Message | null>(null);
+  /** 正在进行的那种操作：保存设置、保存密钥，还是测试模型 */
+  const [busy, setBusy] = useState<"" | "save" | "test">("");
+  /** 这次配置测试通过了吗。改了设置或密钥就要重新测 */
+  const [connected, setConnected] = useState(false);
+
+  function apply(next: AgentSettingsView) {
+    setView(next);
+    setBaseUrl(next.baseUrl);
+    setModel(next.model);
+  }
+
+  useEffect(() => {
+    // 第一次进设置页时读一次；之后的修改都由下面的操作带回最新值
+    if (!active || loaded) return;
+    setLoaded(true);
+    api.agentGetSettings().then(apply, (error: unknown) =>
+      setMessage({ kind: "error", text: `读取 AI 设置失败：${errorText(error)}` }));
+  }, [active, loaded]);
+
+  // 输入框里有还没保存的密钥：关窗时不能销毁窗口，否则刚粘贴的内容就没了
+  useEffect(() => {
+    api.setWindowDirty(key !== "").catch(() => {});
+    return () => { api.setWindowDirty(false).catch(() => {}); };
+  }, [key]);
+
+  /** 做一项会改设置的操作，带回最新的设置。失败时把原因显示出来，返回 false。 */
+  async function save(work: () => Promise<AgentSettingsView>): Promise<boolean> {
+    setBusy("save");
+    setMessage(null);
+    try {
+      apply(await work());
+      // 设置变了，之前测通的结果不算数
+      setConnected(false);
+      return true;
+    } catch (error) {
+      setMessage({ kind: "error", text: errorText(error) });
+      return false;
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function update(patch: AgentSettingsPatch) {
+    void save(() => api.agentUpdateSettings(patch));
+  }
+
+  function saveKey() {
+    if (!key.trim()) return;
+    const written = key;
+    void save(() => api.agentSetApiKey(written)).then((ok) => {
+      if (!ok) return;
+      // 保存成功才清空：失败时用户粘贴的内容还在，改一改就能重试
+      setKey("");
+      setMessage({ kind: "success", text: "密钥已保存到系统凭据。" });
+    });
+  }
+
+  async function test() {
+    setBusy("test");
+    setMessage(null);
+    try {
+      const result = await api.agentTestConnection();
+      setConnected(result.ok);
+      const facts = [
+        result.latencyMs != null ? `${result.latencyMs} 毫秒` : "",
+        result.model ? `模型 ${result.model}` : "",
+        result.toolMode === "json" ? "JSON 模式" : "",
+      ].filter(Boolean).join(" · ");
+      setMessage({
+        kind: result.ok ? "success" : "error",
+        text: result.ok && facts ? `${result.message} ${facts}` : result.message,
+      });
+    } catch (error) {
+      setMessage({ kind: "error", text: errorText(error) });
+    }
+    // 测试可能改判了工具调用形态，重新读一次设置。不走 save()：那会清掉刚显示的结果
+    try {
+      apply(await api.agentGetSettings());
+    } catch {
+      // 结果已经给用户看了，设置读不到就算了
+    }
+    setBusy("");
+  }
+
+  const status = view ? statusOf(view, connected) : null;
+  const endpointChanged = !!view && (baseUrl !== view.baseUrl || model !== view.model);
+
+  return (
+    <>
+      <h2 className="secondary-heading">AI 管家</h2>
+      <div className="panel settings-list cloud-panel ai-panel" aria-labelledby="ai-heading">
+        <div className="setting-row">
+          <div>
+            <strong id="ai-heading">盒仔玥玥</strong>
+            <p id="ai-status-hint">
+              用自然语言查任务、看记录，并在你确认后帮助创建刷步任务。
+              密钥保存在 Windows 系统凭据里，不写入配置文件，也不会在这里显示。
+            </p>
+            {view?.mode === "local" && view.reason ? <p role="status">{view.reason}</p> : null}
+          </div>
+          <span
+            className={`cloud-badge ${status?.ok ? "ok" : ""}`}
+            role="status"
+            aria-describedby="ai-status-hint"
+          >
+            {status ? status.text : "正在读取…"}
+          </span>
+        </div>
+
+        {view && (
+          <>
+            <div className="setting-row">
+              <div>
+                <label htmlFor="ai-preset">模型服务</label>
+                <p id="ai-preset-hint">
+                  默认使用 Agnes AI。也可以换成任何兼容 OpenAI 接口的服务，或本机运行的模型。
+                </p>
+              </div>
+              <select
+                id="ai-preset"
+                className="ai-select"
+                aria-describedby="ai-preset-hint"
+                value={view.preset}
+                disabled={!!busy}
+                onChange={(event) => update({ preset: event.target.value })}
+              >
+                <option value="agnes">Agnes AI</option>
+                <option value="custom">自定义</option>
+              </select>
+            </div>
+
+            {view.preset === "custom" && (
+              <div className="setting-row">
+                <div>
+                  <label htmlFor="ai-base-url">服务地址与模型</label>
+                  <p id="ai-endpoint-hint">地址须为 https（本机地址可用 http），通常以 /v1 结尾。</p>
+                </div>
+                <div className="cloud-input ai-endpoint">
+                  <input
+                    id="ai-base-url"
+                    aria-label="模型服务地址"
+                    aria-describedby="ai-endpoint-hint"
+                    value={baseUrl}
+                    placeholder="https://api.example.com/v1"
+                    spellCheck={false}
+                    disabled={!!busy}
+                    onChange={(event) => setBaseUrl(event.target.value)}
+                  />
+                  <input
+                    id="ai-model"
+                    aria-label="模型名称"
+                    value={model}
+                    placeholder="模型名称"
+                    disabled={!!busy}
+                    onChange={(event) => setModel(event.target.value)}
+                  />
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    disabled={!!busy || !endpointChanged}
+                    onClick={() => update({ baseUrl, model })}
+                  >
+                    保存
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="setting-row">
+              <div>
+                <label htmlFor="ai-key">API Key</label>
+                <p id="ai-key-hint">
+                  {view.hasApiKey
+                    ? "已配置。更换时输入新的 Key 并保存。"
+                    : "还没有配置。配置后玥玥才能连接模型；在此之前只用本地规则。"}
+                </p>
+              </div>
+              <div className="cloud-input ai-key">
+                <input
+                  id="ai-key"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-describedby="ai-key-hint"
+                  value={key}
+                  placeholder={view.hasApiKey ? "••••••••" : "粘贴 API Key"}
+                  disabled={!!busy}
+                  onChange={(event) => setKey(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && key.trim()) {
+                      event.preventDefault();
+                      saveKey();
+                    }
+                  }}
+                />
+                <button className="btn" disabled={!!busy || !key.trim()} onClick={saveKey}>
+                  {view.hasApiKey ? "更换" : "保存"}
+                </button>
+                {view.hasApiKey && (
+                  <button
+                    className="btn btn-ghost"
+                    disabled={!!busy}
+                    onClick={() => void save(() => api.agentClearApiKey())}
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>连接</strong>
+                <p>向模型服务发一条很短的请求，确认地址、密钥和模型名可用。</p>
+              </div>
+              <button className="btn btn-ghost btn-sm" disabled={!!busy || !view.hasApiKey} onClick={() => void test()}>
+                {busy === "test" ? "测试中…" : "测试模型"}
+              </button>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <label htmlFor="ai-allow-send">发送任务描述</label>
+                <p id="ai-allow-send-hint">
+                  允许玥玥把你的话、脱敏后的账号别名和时间表发给模型服务。关闭后只用本地规则。
+                  密码、令牌和完整日志无论如何都不会发送。
+                </p>
+              </div>
+              <label className="secondary-line">
+                允许发送任务描述
+                <span className="switch">
+                  <input
+                    id="ai-allow-send"
+                    type="checkbox"
+                    role="switch"
+                    aria-describedby="ai-allow-send-hint"
+                    checked={view.allowSend}
+                    disabled={!!busy}
+                    onChange={(event) => update({ allowSend: event.target.checked })}
+                  />
+                  <span className="track" />
+                </span>
+              </label>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <label htmlFor="ai-timeout">等待时间</label>
+                <p>模型超过这个时间没有回应，就改用本地规则处理。</p>
+              </div>
+              <select
+                id="ai-timeout"
+                className="ai-select"
+                value={view.timeoutSecs}
+                disabled={!!busy}
+                onChange={(event) => update({ timeoutSecs: Number(event.target.value) })}
+              >
+                {TIMEOUTS.map((seconds) => (
+                  <option key={seconds} value={seconds}>{seconds} 秒</option>
+                ))}
+              </select>
+            </div>
+          </>
+        )}
+
+        {message && (
+          <p className={`cloud-msg cloud-msg-${message.kind}`} role={message.kind === "error" ? "alert" : "status"}>
+            {message.text}
+          </p>
+        )}
+        <p className="cloud-note">所有写入操作都会先生成计划，等你确认后才执行。</p>
+      </div>
+    </>
+  );
+}

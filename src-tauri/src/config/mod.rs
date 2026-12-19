@@ -344,6 +344,13 @@ pub struct AppConfig {
     /// 走一遍 legacy 合成逻辑，凭空复活一条已删除的任务。
     #[serde(default)]
     pub window: WindowPrefs,
+    /// AI 管家（盒仔玥玥）的模型设置：预设、地址、模型名、是否允许发送、超时。
+    ///
+    /// 同样是纯附加字段，不需要升 `SCHEMA_VERSION`。模型密钥不在这里——它只放
+    /// 系统凭据库（见 `agent::settings`）。由 AI 设置命令维护，保存配置时后端
+    /// 以自己手里的为准，见 `save_config_core`。
+    #[serde(default)]
+    pub ai: crate::agent::settings::AiSettings,
 }
 
 fn default_true() -> bool {
@@ -363,6 +370,7 @@ impl Default for AppConfig {
             sleep_gap_secs: default_gap(),
             autostart: true,
             window: WindowPrefs::default(),
+            ai: crate::agent::settings::AiSettings::default(),
         }
     }
 }

@@ -3,6 +3,7 @@
 //! 从旧名 stepbot 升级过来时要处理两件事（详见 `migrate`）：数据目录搬家、
 //! 清掉旧自启注册表项。两者都在 setup 的最前面完成，早于读配置。
 
+pub mod agent;
 pub mod app_state;
 pub mod atomic;
 pub mod checkin;
@@ -277,6 +278,8 @@ pub fn run() {
                 .build(app)?;
 
             app.manage(state);
+            // AI 管家的会话与计划只在内存里；和 AppState 一样要在起线程之前就位
+            app.manage(agent::AgentState::default());
             tray_update::start(handle.clone());
 
             // 恢复上次的窗口尺寸/位置（首次启动 prefs 里没有坐标，直接跳过）。
@@ -450,6 +453,16 @@ pub fn run() {
             commands::open_log_file,
             commands::get_log_path,
             commands::set_window_dirty,
+            // AI 管家（盒仔玥玥）：设置与密钥、连接测试、会话与计划确认
+            commands::agent_get_settings,
+            commands::agent_update_settings,
+            commands::agent_set_api_key,
+            commands::agent_clear_api_key,
+            commands::agent_test_connection,
+            commands::agent_send,
+            commands::agent_preview,
+            commands::agent_confirm,
+            commands::agent_cancel,
             update::check_update,
             update::download_update,
             update::install_update,

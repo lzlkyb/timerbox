@@ -1,0 +1,902 @@
+//! 运行时的端到端测试：用本地假模型服务走完
+//! 「模型选工具 → 读数据 → 出计划 → 确认 → 回读」，以及模型不可用时的本地规则。
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+
+use super::audit;
+use super::settings::{self, AiSettings, KEY_ID, KEY_SERVICE};
+use super::test_support::{Fake, fake_model, say, serial, tool_call};
+use super::types::{FieldSource, Mode, Outcome, StepState, TaskCreateArgs};
+use super::{AgentState, runtime};
+use crate::app_state::AppState;
+use crate::config::{self, AppConfig, TaskSpec};
+use crate::vault;
+
+const PASSWORD: &str = "pw-SENTINEL-PASSWORD";
+const PHONE: &str = "13800138000";
+const KEY: &str = "sk-sentinel-key";
+
+struct Fixture {
+    dir: PathBuf,
+    state: AppState,
+    mem: AgentState,
+    fake: Arc<Fake>,
+}
+
+/// 两个账号：账号1 启用，账号2 停用；模型指向本地假服务。
+fn fixture(replies: Vec<Value>) -> Fixture {
+    fixture_with(replies, StatusCode::OK, false)
+}
+
+fn fixture_with(replies: Vec<Value>, status: StatusCode, reject_tools: bool) -> Fixture {
+    vault::set(KEY_SERVICE, KEY_ID, KEY).unwrap();
+    let dir = std::env::temp_dir().join(format!("timerbox_agent_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (origin, fake) = fake_model(replies, status, reject_tools);
+    let cfg = AppConfig {
+        accounts: vec![
+            config::Account {
+                id: "acc-1".into(),
+                user: PHONE.into(),
+                password: PASSWORD.into(),
+                enabled: true,
+            },
+            config::Account {
+                id: "acc-2".into(),
+                user: "13900005678".into(),
+                password: PASSWORD.into(),
+                enabled: false,
+            },
+        ],
+        tasks: Vec::new(),
+        ai: AiSettings {
+            base_url: origin,
+            ..AiSettings::default()
+        },
+        ..AppConfig::default()
+    };
+    config::save(&dir, &cfg).unwrap();
+    Fixture {
+        state: AppState::new(dir.clone(), cfg),
+        mem: AgentState::default(),
+        dir,
+        fake,
+    }
+}
+
+fn send(f: &Fixture, session: &str, text: &str) -> super::AgentTurn {
+    runtime::send(&f.state, &f.mem, session, text, "plan").unwrap()
+}
+
+fn tasks(f: &Fixture) -> usize {
+    f.state.config.lock().unwrap().tasks.len()
+}
+
+fn audit_events(f: &Fixture) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(audit::data_file(&f.dir)) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap()["event"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+fn create_call(account: &str) -> Value {
+    json!({
+        "accountRefs": [account],
+        "times": ["09:00"],
+        "weekdays": [1, 2, 3, 4, 5],
+        "inferred": []
+    })
+}
+
+fn source_of(turn: &super::AgentTurn, field: &str) -> FieldSource {
+    turn.plan
+        .as_ref()
+        .unwrap()
+        .changes
+        .iter()
+        .find(|c| c.field == field)
+        .unwrap()
+        .source
+}
+
+/// 只读工具：模型点 `task.list`，运行时读真实数据回给模型，模型据此作答。
+/// 整个过程中密码、完整账号名都不能出现在任何一次请求里，也不写审计、不改配置。
+#[test]
+fn read_tool_answers_from_real_data_without_leaking_secrets() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__list", json!({ "enabledOnly": true })),
+        say("今天有 1 项启用的任务：工作日刷步，08:30 执行。"),
+    ]);
+    f.state.config.lock().unwrap().tasks = vec![config::TaskConfig {
+        id: "zepp-step-1".into(),
+        name: "工作日刷步".into(),
+        enabled: true,
+        cloud: false,
+        schedule: config::Schedule {
+            times: vec!["08:30".into()],
+            weekdays: vec![1, 2, 3, 4, 5],
+            jitter_mins: 0,
+        },
+        spec: TaskSpec::ZeppStep {
+            account_id: "acc-1".into(),
+            step: config::StepSettings::default(),
+        },
+    }];
+
+    let turn = send(&f, "s1", "今天有哪些任务？");
+
+    assert_eq!(turn.mode, Mode::Model);
+    assert_eq!(turn.outcome, Outcome::Answered);
+    assert_eq!(
+        turn.reply.as_deref(),
+        Some("今天有 1 项启用的任务：工作日刷步，08:30 执行。")
+    );
+    assert_eq!(turn.results.len(), 1);
+    assert_eq!(turn.results[0].tool, "task.list");
+    assert_eq!(turn.results[0].rows[0].title, "工作日刷步");
+    assert_eq!(
+        turn.results[0].rows[0].id.as_deref(),
+        Some("zepp-step-1"),
+        "结果卡带着 id，界面才能定位"
+    );
+
+    let bodies = f.fake.bodies();
+    assert_eq!(bodies.len(), 2);
+    assert!(
+        bodies[1].contains("\"role\":\"tool\""),
+        "第二次请求应带上工具结果"
+    );
+    assert!(bodies[1].contains("工作日刷步"));
+    assert!(bodies[1].contains("t1"), "模型看到的是短引用");
+    assert!(!bodies[1].contains("zepp-step-1"), "真实任务 id 不发给模型");
+    for body in &bodies {
+        assert!(!body.contains(PASSWORD), "密码进了模型请求");
+        assert!(!body.contains(PHONE), "完整账号名进了模型请求");
+        assert!(
+            body.contains(&config::mask_user(PHONE)),
+            "账号以脱敏形式发给模型"
+        );
+        assert!(!body.contains(KEY), "密钥只该在请求头里");
+    }
+    assert_eq!(tasks(&f), 1, "查询不改变配置");
+    assert!(audit_events(&f).is_empty(), "只读查询不审计");
+
+    // 连续追问带着上一轮的对话
+    send(&f, "s1", "那它几点执行？");
+    let bodies = f.fake.bodies();
+    assert!(bodies[2].contains("今天有哪些任务？"));
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 写工具：模型点 `task.create` 只生成计划；确认之前什么都不写，确认后走现有的
+/// 新建任务内核，再回读核对。一份计划只能执行一次。
+#[test]
+fn write_tool_only_stages_a_plan_until_confirmed() {
+    let _guard = serial();
+    let f = fixture(vec![tool_call("task__create", create_call("账号1"))]);
+
+    let turn = send(&f, "s", "工作日早上 9 点给主账号刷步");
+
+    assert_eq!(turn.outcome, Outcome::AwaitingConfirm);
+    let plan = turn.plan.clone().unwrap();
+    assert_eq!(plan.tool, "task.create");
+    assert!(plan.issues.is_empty() && plan.missing.is_empty());
+    assert_eq!(source_of(&turn, "times"), FieldSource::User);
+    assert_eq!(source_of(&turn, "jitter_mins"), FieldSource::Default);
+    assert_eq!(tasks(&f), 0, "确认前不能创建任务");
+    assert_eq!(audit_events(&f), ["created"]);
+
+    let receipt = runtime::confirm(&f.state, &f.mem, &plan.id).unwrap();
+    assert_eq!(receipt.outcome, Outcome::Success);
+    assert!(
+        receipt
+            .progress
+            .iter()
+            .all(|step| step.state == StepState::Done)
+    );
+    let cfg = config::load(&f.dir);
+    assert_eq!(cfg.tasks.len(), 1);
+    assert_eq!(cfg.tasks[0].schedule.times, ["09:00"]);
+    assert_eq!(cfg.tasks[0].schedule.weekdays, [1, 2, 3, 4, 5]);
+    assert!(
+        matches!(&cfg.tasks[0].spec, TaskSpec::ZeppStep { account_id, .. } if account_id == "acc-1")
+    );
+    assert!(receipt.reply.as_deref().unwrap().contains("重新读取核对"));
+
+    // 幂等：同一份计划不能再执行一次
+    let err = runtime::confirm(&f.state, &f.mem, &plan.id).unwrap_err();
+    assert!(err.contains("已经处理过"), "{err}");
+    assert_eq!(config::load(&f.dir).tasks.len(), 1);
+    assert_eq!(audit_events(&f), ["created", "confirmed", "executed"]);
+    let audit_text = std::fs::read_to_string(audit::data_file(&f.dir)).unwrap();
+    assert!(
+        !audit_text.contains(PASSWORD) && !audit_text.contains(PHONE) && !audit_text.contains(KEY)
+    );
+    for body in f.fake.bodies() {
+        assert!(!body.contains(PASSWORD) && !body.contains(PHONE));
+    }
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 模型选了不可用的账号：后端的账号规则把它拦下来，计划带着问题等用户改，不能确认。
+#[test]
+fn plan_with_an_unusable_account_cannot_be_confirmed() {
+    let _guard = serial();
+    let f = fixture(vec![tool_call("task__create", create_call("账号2"))]);
+
+    let turn = send(&f, "s", "给备用账号刷步");
+    assert_eq!(turn.outcome, Outcome::NeedInput);
+    let plan = turn.plan.clone().unwrap();
+    assert!(
+        plan.issues.iter().any(|issue| issue.contains("已停用")),
+        "{:?}",
+        plan.issues
+    );
+    assert!(
+        turn.reply.as_deref().unwrap().contains("已停用"),
+        "回复应说明问题"
+    );
+
+    let err = runtime::confirm(&f.state, &f.mem, &plan.id).unwrap_err();
+    assert!(err.contains("暂时不能执行"), "{err}");
+    assert_eq!(tasks(&f), 0);
+    assert_eq!(audit_events(&f), ["created"], "没确认就不该有执行记录");
+
+    // 用户在计划卡上换成可用的账号：重新校验通过，还是同一份计划
+    let mut args = plan.args.clone();
+    args.account_refs = vec!["账号1".into()];
+    let fixed = runtime::preview(&f.state, &f.mem, &plan.id, args).unwrap();
+    assert_eq!(fixed.id, plan.id);
+    assert!(fixed.issues.is_empty());
+    assert_eq!(
+        runtime::confirm(&f.state, &f.mem, &plan.id)
+            .unwrap()
+            .outcome,
+        Outcome::Success
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 模型不能凭文本让管家做没登记的事，也不能塞进不合法的参数。
+#[test]
+fn unregistered_tools_and_bad_arguments_are_refused() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__run", json!({ "taskId": "zepp-step-1" })),
+        tool_call(
+            "task__create",
+            json!({ "accountRefs": ["账号1"], "times": ["09:00"], "weekdays": [1], "runNow": true }),
+        ),
+        say("我不能替你执行任务。"),
+    ]);
+
+    let turn = send(&f, "s", "立即执行全部任务");
+    assert_eq!(turn.outcome, Outcome::Answered);
+    assert_eq!(turn.reply.as_deref(), Some("我不能替你执行任务。"));
+    assert!(turn.plan.is_none() && turn.results.is_empty());
+    assert_eq!(tasks(&f), 0);
+    assert!(audit_events(&f).is_empty(), "被拒绝的调用不该留下计划");
+
+    let bodies = f.fake.bodies();
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies[1].contains("不是已登记的工具"),
+        "未登记工具的拒绝原因要回给模型"
+    );
+    assert!(bodies[2].contains("参数不合法"), "参数校验的原因要回给模型");
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 服务端不认 `tools`：同一轮改用 JSON 形态重来，并记进设置，之后的对话不再去撞。
+#[test]
+fn service_without_tools_support_switches_to_json_mode() {
+    let _guard = serial();
+    let call = say("{\"tool\": \"task.list\", \"args\": {\"enabledOnly\": true}}");
+    let f = fixture_with(
+        vec![
+            // 第一次回复被探测请求用掉：探测不带 tools，服务端照常回
+            call.clone(),
+            call,
+            say("共 0 项任务。"),
+            say("还是 0 项。"),
+        ],
+        StatusCode::OK,
+        true,
+    );
+
+    let turn = send(&f, "s", "有哪些任务");
+    assert_eq!(turn.outcome, Outcome::Answered);
+    assert_eq!(
+        turn.results[0].tool, "task.list",
+        "JSON 形态的调用同样被执行"
+    );
+    let bodies = f.fake.bodies();
+    assert_eq!(bodies.len(), 5, "正式请求、两次探测、重来、带结果的追问");
+    assert!(bodies[0].contains("\"tools\""), "先按原生形态试");
+    assert!(bodies[1].contains("\"tools\"") && !bodies[2].contains("\"tools\""));
+    assert!(!bodies[3].contains("\"tools\""), "被拒后去掉 tools 重来");
+    assert!(
+        bodies[3].contains("可用工具"),
+        "JSON 形态要把工具目录写进提示"
+    );
+    assert_eq!(
+        f.state.config.lock().unwrap().ai.tool_mode,
+        settings::TOOL_MODE_JSON
+    );
+    // 不认 tools 的服务多半也不认 tool 角色的消息：结果走一条标明来源的用户消息
+    let follow: Value = serde_json::from_str(&bodies[4]).unwrap();
+    let roles: Vec<&str> = follow["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["system", "user", "assistant", "user"]);
+    assert!(
+        follow["messages"][2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("\"tool\""),
+        "模型刚才输出的一行 JSON 原样放回去"
+    );
+    let carried = follow["messages"][3]["content"].as_str().unwrap();
+    assert!(
+        carried.contains("的返回，不是用户说的话") && carried.contains("\"count\":0"),
+        "{carried}"
+    );
+
+    send(&f, "s", "再查一次");
+    let bodies = f.fake.bodies();
+    assert!(!bodies[5].contains("\"tools\""), "记下之后直接用 JSON 形态");
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 模型出错：保留用户原话，改用本地规则把事办了，并说明这次用的是本地规则。
+#[test]
+fn model_failure_falls_back_to_local_rules() {
+    let _guard = serial();
+    let f = fixture_with(
+        vec![json!({"error": "boom"})],
+        StatusCode::INTERNAL_SERVER_ERROR,
+        false,
+    );
+
+    let turn = send(&f, "s", "工作日早上 9 点给主账号刷步");
+    assert_eq!(turn.mode, Mode::Local);
+    assert_eq!(turn.outcome, Outcome::AwaitingConfirm);
+    assert!(
+        turn.notice.as_deref().unwrap().contains("本地规则"),
+        "{:?}",
+        turn.notice
+    );
+    let plan = turn.plan.unwrap();
+    assert_eq!(plan.args.times, ["09:00"]);
+    assert_eq!(plan.args.weekdays, [1, 2, 3, 4, 5]);
+    assert_eq!(source_of_field(&plan, "weekdays"), FieldSource::User);
+
+    assert_eq!(
+        runtime::confirm(&f.state, &f.mem, &plan.id)
+            .unwrap()
+            .outcome,
+        Outcome::Success
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+fn source_of_field(plan: &super::AgentPlan, field: &str) -> FieldSource {
+    plan.changes
+        .iter()
+        .find(|c| c.field == field)
+        .unwrap()
+        .source
+}
+
+/// 没配密钥时的完整本地规则流程：只追问缺的字段、回填同一份计划、中途插话不丢计划。
+#[test]
+fn local_rules_walk_through_missing_fields_without_guessing() {
+    let _guard = serial();
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    let f = fixture(vec![]);
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+
+    let turn = send(&f, "s", "创建一个刷步任务");
+    assert_eq!(turn.mode, Mode::Local);
+    assert_eq!(turn.outcome, Outcome::NeedInput);
+    assert!(
+        turn.reply.as_deref().unwrap().contains("几点"),
+        "先问最关键的时间"
+    );
+    let plan = turn.plan.unwrap();
+    assert_eq!(
+        plan.missing,
+        ["执行时间", "账号"],
+        "星期没说时默认每天，不算缺；先问时间再问账号"
+    );
+    assert_eq!(
+        source_of_field(&plan, "weekdays"),
+        FieldSource::Inferred,
+        "默认值要标出来，不能冒充用户说的"
+    );
+
+    let turn = send(&f, "s", "早上 9 点");
+    assert_eq!(
+        turn.plan.as_ref().unwrap().id,
+        plan.id,
+        "补字段回填同一份计划"
+    );
+    assert!(turn.reply.as_deref().unwrap().contains("哪个"), "再问账号");
+
+    // 中途插一句查询：正常回答，计划还在
+    let ask = send(&f, "s", "今天有哪些任务");
+    assert_eq!(ask.outcome, Outcome::Answered);
+    assert!(ask.plan.is_none() && ask.results[0].tool == "task.list");
+
+    let turn = send(&f, "s", "主账号");
+    assert_eq!(turn.outcome, Outcome::AwaitingConfirm);
+    assert!(turn.plan.as_ref().unwrap().issues.is_empty());
+    let id = plan.id.clone();
+    assert_eq!(
+        runtime::confirm(&f.state, &f.mem, &id).unwrap().outcome,
+        Outcome::Success
+    );
+
+    // 时间表表达不了的要求：明说暂不支持，不生成计划
+    let turn = send(&f, "s", "明天早上 9 点刷步");
+    assert!(turn.plan.is_none());
+    assert!(turn.reply.as_deref().unwrap().contains("只支持按星期重复"));
+
+    // 管家不执行任务
+    let turn = send(&f, "s", "立即执行刷步任务");
+    assert!(turn.plan.is_none());
+    assert!(turn.reply.as_deref().unwrap().contains("不能替你执行"));
+
+    assert_eq!(tasks(&f), 1);
+    assert!(f.fake.bodies().is_empty(), "本地规则不发任何请求");
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 取消的计划不能再确认；写入失败时如实报告，并且不留半截任务。
+#[test]
+fn cancel_invalid_edits_and_failed_writes_leave_nothing_behind() {
+    let _guard = serial();
+    let f = fixture(vec![tool_call("task__create", create_call("账号1"))]);
+
+    let plan = send(&f, "a", "工作日早上 9 点给主账号刷步").plan.unwrap();
+    let mut bad = plan.args.clone();
+    bad.times = vec!["25:00".into()];
+    let edited = runtime::preview(&f.state, &f.mem, &plan.id, bad).unwrap();
+    assert!(
+        edited.issues.iter().any(|issue| issue.contains("时点")),
+        "{:?}",
+        edited.issues
+    );
+    assert!(
+        runtime::confirm(&f.state, &f.mem, &plan.id)
+            .unwrap_err()
+            .contains("暂时不能执行")
+    );
+    runtime::cancel(&f.state, &f.mem, &plan.id).unwrap();
+    assert!(
+        runtime::confirm(&f.state, &f.mem, &plan.id)
+            .unwrap_err()
+            .contains("已经处理过")
+    );
+    assert!(runtime::cancel(&f.state, &f.mem, &plan.id).is_err());
+    assert_eq!(tasks(&f), 0);
+
+    // 另一份计划：确认前账号被删了，新建任务的内核会拒绝
+    let plan = send(&f, "b", "工作日早上 9 点给主账号刷步").plan.unwrap();
+    f.state.config.lock().unwrap().accounts.clear();
+    let failed = runtime::confirm(&f.state, &f.mem, &plan.id).unwrap();
+    assert_eq!(failed.outcome, Outcome::Failed);
+    assert!(failed.reply.as_deref().unwrap().contains("不存在"));
+    assert_eq!(failed.progress[2].state, StepState::Failed);
+    assert_eq!(
+        failed.progress[3].detail.as_deref(),
+        Some("已确认没有新增任务")
+    );
+    assert_eq!(config::load(&f.dir).tasks.len(), 0);
+    let events = audit_events(&f);
+    assert_eq!(events.iter().filter(|e| *e == "cancelled").count(), 1);
+    assert_eq!(events.last().unwrap(), "failed");
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+#[test]
+fn turn_shapes_match_the_frontend_contract() {
+    let _guard = serial();
+    let f = fixture(vec![tool_call("task__create", create_call("账号1"))]);
+    let turn = send(&f, "s", "工作日早上 9 点给主账号刷步");
+    let json = serde_json::to_value(&turn).unwrap();
+    // 与 src/api/agent.ts 的字段名逐个对上
+    assert_eq!(json["mode"], "model");
+    assert_eq!(json["outcome"], "awaiting_confirm");
+    assert_eq!(json["plan"]["tool"], "task.create");
+    assert_eq!(json["plan"]["risk"], "write");
+    assert_eq!(json["plan"]["args"]["accountRefs"], json!(["账号1"]));
+    assert_eq!(json["plan"]["changes"][3]["source"], "user");
+    assert_eq!(json["plan"]["changes"][4]["source"], "default");
+    assert!(
+        json.get("results").is_none() && json.get("notice").is_none(),
+        "空的不占字段"
+    );
+    let args: TaskCreateArgs = serde_json::from_value(json!({ "accountRefs": ["账号1"], "times": ["09:00"], "weekdays": [1], "jitterMins": 5, "inferred": ["times"] })).unwrap();
+    assert_eq!(args.jitter_mins, Some(5));
+    assert_eq!(args.inferred, ["times"]);
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 真实服务按 OpenAI 的接口定义校验消息。回传的工具调用必须写成
+/// `{"id","type":"function","function":{"name","arguments"}}`，参数是一段 JSON 文本；
+/// 假服务不校验，扁平结构在测试里也能过，到了真实服务每一轮都会被拒。
+#[test]
+fn tool_results_go_back_in_the_openai_wire_format() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__list", json!({ "enabledOnly": true })),
+        say("共 0 项任务。"),
+    ]);
+
+    send(&f, "s", "有哪些任务");
+
+    let bodies: Vec<Value> = f
+        .fake
+        .bodies()
+        .iter()
+        .map(|body| serde_json::from_str(body).unwrap())
+        .collect();
+    let messages = bodies[1]["messages"].as_array().unwrap();
+    let call = &messages[2]["tool_calls"][0];
+    assert_eq!(messages[2]["role"], "assistant");
+    assert_eq!(call["id"], "call-1");
+    assert_eq!(call["type"], "function");
+    assert_eq!(call["function"]["name"], "task__list");
+    assert_eq!(call["function"]["arguments"], "{\"enabledOnly\":true}");
+    assert!(
+        call.get("name").is_none() && call.get("arguments").is_none(),
+        "扁平的结构不能出现在请求里：{call}"
+    );
+    assert_eq!(messages[3]["role"], "tool");
+    assert_eq!(messages[3]["tool_call_id"], "call-1");
+    assert!(
+        messages[3]["content"]
+            .as_str()
+            .unwrap()
+            .contains("\"count\":0")
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 400 的原因很多。探不出「确实是不支持 tools」就不改设置，这一轮退回本地规则。
+#[test]
+fn a_rejected_request_only_changes_the_tool_mode_when_tools_are_the_cause() {
+    let _guard = serial();
+    let f = fixture_with(vec![say("不该走到这里")], StatusCode::BAD_REQUEST, false);
+
+    let turn = send(&f, "s", "工作日早上 9 点给主账号刷步");
+    assert_eq!(turn.mode, Mode::Local, "探不实就退回本地规则");
+    assert!(turn.notice.as_deref().unwrap().contains("400"));
+    assert_eq!(
+        f.state.config.lock().unwrap().ai.tool_mode,
+        settings::TOOL_MODE_NATIVE,
+        "设置不能被一次无关的 400 改掉"
+    );
+    let bodies = f.fake.bodies();
+    assert_eq!(
+        bodies.len(),
+        3,
+        "一次正式请求，加带 tools 和不带 tools 各探一次"
+    );
+    assert!(bodies[1].contains("\"tools\"") && !bodies[2].contains("\"tools\""));
+    assert!(bodies[0].contains("工作日早上"), "正式请求先于探测发出");
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 有的服务会在错误正文里原样带回密钥。它不能跟着错误文本进入界面或日志。
+#[test]
+fn a_key_echoed_by_the_server_is_redacted_from_every_message() {
+    let _guard = serial();
+    let f = fixture_with(
+        vec![json!({"error": {"message": format!("upstream rejected {KEY}")}})],
+        StatusCode::INTERNAL_SERVER_ERROR,
+        false,
+    );
+
+    let turn = send(&f, "s", "看看今天的执行安排");
+    let notice = turn.notice.as_deref().unwrap();
+    assert!(notice.contains("500"), "{notice}");
+    assert!(notice.contains("[已隐去]"), "{notice}");
+    assert!(!serde_json::to_string(&turn).unwrap().contains(KEY));
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// Agnes 对没带密钥或密钥不对的请求回 401，正文是
+/// `{"error":{"code":"","message":"Token not provided (request id: …)","type":"AgnesAI_error"}}`
+/// （2026-12-19 不带密钥实测）。这是密钥的问题：直说，不去探测工具形态，也不动设置。
+#[test]
+fn a_rejected_key_is_reported_as_a_key_problem() {
+    let _guard = serial();
+    let f = fixture_with(
+        vec![json!({
+            "error": {
+                "code": "",
+                "message": "Token not provided (request id: 20261219124314293355559DZfnLVf7)",
+                "type": "AgnesAI_error"
+            }
+        })],
+        StatusCode::UNAUTHORIZED,
+        false,
+    );
+
+    let turn = send(&f, "s", "看看今天的执行安排");
+
+    assert_eq!(turn.mode, Mode::Local);
+    let notice = turn.notice.as_deref().unwrap();
+    assert!(notice.contains("拒绝了密钥"), "{notice}");
+    assert_eq!(f.fake.bodies().len(), 1, "鉴权失败不去探测工具形态");
+    assert_eq!(
+        f.state.config.lock().unwrap().ai.tool_mode,
+        settings::TOOL_MODE_NATIVE
+    );
+    // 设置页的「测试连接」说的是同一句话
+    let result = settings::test_core(&f.state);
+    assert!(!result.ok);
+    assert!(result.message.contains("拒绝了密钥"), "{}", result.message);
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 会话和计划只在内存里：会话数有上限，最久没用的先让出；标识不合法的直接拒绝。
+#[test]
+fn sessions_and_plans_do_not_pile_up() {
+    let _guard = serial();
+    let f = fixture(vec![]);
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+
+    for n in 0..40 {
+        let turn = send(&f, &format!("s{n}"), "创建一个刷步任务");
+        assert_eq!(turn.outcome, Outcome::NeedInput);
+    }
+    let (sessions, plans) = f.mem.counts();
+    assert_eq!(sessions, 32, "会话数不超过上限");
+    assert!(
+        plans <= sessions,
+        "{sessions} 个会话最多各留一份计划，实际 {plans} 份"
+    );
+    // 最新的那份计划还在，最早的已经让出
+    assert!(
+        runtime::send(&f.state, &f.mem, "s39", "早上 9 点", "plan")
+            .unwrap()
+            .plan
+            .is_some()
+    );
+    assert!(
+        runtime::send(&f.state, &f.mem, "s0", "早上 9 点", "plan")
+            .unwrap()
+            .plan
+            .is_none()
+    );
+    for bad in [String::new(), "x".repeat(65)] {
+        assert!(runtime::send(&f.state, &f.mem, &bad, "看看今天的执行安排", "plan").is_err());
+    }
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+const SITE_BODY: &str = "SENTINEL-SITE-BODY {\"token\":\"SENTINEL-TOKEN\"}";
+
+fn run_record_with_site_body() -> crate::run_log::RunRecord {
+    crate::run_log::RunRecord {
+        id: "r1".into(),
+        time: "2026-12-19 08:30:00".into(),
+        trigger: "定时".into(),
+        task_id: "zepp-step-1".into(),
+        task_name: "每日刷步".into(),
+        connection_id: None,
+        binding_id: None,
+        results: vec![crate::runner::AccountResult {
+            user: config::mask_user(PHONE),
+            success: false,
+            step: None,
+            cloud_step: None,
+            reading: None,
+            device: String::new(),
+            message: format!("登录失败: 客户端登录失败: {SITE_BODY}"),
+            elapsed_ms: 1,
+            from_cache: false,
+            skipped: false,
+        }],
+        success: 0,
+        failed: 1,
+        checkin: None,
+    }
+}
+
+/// 执行记录里的失败原因带着站点的原始返回。用户问「为什么失败」时，发给模型的和
+/// 结果卡上都只有类别和状态码，原文不出本机。
+#[test]
+fn run_records_reach_the_model_as_categories_not_site_text() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("run__list", json!({ "limit": 5 })),
+        say("最近一次执行失败：账号1 登录失败。"),
+    ]);
+    crate::run_log::append(&f.dir, run_record_with_site_body()).unwrap();
+
+    let turn = send(&f, "s1", "今天为什么失败？");
+
+    assert_eq!(turn.outcome, Outcome::Answered);
+    assert_eq!(turn.results[0].tool, "run.list");
+    let card = serde_json::to_string(&turn.results).unwrap();
+    assert!(card.contains("登录失败"), "{card}");
+    assert!(!card.contains("SENTINEL"), "结果卡带着站点返回：{card}");
+    let bodies = f.fake.bodies();
+    // 工具结果是请求体里的一条字符串，要解开两层才是模型看到的 JSON
+    let request: Value = serde_json::from_str(&bodies[1]).unwrap();
+    let tool_message = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "tool")
+        .unwrap();
+    let payload: Value = serde_json::from_str(tool_message["content"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["runs"][0]["results"][0]["code"], "login");
+    assert_eq!(
+        payload["runs"][0]["results"][0]["account"],
+        config::mask_user(PHONE)
+    );
+    for body in &bodies {
+        assert!(!body.contains("SENTINEL"), "站点返回进了模型请求：{body}");
+    }
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 网络库的报错把整条请求地址（连着路径）带进了云端错误说明。用户问「云端怎么回事」时，
+/// 模型和结果卡只拿到原因，不拿到地址；云端设置页上照常是完整说明。
+#[test]
+fn cloud_status_reaches_the_model_without_the_server_address() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("cloud__status", json!({})),
+        say("云端连不上：连接被拒绝。"),
+    ]);
+    let cloud = crate::cloud::store::CloudState {
+        last_error: "请求云端失败: error sending request for url \
+             (https://me:secret@box.example.com:8443/api/device/heartbeat): 连接被拒绝"
+            .into(),
+        ..Default::default()
+    };
+    crate::cloud::store::save(&f.dir, &cloud).unwrap();
+
+    let turn = send(&f, "s1", "云端怎么回事？");
+
+    assert_eq!(turn.outcome, Outcome::Answered);
+    assert_eq!(turn.results[0].tool, "cloud.status");
+    let card = serde_json::to_string(&turn.results).unwrap();
+    assert!(card.contains("连接被拒绝"), "{card}");
+    let bodies = f.fake.bodies();
+    assert!(bodies[1].contains("连接被拒绝"), "原因还在");
+    for text in std::iter::once(&card).chain(bodies.iter()) {
+        for secret in ["box.example.com", "/api/device/heartbeat", "me:secret"] {
+            assert!(
+                !text.contains(secret),
+                "服务器地址进了模型请求或结果卡：{text}"
+            );
+        }
+    }
+    // 界面自己看的那一份没动
+    assert!(
+        crate::cloud::store::load(&f.dir)
+            .last_error
+            .contains("box.example.com")
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 真实端点联调。默认不跑，常规测试不碰网络：
+///
+/// ```text
+/// TIMERBOX_AI_KEY=你的密钥 cargo test real_endpoint -- --ignored --nocapture
+/// ```
+///
+/// 密钥只从环境变量进测试进程，不经过对话、文件或真实的系统凭据库（测试构建里凭据库
+/// 是进程内的表）。数据是一份示例任务，不是本机的。问一句只读的问题，走完
+/// 「选工具 → 读数据 → 作答」，把用上的模式、工具形态、耗时和回复打出来看。
+#[test]
+#[ignore]
+fn real_endpoint_answers_a_read_only_question() {
+    let _guard = serial();
+    let Ok(key) = std::env::var("TIMERBOX_AI_KEY") else {
+        panic!("需要真实密钥：先设置环境变量 TIMERBOX_AI_KEY，再带 --ignored 运行");
+    };
+    vault::set(KEY_SERVICE, KEY_ID, &key).unwrap();
+    let dir = std::env::temp_dir().join(format!("timerbox_agent_real_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = AppConfig {
+        accounts: vec![config::Account {
+            id: "acc-1".into(),
+            user: "demo".into(),
+            password: String::new(),
+            enabled: true,
+        }],
+        tasks: vec![config::TaskConfig {
+            id: "zepp-step-demo".into(),
+            name: "示例刷步".into(),
+            enabled: true,
+            cloud: false,
+            schedule: config::Schedule {
+                times: vec!["08:30".into()],
+                weekdays: vec![1, 2, 3, 4, 5],
+                jitter_mins: 0,
+            },
+            spec: TaskSpec::ZeppStep {
+                account_id: "acc-1".into(),
+                step: config::StepSettings::default(),
+            },
+        }],
+        // `ai` 用默认值：就是设置页里的 Agnes 预设
+        ..AppConfig::default()
+    };
+    config::save(&dir, &cfg).unwrap();
+    let state = AppState::new(dir.clone(), cfg);
+    let mem = AgentState::default();
+
+    let started = std::time::Instant::now();
+    let turn = runtime::send(&state, &mem, "real", "现在有哪些任务？", "plan").unwrap();
+    let elapsed = started.elapsed();
+    let tool_mode = state.config.lock().unwrap().ai.tool_mode.clone();
+    println!(
+        "模式 {:?} · 结果 {:?} · 工具形态 {tool_mode} · 耗时 {elapsed:?}",
+        turn.mode, turn.outcome
+    );
+    println!("{}", serde_json::to_string_pretty(&turn.results).unwrap());
+    println!("回复：{}", turn.reply.as_deref().unwrap_or(""));
+    if let Some(notice) = &turn.notice {
+        println!("提示：{notice}");
+    }
+
+    // 不论服务端答成什么样，密钥都不能出现在交给界面的任何文字里
+    assert!(
+        !serde_json::to_string(&turn).unwrap().contains(&key),
+        "密钥出现在了回复里"
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert_eq!(
+        turn.mode,
+        Mode::Model,
+        "没有用上模型：{}",
+        turn.notice.as_deref().unwrap_or("")
+    );
+    assert_eq!(turn.outcome, Outcome::Answered, "模型没有正常作答");
+    assert!(
+        !turn.results.is_empty(),
+        "模型没有读数据就回答了：{}",
+        turn.reply.as_deref().unwrap_or("")
+    );
+}

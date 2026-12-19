@@ -55,7 +55,7 @@ pub struct CloudCred {
     pub current: String,
 }
 
-pub(super) fn view(st: &CloudState, cfg: &AppConfig) -> CloudView {
+pub(crate) fn view(st: &CloudState, cfg: &AppConfig) -> CloudView {
     CloudView {
         origin: st.origin.clone(),
         default_origin: store::DEFAULT_ORIGIN.to_string(),
@@ -157,8 +157,14 @@ fn origin_insecure(st: &CloudState) -> bool {
 
 #[tauri::command]
 pub fn get_cloud_state(state: State<AppState>) -> CloudView {
+    cloud_view(&state)
+}
+
+/// 云端状态的只读快照。AI 管家只拿这份视图做投影，不接触 `CloudState`——
+/// 那里面有设备令牌和账号令牌。
+pub(crate) fn cloud_view(state: &AppState) -> CloudView {
     let st = store::load(&state.data_dir);
-    view(&st, &cfg_of(&state))
+    view(&st, &cfg_of(state))
 }
 
 /// 用户主动选择云端功能后才登录，并在同一步完成当前设备登记。

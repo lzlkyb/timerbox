@@ -22,7 +22,8 @@ pub async fn get_status(app: AppHandle) -> Result<serde_json::Value, String> {
         .map_err(|e| e.to_string())?
 }
 
-fn status_snapshot(state: &AppState) -> Result<serde_json::Value, String> {
+/// 状态快照的内核。AI 管家的只读工具也从这里取，和界面看到的是同一份数据。
+pub(crate) fn status_snapshot(state: &AppState) -> Result<serde_json::Value, String> {
     // 从同一份调度快照取最早时间，避免跨过执行点时与任务列表不一致。
     let times = state.sched.next_run_map();
     let next_run_at = times.iter().filter_map(|(_, ts)| *ts).min();

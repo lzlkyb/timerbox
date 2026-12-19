@@ -9,6 +9,7 @@
 //! 「改配置」和「刷步执行」混在一起，改一处要先读完全文才敢动手。
 
 mod account_cmds;
+mod agent_cmds;
 mod checkin_cmds;
 mod cloud_admin;
 mod cloud_cmds;
@@ -21,6 +22,7 @@ mod task_cmds;
 mod zepp_cmds;
 
 pub use account_cmds::*;
+pub use agent_cmds::*;
 pub use checkin_cmds::*;
 pub use cloud_admin::*;
 pub use cloud_cmds::*;
@@ -31,3 +33,8 @@ pub use status_cmds::*;
 pub use system_cmds::*;
 pub use task_cmds::*;
 pub use zepp_cmds::*;
+
+// AI 管家复用的只读内核与校验：和界面走同一份逻辑，不在别处再抄一遍。
+pub(crate) use cloud_cmds::cloud_view;
+pub(crate) use status_cmds::status_snapshot;
+pub(crate) use task_cmds::{resolve_accounts, validate_schedule, validate_task_name};

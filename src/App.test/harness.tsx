@@ -3,6 +3,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
   Account,
+  AgentSettingsPatch,
+  AgentSettingsView,
+  AgentTestResult,
   AppConfig,
   AppCloudDashboard,
   CheckinResult,
@@ -165,6 +168,42 @@ export interface Backend {
   cloudDashboard?: AppCloudDashboard;
   cloudAdmin?: CloudAdminOverview;
   cloudAdminError?: string;
+  /** AI 管家的设置视图；没给的部分按「没配密钥、只用本地规则」 */
+  ai?: Partial<AgentSettingsView>;
+  /** 「测试连接」的结果；不给就是连接成功 */
+  aiTest?: AgentTestResult;
+  /** 保存密钥被后端拒绝时给的原因：有值就拒绝 */
+  aiKeyError?: string;
+  /** 保存 AI 设置被后端拒绝时给的原因：有值就拒绝 */
+  aiPatchError?: string;
+}
+
+/** AI 管家设置的默认视图：还没配密钥，只用本地规则。 */
+export function aiDefaults(): AgentSettingsView {
+  return {
+    preset: "agnes",
+    baseUrl: "https://apihub.agnes-ai.com/v1",
+    model: "agnes-3.0-flash",
+    allowSend: true,
+    toolMode: "native",
+    timeoutSecs: 30,
+    hasApiKey: false,
+    mode: "local",
+    reason: "需要配置密钥：当前只用本地规则",
+  };
+}
+
+function aiView(): AgentSettingsView {
+  return { ...aiDefaults(), ...backend.ai };
+}
+
+/** 与后端一致：有没有密钥、允不允许发送，决定实际用的是模型还是本地规则。 */
+function withAiMode(view: AgentSettingsView): AgentSettingsView {
+  if (!view.allowSend) {
+    return { ...view, mode: "local", reason: "已关闭「允许发送任务描述」，当前只用本地规则" };
+  }
+  if (!view.hasApiKey) return { ...view, mode: "local", reason: aiDefaults().reason };
+  return { ...view, mode: "model", reason: "" };
 }
 
 /** 假后端手里的东西。测试改它，就相当于后端那边的状态变了。 */
@@ -578,6 +617,36 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       return [];
     case "run_task":
       return null;
+    // ---------- AI 管家 ----------
+    case "agent_get_settings":
+      return aiView();
+    case "agent_update_settings": {
+      if (backend.aiPatchError) throw backend.aiPatchError;
+      const patch = args.patch as AgentSettingsPatch;
+      const next = { ...aiView(), ...patch };
+      // 与后端一致：切回内置预设时地址和模型名跟着回去
+      if (patch.preset === "agnes") {
+        next.baseUrl = aiDefaults().baseUrl;
+        next.model = aiDefaults().model;
+      }
+      backend.ai = withAiMode(next);
+      return { ...backend.ai };
+    }
+    case "agent_set_api_key":
+      if (backend.aiKeyError) throw backend.aiKeyError;
+      // 密钥不进假后端的状态：视图里只有「配置过没有」
+      backend.ai = withAiMode({ ...aiView(), hasApiKey: true });
+      return { ...backend.ai };
+    case "agent_clear_api_key":
+      backend.ai = withAiMode({ ...aiView(), hasApiKey: false });
+      return { ...backend.ai };
+    case "agent_test_connection": {
+      const result: AgentTestResult = backend.aiTest ?? {
+        ok: true, latencyMs: 812, model: aiView().model, toolMode: "native", message: "连接成功。",
+      };
+      if (result.ok && result.toolMode) backend.ai = { ...aiView(), toolMode: result.toolMode };
+      return result;
+    }
     default:
       return null;
   }

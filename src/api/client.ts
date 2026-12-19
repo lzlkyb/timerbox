@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
+import type {
+  AgentPage, AgentPlan, AgentSettingsPatch, AgentSettingsView, AgentTestResult, AgentTurn, TaskCreateArgs,
+} from "./agent";
 import type { AppCloudDashboard, AppConfig, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
 
 export const api = {
@@ -241,6 +244,25 @@ export const api = {
    */
   setTaskCloud: (id: string, enabled: boolean) =>
     invoke<void>("set_task_cloud", { id, enabled }),
+  // ---------- AI 管家（盒仔玥玥） ----------
+  /** 模型设置。密钥只以「是否已配置」出现 */
+  agentGetSettings: () => invoke<AgentSettingsView>("agent_get_settings"),
+  agentUpdateSettings: (patch: AgentSettingsPatch) =>
+    invoke<AgentSettingsView>("agent_update_settings", { patch }),
+  /** 密钥只进不出：写入系统凭据后返回的设置里只有 hasApiKey */
+  agentSetApiKey: (key: string) => invoke<AgentSettingsView>("agent_set_api_key", { key }),
+  agentClearApiKey: () => invoke<AgentSettingsView>("agent_clear_api_key"),
+  /** 用保存的设置和密钥真发一条很短的请求 */
+  agentTestConnection: () => invoke<AgentTestResult>("agent_test_connection"),
+  /** 一轮对话。只读工具直接执行；写工具只返回计划，等确认 */
+  agentSend: (input: { sessionId: string; text: string; page: AgentPage }) =>
+    invoke<AgentTurn>("agent_send", input),
+  /** 用户在计划卡上改了字段：重新校验并更新计划，不产生副作用 */
+  agentPreview: (planId: string, args: TaskCreateArgs) =>
+    invoke<AgentPlan>("agent_preview", { planId, args }),
+  /** 执行一份已确认的计划。只能执行一次，执行后回读核对 */
+  agentConfirm: (planId: string) => invoke<AgentTurn>("agent_confirm", { planId }),
+  agentCancel: (planId: string) => invoke<void>("agent_cancel", { planId }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
   logFrontendError: (message: string, stack: string) =>

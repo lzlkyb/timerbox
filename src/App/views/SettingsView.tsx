@@ -11,6 +11,7 @@ import type { CloudCtl } from "../useCloud";
 import type { UpdateController } from "../../useUpdate";
 import ConfirmDialog from "../../ConfirmDialog";
 import SettingsAbout from "./SettingsAbout";
+import AiSettings from "./AiSettings";
 import { isMacRuntime } from "../macWindow";
 
 interface Props {
@@ -154,6 +155,8 @@ export default function SettingsView({
           </div>
         </div>
       </div>
+
+      <AiSettings active={active} />
 
       <div className="panel settings-list cloud-panel" aria-labelledby="cloud-heading">
         <div className="setting-row">
