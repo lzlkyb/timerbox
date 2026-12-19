@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::audit;
 use super::context::{self, RunView, Snapshot, TaskView};
 use super::local_rules::{self, Intent};
-use super::model::{self, ApiKey, ChatMessage, ChatRequest, ModelClient, ToolCall};
+use super::model::{self, ChatMessage, ChatRequest, ModelClient, ToolCall};
 use super::registry;
 use super::settings;
 use super::types::*;
@@ -44,6 +44,8 @@ const WEEKDAY_LABEL: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六
 #[derive(Default)]
 pub struct AgentState {
     mem: Mutex<Memory>,
+    /// 已配对的云端能不能转发模型请求：问过一次的结果留一阵子，见 `settings::resolve`
+    pub(super) cloud_ai: Mutex<Option<super::settings::CachedAi>>,
 }
 
 #[derive(Default)]
@@ -271,28 +273,29 @@ pub fn send(
         return Err("会话标识不合法，请重新打开对话".into());
     }
     let (cfg, snap) = snapshot(state, page);
-    let (mode, reason) = settings::effective_mode(&cfg.ai);
-    // 刚判定能用模型、这会儿密钥却没了（比如用户正在设置里清除）：按本地规则处理，不报错
-    let key = match mode {
-        Mode::Local => None,
-        Mode::Model => ApiKey::load().ok().flatten().filter(|key| !key.is_empty()),
+    // 自己的密钥优先；没填就看已配对的云端愿不愿意转发；都不行只用本地规则，并说明原因
+    let client = match settings::resolve(state, mem, &cfg.ai, settings::SEND_PROBE_TIMEOUT) {
+        settings::Resolved::Local(reason) => {
+            let mut turn = local_turn(state, mem, &cfg, &snap, session, text);
+            turn.notice = Some(reason);
+            return Ok(turn);
+        }
+        settings::Resolved::OwnKey(key) => ModelClient::open(&cfg.ai, key),
+        settings::Resolved::Cloud { client, token, ai } => {
+            Ok(ModelClient::open_cloud(client, token, &ai.model))
+        }
     };
-    let Some(key) = key else {
-        let mut turn = local_turn(state, mem, &cfg, &snap, session, text);
-        turn.notice = Some(if mode == Mode::Local {
-            reason
-        } else {
-            "密钥已被清除，这次用本地规则处理。".into()
-        });
-        return Ok(turn);
-    };
-    let opened = ModelClient::open(&cfg.ai, key)
-        .and_then(|client| model_turn(state, mem, &cfg, &snap, session, text, &client));
+    let opened =
+        client.and_then(|client| model_turn(state, mem, &cfg, &snap, session, text, &client));
     match opened {
         Ok(turn) => Ok(turn),
         // 模型不可用：保留用户原话，改用本地规则处理，并在回复里说明
         Err(error) => {
             log::warn!("AI 管家：模型不可用，改用本地规则：{error}");
+            // 云端刚说没有这个接口：缓存的「它支持 AI」不再作数，下次重新问
+            if error.cloud_is_outdated() {
+                settings::forget_cloud_ai(mem);
+            }
             let mut turn = local_turn(state, mem, &cfg, &snap, session, text);
             turn.notice = Some(format!(
                 "模型暂时不可用（{}），这次用本地规则处理。",

@@ -44,6 +44,9 @@ pub struct Config {
     /// 刻意做成「没配就没有」而不是「没配就放行」：漏配一次不该等于把租户数、
     /// 设备数、凭据数、失败率公开一次。
     pub metrics_token: Option<String>,
+    /// 云端自带的模型服务（把桌面端 AI 管家的请求转发给上游）。`None` = 没启用：
+    /// 转发接口不存在，`/api/meta` 里也没有 `ai` 字段。上游密钥只在这里，见 [`crate::web_ai`]。
+    pub ai: Option<crate::web_ai::Upstream>,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +116,7 @@ impl Config {
                 }
             },
             metrics_token: non_empty("TIMERBOX_METRICS_TOKEN"),
+            ai: crate::web_ai::Upstream::from_env()?,
         })
     }
 
@@ -178,7 +182,7 @@ fn parse_smtp_env() -> Result<Option<SmtpSettings>> {
     }
 }
 
-fn env_or(key: &str, default: &str) -> String {
+pub(crate) fn env_or(key: &str, default: &str) -> String {
     std::env::var(key)
         .ok()
         .map(|v| v.trim().to_string())
@@ -186,7 +190,7 @@ fn env_or(key: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
-fn non_empty(key: &str) -> Option<String> {
+pub(crate) fn non_empty(key: &str) -> Option<String> {
     std::env::var(key)
         .ok()
         .map(|v| v.trim().to_string())
@@ -221,6 +225,7 @@ pub fn for_tests(db: PathBuf, master_key: PathBuf) -> Config {
         smtp: None,
         registration_default: "invite".into(),
         metrics_token: None,
+        ai: None,
     }
 }
 

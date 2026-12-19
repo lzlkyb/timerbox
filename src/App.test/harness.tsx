@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
   Account,
+  AgentCloudAi,
   AgentSettingsPatch,
   AgentSettingsView,
   AgentTestResult,
@@ -168,8 +169,10 @@ export interface Backend {
   cloudDashboard?: AppCloudDashboard;
   cloudAdmin?: CloudAdminOverview;
   cloudAdminError?: string;
-  /** AI 管家的设置视图；没给的部分按「没配密钥、只用本地规则」 */
+  /** AI 管家的设置视图；没给的部分按「没填密钥、没连接云端，只用本地规则」 */
   ai?: Partial<AgentSettingsView>;
+  /** 已连接的云端提供的官方 AI 服务；不给就是没连接，或云端没启用 */
+  aiCloud?: AgentCloudAi | null;
   /** 「测试连接」的结果；不给就是连接成功 */
   aiTest?: AgentTestResult;
   /** 保存密钥被后端拒绝时给的原因：有值就拒绝 */
@@ -178,7 +181,7 @@ export interface Backend {
   aiPatchError?: string;
 }
 
-/** AI 管家设置的默认视图：还没配密钥，只用本地规则。 */
+/** AI 管家设置的默认视图：没填密钥，也没连接云端，只用本地规则。 */
 export function aiDefaults(): AgentSettingsView {
   return {
     preset: "agnes",
@@ -188,22 +191,30 @@ export function aiDefaults(): AgentSettingsView {
     toolMode: "native",
     timeoutSecs: 30,
     hasApiKey: false,
+    source: "none",
+    cloud: null,
     mode: "local",
-    reason: "需要配置密钥：当前只用本地规则",
+    reason: "还没连接云端账号，当前只用本地规则；连接后模型自动可用，不用自己配置",
   };
 }
 
 function aiView(): AgentSettingsView {
-  return { ...aiDefaults(), ...backend.ai };
+  return withAiMode({ ...aiDefaults(), ...backend.ai });
 }
 
-/** 与后端一致：有没有密钥、允不允许发送，决定实际用的是模型还是本地规则。 */
-function withAiMode(view: AgentSettingsView): AgentSettingsView {
+/**
+ * 与后端一致：先看允不允许发送，再看有没有自己的密钥，最后看连着的云端
+ * 提不提供官方服务；都没有就只用本地规则，并说明原因。
+ */
+export function withAiMode(view: AgentSettingsView): AgentSettingsView {
   if (!view.allowSend) {
-    return { ...view, mode: "local", reason: "已关闭「允许发送任务描述」，当前只用本地规则" };
+    return { ...view, source: "none", cloud: null, mode: "local", reason: "已关闭「允许发送任务描述」，当前只用本地规则" };
   }
-  if (!view.hasApiKey) return { ...view, mode: "local", reason: aiDefaults().reason };
-  return { ...view, mode: "model", reason: "" };
+  if (view.hasApiKey) return { ...view, source: "key", cloud: null, mode: "model", reason: "" };
+  if (backend.aiCloud) {
+    return { ...view, source: "cloud", cloud: backend.aiCloud, mode: "model", reason: "" };
+  }
+  return { ...view, source: "none", cloud: null, mode: "local", reason: aiDefaults().reason };
 }
 
 /** 假后端手里的东西。测试改它，就相当于后端那边的状态变了。 */
@@ -641,10 +652,16 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       backend.ai = withAiMode({ ...aiView(), hasApiKey: false });
       return { ...backend.ai };
     case "agent_test_connection": {
+      const view = aiView();
       const result: AgentTestResult = backend.aiTest ?? {
-        ok: true, latencyMs: 812, model: aiView().model, toolMode: "native", message: "连接成功。",
+        ok: true,
+        latencyMs: 812,
+        // 官方服务用的是云端那边的模型名
+        model: view.cloud?.model ?? view.model,
+        toolMode: "native",
+        message: view.source === "cloud" ? "连接成功。经云端账号转发，不需要自己配置密钥。" : "连接成功。",
       };
-      if (result.ok && result.toolMode) backend.ai = { ...aiView(), toolMode: result.toolMode };
+      if (result.ok && result.toolMode) backend.ai = { ...view, toolMode: result.toolMode };
       return result;
     }
     default:

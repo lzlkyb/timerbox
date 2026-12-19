@@ -14,7 +14,7 @@ use crate::app_state::AppState;
 #[tauri::command]
 pub async fn agent_get_settings(app: AppHandle) -> Result<settings::AiSettingsView, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        // 先把设置抄出来再读凭据库：不在拿着配置锁的时候等系统
+        // 先把设置抄出来再读凭据库、再问云端：不在拿着配置锁的时候等系统
         let current = app
             .state::<AppState>()
             .config
@@ -22,7 +22,11 @@ pub async fn agent_get_settings(app: AppHandle) -> Result<settings::AiSettingsVi
             .unwrap_or_else(|e| e.into_inner())
             .ai
             .clone();
-        settings::view(&current)
+        settings::view(
+            &app.state::<AppState>(),
+            &app.state::<AgentState>(),
+            &current,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -34,7 +38,7 @@ pub async fn agent_update_settings(
     patch: settings::AiSettingsPatch,
 ) -> Result<settings::AiSettingsView, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        settings::update_core(&app.state::<AppState>(), patch)
+        settings::update_core(&app.state::<AppState>(), &app.state::<AgentState>(), patch)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -46,7 +50,7 @@ pub async fn agent_set_api_key(
     key: String,
 ) -> Result<settings::AiSettingsView, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        settings::set_api_key_core(&app.state::<AppState>(), &key)
+        settings::set_api_key_core(&app.state::<AppState>(), &app.state::<AgentState>(), &key)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -55,7 +59,7 @@ pub async fn agent_set_api_key(
 #[tauri::command]
 pub async fn agent_clear_api_key(app: AppHandle) -> Result<settings::AiSettingsView, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        settings::clear_api_key_core(&app.state::<AppState>())
+        settings::clear_api_key_core(&app.state::<AppState>(), &app.state::<AgentState>())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -63,9 +67,11 @@ pub async fn agent_clear_api_key(app: AppHandle) -> Result<settings::AiSettingsV
 
 #[tauri::command]
 pub async fn agent_test_connection(app: AppHandle) -> Result<settings::AiTestResult, String> {
-    tauri::async_runtime::spawn_blocking(move || settings::test_core(&app.state::<AppState>()))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        settings::test_core(&app.state::<AppState>(), &app.state::<AgentState>())
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

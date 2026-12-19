@@ -210,6 +210,7 @@ mod tests {
         let state = AppState::new(dir.clone(), cfg);
         crate::agent::settings::update_core(
             &state,
+            &crate::agent::AgentState::default(),
             crate::agent::settings::AiSettingsPatch {
                 allow_send: Some(false),
                 timeout_secs: Some(45),

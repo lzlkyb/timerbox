@@ -37,8 +37,33 @@ pub struct Meta {
     /// 旧服务端没有这个字段，按未开放处理。
     #[serde(default)]
     pub register_open: bool,
+    /// 云端自带的模型服务：AI 管家的模型请求可以交给它转发，用户不必自己配密钥。
+    /// 旧服务端或没配上游密钥的云端没有这个字段，按不支持处理。
+    #[serde(default)]
+    pub ai: Option<CloudAi>,
     pub revision: Option<String>,
     pub built_at: Option<String>,
+}
+
+/// `/api/meta` 里的 `ai`：云端愿意转发模型请求，以及它用的是哪个模型、每天限多少次。
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAi {
+    pub model: String,
+    /// 每个账号每天能转发多少次请求；0 表示不限
+    pub daily_limit: u32,
+}
+
+/// 一次透传请求的应答：状态码和没动过的正文。
+pub struct RawReply {
+    pub status: u16,
+    pub body: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PostError {
+    Timeout,
+    Network(String),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -84,8 +109,13 @@ pub struct CloudClient {
 
 impl CloudClient {
     pub fn new(origin: &str, token: &str) -> Result<Self, String> {
+        Self::with_timeout(origin, token, TIMEOUT)
+    }
+
+    /// 模型请求比同步慢得多：AI 管家按它自己的超时设置另建一个客户端。
+    pub fn with_timeout(origin: &str, token: &str, timeout: Duration) -> Result<Self, String> {
         let http = FallbackClient::blocking(|b| {
-            b.timeout(TIMEOUT)
+            b.timeout(timeout)
                 .redirect(Policy::none())
                 .user_agent(concat!(
                     "TimerBox/",
@@ -372,6 +402,42 @@ impl CloudClient {
             })
             .map_err(request_error)?;
         self.parse(resp)
+    }
+
+    /// 发一份 JSON，原样拿回状态码和正文。给「转发给第三方」的接口用（AI 管家的
+    /// 模型请求）：那边的应答形状由上游决定，不能按云端自己的约定解析成 `Value`。
+    /// 「令牌已失效」的判定和其它请求一致，见 [`CloudClient::revoked`]。
+    pub fn post_raw(&self, path: &str, body: &Value) -> Result<RawReply, PostError> {
+        let url = format!("{}{}", self.base, path);
+        let transport = |e: reqwest::Error| {
+            if e.is_timeout() {
+                PostError::Timeout
+            } else {
+                PostError::Network(request_error(e))
+            }
+        };
+        let resp = self
+            .http
+            .send(|client| {
+                let mut req = client.post(&url);
+                if !self.token.is_empty() {
+                    req = req.bearer_auth(&self.token);
+                }
+                req.json(body)
+            })
+            .map_err(transport)?;
+        let status = resp.status();
+        let text = resp.text().map_err(transport)?;
+        if status.as_u16() == 401
+            && !self.token.is_empty()
+            && serde_json::from_str::<Value>(&text).is_ok_and(|v| v["error"].is_string())
+        {
+            self.revoked.store(true, Ordering::Relaxed);
+        }
+        Ok(RawReply {
+            status: status.as_u16(),
+            body: text,
+        })
     }
 
     /// 不成功的应答：原因原样交回去（服务器给了 `error` 就用它）。

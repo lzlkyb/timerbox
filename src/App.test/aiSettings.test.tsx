@@ -1,11 +1,16 @@
 import { act } from "react";
 import { expect, it } from "vitest";
-import type { AgentSettingsView } from "../api";
+import type { AgentCloudAi, AgentSettingsView } from "../api";
 // harness 必须先于 `../api` 求值：它负责把 Tauri 的 invoke 换成假的
-import { aiDefaults, argsOf, backend, calls, click, host, input, mount, press, settle, setupAppTest, type } from "./harness";
+import {
+  aiDefaults, argsOf, backend, calls, click, host, input, mount, press, settle, setupAppTest, withAiMode, type,
+} from "./harness";
 import { api } from "../api";
 
 setupAppTest();
+
+/** 已连接的云端提供的官方 AI 服务 */
+const OFFICIAL: AgentCloudAi = { model: "agnes-3.0-flash", dailyLimit: 300 };
 
 function panelButton(text: string): HTMLButtonElement | undefined {
   return [...host.querySelectorAll<HTMLButtonElement>(".ai-panel button")].find((button) => button.textContent?.trim() === text);
@@ -17,6 +22,10 @@ function pressIn(text: string) {
 
 function panelText(): string {
   return host.querySelector(".ai-panel")?.textContent ?? "";
+}
+
+function badgeText(): string | undefined {
+  return host.querySelector(".ai-panel .cloud-badge")?.textContent;
 }
 
 function lastArgs(name: string): Record<string, unknown> | undefined {
@@ -35,16 +44,23 @@ async function choose(selector: string, value: string) {
   await settle();
 }
 
-async function openSettings(ai: Partial<AgentSettingsView> = {}) {
-  backend.ai = ai;
+/**
+ * 打开设置页。`cloud` 是已连接的云端提供的官方服务；不给就是没连接。
+ * 与后端一致：来源和模式由「有没有密钥、连没连云端」推出，不由测试随手填。
+ */
+async function openSettings(ai: Partial<AgentSettingsView> = {}, cloud: AgentCloudAi | null = null) {
+  backend.aiCloud = cloud;
+  backend.ai = withAiMode({ ...aiDefaults(), ...ai });
   await mount();
   await click("设置");
 }
 
-it("没配密钥时提示需要配置；保存后输入框清空、页面上找不到密钥。配置过不等于连得上，先说已配置", async () => {
+it("没有可用模型时说明原因，不催用户去配密钥；保存密钥后输入框清空、页面上找不到密钥。配置过不等于连得上，先说已配置", async () => {
   await openSettings();
-  expect(panelText()).toContain("需要配置密钥");
-  expect(panelText()).toContain("需要配置密钥：当前只用本地规则");
+  expect(badgeText()).toBe("仅本地规则");
+  expect(panelText()).toContain("还没连接云端账号，当前只用本地规则");
+  expect(panelText()).toContain("连接云端账号后默认可用，不需要自己配置");
+  expect(panelText()).toContain("可选。连接云端账号后不填也能用模型。");
   expect(panelText()).toContain("Agnes AI");
   expect(panelText()).toContain("Windows 系统凭据");
   // 默认预设不显示地址输入
@@ -60,6 +76,7 @@ it("没配密钥时提示需要配置；保存后输入框清空、页面上找�
   expect(host.textContent).not.toContain("sk-secret-key-123");
   expect(panelText()).toContain("已配置模型");
   expect(panelText()).not.toContain("已连接模型");
+  expect(panelText()).not.toContain("当前只用本地规则");
   expect(panelText()).toContain("密钥已保存到系统凭据");
   expect(lastArgs("set_window_dirty")).toEqual({ dirty: false });
   // 返回给界面的设置里没有密钥字段
@@ -76,7 +93,7 @@ it("保存密钥失败时显示原因，输入框里的内容留着让用户重�
   expect(alert?.textContent).toContain("拒绝访问");
   expect(input("#ai-key").value).toBe("sk-retry-me");
   expect(panelText()).not.toContain("密钥已保存");
-  expect(panelText()).toContain("需要配置密钥");
+  expect(badgeText()).toBe("仅本地规则");
   // 清掉失败原因再保存一次就成功
   backend.aiKeyError = undefined;
   await pressIn("保存");
@@ -110,10 +127,63 @@ it("模型连不上时显示后端给的原因，不显示成功样式", async (
   expect(host.querySelector(".ai-panel .cloud-msg-success")).toBeNull();
 });
 
-it("没配密钥时不能测试模型", async () => {
+it("没有可用模型时不能测试模型", async () => {
   await openSettings();
   expect(panelButton("测试模型")?.disabled).toBe(true);
-  // 配了密钥之后就能测：上面两个测试都是点它走过的
+  // 有密钥或官方服务之后就能测：其余测试都是点它走过的
+});
+
+it("连接了云端账号、没填密钥：用的是官方 AI 服务，不用配置就能测试；关闭发送后退回本地规则", async () => {
+  await openSettings({}, OFFICIAL);
+  expect(badgeText()).toBe("官方 AI 服务 · 未测试");
+  expect(panelText()).toContain("正在使用官方 AI 服务：模型 agnes-3.0-flash，每天最多 300 次请求");
+  expect(panelText()).toContain("经你的云端账号转发给模型服务");
+  expect(panelText()).toContain("云端只在内存中转发，不保存对话内容");
+  expect(panelText()).toContain("可选。现在用的是官方服务；填了自己的密钥会优先使用它。");
+  expect(panelText()).not.toContain("当前只用本地规则");
+
+  expect(panelButton("测试模型")?.disabled).toBe(false);
+  await pressIn("测试模型");
+  const success = host.querySelector(".ai-panel .cloud-msg-success")?.textContent ?? "";
+  expect(success).toContain("连接成功");
+  expect(success).toContain("经云端账号转发");
+  expect(success).toContain("812 毫秒");
+  expect(badgeText()).toBe("官方 AI 服务 · 已连接");
+
+  // 官方服务同样受「允许发送任务描述」管：关了就什么都不发
+  const toggle = input("#ai-allow-send");
+  await act(async () => { toggle.click(); });
+  await settle();
+  expect(argsOf("agent_update_settings")).toEqual({ patch: { allowSend: false } });
+  expect(badgeText()).toBe("仅本地规则");
+  expect(panelText()).toContain("已关闭「允许发送任务描述」");
+  expect(panelText()).not.toContain("正在使用官方 AI 服务");
+  expect(panelButton("测试模型")?.disabled).toBe(true);
+});
+
+it("官方服务下填了自己的密钥就改用自己的，清除后回到官方服务；额度为 0 显示不限", async () => {
+  await openSettings({}, { model: "cloud-model", dailyLimit: 0 });
+  expect(panelText()).toContain("正在使用官方 AI 服务：模型 cloud-model，每天次数不限");
+
+  await type(input("#ai-key"), "sk-own-key");
+  await pressIn("保存");
+  expect(badgeText()).toBe("已配置模型 · 未测试");
+  expect(panelText()).toContain("已配置。更换时输入新的 Key 并保存。");
+  expect(panelText()).not.toContain("正在使用官方 AI 服务");
+
+  // 清除后什么都没填，回到官方服务
+  await pressIn("清除");
+  expect(badgeText()).toBe("官方 AI 服务 · 未测试");
+  expect(panelText()).toContain("正在使用官方 AI 服务");
+});
+
+it("官方服务连不上时显示后端给的原因，不显示成功样式", async () => {
+  await openSettings({}, OFFICIAL);
+  backend.aiTest = { ok: false, message: "这个账号今天的 AI 额度已用完（每天 300 次），明天再来" };
+  await pressIn("测试模型");
+  expect(host.querySelector('.ai-panel [role="alert"]')?.textContent).toContain("额度已用完");
+  expect(host.querySelector(".ai-panel .cloud-msg-success")).toBeNull();
+  expect(badgeText()).toBe("官方 AI 服务 · 未测试");
 });
 
 it("关闭「允许发送任务描述」后只用本地规则，提交的补丁只带改动的字段", async () => {
@@ -125,8 +195,8 @@ it("关闭「允许发送任务描述」后只用本地规则，提交的补丁�
   expect(argsOf("agent_update_settings")).toEqual({ patch: { allowSend: false } });
   expect(panelText()).toContain("仅本地规则");
   expect(panelText()).toContain("已关闭「允许发送任务描述」");
-  // 密钥还在：状态是「仅本地规则」而不是「需要配置密钥」
-  expect(host.querySelector(".ai-panel .cloud-badge")?.textContent).toBe("仅本地规则");
+  // 密钥还在，但关闭了发送：状态是「仅本地规则」，不是「已配置模型」
+  expect(badgeText()).toBe("仅本地规则");
 
   await choose("#ai-timeout", "60");
   expect(argsOf("agent_update_settings", 1)).toEqual({ patch: { timeoutSecs: 60 } });

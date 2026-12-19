@@ -63,6 +63,12 @@ services:
       # Zepp 出站出口池（JSON 数组，可选）。不填时全部走本机直连。
       # 例：[{"id":"vps1","proxy_url":"socks5h://user:pass@1.2.3.4:1080"}]
       TIMERBOX_ZEPP_EGRESSES: ${TIMERBOX_ZEPP_EGRESSES:-}
+      # 云端自带的模型服务（可选）。不填 TIMERBOX_AI_UPSTREAM_KEY 就不提供转发接口。
+      # 桌面端「AI 管家」的模型请求经这里转发给上游，上游密钥只放在服务器上。
+      TIMERBOX_AI_UPSTREAM_KEY: ${TIMERBOX_AI_UPSTREAM_KEY:-}
+      TIMERBOX_AI_UPSTREAM_BASE: ${TIMERBOX_AI_UPSTREAM_BASE:-}
+      TIMERBOX_AI_MODEL: ${TIMERBOX_AI_MODEL:-}
+      TIMERBOX_AI_DAILY_LIMIT: ${TIMERBOX_AI_DAILY_LIMIT:-}
       TZ: Asia/Shanghai
       RUST_LOG: timerbox_cloud=info
     volumes:

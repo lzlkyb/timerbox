@@ -6,21 +6,21 @@ const TIMEOUTS = [15, 30, 60, 120];
 type Message = { kind: "success" | "error"; text: string };
 
 /**
- * 状态徽标。配置过密钥不等于连得上：保存设置后先说「已配置模型」，
- * 测试通过才说「已连接模型」——否则密钥填错了，徽标也一直写着已连接。
+ * 状态徽标。能用上模型不等于连得上：保存设置后先说「未测试」，测试通过才说
+ * 「已连接」——否则密钥填错了，徽标也一直写着已连接。
  */
 function statusOf(view: AgentSettingsView, connected: boolean): { text: string; ok: boolean } {
-  if (view.mode === "model") {
-    return { text: connected ? "已连接模型" : "已配置模型 · 未测试", ok: true };
+  if (view.mode !== "model") return { text: "仅本地规则", ok: false };
+  if (view.source === "cloud") {
+    return { text: connected ? "官方 AI 服务 · 已连接" : "官方 AI 服务 · 未测试", ok: true };
   }
-  if (!view.hasApiKey) return { text: "需要配置密钥", ok: false };
-  return { text: "仅本地规则", ok: false };
+  return { text: connected ? "已连接模型" : "已配置模型 · 未测试", ok: true };
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
- * AI 管家（盒仔玥玥）的模型设置：预设、地址、密钥、连接测试和发送范围。
+ * AI 管家（盒仔玥玥）的模型设置：官方服务、自己的密钥、连接测试和发送范围。
  * 密钥只进不出：保存后输入框清空，界面只知道「配置过没有」。
  */
 export default function AiSettings({ active }: { active: boolean }) {
@@ -126,8 +126,20 @@ export default function AiSettings({ active }: { active: boolean }) {
             <strong id="ai-heading">盒仔玥玥</strong>
             <p id="ai-status-hint">
               用自然语言查任务、看记录，并在你确认后帮助创建刷步任务。
-              密钥保存在 Windows 系统凭据里，不写入配置文件，也不会在这里显示。
+              连接云端账号后默认可用，不需要自己配置；也可以填自己的密钥，填了优先用自己的。
             </p>
+            {view?.source === "cloud" && view.cloud && (
+              <>
+                <p>
+                  正在使用官方 AI 服务：模型 {view.cloud.model}，
+                  {view.cloud.dailyLimit > 0 ? `每天最多 ${view.cloud.dailyLimit} 次请求` : "每天次数不限"}。
+                </p>
+                <p>
+                  这时你的话和脱敏后的任务信息会经你的云端账号转发给模型服务；
+                  云端只在内存中转发，不保存对话内容。
+                </p>
+              </>
+            )}
             {view?.mode === "local" && view.reason ? <p role="status">{view.reason}</p> : null}
           </div>
           <span
@@ -145,7 +157,8 @@ export default function AiSettings({ active }: { active: boolean }) {
               <div>
                 <label htmlFor="ai-preset">模型服务</label>
                 <p id="ai-preset-hint">
-                  默认使用 Agnes AI。也可以换成任何兼容 OpenAI 接口的服务，或本机运行的模型。
+                  只在使用自己的密钥时生效。默认使用 Agnes AI，也可以换成任何兼容 OpenAI
+                  接口的服务，或本机运行的模型。
                 </p>
               </div>
               <select
@@ -203,7 +216,10 @@ export default function AiSettings({ active }: { active: boolean }) {
                 <p id="ai-key-hint">
                   {view.hasApiKey
                     ? "已配置。更换时输入新的 Key 并保存。"
-                    : "还没有配置。配置后玥玥才能连接模型；在此之前只用本地规则。"}
+                    : view.source === "cloud"
+                      ? "可选。现在用的是官方服务；填了自己的密钥会优先使用它。"
+                      : "可选。连接云端账号后不填也能用模型。"}
+                  密钥只保存在 Windows 系统凭据里，不写入配置文件，也不会在这里显示。
                 </p>
               </div>
               <div className="cloud-input ai-key">
@@ -242,9 +258,9 @@ export default function AiSettings({ active }: { active: boolean }) {
             <div className="setting-row">
               <div>
                 <strong>连接</strong>
-                <p>向模型服务发一条很短的请求，确认地址、密钥和模型名可用。</p>
+                <p>按现在使用的方式（官方服务或自己的密钥）向模型发一条很短的请求，确认可以连通。</p>
               </div>
-              <button className="btn btn-ghost btn-sm" disabled={!!busy || !view.hasApiKey} onClick={() => void test()}>
+              <button className="btn btn-ghost btn-sm" disabled={!!busy || view.source === "none"} onClick={() => void test()}>
                 {busy === "test" ? "测试中…" : "测试模型"}
               </button>
             </div>

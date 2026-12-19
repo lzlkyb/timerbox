@@ -43,6 +43,7 @@ pub mod waf;
 pub mod web;
 pub mod web_account;
 pub mod web_admin;
+pub mod web_ai;
 pub mod web_exec;
 pub mod web_notify;
 pub mod web_register;

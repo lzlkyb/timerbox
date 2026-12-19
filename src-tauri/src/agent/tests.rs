@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use super::audit;
 use super::settings::{self, AiSettings, KEY_ID, KEY_SERVICE};
-use super::test_support::{Fake, fake_model, say, serial, tool_call};
+use super::test_support::{
+    Fake, fake_cloud, fake_model, meta_without_ai, offers_ai, say, serial, tool_call,
+};
 use super::types::{FieldSource, Mode, Outcome, StepState, TaskCreateArgs};
 use super::{AgentState, runtime};
 use crate::app_state::AppState;
@@ -662,7 +664,7 @@ fn a_rejected_key_is_reported_as_a_key_problem() {
         settings::TOOL_MODE_NATIVE
     );
     // 设置页的「测试连接」说的是同一句话
-    let result = settings::test_core(&f.state);
+    let result = settings::test_core(&f.state, &f.mem);
     assert!(!result.ok);
     assert!(result.message.contains("拒绝了密钥"), "{}", result.message);
     vault::delete(KEY_SERVICE, KEY_ID).unwrap();
@@ -812,6 +814,281 @@ fn cloud_status_reaches_the_model_without_the_server_address() {
         crate::cloud::store::load(&f.dir)
             .last_error
             .contains("box.example.com")
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 配对到假云端用的设备令牌。它只该出现在发往云端的 Authorization 头里。
+const DEVICE_TOKEN: &str = "device-token-sentinel";
+
+/// 把这台电脑配对到一台云端。凭据库里不留自己的模型密钥——那条路优先级更高。
+fn pair_with(f: &Fixture, origin: &str) {
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    crate::cloud::store::save(
+        &f.dir,
+        &crate::cloud::store::CloudState {
+            origin: origin.into(),
+            token: DEVICE_TOKEN.into(),
+            device_id: 7,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+fn notice_of(turn: &super::AgentTurn) -> String {
+    turn.notice.clone().unwrap_or_default()
+}
+
+/// 配对过云端、没有自己的密钥：模型请求经云端转发，带的是设备令牌，用户什么都不用配。
+#[test]
+fn a_paired_device_uses_the_cloud_relay_without_any_key() {
+    let _guard = serial();
+    let f = fixture(Vec::new());
+    let (origin, cloud) = fake_cloud(
+        offers_ai(),
+        vec![
+            tool_call("task__list", json!({ "enabledOnly": true })),
+            say("今天有 1 项任务。"),
+        ],
+        StatusCode::OK,
+    );
+    pair_with(&f, &origin);
+
+    let turn = send(&f, "s1", "今天有哪些任务？");
+
+    assert_eq!(turn.mode, Mode::Model);
+    assert_eq!(
+        turn.model.as_deref(),
+        Some("cloud-model"),
+        "模型名用云端宣告的"
+    );
+    assert_eq!(turn.outcome, Outcome::Answered);
+    assert_eq!(turn.results[0].tool, "task.list");
+    assert_eq!(turn.reply.as_deref(), Some("今天有 1 项任务。"));
+    let relayed = cloud.relayed();
+    assert_eq!(relayed.len(), 2, "选工具、再作答，各一次");
+    for (auth, body) in &relayed {
+        assert_eq!(
+            auth.as_deref(),
+            Some(format!("Bearer {DEVICE_TOKEN}").as_str()),
+            "带的是设备令牌"
+        );
+        assert!(body.contains("\"model\":\"cloud-model\""), "{body}");
+    }
+    assert!(f.fake.bodies().is_empty(), "没有直连任何模型服务");
+
+    // 下一轮沿用缓存的探测结果，不再去问云端
+    send(&f, "s1", "那它几点执行？");
+    assert_eq!(cloud.meta_hits(), 1, "云端支不支持 AI，问一次就够了");
+    let whole = serde_json::to_string(&cloud.relayed()).unwrap();
+    assert!(!whole.contains(KEY), "自己的模型密钥不该发往云端");
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 用户特意填了自己的密钥，就是想用自己的：即使配对了云端也直连。
+#[test]
+fn an_own_key_wins_over_the_cloud_relay() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__list", json!({ "enabledOnly": true })),
+        say("直连的回答"),
+    ]);
+    let (origin, cloud) = fake_cloud(offers_ai(), vec![say("不该用到")], StatusCode::OK);
+    crate::cloud::store::save(
+        &f.dir,
+        &crate::cloud::store::CloudState {
+            origin,
+            token: DEVICE_TOKEN.into(),
+            device_id: 7,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let turn = send(&f, "s1", "今天有哪些任务？");
+
+    assert_eq!(turn.mode, Mode::Model);
+    assert_eq!(turn.reply.as_deref(), Some("直连的回答"));
+    assert_eq!(f.fake.bodies().len(), 2);
+    assert!(cloud.relayed().is_empty());
+    assert_eq!(cloud.meta_hits(), 0, "用自己的密钥时根本不去问云端");
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 云端这条路走不通的三种情形，都退回本地规则，并说清楚是哪一种。
+#[test]
+fn without_a_usable_cloud_it_uses_local_rules_and_says_why() {
+    let _guard = serial();
+    let f = fixture(Vec::new());
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+
+    // 没有连接云端
+    let turn = send(&f, "s1", "创建一个刷步任务");
+    assert_eq!(turn.mode, Mode::Local);
+    assert_eq!(turn.outcome, Outcome::NeedInput, "本地规则照常工作");
+    assert!(
+        notice_of(&turn).contains("还没连接云端账号"),
+        "{}",
+        notice_of(&turn)
+    );
+
+    // 连的是旧版本的云端，或者服务器上没启用
+    let (origin, cloud) = fake_cloud(meta_without_ai(), vec![say("x")], StatusCode::OK);
+    pair_with(&f, &origin);
+    let turn = send(&f, "s2", "创建一个刷步任务");
+    assert_eq!(turn.mode, Mode::Local);
+    assert!(
+        notice_of(&turn).contains("云端版本过旧"),
+        "{}",
+        notice_of(&turn)
+    );
+    assert!(cloud.relayed().is_empty());
+
+    // 云端连不上
+    pair_with(&f, "http://127.0.0.1:9");
+    let turn = send(&f, "s3", "创建一个刷步任务");
+    assert_eq!(turn.mode, Mode::Local);
+    assert!(
+        notice_of(&turn).contains("连不上云端"),
+        "{}",
+        notice_of(&turn)
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 云端转发失败：这一轮退回本地规则，提示语区分额度用完、要重新配对、版本过旧、上游不可用。
+#[test]
+fn cloud_failures_fall_back_to_local_rules_with_the_right_explanation() {
+    let _guard = serial();
+    let f = fixture(Vec::new());
+    let cases = [
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            "这个账号今天的 AI 额度已用完（每天 300 次），明天再来",
+            "额度已用完",
+        ),
+        (StatusCode::UNAUTHORIZED, "设备令牌无效或已吊销", "重新配对"),
+        (StatusCode::NOT_FOUND, "没有这个接口", "云端版本过旧"),
+        (
+            StatusCode::BAD_GATEWAY,
+            "模型服务暂时不可用，请稍后再试",
+            "暂时不可用",
+        ),
+    ];
+    for (n, (status, error, expected)) in cases.into_iter().enumerate() {
+        let (origin, cloud) = fake_cloud(offers_ai(), vec![json!({ "error": error })], status);
+        pair_with(&f, &origin);
+
+        let turn = send(&f, &format!("s{n}"), "创建一个刷步任务");
+
+        assert_eq!(turn.mode, Mode::Local, "{expected}");
+        assert_eq!(turn.outcome, Outcome::NeedInput, "{expected}");
+        let notice = notice_of(&turn);
+        assert!(
+            notice.contains(expected) && notice.contains("本地规则"),
+            "{expected}：{notice}"
+        );
+        assert_eq!(cloud.relayed().len(), 1, "{expected}");
+        if status == StatusCode::NOT_FOUND {
+            // 云端说没有这个接口：缓存的「它支持 AI」作废，下一轮重新问
+            send(&f, &format!("s{n}"), "每天 9 点");
+            assert_eq!(cloud.meta_hits(), 2, "版本过旧后不再沿用它支持 AI 的结论");
+        }
+    }
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 云端的错误说明里原样带回了设备令牌：不能跟着提示语进入界面。
+#[test]
+fn a_device_token_echoed_by_the_cloud_never_reaches_the_user() {
+    let _guard = serial();
+    let f = fixture(Vec::new());
+    let (origin, _cloud) = fake_cloud(
+        offers_ai(),
+        vec![json!({ "error": format!("内部错误，令牌 {DEVICE_TOKEN} 已记录") })],
+        StatusCode::INTERNAL_SERVER_ERROR,
+    );
+    pair_with(&f, &origin);
+
+    let turn = send(&f, "s1", "创建一个刷步任务");
+
+    let notice = notice_of(&turn);
+    assert!(notice.contains("[已隐去]"), "{notice}");
+    assert!(
+        !serde_json::to_string(&turn).unwrap().contains(DEVICE_TOKEN),
+        "设备令牌进入了回复"
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 设置页和「测试连接」走的是同一条路：云端转发时徽标、模型名和说明都对得上。
+#[test]
+fn the_settings_page_and_connection_test_follow_the_same_route() {
+    let _guard = serial();
+    let f = fixture(Vec::new());
+    let (origin, cloud) = fake_cloud(offers_ai(), vec![say("pong")], StatusCode::OK);
+    pair_with(&f, &origin);
+    let settings = f.state.config.lock().unwrap().ai.clone();
+
+    let view = settings::view(&f.state, &f.mem, &settings).unwrap();
+    assert_eq!(view.mode, Mode::Model);
+    assert_eq!(view.source, settings::ModelSource::Cloud);
+    assert!(!view.has_api_key);
+    assert_eq!(
+        view.cloud,
+        Some(settings::CloudAiInfo {
+            model: "cloud-model".into(),
+            daily_limit: 300
+        })
+    );
+    assert!(view.reason.is_empty());
+
+    let result = settings::test_core(&f.state, &f.mem);
+    assert!(result.ok, "{}", result.message);
+    assert_eq!(result.model.as_deref(), Some("cloud-model"));
+    assert!(
+        result.message.contains("经云端账号转发"),
+        "{}",
+        result.message
+    );
+    let relayed = cloud.relayed();
+    assert_eq!(relayed.len(), 1);
+    assert_eq!(
+        relayed[0].0.as_deref(),
+        Some(format!("Bearer {DEVICE_TOKEN}").as_str())
+    );
+    assert_eq!(cloud.meta_hits(), 1, "设置页问过一次，测试沿用缓存");
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 没有可用的模型时，设置视图说清楚只有本地规则、为什么。
+#[test]
+fn the_settings_view_explains_when_only_local_rules_are_available() {
+    let _guard = serial();
+    let f = fixture(Vec::new());
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    let settings = f.state.config.lock().unwrap().ai.clone();
+
+    let view = settings::view(&f.state, &f.mem, &settings).unwrap();
+    assert_eq!(view.mode, Mode::Local);
+    assert_eq!(view.source, settings::ModelSource::None);
+    assert!(view.cloud.is_none());
+    assert!(view.reason.contains("还没连接云端账号"), "{}", view.reason);
+
+    let result = settings::test_core(&f.state, &f.mem);
+    assert!(!result.ok);
+    assert!(
+        result.message.contains("还没连接云端账号"),
+        "{}",
+        result.message
     );
     vault::delete(KEY_SERVICE, KEY_ID).unwrap();
     std::fs::remove_dir_all(&f.dir).unwrap();

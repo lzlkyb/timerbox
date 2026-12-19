@@ -135,4 +135,105 @@ pub(crate) mod test_support {
     pub fn say(text: &str) -> Value {
         json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] })
     }
+
+    /// 假云端：`/api/meta` 按给定的内容回答；转发接口按脚本回复，并记下每个请求的
+    /// Authorization 头和请求体——「带的是设备令牌、不是模型密钥」只有在这一层才验得了。
+    pub struct FakeCloud {
+        meta: Value,
+        replies: Vec<Value>,
+        status: StatusCode,
+        seen: Mutex<Vec<(Option<String>, Value)>>,
+        calls: AtomicUsize,
+        meta_hits: AtomicUsize,
+    }
+
+    impl FakeCloud {
+        /// 转发接口收到的请求：(Authorization 头, 请求体)，按先后顺序。
+        pub fn relayed(&self) -> Vec<(Option<String>, String)> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(auth, body)| (auth.clone(), body.to_string()))
+                .collect()
+        }
+
+        /// `/api/meta` 被问了几次。
+        pub fn meta_hits(&self) -> usize {
+            self.meta_hits.load(Ordering::SeqCst)
+        }
+    }
+
+    /// 云端说它愿意转发模型请求：模型名和每日额度。
+    pub fn offers_ai() -> Value {
+        json!({
+            "service": "timerbox-cloud",
+            "version": "0.9.0",
+            "api_version": 1,
+            "snapshot_schema": 4,
+            "registration": "invite",
+            "ai": { "model": "cloud-model", "dailyLimit": 300 },
+        })
+    }
+
+    /// 旧版本（或没配上游密钥）的云端：没有 `ai` 字段。
+    pub fn meta_without_ai() -> Value {
+        let mut meta = offers_ai();
+        meta.as_object_mut().unwrap().remove("ai");
+        meta
+    }
+
+    pub fn fake_cloud(
+        meta: Value,
+        replies: Vec<Value>,
+        status: StatusCode,
+    ) -> (String, Arc<FakeCloud>) {
+        let fake = Arc::new(FakeCloud {
+            meta,
+            replies,
+            status,
+            seen: Mutex::new(Vec::new()),
+            calls: AtomicUsize::new(0),
+            meta_hits: AtomicUsize::new(0),
+        });
+        let app = Router::new()
+            .route(
+                "/api/meta",
+                axum::routing::get(|State(fake): State<Arc<FakeCloud>>| async move {
+                    fake.meta_hits.fetch_add(1, Ordering::SeqCst);
+                    Json(fake.meta.clone())
+                }),
+            )
+            .route(
+                "/api/device/ai/chat/completions",
+                post(
+                    |State(fake): State<Arc<FakeCloud>>,
+                     headers: axum::http::HeaderMap,
+                     Json(body): Json<Value>| async move {
+                        let auth = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_string);
+                        fake.seen.lock().unwrap().push((auth, body.clone()));
+                        let index = fake.calls.fetch_add(1, Ordering::SeqCst);
+                        let reply = fake.replies[index.min(fake.replies.len() - 1)].clone();
+                        (fake.status, Json(reply))
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&fake));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap().to_string()).unwrap();
+                axum::serve(listener, app).await.unwrap();
+            });
+        });
+        (format!("http://{}", rx.recv().unwrap()), fake)
+    }
 }

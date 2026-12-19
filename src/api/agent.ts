@@ -204,6 +204,16 @@ export interface AgentSettingsPatch {
   timeoutSecs?: number;
 }
 
+/** 模型请求走哪条路：自己的密钥直连、经已连接的云端账号转发，还是都没有 */
+export type AgentModelSource = "key" | "cloud" | "none";
+
+/** 云端提供的官方 AI 服务 */
+export interface AgentCloudAi {
+  model: string;
+  /** 每个账号每天能转发的请求次数；0 表示不限 */
+  dailyLimit: number;
+}
+
 /** 设置页看到的 AI 设置。密钥只以「是否已配置」出现，永不回传。 */
 export interface AgentSettingsView {
   preset: string;
@@ -213,6 +223,10 @@ export interface AgentSettingsView {
   toolMode: "native" | "json";
   timeoutSecs: number;
   hasApiKey: boolean;
+  /** 当前实际使用的模型来源 */
+  source: AgentModelSource;
+  /** 用的是官方服务时才有；其余情况为 null */
+  cloud: AgentCloudAi | null;
   /** 当前实际使用的模式 */
   mode: AgentMode;
   /** 使用本地规则的原因；模型可用时为空 */

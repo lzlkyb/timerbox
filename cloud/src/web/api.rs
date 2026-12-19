@@ -67,5 +67,9 @@ pub(super) async fn api_meta(State(state): State<AppState>) -> impl IntoResponse
         .unwrap_or_else(|_| "invite".to_string());
     meta["registration"] = json!(mode);
     meta["register_open"] = json!(mode == "open");
+    // 桌面端据此决定能否把 AI 管家的模型请求交给云端转发；没配上游密钥的云端没有这个字段。
+    if let Some(upstream) = state.config.ai.as_ref() {
+        meta["ai"] = json!({ "model": upstream.model(), "dailyLimit": upstream.daily_limit() });
+    }
     axum::Json(meta)
 }

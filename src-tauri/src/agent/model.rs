@@ -1,7 +1,9 @@
 //! OpenAI 兼容的模型适配。
 //!
-//! 密钥只在发请求的那一刻从系统凭据库取用并放进 Authorization 头：不进配置、
-//! 不进日志、不进返回值。请求走带系统代理回退的客户端，和云端同步同一套网络策略。
+//! 请求有两条路：直连用户自己的模型服务，密钥只在发请求的那一刻从系统凭据库取用并
+//! 放进 Authorization 头——不进配置、不进日志、不进返回值；或者交给已配对的云端转发，
+//! 带的是设备令牌，上游密钥从头到尾只在服务器上。两条路的请求和应答形状一样，
+//! 下面的解析不用区分。请求都走带系统代理回退的客户端，和云端同步同一套网络策略。
 //!
 //! 工具调用有两种形态：服务端支持 OpenAI `tools` 时用原生 function calling；
 //! 不支持时把工具目录写进系统提示，让模型输出 `{"tool","args"}` JSON。
@@ -14,6 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use super::settings::{AiSettings, KEY_ID, KEY_SERVICE};
+use crate::cloud::client::{CloudClient, PostError};
 use crate::net::FallbackClient;
 use crate::vault;
 
@@ -57,8 +60,31 @@ pub enum ModelError {
     Timeout,
     /// HTTP 状态和服务端给的错误摘要
     Http(u16, String),
+    /// 经云端转发时的失败。请求本身的问题（上游的 400）不走这里，仍是 `Http`
+    Cloud(CloudFailure),
     BadStructure(String),
     Network(String),
+}
+
+/// 云端转发这条路的失败，各有一句给用户看的话。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudFailure {
+    /// 云端版本过旧，没有转发接口
+    Outdated,
+    /// 云端不再认这台电脑的令牌
+    Rejected,
+    /// 云端给了说明：额度用完、上游不可用，或者根本连不上
+    Other(String),
+}
+
+impl CloudFailure {
+    fn user_message(&self) -> String {
+        match self {
+            Self::Outdated => "云端版本过旧，没有提供 AI 服务，请升级云端".into(),
+            Self::Rejected => "云端不再认这台电脑的令牌，请重新配对".into(),
+            Self::Other(text) => text.clone(),
+        }
+    }
 }
 
 impl ModelError {
@@ -74,9 +100,15 @@ impl ModelError {
                 format!("模型服务返回 HTTP {status}")
             }
             Self::Http(status, detail) => format!("模型服务返回 HTTP {status}：{detail}"),
+            Self::Cloud(failure) => failure.user_message(),
             Self::BadStructure(_) => "模型返回的内容不是约定的结构".into(),
             Self::Network(e) => format!("连不上模型服务：{e}"),
         }
+    }
+
+    /// 云端说没有这个接口：缓存的「云端支持 AI」已经不作数，调用方该清掉它。
+    pub fn cloud_is_outdated(&self) -> bool {
+        matches!(self, Self::Cloud(CloudFailure::Outdated))
     }
 
     /// 服务端是不是在拒绝请求本身（多半是 `tools` 这类参数它不认）。
@@ -95,6 +127,7 @@ impl fmt::Display for ModelError {
                 write!(f, "模型服务返回 HTTP {status}")
             }
             Self::Http(status, detail) => write!(f, "模型服务返回 HTTP {status}：{detail}"),
+            Self::Cloud(failure) => f.write_str(&failure.user_message()),
             Self::BadStructure(why) => write!(f, "模型返回的结构不对：{why}"),
             Self::Network(e) => write!(f, "连不上模型服务：{e}"),
         }
@@ -181,21 +214,52 @@ pub struct ChatResponse {
 }
 
 pub struct ModelClient {
-    endpoint: String,
+    route: Route,
     model: String,
-    key: ApiKey,
-    http: FallbackClient,
+    /// 不能出现在任何给用户的文字里的秘密：用户自己的模型密钥，或者设备令牌
+    secrets: Vec<String>,
+}
+
+/// 请求发往哪里。
+enum Route {
+    /// 直连用户自己的模型服务，带用户的密钥
+    Direct {
+        endpoint: String,
+        key: ApiKey,
+        http: FallbackClient,
+    },
+    /// 经已配对的云端转发，带设备令牌。上游密钥只在服务器上，这里从来没有过
+    Cloud(CloudClient),
+}
+
+/// 云端转发模型请求的接口。请求和应答都是 OpenAI 兼容的形状。
+const CLOUD_AI_CHAT: &str = "/api/device/ai/chat/completions";
+
+/// 一次请求拿回来的东西：状态码和没动过的正文。两条路在这里汇合。
+struct Reply {
+    status: u16,
+    body: String,
 }
 
 impl ModelClient {
-    /// 按设置建客户端。超时夹在 5–120 秒：再短模型来不及回，再长用户以为卡死。
+    /// 按设置建客户端，直连用户自己的模型服务。
     pub fn open(settings: &AiSettings, key: ApiKey) -> Result<Self, ModelError> {
         Self::new(
             &settings.base_url,
             &settings.model,
             key,
-            Duration::from_secs(settings.timeout_secs.clamp(5, 120)),
+            Self::timeout_of(settings),
         )
+    }
+
+    /// 经已配对的云端转发。模型名用云端宣告的那个——服务器一律会换成它。
+    /// 客户端的超时由调用方按设置建好：云端那边还要再去问上游，得多留一点。
+    pub fn open_cloud(cloud: CloudClient, device_token: String, model: &str) -> Self {
+        Self {
+            route: Route::Cloud(cloud),
+            model: model.trim().to_string(),
+            secrets: vec![device_token],
+        }
     }
 
     pub fn new(
@@ -204,24 +268,32 @@ impl ModelClient {
         key: ApiKey,
         timeout: Duration,
     ) -> Result<Self, ModelError> {
+        // 带着密钥的请求不跟随跳转：跳到哪、谁接住都不受控
         let http = FallbackClient::blocking(|builder| {
             builder
                 .timeout(timeout)
-                // 带着密钥的请求不跟随跳转：跳到哪、谁接住都不受控
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent(USER_AGENT)
         })
         .map_err(|e| ModelError::Network(e.to_string()))?;
         Ok(Self {
-            endpoint: format!("{}/chat/completions", base_url.trim_end_matches('/')),
+            route: Route::Direct {
+                endpoint: format!("{}/chat/completions", base_url.trim_end_matches('/')),
+                key: key.clone(),
+                http,
+            },
             model: model.trim().to_string(),
-            key,
-            http,
+            secrets: vec![key.expose().to_string()],
         })
     }
 
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// 超时夹在 5–120 秒：再短模型来不及回，再长用户以为卡死。
+    fn timeout_of(settings: &AiSettings) -> Duration {
+        Duration::from_secs(settings.timeout_secs.clamp(5, 120))
     }
 
     /// 发一次对话请求。必须在阻塞线程上调用（不能在异步运行时里建阻塞客户端）。
@@ -239,34 +311,41 @@ impl ModelClient {
         if let Some(max_tokens) = request.max_tokens {
             body["max_tokens"] = json!(max_tokens);
         }
-        let response = self
-            .http
-            .send(|client| {
-                client
-                    .post(&self.endpoint)
-                    .bearer_auth(self.key.expose())
-                    .json(&body)
-            })
-            .map_err(|e| {
-                if e.is_timeout() {
-                    ModelError::Timeout
-                } else {
-                    ModelError::Network(e.without_url().to_string())
+        let reply = match &self.route {
+            Route::Direct {
+                endpoint,
+                key,
+                http,
+            } => {
+                let response = http
+                    .send(|client| client.post(endpoint).bearer_auth(key.expose()).json(&body))
+                    .map_err(send_error)?;
+                let status = response.status().as_u16();
+                // 正文读到一半断了：是超时或网络的问题，不是服务端回了奇怪的结构
+                let text = response.text().map_err(send_error)?;
+                Reply { status, body: text }
+            }
+            Route::Cloud(cloud) => match cloud.post_raw(CLOUD_AI_CHAT, &body) {
+                Ok(reply) => Reply {
+                    status: reply.status,
+                    body: reply.body,
+                },
+                Err(PostError::Timeout) => return Err(ModelError::Timeout),
+                Err(PostError::Network(e)) => {
+                    return Err(ModelError::Cloud(CloudFailure::Other(format!(
+                        "连不上云端（{e}）"
+                    ))));
                 }
-            })?;
-        let status = response.status();
-        let text = response.text();
-        if !status.is_success() {
-            let detail = text.as_deref().map(error_summary).unwrap_or_default();
-            return Err(ModelError::Http(status.as_u16(), self.redact(detail)));
-        }
-        let text = match text {
-            Ok(text) => text,
-            // 正文读到一半断了：是超时或网络的问题，不是服务端回了奇怪的结构
-            Err(e) if e.is_timeout() => return Err(ModelError::Timeout),
-            Err(e) => return Err(ModelError::Network(e.without_url().to_string())),
+            },
         };
-        parse_response(&text).map_err(|error| match error {
+        if !(200..300).contains(&reply.status) {
+            let detail = self.redact(error_summary(&reply.body));
+            return Err(match &self.route {
+                Route::Direct { .. } => ModelError::Http(reply.status, detail),
+                Route::Cloud(_) => cloud_failure(reply.status, detail),
+            });
+        }
+        parse_response(&reply.body).map_err(|error| match error {
             // 解析失败的原因里可能带着正文片段
             ModelError::BadStructure(why) => ModelError::BadStructure(self.redact(why)),
             other => other,
@@ -297,14 +376,41 @@ impl ModelClient {
         }
     }
 
-    /// 服务端的错误正文如果原样带回了密钥，换掉再往外给：密钥不能经任何文本进入界面或日志。
+    /// 服务端的错误正文如果原样带回了密钥或设备令牌，换掉再往外给：
+    /// 秘密不能经任何文本进入界面或日志。
     fn redact(&self, text: String) -> String {
-        if self.key.0.chars().count() >= 8 {
-            text.replace(self.key.expose(), "[已隐去]")
-        } else {
-            text
-        }
+        self.secrets
+            .iter()
+            .filter(|secret| secret.chars().count() >= 8)
+            .fold(text, |text, secret| {
+                text.replace(secret.as_str(), "[已隐去]")
+            })
     }
+}
+
+/// 请求没有发到或者没有读完：超时和网络分开报，前者用户只会干等。
+fn send_error(e: reqwest::Error) -> ModelError {
+    if e.is_timeout() {
+        ModelError::Timeout
+    } else {
+        ModelError::Network(e.without_url().to_string())
+    }
+}
+
+/// 云端转发失败时怎么跟用户说。请求本身的问题（上游的 400）不走这里：
+/// 云端把它原样透传了过来，照旧交给 [`ModelError::rejects_request`] 那套判断。
+fn cloud_failure(status: u16, detail: String) -> ModelError {
+    let failure = match status {
+        401 | 403 => CloudFailure::Rejected,
+        404 => CloudFailure::Outdated,
+        400..=422 => return ModelError::Http(status, detail),
+        other => CloudFailure::Other(if detail.is_empty() {
+            format!("云端 AI 服务返回 HTTP {other}")
+        } else {
+            detail
+        }),
+    };
+    ModelError::Cloud(failure)
 }
 
 /// 从服务端的错误正文里摘一句人话。各家格式不一，依次试常见的那几种。

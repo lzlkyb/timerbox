@@ -13,8 +13,11 @@ use url::Url;
 
 use super::model::{ApiKey, ModelClient};
 use super::registry;
+use super::runtime::AgentState;
 use super::types::Mode;
 use crate::app_state::AppState;
+use crate::cloud::client::{CloudAi, CloudClient};
+use crate::cloud::store::CloudState;
 use crate::config;
 use crate::vault;
 
@@ -149,22 +152,163 @@ pub fn apply(settings: &mut AiSettings, patch: AiSettingsPatch) -> Result<(), St
     Ok(())
 }
 
-/// 当前实际使用的模式，以及用本地规则时的原因。
-pub fn effective_mode(settings: &AiSettings) -> (Mode, String) {
+/// 自己的密钥这条路走不走得通：`Err` 是走不通的原因（关闭了发送、凭据库出错），
+/// `Ok(None)` 是用户没填。
+fn own_key(settings: &AiSettings) -> Result<Option<ApiKey>, String> {
     if !settings.allow_send {
-        return (
-            Mode::Local,
-            "已关闭「允许发送任务描述」，当前只用本地规则".into(),
-        );
+        return Err("已关闭「允许发送任务描述」，当前只用本地规则".into());
     }
     match ApiKey::load() {
-        Ok(Some(key)) if !key.is_empty() => (Mode::Model, String::new()),
-        Ok(_) => (Mode::Local, "需要配置密钥：当前只用本地规则".into()),
-        Err(e) => (
-            Mode::Local,
-            format!("系统凭据库不可用，当前只用本地规则：{e}"),
-        ),
+        Ok(key) => Ok(key.filter(|key| !key.is_empty())),
+        Err(e) => Err(format!("系统凭据库不可用，当前只用本地规则：{e}")),
     }
+}
+
+/// 这一轮模型请求走哪条路。
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelSource {
+    /// 用户自己填的密钥，直连
+    Key,
+    /// 已配对的云端转发，不用自己配置
+    Cloud,
+    /// 没有可用的模型，只用本地规则
+    None,
+}
+
+/// 云端愿意提供的模型服务。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAiInfo {
+    pub model: String,
+    /// 每个账号每天能转发多少次请求；0 表示不限
+    pub daily_limit: u32,
+}
+
+/// 探测结果：这台云端能不能转发模型请求。
+#[derive(Debug, Clone)]
+pub enum CloudAiProbe {
+    Offered(CloudAi),
+    /// 云端版本过旧，或者服务器上没配上游密钥
+    NotOffered,
+    Unreachable(String),
+}
+
+/// 同一台云端的探测结果，一段时间内不重复问——每轮对话都先去问一遍太浪费。
+pub(crate) struct CachedAi {
+    origin: String,
+    token: String,
+    at: Instant,
+    ttl: Duration,
+    probe: CloudAiProbe,
+}
+
+const OFFER_TTL: Duration = Duration::from_secs(600);
+/// 连不上多半是一阵子的事，很快就该再试
+const UNREACHABLE_TTL: Duration = Duration::from_secs(60);
+/// 设置页读状态时的探测超时：云端不通也不能让页面干等
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// 发对话前的探测超时。宁可多等几秒拿到模型，也别白白退回本地规则
+pub(super) const SEND_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 一轮模型请求怎么发。
+pub enum Resolved {
+    /// 只用本地规则，带上原因
+    Local(String),
+    /// 用户自己填了密钥：直连，优先于云端
+    OwnKey(ApiKey),
+    /// 已配对且云端愿意转发
+    Cloud {
+        client: CloudClient,
+        token: String,
+        ai: CloudAi,
+    },
+}
+
+/// 决定模型请求走哪条路。自己的密钥优先——用户特意填了，就是想用自己的；
+/// 没填就看已配对的云端愿不愿意转发；都不行就只用本地规则，并说明原因。
+pub fn resolve(
+    state: &AppState,
+    mem: &AgentState,
+    settings: &AiSettings,
+    probe_timeout: Duration,
+) -> Resolved {
+    match own_key(settings) {
+        Ok(Some(key)) => return Resolved::OwnKey(key),
+        Ok(None) => {}
+        Err(reason) => return Resolved::Local(reason),
+    }
+    let cloud = crate::cloud::store::load(&state.data_dir);
+    if !cloud.paired() {
+        return Resolved::Local(
+            "还没连接云端账号，当前只用本地规则；连接后模型自动可用，不用自己配置".into(),
+        );
+    }
+    match cloud_ai(mem, &cloud, probe_timeout) {
+        CloudAiProbe::Offered(ai) => {
+            // 云端那边还要再去问上游，超时比直连多留一些
+            let timeout = Duration::from_secs(settings.timeout_secs.clamp(5, 120) + 10);
+            match CloudClient::with_timeout(&cloud.server_origin(), &cloud.token, timeout) {
+                Ok(client) => Resolved::Cloud {
+                    client,
+                    token: cloud.token.clone(),
+                    ai,
+                },
+                Err(e) => Resolved::Local(format!("连不上云端，当前只用本地规则：{e}")),
+            }
+        }
+        CloudAiProbe::NotOffered => {
+            Resolved::Local("云端版本过旧或没有启用 AI 服务，当前只用本地规则".into())
+        }
+        CloudAiProbe::Unreachable(e) => {
+            Resolved::Local(format!("暂时连不上云端，当前只用本地规则：{e}"))
+        }
+    }
+}
+
+/// 问一次 `/api/meta`（有缓存就用缓存）：这台云端愿不愿意转发模型请求。
+fn cloud_ai(mem: &AgentState, cloud: &CloudState, timeout: Duration) -> CloudAiProbe {
+    let now = Instant::now();
+    let origin = cloud.server_origin();
+    if let Some(cached) = mem
+        .cloud_ai
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|cached| {
+            cached.origin == origin
+                && cached.token == cloud.token
+                && now.duration_since(cached.at) < cached.ttl
+        })
+    {
+        return cached.probe.clone();
+    }
+    let probe = match CloudClient::with_timeout(&origin, &cloud.token, timeout) {
+        Ok(client) => match client.meta() {
+            Ok(meta) => meta
+                .ai
+                .map_or(CloudAiProbe::NotOffered, CloudAiProbe::Offered),
+            Err(e) => CloudAiProbe::Unreachable(e),
+        },
+        Err(e) => CloudAiProbe::Unreachable(e),
+    };
+    *mem.cloud_ai.lock().unwrap_or_else(|e| e.into_inner()) = Some(CachedAi {
+        origin,
+        token: cloud.token.clone(),
+        at: now,
+        ttl: if matches!(probe, CloudAiProbe::Unreachable(_)) {
+            UNREACHABLE_TTL
+        } else {
+            OFFER_TTL
+        },
+        probe: probe.clone(),
+    });
+    probe
+}
+
+/// 云端刚刚说没有这个接口：缓存的「它支持 AI」不作数了，下次重新问。
+pub fn forget_cloud_ai(mem: &AgentState) {
+    *mem.cloud_ai.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// 设置页看到的样子。密钥只以「是否已配置」出现。
@@ -179,13 +323,33 @@ pub struct AiSettingsView {
     pub timeout_secs: u64,
     pub has_api_key: bool,
     pub mode: Mode,
+    /// 这一轮模型请求走哪条路
+    pub source: ModelSource,
+    /// 走云端转发时，云端提供的模型和每日额度
+    pub cloud: Option<CloudAiInfo>,
     /// 使用本地规则的原因；模型可用时为空
     pub reason: String,
 }
 
-pub fn view(settings: &AiSettings) -> Result<AiSettingsView, String> {
+pub fn view(
+    state: &AppState,
+    mem: &AgentState,
+    settings: &AiSettings,
+) -> Result<AiSettingsView, String> {
     let has_api_key = ApiKey::load()?.is_some_and(|key| !key.is_empty());
-    let (mode, reason) = effective_mode(settings);
+    let (mode, reason, source, cloud) = match resolve(state, mem, settings, PROBE_TIMEOUT) {
+        Resolved::OwnKey(_) => (Mode::Model, String::new(), ModelSource::Key, None),
+        Resolved::Cloud { ai, .. } => (
+            Mode::Model,
+            String::new(),
+            ModelSource::Cloud,
+            Some(CloudAiInfo {
+                model: ai.model,
+                daily_limit: ai.daily_limit,
+            }),
+        ),
+        Resolved::Local(reason) => (Mode::Local, reason, ModelSource::None, None),
+    };
     Ok(AiSettingsView {
         preset: settings.preset.clone(),
         base_url: settings.base_url.clone(),
@@ -195,6 +359,8 @@ pub fn view(settings: &AiSettings) -> Result<AiSettingsView, String> {
         timeout_secs: settings.timeout_secs,
         has_api_key,
         mode,
+        source,
+        cloud,
         reason,
     })
 }
@@ -223,9 +389,13 @@ fn write_settings(
 }
 
 /// 保存界面提交的修改。
-pub fn update_core(state: &AppState, patch: AiSettingsPatch) -> Result<AiSettingsView, String> {
+pub fn update_core(
+    state: &AppState,
+    mem: &AgentState,
+    patch: AiSettingsPatch,
+) -> Result<AiSettingsView, String> {
     write_settings(state, |settings| apply(settings, patch))?;
-    view(&read_settings(state))
+    view(state, mem, &read_settings(state))
 }
 
 /// 记下连接测试判定的工具调用形态。
@@ -236,7 +406,11 @@ pub fn set_tool_mode_core(state: &AppState, tool_mode: &str) -> Result<(), Strin
     })
 }
 
-pub fn set_api_key_core(state: &AppState, key: &str) -> Result<AiSettingsView, String> {
+pub fn set_api_key_core(
+    state: &AppState,
+    mem: &AgentState,
+    key: &str,
+) -> Result<AiSettingsView, String> {
     let key = key.trim();
     if key.is_empty() {
         return Err("API Key 不能为空".into());
@@ -245,12 +419,12 @@ pub fn set_api_key_core(state: &AppState, key: &str) -> Result<AiSettingsView, S
         return Err("API Key 的格式不对：不应包含空白字符".into());
     }
     vault::set(KEY_SERVICE, KEY_ID, key)?;
-    view(&read_settings(state))
+    view(state, mem, &read_settings(state))
 }
 
-pub fn clear_api_key_core(state: &AppState) -> Result<AiSettingsView, String> {
+pub fn clear_api_key_core(state: &AppState, mem: &AgentState) -> Result<AiSettingsView, String> {
     vault::delete(KEY_SERVICE, KEY_ID)?;
-    view(&read_settings(state))
+    view(state, mem, &read_settings(state))
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -265,25 +439,32 @@ pub struct AiTestResult {
     pub message: String,
 }
 
-/// 用保存的设置和密钥真发一条极短的请求。先带 `tools` 探一次；服务端拒绝这个参数就
-/// 再不带 `tools` 试一次，确认是参数的问题而不是密钥或网络，才把 JSON 形态记进设置。
-pub fn test_core(state: &AppState) -> AiTestResult {
+/// 用保存的设置真发一条极短的请求，走的是这一轮实际会走的那条路：自己的密钥直连，
+/// 或者经已配对的云端转发。先带 `tools` 探一次；服务端拒绝这个参数就再不带 `tools`
+/// 试一次，确认是参数的问题而不是密钥或网络，才把 JSON 形态记进设置。
+pub fn test_core(state: &AppState, mem: &AgentState) -> AiTestResult {
     let settings = read_settings(state);
-    let key = match ApiKey::load() {
-        Ok(Some(key)) if !key.is_empty() => key,
-        Ok(_) => return failure("需要先填写 API Key"),
-        Err(e) => return failure(&format!("读取系统凭据库失败：{e}")),
-    };
-    let client = match ModelClient::open(&settings, key) {
-        Ok(client) => client,
-        Err(e) => return failure(&e.user_message()),
+    let (client, note) = match resolve(state, mem, &settings, PROBE_TIMEOUT) {
+        Resolved::Local(reason) => return failure(&reason),
+        Resolved::OwnKey(key) => match ModelClient::open(&settings, key) {
+            Ok(client) => (client, ""),
+            Err(e) => return failure(&e.user_message()),
+        },
+        Resolved::Cloud { client, token, ai } => (
+            ModelClient::open_cloud(client, token, &ai.model),
+            "经云端账号转发，不需要自己配置密钥。",
+        ),
     };
     let started = Instant::now();
     match client.ping(registry::openai_tools()) {
         Ok(_) => {
             let latency = started.elapsed();
             let _ = set_tool_mode_core(state, TOOL_MODE_NATIVE);
-            success(latency, client.model(), TOOL_MODE_NATIVE, "")
+            success(latency, client.model(), TOOL_MODE_NATIVE, note)
+        }
+        Err(e) if e.cloud_is_outdated() => {
+            forget_cloud_ai(mem);
+            failure(&e.user_message())
         }
         Err(e) if e.rejects_request() => {
             let started = Instant::now();
@@ -445,16 +626,26 @@ mod tests {
     #[test]
     fn mode_falls_back_to_local_rules_with_a_reason() {
         let _guard = crate::agent::test_support::serial();
+        let (state, _dir) = state();
+        let mem = AgentState::default();
         vault::delete(KEY_SERVICE, KEY_ID).unwrap();
         let settings = AiSettings::default();
-        assert!(
-            matches!(effective_mode(&settings), (Mode::Local, ref r) if r.contains("需要配置密钥"))
-        );
+        // 没填密钥也没连接云端：提示的是「连接后不用配置」，而不是「去配置密钥」
+        assert!(matches!(
+            resolve(&state, &mem, &settings, PROBE_TIMEOUT),
+            Resolved::Local(ref r) if r.contains("还没连接云端账号")
+        ));
         vault::set(KEY_SERVICE, KEY_ID, "sk-test").unwrap();
-        assert_eq!(effective_mode(&settings), (Mode::Model, String::new()));
+        assert!(matches!(
+            resolve(&state, &mem, &settings, PROBE_TIMEOUT),
+            Resolved::OwnKey(_)
+        ));
         let mut off = settings.clone();
         off.allow_send = false;
-        assert!(matches!(effective_mode(&off), (Mode::Local, ref r) if r.contains("允许发送")));
+        assert!(matches!(
+            resolve(&state, &mem, &off, PROBE_TIMEOUT),
+            Resolved::Local(ref r) if r.contains("允许发送")
+        ));
         vault::delete(KEY_SERVICE, KEY_ID).unwrap();
     }
 
@@ -464,10 +655,14 @@ mod tests {
         let _guard = crate::agent::test_support::serial();
         let (state, dir) = state();
         vault::delete(KEY_SERVICE, KEY_ID).unwrap();
-        assert!(!view(&read_settings(&state)).unwrap().has_api_key);
-        assert!(set_api_key_core(&state, "   ").is_err());
-        assert!(set_api_key_core(&state, "sk with space").is_err());
-        let shown = set_api_key_core(&state, " sk-sentinel-key ").unwrap();
+        assert!(
+            !view(&state, &AgentState::default(), &read_settings(&state))
+                .unwrap()
+                .has_api_key
+        );
+        assert!(set_api_key_core(&state, &AgentState::default(), "   ").is_err());
+        assert!(set_api_key_core(&state, &AgentState::default(), "sk with space").is_err());
+        let shown = set_api_key_core(&state, &AgentState::default(), " sk-sentinel-key ").unwrap();
         assert!(shown.has_api_key);
         assert_eq!(
             vault::get(KEY_SERVICE, KEY_ID).unwrap().as_deref(),
@@ -485,7 +680,7 @@ mod tests {
                 .any(|window| *window == *b"sk-sentinel"),
             "配置文件里不能有密钥"
         );
-        let cleared = clear_api_key_core(&state).unwrap();
+        let cleared = clear_api_key_core(&state, &AgentState::default()).unwrap();
         assert!(!cleared.has_api_key);
         assert_eq!(vault::get(KEY_SERVICE, KEY_ID).unwrap(), None);
         std::fs::remove_dir_all(dir).unwrap();
@@ -496,6 +691,7 @@ mod tests {
         let (state, dir) = state();
         let shown = update_core(
             &state,
+            &AgentState::default(),
             AiSettingsPatch {
                 allow_send: Some(false),
                 timeout_secs: Some(45),
@@ -512,6 +708,7 @@ mod tests {
         assert!(
             update_core(
                 &state,
+                &AgentState::default(),
                 AiSettingsPatch {
                     timeout_secs: Some(999),
                     ..Default::default()
@@ -522,14 +719,19 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// 没有自己的密钥、也没连接云端：直接说明原因，不发任何请求。
     #[test]
-    fn connection_test_reports_missing_key_without_sending_anything() {
+    fn connection_test_explains_when_no_model_is_available_without_sending_anything() {
         let _guard = crate::agent::test_support::serial();
         let (state, dir) = state();
         vault::delete(KEY_SERVICE, KEY_ID).unwrap();
-        let result = test_core(&state);
+        let result = test_core(&state, &AgentState::default());
         assert!(!result.ok);
-        assert!(result.message.contains("API Key"), "{}", result.message);
+        assert!(
+            result.message.contains("还没连接云端账号"),
+            "{}",
+            result.message
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -551,14 +753,14 @@ mod tests {
         vault::set(KEY_SERVICE, KEY_ID, "sk-test").unwrap();
 
         state.config.lock().unwrap().ai.base_url = native_origin.clone();
-        let result = test_core(&state);
+        let result = test_core(&state, &AgentState::default());
         assert!(result.ok, "{}", result.message);
         assert_eq!(result.tool_mode.as_deref(), Some(TOOL_MODE_NATIVE));
         assert!(result.latency_ms.is_some());
         assert_eq!(native.bodies().len(), 1, "原生形态一次就通");
 
         state.config.lock().unwrap().ai.base_url = json_origin.clone();
-        let result = test_core(&state);
+        let result = test_core(&state, &AgentState::default());
         assert!(result.ok, "{}", result.message);
         assert_eq!(result.tool_mode.as_deref(), Some(TOOL_MODE_JSON));
         assert!(result.message.contains("JSON"));
@@ -568,7 +770,7 @@ mod tests {
         assert!(bodies[0].contains("\"tools\"") && !bodies[1].contains("\"tools\""));
 
         state.config.lock().unwrap().ai.base_url = rejected_origin.clone();
-        let result = test_core(&state);
+        let result = test_core(&state, &AgentState::default());
         assert!(!result.ok);
         assert!(result.message.contains("密钥"), "{}", result.message);
         assert!(result.tool_mode.is_none(), "失败时不该改动工具形态");

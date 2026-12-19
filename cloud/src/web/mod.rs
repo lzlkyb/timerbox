@@ -80,6 +80,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/tenant/{id}/password", post(admin_password))
         .route("/metrics", get(metrics))
         .merge(crate::web_exec::routes())
+        .merge(crate::web_ai::routes())
         .merge(crate::web_notify::routes())
         .merge(crate::web_account::routes())
         .merge(crate::web_admin::routes())

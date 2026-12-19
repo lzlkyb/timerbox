@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 新增云端自带的模型服务（`web_ai.rs`）：`POST /api/device/ai/chat/completions` 用设备令牌鉴权，把桌面端「AI 管家」的模型请求转发给上游（默认 Agnes AI）。上游密钥只放在服务器的环境变量里，安装包中没有秘密，用户不必自己配置。请求体只放行 `messages` / `tools` / `tool_choice` / `max_tokens` / `temperature`，模型名一律换成 `TIMERBOX_AI_MODEL`，`stream` 强制为 false、`max_tokens` 封顶 4096；这条路由的请求体上限单独放到 256 KiB（全局仍是 64 KiB）。上游 400–422 原样透传（桌面端靠它判断认不认 `tools`），上游鉴权失败与 5xx 回 502、超时回 504，任何响应都不含上游密钥。额度按账号计，每天 `TIMERBOX_AI_DAILY_LIMIT` 次（默认 300，0 不限），内存计数、重启清零，超额回 429。`/api/meta` 在配了上游密钥时多一个 `ai` 字段（模型名与每日额度）。对话内容只在内存里转发，不落库、不写日志；审计只在额度用完（`ai.limit`）和上游出错（`ai.relay_failed`）时记录。新增环境变量 `TIMERBOX_AI_UPSTREAM_KEY`（不配则接口不存在、`meta` 无 `ai`）、`TIMERBOX_AI_UPSTREAM_BASE`、`TIMERBOX_AI_MODEL`、`TIMERBOX_AI_DAILY_LIMIT`；无迁移、无新依赖。无 API 版本与快照协议变化，旧客户端完全兼容；桌面端需升级后才会使用，**先部署云端再发桌面端**。
 - 新增 MiniMax Code 后台签到（站点标识 `minimax`、任务 `minimax-checkin`、凭据 `minimax-access`）：OAuth 2.0 设备授权双令牌（access 短期 + refresh 轮换），签到请求带 `x-timestamp` / `x-signature` / `yy` 签名头；执行前主动续期，凭据未记录过期时间时首次 401 自动续期后重试一次并整份写回，续期失败判「需重新授权」。每日 400 积分，连签第 4/7 天各 +1000（30 天过期），奖励只认领取回执 `claim_result=1` 的 `points`；空面板/今日状态未知按「结果待核实」不提交。与既有站点同构走统一凭据校验与执行分发，无 API 版本与快照协议变化，旧客户端完全兼容。
 - 移除「简直了」（jianzhile）站点支持：站点枚举、kind、凭据类型、后台签到形状（`success/data`、`New-Api-User` 头）与相关测试全部删除。站点 2026-12-19 实测 apex 443/80 超时、www 502，直连/代理/线上服务器均不可用（详见 `docs/已下线站点.md`）。兼容兜底：旧桌面端快照里残留的 `jianzhile-checkin` 任务会被忽略而不拒收整份快照（同时结束其交接）；已进队列的该类作业显式失败，不再落入刷步分支；快照与作业两处均有单测守卫。无 API 版本与快照协议变化，其余站点不受影响。
 
