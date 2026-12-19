@@ -284,6 +284,174 @@ fn a_cloud_step_run_is_one_result_row() {
     );
 }
 
+/// 新云端在 `/api/device/runs` 里带了真实原因：桌面端直接显示它，不再让人「见云端网页」。
+#[test]
+fn a_cloud_step_failure_shows_the_real_reason() {
+    let cfg = cloud_cfg();
+    let at = 1_765_491_605;
+    let mut run = cloud_run("r", "zepp-step", "failed", at);
+    run["detail"] = serde_json::json!(
+        "重试次数用尽：Zepp 登录没成功：登录被上游限流（HTTP 429），稍后按冷却时间自动重试"
+    );
+    let failed = make_cloud_record(&cfg, &run).unwrap();
+    assert_eq!((failed.success, failed.failed), (0, 1));
+    assert!(
+        failed.results[0].message.contains("被上游限流"),
+        "{}",
+        failed.results[0].message
+    );
+    assert!(
+        !failed.results[0].message.contains("云端网页"),
+        "有原因时不能再让人去网页看：{}",
+        failed.results[0].message
+    );
+
+    // 需要重新授权：真实原因保留，动作指引尾巴照旧
+    let mut denied = cloud_run("r2", "zepp-step", "needs-auth", at);
+    denied["detail"] = serde_json::json!("Zepp 登录被拒绝：邮箱或密码错误");
+    let msg = make_cloud_record(&cfg, &denied).unwrap().results[0]
+        .message
+        .clone();
+    assert!(msg.contains("邮箱或密码错误"), "{msg}");
+    assert!(msg.contains("请更新账号密码"), "{msg}");
+    assert!(msg.contains("需要重新授权"), "{msg}");
+
+    // 结果待核实：带着服务端说明，仍提示去 Zepp Life 核对
+    let mut pending = cloud_run("r3", "zepp-step", "uncertain", at);
+    pending["detail"] = serde_json::json!("结果待核实，今天不重复提交");
+    let msg = make_cloud_record(&cfg, &pending).unwrap().results[0]
+        .message
+        .clone();
+    assert_eq!(
+        msg,
+        "结果待核实：今天不重复提交。请打开 Zepp Life 核对当天的步数"
+    );
+}
+
+/// 云端按规则跳过（已达单日上限 / 今日目标已达成 / 最小间隔未到）不是失败，重试也不是。
+#[test]
+fn a_cloud_skipped_step_is_neither_success_nor_failure() {
+    let cfg = cloud_cfg();
+    let at = 1_765_491_605;
+    let mut run = cloud_run("r", "zepp-step", "skipped", at);
+    run["detail"] = serde_json::json!("今日目标已达成");
+    let record = make_cloud_record(&cfg, &run).unwrap();
+    assert_eq!((record.success, record.failed), (0, 0));
+    assert!(record.results[0].skipped, "要标成跳过，日志筛选才不算失败");
+    assert!(!record.results[0].success);
+    assert_eq!(record.results[0].message, "已跳过：今日目标已达成");
+
+    // 站点签到同样按规则的跳过映射为 Skipped，不计失败
+    let mut site = cloud_run("s", "site-checkin", "skipped", at);
+    site["detail"] = serde_json::json!("今天已处理过");
+    let record = make_cloud_record(&cfg, &site).unwrap();
+    assert_eq!((record.success, record.failed), (0, 0));
+    assert_eq!(
+        record.checkin.as_ref().unwrap().outcome,
+        CheckinOutcome::Skipped {
+            reason: "今天已处理过".into()
+        }
+    );
+}
+
+/// 签到失败：服务端原因进 detail，不再只说「具体原因见云端网页」。
+#[test]
+fn a_cloud_checkin_failure_carries_the_server_reason() {
+    let cfg = cloud_cfg();
+    let at = 1_765_491_605;
+    let mut run = cloud_run("r", "site-checkin", "failed", at);
+    run["detail"] = serde_json::json!("站点已被暂停云端访问");
+    let record = make_cloud_record(&cfg, &run).unwrap();
+    let checkin = record.checkin.unwrap();
+    assert_eq!(checkin.outcome.label(), "站点异常");
+    assert_eq!(
+        checkin.outcome.detail(),
+        "云端执行失败：站点已被暂停云端访问"
+    );
+
+    // 旧云端没有 detail：退回原来的通用说明，不空着
+    let legacy = make_cloud_record(&cfg, &cloud_run("r2", "site-checkin", "failed", at)).unwrap();
+    assert_eq!(
+        legacy.checkin.unwrap().outcome.detail(),
+        "云端执行失败，具体原因见云端网页"
+    );
+}
+
+/// 账号标签：新云端放在顶层 account，旧云端只有 readings.account，两处都认。
+#[test]
+fn an_account_label_from_the_new_server_is_used() {
+    let cfg = cloud_cfg();
+    let at = 1_765_491_605;
+    let mut run = cloud_run("r", "zepp-step", "failed", at);
+    run["account"] = serde_json::json!("138****0000");
+    let record = make_cloud_record(&cfg, &run).unwrap();
+    assert_eq!(record.results[0].user, "138****0000");
+}
+
+/// 历史回填：只改写落成套话的旧记录，已经带真实原因的、其它记录一律不动。
+#[test]
+fn backfill_rewrites_only_legacy_boilerplate_records() {
+    let dir = tmp();
+    let cfg = cloud_cfg();
+    let at = 1_765_491_605;
+
+    // 旧版本落盘的失败记录：只有套话
+    let legacy =
+        make_cloud_record(&cfg, &cloud_run("old-failed", "zepp-step", "failed", at)).unwrap();
+    assert!(legacy.results[0].message.contains("云端网页"));
+    // 另一条旧记录：需要重新授权的套话
+    let legacy_auth =
+        make_cloud_record(&cfg, &cloud_run("old-auth", "zepp-step", "needs-auth", at)).unwrap();
+    // 已经带真实原因的记录：回填不能动它（不能把新文案覆盖成同一份或改坏）
+    let mut fresh_run = cloud_run("fresh", "zepp-step", "failed", at + 1);
+    fresh_run["detail"] = serde_json::json!("站点已暂停");
+    let fresh = make_cloud_record(&cfg, &fresh_run).unwrap();
+    append_all(&dir, [legacy, legacy_auth, fresh]).unwrap();
+
+    // 服务端补发的原因
+    let mut run_old = cloud_run("old-failed", "zepp-step", "failed", at);
+    run_old["detail"] = serde_json::json!("Zepp 登录没成功：登录被上游限流（HTTP 429）");
+    let mut run_auth = cloud_run("old-auth", "zepp-step", "needs-auth", at);
+    run_auth["detail"] = serde_json::json!("Zepp 登录被拒绝：邮箱或密码错误");
+    let mut run_fresh = cloud_run("fresh", "zepp-step", "failed", at + 1);
+    run_fresh["detail"] = serde_json::json!("这是另一份原因，不该覆盖已有真实原因");
+    let changed = backfill_details(&dir, &[run_old, run_auth, run_fresh], &cfg).unwrap();
+    assert_eq!(changed, 2, "只应改写两条套话记录");
+
+    let logs = load(&dir);
+    let by_id = |id: &str| logs.iter().find(|r| r.id == id).unwrap();
+    assert!(
+        by_id("cloud-old-failed").results[0]
+            .message
+            .contains("被上游限流"),
+        "{}",
+        by_id("cloud-old-failed").results[0].message
+    );
+    assert!(
+        by_id("cloud-old-auth").results[0]
+            .message
+            .contains("邮箱或密码错误")
+    );
+    assert!(
+        by_id("cloud-fresh").results[0]
+            .message
+            .contains("站点已暂停"),
+        "已有真实原因的记录不该被回填改写：{}",
+        by_id("cloud-fresh").results[0].message
+    );
+    assert!(
+        !by_id("cloud-fresh").results[0]
+            .message
+            .contains("这是另一份原因"),
+        "回填不能覆盖已经带真实原因的记录"
+    );
+    // 幂等：再跑一遍没有可改的了
+    let mut again = cloud_run("old-failed", "zepp-step", "failed", at);
+    again["detail"] = serde_json::json!("Zepp 登录没成功：登录被上游限流（HTTP 429）");
+    assert_eq!(backfill_details(&dir, &[again], &cfg).unwrap(), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// 云端回执缺账号标签时，也要按任务绑定的账号写，不能因为启用了多个账号就退化成泛称。
 #[test]
 fn a_cloud_step_run_without_a_server_label_uses_the_bound_account() {

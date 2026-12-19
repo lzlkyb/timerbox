@@ -391,6 +391,11 @@ pub fn start(app: AppHandle) {
             if has_cloud_tasks || had_cloud_tasks || st.cloud_runs_since <= 0 {
                 pull_runs(&app, &client, &mut runs_error);
             }
+            // 升级后一次性回填旧日志里的云端失败原因；已经补过就直接返回，
+            // 不管现在还有没有云端任务（任务可能已切回本地，旧记录还在日志里）。
+            if !st.cloud_detail_backfilled {
+                backfill_legacy_details(&app, &client, &data_dir);
+            }
             had_cloud_tasks = has_cloud_tasks;
             if client.revoked() {
                 on_revoked(&app, &st.token);

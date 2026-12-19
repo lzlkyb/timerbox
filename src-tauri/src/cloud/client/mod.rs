@@ -296,6 +296,44 @@ impl CloudClient {
         Ok(v.as_array().cloned().unwrap_or_default())
     }
 
+    /// 取 `(since, before]` 之间的历史执行记录（含真实原因），按时间从旧到新，自动翻页。
+    ///
+    /// 只给一次性回填用：升级前的旧日志落成了套话，这里把服务端的 `detail` 取回来。
+    /// 单页满了就回看一秒接着取（同一秒里可能有好几条，页边界切在同一秒会漏），
+    /// 按 id 去重；回看不前进了就停，防止同一秒里多到一页装不下时死循环。
+    pub fn cloud_runs_between(&self, since: i64, before: i64) -> Result<Vec<Value>, String> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut cursor = since;
+        loop {
+            let page = self.cloud_runs(cursor)?;
+            let full = page.len() >= usize::from(RUNS_PAGE);
+            let mut max_at = cursor;
+            let mut added = 0;
+            for run in page {
+                let at = run["created_at"].as_i64().unwrap_or(0);
+                if at > before {
+                    continue;
+                }
+                if let Some(id) = run["id"].as_str()
+                    && seen.insert(id.to_string())
+                {
+                    out.push(run);
+                    added += 1;
+                }
+                if at > max_at {
+                    max_at = at;
+                }
+            }
+            let next = (max_at - 1).max(since);
+            if !full || added == 0 || next <= cursor {
+                break;
+            }
+            cursor = next;
+        }
+        Ok(out)
+    }
+
     fn get(&self, path: &str) -> Result<Value, String> {
         self.send(reqwest::Method::GET, path, None)
     }

@@ -324,6 +324,58 @@ async fn a_device_only_sees_its_own_execution_records() {
     assert_eq!(runs[0]["id"], "run-a");
 }
 
+/// 设备拉取执行结果时要带上真实原因：桌面端执行日志据此直接显示失败原因，
+/// 不能只说「请到云端网页查看」。detail / account 都是 runs 表已有列。
+#[tokio::test]
+async fn device_runs_carry_the_real_reason_and_account() {
+    let t = setup().await;
+    let (a, token_a) = pair(&t, "A 的电脑").await;
+    let device_a = a["device_id"].as_i64().unwrap();
+    sqlx::query(
+        "INSERT INTO runs (id, tenant_id, device_id, task_local_id, site, account, business_day, \
+         outcome, detail, trigger, elapsed_ms, created_at) \
+         VALUES ('run-failed', ?, ?, 'zepp-step', 'zepp', '138****0000', '2026-12-18', 'failed', \
+         '重试次数用尽：Zepp 登录没成功：登录被上游限流（HTTP 429），稍后按冷却时间自动重试', \
+         'schedule', 120, 1797300000)",
+    )
+    .bind(t.tenant.0)
+    .bind(device_a)
+    .execute(&t.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO runs (id, tenant_id, device_id, task_local_id, business_day, outcome, \
+         detail, trigger, elapsed_ms, created_at) \
+         VALUES ('run-skipped', ?, ?, 'zepp-step', '2026-12-18', 'skipped', '今日目标已达成', \
+         'schedule', 1, 1797300001)",
+    )
+    .bind(t.tenant.0)
+    .bind(device_a)
+    .execute(&t.pool)
+    .await
+    .unwrap();
+
+    let res = send_device(
+        &t,
+        &token_a,
+        Request::builder()
+            .uri("/api/device/runs?since=99")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let runs = body_json(res).await;
+    assert_eq!(runs.as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        runs[0]["detail"],
+        "重试次数用尽：Zepp 登录没成功：登录被上游限流（HTTP 429），稍后按冷却时间自动重试"
+    );
+    assert_eq!(runs[0]["account"], "138****0000");
+    assert_eq!(runs[1]["outcome"], "skipped");
+    assert_eq!(runs[1]["detail"], "今日目标已达成");
+    assert_eq!(runs[1]["account"], serde_json::Value::Null);
+}
+
 /// 守卫：轮换后的凭据能被本设备取回，别的设备/租户取不到。
 ///
 /// 这条能力是给「任务切回本机」用的。星驰的 `refresh_token` 在云端续期时会被

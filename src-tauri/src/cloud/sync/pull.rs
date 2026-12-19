@@ -156,6 +156,82 @@ pub(super) fn pull_once(app: &AppHandle, client: &CloudClient) -> Result<Option<
     Ok(Some(count))
 }
 
+/// 回填在旧云端（不返回 `detail`）上最多试几次：每轮同步都会重问的话，旧云端永远不升级，
+/// 就会每 30 秒发一次历史查询。正常升级顺序是先升云端再升桌面端，这里用不上。
+const BACKFILL_TRIES: u8 = 20;
+
+/// 升级后一次性回填：旧版本落进日志的云端失败记录只有套话（「具体原因见云端网页」），
+/// 现在服务端在 `/api/device/runs` 里带了真实原因，回头把最近 7 天已有的旧记录补上。
+///
+/// 失败不置位、不影响主同步，下一轮重试（旧云端重试次数有上限）。只改写属于旧套话的
+/// 记录，其它一条不动。由同步循环在「有云端任务」之外也会调用：用户可能刚把任务切回
+/// 本地，旧记录还躺着。
+pub(super) fn backfill_legacy_details(app: &AppHandle, client: &CloudClient, data_dir: &Path) {
+    let mut st = store::load(data_dir);
+    if st.cloud_detail_backfilled
+        || st.cloud_runs_since <= 0
+        || st.cloud_detail_backfill_tries >= BACKFILL_TRIES
+    {
+        return;
+    }
+    // 从 7 天前开始读到游标前一秒：不回放，只取已有历史那一段
+    let since = (st.cloud_runs_since - 7 * 24 * 3600).max(1);
+    let runs = match client.cloud_runs_between(since, st.cloud_runs_since) {
+        Ok(runs) => runs,
+        Err(e) => {
+            log::warn!("回填云端执行记录原因失败: {e}");
+            st.cloud_detail_backfill_tries = st.cloud_detail_backfill_tries.saturating_add(1);
+            let _ = store::save(data_dir, &st);
+            return;
+        }
+    };
+    if runs.is_empty() {
+        st.cloud_detail_backfilled = true;
+        let _ = store::save(data_dir, &st);
+        return;
+    }
+    // 旧云端（没有 detail 字段的版本）回了也没带原因：记一次尝试，云端升级后下一轮再补
+    if !runs.iter().any(|run| run["detail"].is_string()) {
+        st.cloud_detail_backfill_tries = st.cloud_detail_backfill_tries.saturating_add(1);
+        log::info!(
+            "云端未返回执行原因（旧版本），回填暂缓（尝试 {}/{}）",
+            st.cloud_detail_backfill_tries,
+            BACKFILL_TRIES
+        );
+        let _ = store::save(data_dir, &st);
+        return;
+    }
+    let state = app.state::<AppState>();
+    let cfg = state
+        .config
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or_else(|e| e.into_inner().clone());
+    let Some(_run) = try_acquire(&state.run_lock, Duration::from_secs(2)) else {
+        return;
+    };
+    match run_log::backfill_details(data_dir, &runs, &cfg) {
+        Ok(changed) => {
+            if changed > 0 {
+                log::info!("回填了 {changed} 条云端执行记录的真实原因");
+                let _ = app.emit("cloud-runs", ());
+            }
+            mark_backfilled(data_dir);
+        }
+        Err(e) => log::warn!("回填云端执行记录原因失败: {e}"),
+    }
+}
+
+/// 只改这一个字段：走 `edit` 的「重读 → 改一处 → 写回」，不会覆盖别的线程
+/// 同时写进去的字段（如 `cred_issues`、`last_error`）。
+fn mark_backfilled(data_dir: &Path) {
+    let mut st = store::load(data_dir);
+    st.cloud_detail_backfilled = true;
+    if let Err(e) = store::save(data_dir, &st) {
+        log::warn!("保存回填标记失败: {e}");
+    }
+}
+
 pub(super) fn hash_json(v: &Value) -> String {
     let mut h = DefaultHasher::new();
     serde_json::to_vec(v).unwrap_or_default().hash(&mut h);

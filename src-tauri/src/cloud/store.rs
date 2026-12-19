@@ -90,6 +90,16 @@ pub struct CloudState {
     /// 靠这份名单把那一秒里记过的认出来。只存最新那一秒的，不会越积越多。
     #[serde(default)]
     pub cloud_run_edge: Vec<String>,
+    /// 升级后是否已经回填过历史云端记录的原因（一次性）。
+    ///
+    /// 旧版本只把「云端执行失败」落进日志，没带服务端给的原因；新版本第一次同步时
+    /// 按最近一段时间的记录重新取一次 `detail`，只改写那些旧套话记录。成功一次就置位。
+    #[serde(default)]
+    pub cloud_detail_backfilled: bool,
+    /// 回填已经试了几次。旧云端不返回 `detail` 时不能无限期每 30 秒问一次：
+    /// 连续几次都拿不到原因就放弃（正常升级顺序是先升云端再升桌面端，这里用不上）。
+    #[serde(default)]
+    pub cloud_detail_backfill_tries: u8,
     /// 云端不再认这台电脑之后留下的一句说明：设备被吊销了，任务已改回本机执行。
     /// 给设置页的云端面板看，重新配对时清掉。
     #[serde(default)]

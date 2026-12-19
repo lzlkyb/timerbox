@@ -17,7 +17,7 @@ mod target;
 
 pub use target::{decide, min_gap_block};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountResult {
     pub user: String,
     pub success: bool,

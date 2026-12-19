@@ -140,6 +140,10 @@ fn uuid_like() -> String {
 }
 
 /// 桌面端拉云端执行结果用（M3 起有数据）。
+///
+/// `detail` / `account` 是后加的可选信息：旧桌面端忽略未知字段，
+/// 新桌面端据此在执行日志里直接显示失败原因（不再让人去云端网页看）。
+/// 都是 `runs` 表已有列，无迁移；`detail` 不含凭据，与网页看板、桌面云端中心同源。
 #[derive(Debug, Clone, Serialize)]
 pub struct RunItem {
     pub id: String,
@@ -148,6 +152,21 @@ pub struct RunItem {
     pub created_at: i64,
     pub business_day: String,
     pub readings: Option<serde_json::Value>,
+    pub detail: String,
+    pub account: Option<String>,
+}
+
+/// `runs` 表里拉给桌面端的那一行（与 [`RunItem`] 一一对应，`balance_json` 转成 `readings`）。
+#[derive(sqlx::FromRow)]
+struct RunRow {
+    id: String,
+    task_local_id: String,
+    outcome: String,
+    created_at: i64,
+    business_day: String,
+    balance_json: Option<String>,
+    detail: String,
+    account: Option<String>,
 }
 
 /// 桌面端拉云端执行结果用。按发生先后从旧到新给，条数上限内先给旧的：
@@ -161,8 +180,9 @@ pub async fn runs_since(
     limit: i64,
 ) -> Result<Vec<RunItem>> {
     // 按设备取：同一账号下两台电脑可能有同名任务，桌面端只该看到自己那台的记录。
-    let rows: Vec<(String, String, String, i64, String, Option<String>)> = sqlx::query_as(
-        "SELECT id, task_local_id, outcome, created_at, business_day, balance_json FROM runs \
+    let rows: Vec<RunRow> = sqlx::query_as(
+        "SELECT id, task_local_id, outcome, created_at, business_day, balance_json, detail, \
+                account FROM runs \
          WHERE tenant_id = ? AND device_id = ? AND created_at > ? \
          ORDER BY created_at, rowid LIMIT ?",
     )
@@ -174,16 +194,16 @@ pub async fn runs_since(
     .await?;
     Ok(rows
         .into_iter()
-        .map(
-            |(id, task_local_id, outcome, created_at, business_day, json)| RunItem {
-                business_day,
-                readings: json.and_then(|s| serde_json::from_str(&s).ok()),
-                id,
-                task_local_id,
-                outcome,
-                created_at,
-            },
-        )
+        .map(|row| RunItem {
+            business_day: row.business_day,
+            readings: row.balance_json.and_then(|s| serde_json::from_str(&s).ok()),
+            id: row.id,
+            task_local_id: row.task_local_id,
+            outcome: row.outcome,
+            created_at: row.created_at,
+            detail: row.detail,
+            account: row.account,
+        })
         .collect())
 }
 

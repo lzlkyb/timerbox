@@ -533,6 +533,11 @@ async fn zepp_login_429_backs_off_at_least_an_hour_and_cools_down_the_site() {
     let (status, detail) = job(&t, "zepp-step-1").await;
     assert_eq!(status, "queued", "{detail}");
     assert!(detail.contains("429"), "实际：{detail}");
+    assert!(detail.contains("限流"), "原因要让人看懂是限流：{detail}");
+    assert!(
+        !detail.contains("Too Many Requests"),
+        "不要原样甩给用户英文原始串：{detail}"
+    );
     let wait = job_run_at(&t, "zepp-step-1").await - before;
     assert!(
         (3_500..=3_700).contains(&wait),
@@ -579,6 +584,10 @@ async fn zepp_client_login_429_also_backs_off_and_cools_down() {
     let (status, detail) = job(&t, "zepp-step-1").await;
     assert_eq!(status, "queued", "{detail}");
     assert!(detail.contains("429"), "实际：{detail}");
+    assert!(
+        detail.contains("限流"),
+        "第二步 429 也要说清是限流：{detail}"
+    );
     let wait = job_run_at(&t, "zepp-step-1").await - before;
     assert!(
         (3_500..=3_700).contains(&wait),

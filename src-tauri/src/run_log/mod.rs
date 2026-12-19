@@ -163,6 +163,7 @@ enum CloudVerdict {
     NeedsAuth,
     Failed,
     Uncertain,
+    Skipped,
     Unknown,
 }
 
@@ -173,12 +174,30 @@ fn cloud_verdict(outcome: &str) -> CloudVerdict {
         "needs-auth" => CloudVerdict::NeedsAuth,
         "failed" => CloudVerdict::Failed,
         "uncertain" => CloudVerdict::Uncertain,
+        "skipped" => CloudVerdict::Skipped,
         _ => CloudVerdict::Unknown,
     }
 }
 
+/// 云端这次执行的真实原因（`runs.detail`）。旧云端不返回这个字段，读出来为空。
+fn cloud_detail(run: &serde_json::Value) -> &str {
+    run["detail"].as_str().map(str::trim).unwrap_or_default()
+}
+
+/// 云端 `detail` 有时自带与调用方前缀相同的开头（如「结果待核实，…」），
+/// 拼进同一条消息前把重复的开头去掉，免得读成「结果待核实：结果待核实，…」。
+fn strip_repeated<'a>(detail: &'a str, prefix: &str) -> &'a str {
+    detail
+        .strip_prefix(prefix)
+        .map(|rest| rest.trim_start_matches(['：', ':', '，', ',', '。', ' ']))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(detail)
+}
+
 /// 云端的一条签到结论换成桌面端已有的说法：与本地执行用同一套标签与色调。
-fn cloud_checkin_outcome(outcome: &str) -> CheckinOutcome {
+///
+/// `detail` 是服务端给的这次执行的原因；旧云端没有这个字段，退回通用说明。
+fn cloud_checkin_outcome(outcome: &str, detail: &str) -> CheckinOutcome {
     match cloud_verdict(outcome) {
         CloudVerdict::CheckedIn => CheckinOutcome::CheckedIn {
             receipt: "由云端按计划执行，站点返回签到成功".into(),
@@ -187,18 +206,44 @@ fn cloud_checkin_outcome(outcome: &str) -> CheckinOutcome {
             evidence: "云端回查：今天已签到".into(),
         },
         CloudVerdict::NeedsAuth => CheckinOutcome::NeedsAuth {
-            reason: "云端执行时站点登录已失效。请重新授权站点账号，再关闭后重新开启「由云端执行」"
-                .into(),
+            reason: format!(
+                "{}。请重新授权站点账号，再关闭后重新开启「由云端执行」",
+                if detail.is_empty() {
+                    "云端执行时站点登录已失效"
+                } else {
+                    detail
+                }
+            ),
         },
         // 云端的「失败」多半是站点没接这次签到（拒绝、限流重试用尽、站点被暂停）
         CloudVerdict::Failed => CheckinOutcome::SiteRejected {
-            detail: "云端执行失败，具体原因见云端网页".into(),
+            detail: if detail.is_empty() {
+                "云端执行失败，具体原因见云端网页".into()
+            } else {
+                format!("云端执行失败：{detail}")
+            },
         },
         CloudVerdict::Uncertain => CheckinOutcome::NeedsVerification {
-            detail: "云端提交后没有拿到明确回执，没有重复提交，请到站点核对".into(),
+            detail: if detail.is_empty() {
+                "云端提交后没有拿到明确回执，没有重复提交，请到站点核对".into()
+            } else {
+                format!("{detail}（云端提交后没有拿到明确回执，没有重复提交，请到站点核对）")
+            },
+        },
+        // 按任务规则跳过（已达单日上限、今日目标已达成、最小间隔未到）：不算失败，不打扰用户
+        CloudVerdict::Skipped => CheckinOutcome::Skipped {
+            reason: if detail.is_empty() {
+                "云端按任务规则跳过".into()
+            } else {
+                detail.to_string()
+            },
         },
         CloudVerdict::Unknown => CheckinOutcome::Unconfirmed {
-            detail: format!("云端返回了不认识的结果（{outcome}），请到云端网页查看"),
+            detail: if detail.is_empty() {
+                format!("云端返回了不认识的结果（{outcome}），请更新桌面端后重试")
+            } else {
+                format!("云端返回了不认识的结果（{outcome}）：{detail}")
+            },
         },
     }
 }
@@ -217,15 +262,29 @@ fn zepp_label(cfg: &AppConfig, task: &TaskConfig) -> String {
 ///
 /// 仅接收本设备仍托付给云端的任务。旧服务器没有读数时照常显示结论。
 pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<RunRecord> {
-    let task = cfg
-        .tasks
-        .iter()
-        .find(|t| t.cloud && t.id == run["task_local_id"].as_str().unwrap_or_default())?;
+    build_cloud_record(cfg, run, true)
+}
+
+/// `only_delegated` 为 false 时也接受已经切回本地的任务：历史回填要改写的是
+/// 过去由云端跑的记录，任务后来切回本地了，那条旧记录照样该换成真实原因。
+fn build_cloud_record(
+    cfg: &AppConfig,
+    run: &serde_json::Value,
+    only_delegated: bool,
+) -> Option<RunRecord> {
+    let task = cfg.tasks.iter().find(|t| {
+        (!only_delegated || t.cloud) && t.id == run["task_local_id"].as_str().unwrap_or_default()
+    })?;
     let outcome = run["outcome"].as_str().unwrap_or_default();
+    let reason = cloud_detail(run);
     let at = run["created_at"].as_i64().filter(|at| *at > 0)?;
     let when = chrono::Local.timestamp_opt(at, 0).single()?;
     let values = &run["readings"];
-    let account = values["account"].as_str().filter(|s| !s.is_empty());
+    // 新云端在顶层带 account（账号标签），旧云端只有 readings.account，两处都认。
+    let account = values["account"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| run["account"].as_str().filter(|s| !s.is_empty()));
     let day = run["business_day"]
         .as_str()
         .filter(|s| chrono::NaiveDate::parse_from_str(s, "%F").is_ok())
@@ -266,7 +325,7 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
                         detail: crate::daily::agent::PENDING.into(),
                     }
                 } else {
-                    cloud_checkin_outcome(outcome)
+                    cloud_checkin_outcome(outcome, reason)
                 },
                 0,
                 "cloud",
@@ -277,23 +336,82 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
         }
         TaskSpec::ManualCheckin { .. } => return None,
         TaskSpec::ZeppStep { .. } => {
-            let (success, message) = match cloud_verdict(outcome) {
-                CloudVerdict::CheckedIn => (true, "云端执行成功".to_string()),
-                CloudVerdict::Already => (true, "云端回查：今天已经处理过".to_string()),
+            // (成功, 跳过, 原因)。跳过按任务规则（已达上限、目标已达成、最小间隔未到）：
+            // 既不算成功也不算失败，与本地执行的 AccountResult.skipped 同一口径。
+            let (success, skipped, message) = match cloud_verdict(outcome) {
+                CloudVerdict::CheckedIn => (
+                    true,
+                    false,
+                    if reason.is_empty() {
+                        "云端执行成功".to_string()
+                    } else {
+                        format!("云端执行成功：{reason}")
+                    },
+                ),
+                CloudVerdict::Already => (
+                    true,
+                    false,
+                    if reason.is_empty() {
+                        "云端回查：今天已经处理过".to_string()
+                    } else {
+                        format!("云端回查：今天已经处理过（{reason}）")
+                    },
+                ),
                 CloudVerdict::NeedsAuth => (
                     false,
-                    "需要重新授权：云端登录 Zepp 被拒绝。请更新账号密码，再关闭后重新开启「由云端执行」"
-                        .to_string(),
+                    false,
+                    format!(
+                        "需要重新授权：{}。请更新账号密码，再关闭后重新开启「由云端执行」",
+                        if reason.is_empty() {
+                            "云端登录 Zepp 被拒绝"
+                        } else {
+                            reason
+                        }
+                    ),
                 ),
-                CloudVerdict::Failed => (false, "云端执行失败，具体原因见云端网页".to_string()),
+                CloudVerdict::Failed => (
+                    false,
+                    false,
+                    if reason.is_empty() {
+                        "云端执行失败，具体原因见云端网页".to_string()
+                    } else {
+                        format!("云端执行失败：{reason}")
+                    },
+                ),
                 CloudVerdict::Uncertain => (
                     false,
-                    "结果待核实：云端写入后没有拿到明确的回读，请打开 Zepp Life 核对当天的步数"
-                        .to_string(),
+                    false,
+                    if reason.is_empty() {
+                        "结果待核实：云端写入后没有拿到明确的回读，请打开 Zepp Life 核对当天的步数"
+                            .to_string()
+                    } else {
+                        format!(
+                            "结果待核实：{}。请打开 Zepp Life 核对当天的步数",
+                            strip_repeated(reason, "结果待核实")
+                        )
+                    },
                 ),
-                CloudVerdict::Unknown => {
-                    (false, format!("执行结果未知（{outcome}），请到云端网页查看"))
-                }
+                CloudVerdict::Skipped => (
+                    false,
+                    true,
+                    format!(
+                        "已跳过：{}",
+                        if reason.is_empty() {
+                            "云端按任务规则跳过"
+                        } else {
+                            reason
+                        }
+                    ),
+                ),
+                CloudVerdict::Unknown => (
+                    false,
+                    false,
+                    if reason.is_empty() {
+                        format!("执行结果未知（{outcome}），请更新桌面端后重试")
+                    } else {
+                        format!("执行结果未知（{outcome}）：{reason}")
+                    },
+                ),
             };
             record.results.push(AccountResult {
                 user: account.map(str::to_owned).unwrap_or_else(|| {
@@ -311,10 +429,10 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
                 message,
                 elapsed_ms: 0,
                 from_cache: false,
-                skipped: false,
+                skipped,
             });
             record.success = usize::from(success);
-            record.failed = usize::from(!success);
+            record.failed = usize::from(!success && !skipped);
         }
         TaskSpec::SiteCheckin {
             template,
@@ -339,7 +457,7 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
                     }
                 }),
                 business_day: day,
-                outcome: cloud_checkin_outcome(outcome),
+                outcome: cloud_checkin_outcome(outcome, reason),
                 elapsed_ms: 0,
                 balance: Default::default(),
                 retry_after: None,
@@ -363,6 +481,72 @@ pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<Run
         }
     }
     Some(record)
+}
+
+/// 旧云端只给结论不给原因时，桌面端落进日志的套话。升级后补拉服务端的 `detail`，
+/// 只改写这些旧记录；其它记录（包括已经是真实原因的）一条不动。
+fn is_legacy_boilerplate(record: &RunRecord) -> bool {
+    if let Some(checkin) = record.checkin.as_ref() {
+        return matches!(
+            checkin.outcome.detail(),
+            "云端执行失败，具体原因见云端网页"
+                | "云端提交后没有拿到明确回执，没有重复提交，请到站点核对"
+                | "云端执行时站点登录已失效。请重新授权站点账号，再关闭后重新开启「由云端执行」"
+        ) || checkin.outcome.detail().contains("请到云端网页查看");
+    }
+    record.results.iter().any(|r| {
+        let m = r.message.as_str();
+        matches!(
+            m,
+            "云端执行失败，具体原因见云端网页"
+                | "需要重新授权：云端登录 Zepp 被拒绝。请更新账号密码，再关闭后重新开启「由云端执行」"
+                | "结果待核实：云端写入后没有拿到明确的回读，请打开 Zepp Life 核对当天的步数"
+        ) || m.contains("请到云端网页查看")
+    })
+}
+
+/// 用服务端补发的原因回填历史上落成套话的云端记录。
+///
+/// `runs` 是 `/api/device/runs` 返回的原始条目（含 `detail`）。只改日志里已经存在、
+/// id 为 `cloud-<run id>`、且内容属于旧套话的记录：用新记录的结果覆盖，保留原任务的
+/// 名称与时间。返回改写的条数；一条都没改时不写盘。
+pub fn backfill_details(
+    data_dir: &Path,
+    runs: &[serde_json::Value],
+    cfg: &AppConfig,
+) -> Result<usize> {
+    let updates: Vec<RunRecord> = runs
+        .iter()
+        .filter_map(|run| build_cloud_record(cfg, run, false))
+        .collect();
+    if updates.is_empty() {
+        return Ok(0);
+    }
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut records = load(data_dir);
+    let mut changed = 0;
+    for old in records.iter_mut() {
+        let Some(fresh) = updates.iter().find(|r| r.id == old.id) else {
+            continue;
+        };
+        if !is_legacy_boilerplate(old) {
+            continue;
+        }
+        if old.results == fresh.results && old.checkin == fresh.checkin {
+            continue;
+        }
+        // 任务名与时间沿用旧记录（当时的快照），只换掉结果部分
+        old.results = fresh.results.clone();
+        old.checkin = fresh.checkin.clone();
+        old.success = fresh.success;
+        old.failed = fresh.failed;
+        changed += 1;
+    }
+    if changed > 0 {
+        let json = serde_json::to_vec_pretty(&records)?;
+        crate::atomic::write(&data_file(data_dir), &json)?;
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]

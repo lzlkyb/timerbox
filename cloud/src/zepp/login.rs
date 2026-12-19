@@ -49,6 +49,17 @@ pub(super) enum Acquired {
     Verdict(crate::executor::Verdict),
 }
 
+/// 登录失败的对外文案。界面上直接展示 `runs.detail`，所以 429 要说清是限流，
+/// 而不是把上游原始字符串（`登录异常: HTTP 429 Too Many Requests`）原样抛给用户；
+/// HTTP 状态码仍保留，排查与既有断言都认它。
+fn login_failure(prefix: &str, e: &anyhow::Error) -> String {
+    if e.downcast_ref::<RateLimited>().is_some() {
+        format!("{prefix}被上游限流（HTTP 429），稍后按冷却时间自动重试")
+    } else {
+        format!("{prefix}{e}")
+    }
+}
+
 /// 登录失败后等多久再试（秒）。429 额外把当前出口记为冷却（其它出口不受影响）。
 fn login_retry_wait(cfg: &Config, egress: &str, now: i64, e: &anyhow::Error) -> i64 {
     let Some(limited) = e.downcast_ref::<RateLimited>() else {
@@ -159,7 +170,7 @@ async fn login_fresh(
             let after = login_retry_wait(cfg, egress.id(), now, &e);
             return Ok(Acquired::Verdict(Verdict::Retry {
                 after,
-                detail: format!("Zepp 登录没成功：{e}"),
+                detail: login_failure("Zepp 登录没成功：", &e),
             }));
         }
     };
@@ -169,7 +180,7 @@ async fn login_fresh(
             let after = login_retry_wait(cfg, egress.id(), now, &e);
             return Ok(Acquired::Verdict(Verdict::Retry {
                 after,
-                detail: format!("Zepp 客户端登录失败：{e}"),
+                detail: login_failure("Zepp 客户端登录失败：", &e),
             }));
         }
     };
@@ -285,7 +296,7 @@ pub(super) async fn refresh_cached_tokens(
             let after = login_retry_wait(cfg, egress.id(), now, &e);
             return Ok(Refreshed::Verdict(Verdict::Retry {
                 after,
-                detail: format!("Zepp 令牌续取没成功：{e}"),
+                detail: login_failure("Zepp 令牌续取没成功：", &e),
             }));
         }
     };

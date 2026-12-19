@@ -8,7 +8,7 @@ pub fn sample_time() -> String {
         .to_string()
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StepReading {
     pub business_day: String,

@@ -297,6 +297,67 @@ fn runs_are_asked_for_by_timestamp_and_returned_as_a_list() {
     assert!(client.cloud_runs(0).unwrap().is_empty());
 }
 
+/// 历史回填按时间区间取：满了 200 条就按最后一条的时间翻页，越过 before 的丢掉。
+#[test]
+fn backfill_runs_page_through_the_window_and_stop_at_before() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // 第一页：200 条，时间 1000..=1199
+        for page in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            let _ = tx.send(request.target.clone());
+            let body = if page == 0 {
+                let rows: Vec<Value> = (1000..1200)
+                    .map(|t| {
+                        json!({
+                            "id": format!("r{t}"),
+                            "task_local_id": "zepp-step",
+                            "outcome": "failed",
+                            "created_at": t,
+                            "detail": "原因"
+                        })
+                    })
+                    .collect();
+                Value::Array(rows).to_string()
+            } else {
+                // 第二页回看一秒：r1198/r1199 是上一页已经拿过的（按 id 去重），
+                // 再加一条窗口内新记录与一条越过 before 的
+                json!([
+                    {"id":"r1198","task_local_id":"zepp-step","outcome":"failed","created_at":1198,"detail":"原因"},
+                    {"id":"r1199","task_local_id":"zepp-step","outcome":"failed","created_at":1199,"detail":"原因"},
+                    {"id":"r1200","task_local_id":"zepp-step","outcome":"failed","created_at":1200,"detail":"原因"},
+                    {"id":"late","task_local_id":"zepp-step","outcome":"failed","created_at":1500,"detail":"原因"}
+                ])
+                .to_string()
+            };
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let client = CloudClient::new(&format!("http://127.0.0.1:{port}"), "device-token").unwrap();
+    let runs = client.cloud_runs_between(900, 1300).unwrap();
+    let ids: Vec<&str> = runs.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), 201, "第一页 200 + 窗口内 1；越过 before 的丢掉");
+    assert_eq!(ids.first(), Some(&"r1000"));
+    assert_eq!(ids.last(), Some(&"r1200"));
+    assert!(!ids.contains(&"late"));
+    let first = rx.recv().unwrap();
+    let second = rx.recv().unwrap();
+    assert!(first.contains("since=900"), "{first}");
+    assert!(
+        second.contains("since=1198"),
+        "下一页回看一秒接着取，页边界同一秒的记录不会漏：{second}"
+    );
+}
+
 #[test]
 fn admin_overview_uses_the_session_bearer_and_decodes_the_shape() {
     let (client, got) = fake_cloud(|_| {
