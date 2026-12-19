@@ -113,6 +113,14 @@
   font-size: var(--fs-xs);
   color: var(--text-2);
 }
+.mm-code {
+  flex: 0 0 auto;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: calc(var(--fs-md) * 1.05);
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: var(--text-1);
+}
 .wb-spin { animation: spin 1s linear infinite; }
 
 /* 刷步三步引导：添加账号弹窗、新建任务弹窗、任务详情共用 */

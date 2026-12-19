@@ -16,6 +16,13 @@
       "sha256": "ce1f2ac07efcfff80904a9582578b5db8fdd14a3118a5c7b58f408ed06df18e1"
     },
     {
+      "file": "minimax.png",
+      "label": "MiniMax Code",
+      "source": "https://filecdn.minimax.chat/public/58eca777-e31f-448a-9823-e2220e49b426.png",
+      "captured": "2026-12-19",
+      "sha256": "e0b56bef2cc1f0306978f17841791b91a47b941202986ad69860e0bdcbd7b74b"
+    },
+    {
       "file": "newapi.png",
       "label": "AgentRouter（New API 默认 logo）",
       "source": "https://agentrouter.org/logo.png",

@@ -234,11 +234,17 @@ pub(super) async fn run_task(
                 .await
                 .map(|v| with_account(v, &opened.label));
         }
-        if site.is_workbuddy() || site == crate::daily::Site::Xingchi {
+        if site.is_workbuddy()
+            || site == crate::daily::Site::Xingchi
+            || site == crate::daily::Site::Minimax
+        {
             let refresh_origin = if site.is_workbuddy() {
                 crate::workbuddy_login::login_origin(site)
                     .unwrap_or(site.origin())
                     .to_string()
+            } else if site == crate::daily::Site::Minimax {
+                // OAuth 续期在账号域，签到接口与凭据 origin 在 API 域，两者不同。
+                crate::minimax_login::ACCOUNT_ORIGIN.to_string()
             } else {
                 site.origin().to_string()
             };
@@ -260,6 +266,8 @@ pub(super) async fn run_task(
             };
             let verdict = if site.is_workbuddy() {
                 site_auth::run_workbuddy(&ctx).await?
+            } else if site == crate::daily::Site::Minimax {
+                site_auth::run_minimax(&ctx).await?
             } else {
                 site_auth::run_xingchi(&ctx).await?
             };

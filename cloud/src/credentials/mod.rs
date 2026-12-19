@@ -153,6 +153,14 @@ pub fn validate(input: &CredentialInput) -> Result<(String, String)> {
                             obj.len() == 1
                         }
                 }
+            } else if site == daily::Site::Minimax {
+                // MiniMax Code：OAuth 设备授权发的双令牌。凭据必须带 refresh_token
+                // 才能自动续期；access 允许暂时为空（刚签发或刚轮换）。login 只做展示，
+                // 可空。
+                let auth = crate::minimax_login::MinimaxAuth::from_payload(&input.payload);
+                auth.refreshable()
+                    && (auth.token.is_empty() || daily::valid(&auth.token))
+                    && auth.login.chars().count() <= 128
             } else if site == daily::Site::Xingchi {
                 // 星驰是 sub2api：只有短期 access_token + 滚动 refresh_token，
                 // 没有「长期访问令牌」。所以新格式必须认双令牌 —— 只认 `{token}`
@@ -351,6 +359,19 @@ pub async fn rewrite_workbuddy(
     kind: &str,
     subject: &str,
     auth: &daily::WorkbuddyAuth,
+) -> Result<()> {
+    rewrite_auth(pool, keys, tenant, device, kind, subject, auth).await
+}
+
+/// 与 [`rewrite_workbuddy`] 同理，用于 MiniMax Code 的双令牌凭据。
+pub async fn rewrite_minimax(
+    pool: &SqlitePool,
+    keys: &Keyring,
+    tenant: TenantId,
+    device: i64,
+    kind: &str,
+    subject: &str,
+    auth: &crate::minimax_login::MinimaxAuth,
 ) -> Result<()> {
     rewrite_auth(pool, keys, tenant, device, kind, subject, auth).await
 }

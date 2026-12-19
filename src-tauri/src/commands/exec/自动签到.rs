@@ -40,6 +40,13 @@ pub(crate) fn daily_payload_check(site: Site, payload: &Value) -> Result<(), Str
     };
     let text = |key: &str| obj.get(key).and_then(Value::as_str).map(str::trim);
     let ok = match site {
+        Site::Minimax => {
+            // MiniMax 双令牌：必须带 refresh_token（access 可暂时为空），与云端
+            // `credentials::validate` 的 Minimax 分支口径一致。
+            let refresh = text("refresh_token").is_some_and(daily::valid);
+            let access = text("token").filter(|t| !t.is_empty());
+            refresh && access.is_none_or(daily::valid)
+        }
         Site::Xingchi => {
             // 双令牌：access 可以暂时为空（绑定时只贴了续期令牌，等第一次续期才填上），
             // 所以「空串」和「没有这个字段」都要当成「还没有 access」，
@@ -173,6 +180,51 @@ pub(crate) async fn workbuddy_api(
     // 令牌拷一份：`auth` 会被移进 `Api`，不能再从它上面借。
     let bearer = auth.token.clone();
     let mut api = Api::with_auth(site, client, &bearer, auth);
+    if let Some(fallback) = proxy_client() {
+        api = api.with_fallback(fallback);
+    }
+    Ok(api)
+}
+
+/// MiniMax Code 的客户端：凭据是 OAuth 设备授权的双令牌，access 短期、refresh 轮换。
+///
+/// 与 [`xingchi_api`] 同构：快到期先续一次并把轮换后的令牌写回；执行时凭据里
+/// 可能没有 access（刚签发或刚轮换），此时必须先续期，不能拿空串去撞 401。
+pub(crate) async fn minimax_api(
+    data_dir: Option<&std::path::Path>,
+    site: Site,
+    saved: &str,
+    save_id: Option<&str>,
+) -> Result<Api, String> {
+    let mut auth = match serde_json::from_str::<Value>(saved) {
+        Ok(v) if v.is_object() => crate::minimax_login::MinimaxAuth::from_payload(&v),
+        _ => crate::minimax_login::MinimaxAuth {
+            token: saved.to_string(),
+            ..crate::minimax_login::MinimaxAuth::default()
+        },
+    };
+    let client = client()?;
+    if !auth.refreshable() && !daily::valid(&auth.token) {
+        return Err("MiniMax 凭据不可用，请在桌面端重新登录".into());
+    }
+    if auth.needs_refresh(chrono::Utc::now().timestamp()) {
+        match crate::minimax_login::renew(&client, site, &auth).await {
+            Ok(next) => auth = next,
+            Err(e) => return Err(format!("MiniMax 授权已过期，请重新登录：{e:#}")),
+        }
+        // refresh_token 每次轮换，必须整份写回；写回失败不拦本次执行。
+        if let (Some(dir), Some(id)) = (data_dir, save_id) {
+            match serde_json::to_string(&auth) {
+                Ok(packed) => {
+                    if let Err(e) = save_token(dir, id, &packed) {
+                        log::warn!("MiniMax 续期结果写回本机凭据失败: {e}");
+                    }
+                }
+                Err(_) => log::warn!("MiniMax 续期结果序列化失败，未写回凭据"),
+            }
+        }
+    }
+    let mut api = Api::new(site, client, &auth.token);
     if let Some(fallback) = proxy_client() {
         api = api.with_fallback(fallback);
     }
@@ -406,6 +458,9 @@ pub async fn bind_daily(
     if site == Site::Xingchi {
         log::warn!("收到星驰的裸令牌绑定（旧客户端路径），该凭据过期后需重新授权");
     }
+    if site == Site::Minimax {
+        return Err("MiniMax Code 请用设备授权登录，不支持手工填访问令牌".into());
+    }
     // WorkBuddy 两版要带 uid / domain，光有令牌打不通计费接口；
     // 旧格式（只有令牌）在这里就会被明确拒绝，而不是等到执行时 401。
     let status = if site.is_workbuddy() {
@@ -567,6 +622,10 @@ fn credential_uid(value: &str) -> Option<String> {
             return Some(id.to_string());
         }
         let login = crate::xingchi_login::XingchiAuth::from_payload(&v).login;
+        if !login.is_empty() {
+            return Some(login);
+        }
+        let login = crate::minimax_login::MinimaxAuth::from_payload(&v).login;
         return (!login.is_empty()).then_some(login);
     }
     daily::agent::parts(value.lines().next().unwrap_or_default()).map(|p| p.0.to_owned())
@@ -725,6 +784,8 @@ pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str
                 workbuddy_api(Some(&state.data_dir), site, &token, Some(&task.id)).await
             } else if site == Site::Xingchi {
                 xingchi_api(Some(&state.data_dir), site, &token, Some(&task.id)).await
+            } else if site == Site::Minimax {
+                minimax_api(Some(&state.data_dir), site, &token, Some(&task.id)).await
             } else {
                 api(site, &token)
             };
@@ -1096,6 +1157,7 @@ mod tests {
                         }
                         Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
                         Site::Xingchi => json!({"enabled":true,"claimed_today":signed}),
+                        Site::Minimax => unreachable!("MiniMax 不走这个 mock"),
                     };
                     let data = if claim {
                         json!({"credit":10,"amount":300})
@@ -1194,6 +1256,34 @@ mod tests {
             )
             .is_err(),
             "uid 为空必须拒绝"
+        );
+
+        // MiniMax Code：必须带 refresh_token，access 可暂时为空；只有裸令牌不行
+        daily_payload_check(
+            Site::Minimax,
+            &json!({"token":"access","refresh_token":"rt_1","expires_at":1_800_000_000_i64,
+                    "login":"me@example.org"}),
+        )
+        .expect("MiniMax 双令牌必须通过");
+        daily_payload_check(Site::Minimax, &json!({"token":"","refresh_token":"rt_1"}))
+            .expect("access 暂时为空也应通过");
+        for bad in [
+            json!({"token":"hand-filled"}),
+            json!({"token":"t","refresh_token":""}),
+            json!({"token":"t","refresh_token":"has space"}),
+            json!({}),
+        ] {
+            assert!(
+                daily_payload_check(Site::Minimax, &bad).is_err(),
+                "MiniMax 这个必须被拒: {bad}"
+            );
+        }
+
+        // MiniMax 用 login 当账号身份键：同一账号重复绑定必须能认出来
+        assert_eq!(
+            credential_uid(r#"{"token":"a","refresh_token":"rt_1","login":"me@example.org"}"#)
+                .as_deref(),
+            Some("me@example.org")
         );
     }
 }

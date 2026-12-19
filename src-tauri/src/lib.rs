@@ -17,6 +17,9 @@ pub mod logger;
 pub mod mac_window;
 pub mod marker;
 pub mod migrate;
+/// MiniMax Code 设备授权、续期与签名。与云端共用同一份实现。
+#[path = "../../cloud/src/minimax_login.rs"]
+pub mod minimax_login;
 pub mod net;
 /// New API 系站点的账号密码登录（换长期令牌 / 保存密码两条路）。
 /// 与云端共用同一份实现，避免两端对同一协议的判断出现漂移。
@@ -400,6 +403,11 @@ pub fn run() {
             commands::poll_xingchi_login,
             commands::commit_xingchi_login,
             commands::cancel_xingchi_login,
+            commands::start_minimax_login,
+            commands::poll_minimax_login,
+            commands::commit_minimax_login,
+            commands::cancel_minimax_login,
+            commands::open_minimax_url,
             commands::remove_task,
             commands::list_checkin_templates,
             commands::probe_site,

@@ -198,3 +198,36 @@ fn xingchi_accepts_rotating_refresh_token() {
     check(serde_json::json!({"token": "a", "refresh_token": "refresh with space"}))
         .expect_err("续期令牌含空白必须拒绝");
 }
+
+/// 守卫：MiniMax Code 走 OAuth 设备授权，凭据必须是双令牌。
+///
+/// 没有 refresh_token 的裸 access 过期后无法自动续期；access 可以暂时为空
+/// （刚签发或刚轮换），续期时填上。
+#[test]
+fn minimax_requires_refresh_token() {
+    let kind = daily::Site::Minimax.credential();
+    let origin = daily::Site::Minimax.origin();
+    let check = |payload: serde_json::Value| {
+        let mut next = input(kind, payload);
+        next.origin = origin.into();
+        validate(&next)
+    };
+    check(serde_json::json!({
+        "token": "access-token",
+        "refresh_token": "refresh-token",
+        "expires_at": 1_800_000_000_i64,
+        "login": "me@example.org",
+    }))
+    .expect("MiniMax 双令牌凭据必须被接受");
+    check(serde_json::json!({
+        "token": "",
+        "refresh_token": "refresh-token",
+        "expires_at": 0,
+    }))
+    .expect("只有续期令牌也应被接受");
+    check(serde_json::json!({"token": "hand-filled-token"})).expect_err("只有裸令牌不能通过");
+    check(serde_json::json!({"token": "a", "refresh_token": ""}))
+        .expect_err("空的 refresh_token 必须拒绝");
+    check(serde_json::json!({"token": "a", "refresh_token": "rt", "login": "x".repeat(200)}))
+        .expect_err("过长的 login 必须拒绝");
+}

@@ -116,6 +116,8 @@ fn settings_read_public_build_info_and_accept_older_responses() {
         assert!(request.authorization.is_empty());
         let result = serde_json::to_value(meta).unwrap();
         assert_eq!(result["agentrouter_claim"], true);
+        // 旧服务端没有 minimax 能力位时按不支持处理
+        assert_eq!(result["minimax"], false);
         // 旧服务端不返回 register_open 时按未开放处理，不能丢掉字段变成 null
         assert_eq!(result["register_open"], false);
         if with_build {

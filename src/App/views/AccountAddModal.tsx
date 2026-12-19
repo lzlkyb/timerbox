@@ -89,6 +89,7 @@ export default function AccountAddModal({
             <button type="button" onClick={() => onAddDaily("workbuddy")}><span className="account-add-platform"><SiteLogo brand={siteBrand("workbuddy")!} size="sm" /><strong>WorkBuddy</strong></span><small>账号登录</small></button>
             <button type="button" onClick={() => onAddDaily("workbuddy-ai")}><span className="account-add-platform"><SiteLogo brand={siteBrand("workbuddy")!} size="sm" /><strong>WorkBuddy 国际版</strong></span><small>账号登录</small></button>
             <button type="button" onClick={() => onAddDaily("xingchi")}><span className="account-add-platform"><SiteLogo brand={siteBrand("xingchi")!} size="sm" /><strong>星驰 API</strong></span><small>登录一次，长期自动续期</small></button>
+            <button type="button" onClick={() => onAddDaily("minimax")}><span className="account-add-platform"><SiteLogo brand={siteBrand("minimax")!} size="sm" /><strong>MiniMax Code</strong></span><small>浏览器确认一次，每天领积分</small></button>
             <button type="button" onClick={() => onAddDaily("agentrouter-claim")}><span className="account-add-platform"><SiteLogo brand={siteBrand("agentrouter")!} size="sm" /><strong>AgentRouter · 自动领取</strong></span><small>自动领取并核对到账</small></button>
             <button type="button" onClick={() => onAddDaily("agentrouter")}><span className="account-add-platform"><SiteLogo brand={siteBrand("agentrouter")!} size="sm" /><strong>AgentRouter · 仅核验</strong></span><small>只检查到账状态，不自动领取</small></button>
           </div>

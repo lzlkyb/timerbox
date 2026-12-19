@@ -29,6 +29,9 @@ pub struct Meta {
     pub snapshot_schema: u32,
     #[serde(default)]
     pub agentrouter_claim: bool,
+    /// 云端是否支持 MiniMax Code 后台签到。旧服务端没有这个字段，按不支持处理。
+    #[serde(default)]
+    pub minimax: bool,
     pub registration: String,
     /// 云端是否开放自助注册。露给前端决定要不要显示「注册新账号」；
     /// 旧服务端没有这个字段，按未开放处理。

@@ -310,6 +310,21 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
     }
     case "cancel_xingchi_login":
       return null;
+    // MiniMax Code 设备授权：起会话 → 轮询 → 落盘，这里模拟一次即成的授权
+    case "start_minimax_login":
+      return { state: "mm-1", user_code: "ABCD12", url: "https://account.minimax.cn/oauth2/device/verify?user_code=ABCD12", interval: 1, expires_in: 300 };
+    case "poll_minimax_login":
+      return { status: "ready", login: "mm@example.org", expires_at: 0 };
+    case "commit_minimax_login": {
+      const id = "daily-" + backend.config.tasks.length;
+      const plan = args.plan as { name?: string; schedule?: TaskConfig["schedule"] } | undefined;
+      backend.config.tasks.push({ id, kind: "daily-checkin", site: "minimax", name: plan?.name ?? String(args.alias), enabled: true, cloud: false, schedule: plan?.schedule ?? checkin.schedule });
+      return id;
+    }
+    case "cancel_minimax_login":
+      return null;
+    case "open_minimax_url":
+      return null;
     case "open_workbuddy":
       return null;
     // WorkBuddy 官方登录：申请会话 → 轮询 → 落盘。这里模拟一次即成的登录。

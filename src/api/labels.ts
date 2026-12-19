@@ -96,6 +96,7 @@ function credentialLabel(kind: string) {
     "workbuddy-access": "WorkBuddy 凭据",
     "workbuddy-ai-access": "WorkBuddy 国际版 凭据",
     "xingchi-access": "星驰 API 凭据",
+    "minimax-access": "MiniMax Code 凭据",
     "agentrouter-audit-access": "AgentRouter 到账核验 凭据",
     "agentrouter-claim-access": "AgentRouter 自动领取 凭据",
     webhook: "Webhook",

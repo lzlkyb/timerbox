@@ -27,6 +27,9 @@ pub use workbuddy_login_cmds::*;
 #[path = "xingchi_login_cmds.rs"]
 mod xingchi_login_cmds;
 pub use xingchi_login_cmds::*;
+#[path = "minimax_login_cmds.rs"]
+mod minimax_login_cmds;
+pub use minimax_login_cmds::*;
 mod summary;
 
 pub use summary::*;

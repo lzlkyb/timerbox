@@ -23,6 +23,7 @@ pub mod executor;
 pub mod http;
 pub mod labels;
 pub mod ledger;
+pub mod minimax_login;
 pub mod models;
 pub mod newapi;
 pub mod newapi_login;
@@ -54,6 +55,7 @@ impl daily::Site {
             Self::Workbuddy,
             Self::WorkbuddyAi,
             Self::Xingchi,
+            Self::Minimax,
             Self::Agentrouter,
             Self::AgentrouterClaim,
         ]
@@ -65,6 +67,7 @@ impl daily::Site {
             Self::Workbuddy,
             Self::WorkbuddyAi,
             Self::Xingchi,
+            Self::Minimax,
             Self::Agentrouter,
             Self::AgentrouterClaim,
         ]

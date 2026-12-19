@@ -80,6 +80,32 @@ export const api = {
   /** 取消星驰登录：关闭授权窗口并清理临时浏览器配置 */
   cancelXingchiLogin: () => invoke<void>("cancel_xingchi_login"),
   /**
+   * MiniMax Code 设备授权：申请一次性授权码（user_code）与确认页。
+   * 前端拿到 `url` 后用 `openUrl` 在系统浏览器打开，再按 `interval` 轮询。
+   */
+  startMinimaxLogin: () =>
+    invoke<{ state: string; user_code: string; url: string; interval: number; expires_in: number }>(
+      "start_minimax_login",
+    ),
+  /** 轮询一次 MiniMax 授权结果。`status` 为 `pending` 时前端隔 `interval` 秒再问 */
+  pollMinimaxLogin: (state: string) =>
+    invoke<
+      | { status: "pending"; interval?: number }
+      | { status: "ready"; login: string; expires_at: number }
+      | { status: "failed"; reason: string }
+    >("poll_minimax_login", { state }),
+  /** MiniMax 授权成功后落盘：建任务或更新已有账号的授权 */
+  commitMinimaxLogin: (args: {
+    state: string;
+    alias: string;
+    target?: string;
+    plan?: TaskCreatePlan;
+  }) => invoke<string>("commit_minimax_login", args),
+  /** 取消 MiniMax 授权会话 */
+  cancelMinimaxLogin: () => invoke<void>("cancel_minimax_login"),
+  /** 在系统浏览器打开 MiniMax 官方授权页（后端校验只允许 account.minimax.cn） */
+  openUrl: (url: string) => invoke<void>("open_minimax_url", { url }),
+  /**
    * WorkBuddy 登录：申请会话并打开系统浏览器。
    * 返回 `state` 与要展示的地址，之后用 `pollWorkbuddyLogin` 等结果。
    */

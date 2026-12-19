@@ -15,6 +15,9 @@ pub enum Site {
     #[serde(rename = "workbuddy-ai")]
     WorkbuddyAi,
     Xingchi,
+    /// MiniMax Code：官方 OAuth 设备授权 + 客户端签名签到接口（见 `minimax_login`）。
+    /// 与星驰一样只认「短期 access + 滚动 refresh」，独立于 New API 一族。
+    Minimax,
     Agentrouter,
     #[serde(rename = "agentrouter-claim")]
     AgentrouterClaim,
@@ -36,6 +39,7 @@ impl Site {
             Self::Workbuddy => "workbuddy",
             Self::WorkbuddyAi => "workbuddy-ai",
             Self::Xingchi => "xingchi",
+            Self::Minimax => "minimax",
             Self::Agentrouter => "agentrouter",
             Self::AgentrouterClaim => "agentrouter-claim",
         }
@@ -45,6 +49,7 @@ impl Site {
             Self::Workbuddy => "WorkBuddy",
             Self::WorkbuddyAi => "WorkBuddy 国际版",
             Self::Xingchi => "星驰 API",
+            Self::Minimax => "MiniMax Code",
             Self::Agentrouter => "AgentRouter 到账核验",
             Self::AgentrouterClaim => "AgentRouter 自动领取",
         }
@@ -54,6 +59,7 @@ impl Site {
             Self::Workbuddy => "workbuddy-checkin",
             Self::WorkbuddyAi => "workbuddy-ai-checkin",
             Self::Xingchi => "xingchi-checkin",
+            Self::Minimax => "minimax-checkin",
             Self::Agentrouter => "agentrouter-audit-checkin",
             Self::AgentrouterClaim => "agentrouter-claim-checkin",
         }
@@ -63,6 +69,7 @@ impl Site {
             Self::Workbuddy => "workbuddy-access",
             Self::WorkbuddyAi => "workbuddy-ai-access",
             Self::Xingchi => "xingchi-access",
+            Self::Minimax => "minimax-access",
             Self::Agentrouter => "agentrouter-audit-access",
             Self::AgentrouterClaim => "agentrouter-claim-access",
         }
@@ -73,6 +80,7 @@ impl Site {
             Self::Workbuddy => "https://copilot.tencent.com",
             Self::WorkbuddyAi => "https://www.workbuddy.ai",
             Self::Xingchi => "https://api.xingchiapi.com",
+            Self::Minimax => crate::minimax_login::API_ORIGIN,
             Self::Agentrouter | Self::AgentrouterClaim => "https://agentrouter.org",
         }
     }
@@ -86,6 +94,9 @@ impl Site {
     }
 }
 const XINGCHI: &str = "/api/v1/user/checkin";
+/// MiniMax Code 签到状态 / 领取路径（签名请求，见 `minimax_login::sign`）。
+const MINIMAX_STATUS: &str = "/minimax-cloud/api/v1/signin/status";
+const MINIMAX_CLAIM: &str = "/minimax-cloud/api/v1/signin/claim";
 const STATUS: &str = "/v2/billing/meter/checkin-activity-status";
 const CLAIM: &str = "/v2/billing/meter/daily-checkin";
 /// WorkBuddy 积分余额。注意路径**不带 `/v2`**（带 `/v2` 会 404），与签到接口不同；
@@ -220,6 +231,9 @@ fn parse(site: Site, v: &Value) -> State {
             }
             ("enabled", "claimed_today")
         }
+        // MiniMax 的签到响应是 `{base_resp, data:{days:[...]}}`，不是这套扁平字段，
+        // 由 `Api::status` 单独解析（见 `minimax_state`）。
+        Site::Minimax => return State::Unknown,
     };
     match (flag(&data[active]), flag(&data[signed])) {
         (Some(false), _) => State::Inactive,
@@ -327,8 +341,34 @@ impl Api {
                 .unwrap(),
         }
     }
+    /// MiniMax 的签到请求：签名 query + 签名头。两条路径分别用 GET / POST。
+    fn minimax_request(&self, client: &Client, claim: bool) -> reqwest::RequestBuilder {
+        let (method, path, body) = if claim {
+            (reqwest::Method::POST, MINIMAX_CLAIM, "{}")
+        } else {
+            (reqwest::Method::GET, MINIMAX_STATUS, "")
+        };
+        let (query, headers) =
+            crate::minimax_login::sign(path, &self.token, body, crate::minimax_login::now_ms());
+        let url = format!("{}{}?{}", self.origin, path, query);
+        let mut req = client
+            .request(method, url)
+            .header("Accept", "application/json")
+            .header("Origin", self.origin.as_str())
+            .header("Referer", format!("{}/", self.origin));
+        for (name, value) in headers {
+            req = req.header(name, value);
+        }
+        if claim {
+            req = req.header("Content-Type", "application/json").body("{}");
+        }
+        req
+    }
     fn request_to(&self, client: &Client, claim: bool) -> reqwest::RequestBuilder {
         use reqwest::Method;
+        if self.site == Site::Minimax {
+            return self.minimax_request(client, claim);
+        }
         let (method, path) = match (self.site, claim) {
             (Site::Agentrouter | Site::AgentrouterClaim, _) => {
                 unreachable!("核验任务只允许只读查询")
@@ -337,6 +377,7 @@ impl Api {
             (Site::Workbuddy | Site::WorkbuddyAi, true) => (Method::POST, CLAIM),
             (Site::Xingchi, false) => (Method::GET, XINGCHI),
             (Site::Xingchi, true) => (Method::POST, XINGCHI),
+            (Site::Minimax, _) => unreachable!("MiniMax 走 minimax_request"),
         };
         let req = client
             .request(method, format!("{}{path}", self.origin))
@@ -385,6 +426,18 @@ impl Api {
         let Ok(response) = self.send(false).await else {
             return State::Retry;
         };
+        if self.site == Site::Minimax {
+            return match response.status().as_u16() {
+                401 | 403 => State::Auth,
+                429 | 500..=599 => State::Retry,
+                200 => response
+                    .json::<Value>()
+                    .await
+                    .map(|v| minimax_state(&v))
+                    .unwrap_or(State::Unknown),
+                _ => State::Unknown,
+            };
+        }
         match response.status().as_u16() {
             401 | 403 => State::Auth,
             429 | 500..=599 => State::Retry,
@@ -545,6 +598,21 @@ fn parse_credits_remaining(body: &Value) -> Option<f64> {
 fn receipt(site: Site, body: &Value) -> BalanceReading {
     let mut result = BalanceReading::default();
     let data = &body["data"];
+    if site == Site::Minimax {
+        // MiniMax 的包络是 {base_resp:{status_code}, data:{claim_result, points}}，
+        // 没有顶层 code。base_resp 非 0 视为未领取到。
+        if body["base_resp"]["status_code"].as_i64().unwrap_or(0) != 0 {
+            return result;
+        }
+        // claim_result: 1=本次领取成功 2=今日已领过（幂等）；points 是本次奖励积分。
+        return match data["claim_result"].as_i64() {
+            Some(1) => {
+                result.reward = Reward::from_value(&data["points"], Unit::Credit);
+                result
+            }
+            _ => result,
+        };
+    }
     if body["code"] != 0 || flag(&data["already_claimed"]) == Some(true) {
         return result;
     }
@@ -557,8 +625,44 @@ fn receipt(site: Site, body: &Value) -> BalanceReading {
         }
         Site::Agentrouter | Site::AgentrouterClaim => return result,
         Site::Xingchi => result.reward = Reward::from_value(&data["amount"], Unit::Quota),
+        Site::Minimax => {}
     }
     result
+}
+
+/// MiniMax 签到状态解析（`GET signin/status` 的响应）。
+///
+/// - `base_resp.status_code` 非 0：`1022100011` → Auth（登录态失效），其余 Unknown。
+/// - `data.days` 必须是非空数组；找 `is_today == true` 的那项：
+///   `status == 3` 已领取（Signed），`status == 1` 未领取（Ready）。
+///   面板为空 / 找不到今日项 → Inactive（活动未开启或结构异常，不提交）。
+fn minimax_state(body: &Value) -> State {
+    if let Some(code) = body["base_resp"]["status_code"].as_i64()
+        && code != 0
+    {
+        return if code == crate::minimax_login::SESSION_INVALID_CODE {
+            State::Auth
+        } else {
+            State::Unknown
+        };
+    }
+    let Some(days) = body["data"]["days"].as_array() else {
+        return State::Unknown;
+    };
+    if days.is_empty() {
+        return State::Inactive;
+    }
+    let Some(today) = days
+        .iter()
+        .find(|d| d.get("is_today").and_then(Value::as_bool) == Some(true))
+    else {
+        return State::Inactive;
+    };
+    match today.get("status").and_then(Value::as_i64) {
+        Some(3) => State::Signed,
+        Some(1) => State::Ready,
+        _ => State::Unknown,
+    }
 }
 
 #[cfg(test)]
@@ -679,6 +783,82 @@ mod tests {
         let zero = receipt(Site::Workbuddy, &json!({"code":0,"data":{"credit":0}}));
         assert_eq!(zero.reward.unwrap().amount.as_u64(), Some(0));
     }
+    /// MiniMax 状态解析的真实响应形状（2026-12-19 按协议与参考脚本构造）。
+    #[test]
+    fn minimax_status_and_receipt() {
+        // 未领取：is_today 的 status=1，未来天也是 1
+        let ready = json!({
+            "base_resp": {"status_code": 0, "status_msg": "success"},
+            "data": {"days": [
+                {"day_no": 1, "status": 1, "points": 400, "is_today": false},
+                {"day_no": 2, "status": 1, "points": 400, "is_today": true},
+                {"day_no": 3, "status": 1, "points": 400, "is_today": false}
+            ]}
+        });
+        assert_eq!(minimax_state(&ready), State::Ready);
+        // 已领取：status=3
+        let signed = json!({
+            "base_resp": {"status_code": 0},
+            "data": {"days": [{"day_no": 2, "status": 3, "points": 400, "is_today": true}]}
+        });
+        assert_eq!(minimax_state(&signed), State::Signed);
+        // 登录态失效业务码
+        let expired = json!({"base_resp": {"status_code": 1022100011}, "data": {}});
+        assert_eq!(minimax_state(&expired), State::Auth);
+        // 业务码非 0 其它值：Unknown（不提交）
+        assert_eq!(
+            minimax_state(&json!({"base_resp": {"status_code": 500}, "data": {}})),
+            State::Unknown
+        );
+        // 面板为空 / 无今日项 / 未知 status：都不提交
+        assert_eq!(
+            minimax_state(&json!({"base_resp": {"status_code": 0}, "data": {"days": []}})),
+            State::Inactive
+        );
+        assert_eq!(
+            minimax_state(&json!({
+                "base_resp": {"status_code": 0},
+                "data": {"days": [{"is_today": false, "status": 1}]}
+            })),
+            State::Inactive
+        );
+        assert_eq!(
+            minimax_state(&json!({
+                "base_resp": {"status_code": 0},
+                "data": {"days": [{"is_today": true, "status": 2}]}
+            })),
+            State::Unknown
+        );
+
+        // claim 回执：claim_result=1 记本次奖励；=2（幂等已领）不记奖励
+        let today = today();
+        let claimed = json!({
+            "base_resp": {"status_code": 0},
+            "data": {"claim_result": 1, "points": 400, "day_no": 2, "streak_days": 2}
+        });
+        let r = receipt(Site::Minimax, &claimed)
+            .reward
+            .expect("应记到 400 积分");
+        assert_eq!(r.amount.as_u64(), Some(400));
+        assert_eq!(r.unit, Unit::Credit);
+        let already = json!({
+            "base_resp": {"status_code": 0},
+            "data": {"claim_result": 2, "points": 400, "day_no": 2}
+        });
+        assert!(receipt(Site::Minimax, &already).reward.is_none());
+        // base_resp 非 0 / 缺 claim_result：不记奖励
+        assert!(receipt(Site::Minimax, &json!({"base_resp": {"status_code": 1}, "data": {"claim_result": 1, "points": 400}})).reward.is_none());
+        assert!(
+            receipt(
+                Site::Minimax,
+                &json!({"base_resp": {"status_code": 0}, "data": {}})
+            )
+            .reward
+            .is_none()
+        );
+        let _ = today;
+    }
+
     #[test]
     fn requires_explicit_status() {
         for value in [

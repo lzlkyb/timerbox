@@ -105,6 +105,9 @@ pub(super) fn upload(
     {
         return Err("请升级云端服务后再切换 AgentRouter 自动领取".into());
     }
+    if key.kind == crate::daily::Site::Minimax.credential() && !client.meta()?.minimax {
+        return Err("请升级云端服务后再切换 MiniMax Code 自动签到".into());
+    }
     let meta = client.put_credential(json!({
         "kind": key.kind,
         "subject": key.subject,

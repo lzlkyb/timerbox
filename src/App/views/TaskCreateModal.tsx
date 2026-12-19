@@ -25,6 +25,7 @@ import SiteLogo from "../../brand/SiteLogo";
 import { siteBrand } from "../../brand/sites";
 import WorkbuddyLogin, { type WorkbuddyLoginHandle } from "./WorkbuddyLogin";
 import XingchiLogin, { type XingchiLoginHandle } from "./XingchiLogin";
+import MinimaxLogin, { type MinimaxLoginHandle } from "./MinimaxLogin";
 import { ackZeppSteps, ZeppSteps, zeppStepsAcked, type ZeppChecks } from "../../ZeppSteps";
 
 import { TimeEditor } from "../../TimePicker";
@@ -131,6 +132,8 @@ export default function TaskCreateModal({
   // 星驰是 sub2api：没有长期访问令牌，登录又挂着人机验证，只能应用内开授权窗口
   // 让用户登录一次，再由程序自己取回续期令牌（与 WorkBuddy 同构的登录流程）。
   const xingchi = dailySite === "xingchi";
+  // MiniMax Code 走官方 OAuth 设备授权：浏览器打开确认页确认授权码，后端轮询换令牌
+  const minimax = dailySite === "minimax";
   const [strategy, setStrategy] = useState<LoginStrategy>("token");
   // WorkBuddy 两版共用登录流程，只是平台标识与计费域名不同
   const workbuddy = dailySite === "workbuddy" || dailySite === "workbuddy-ai";
@@ -142,6 +145,7 @@ export default function TaskCreateModal({
   const [wbBusy, setWbBusy] = useState(false);
   const wbRef = useRef<WorkbuddyLoginHandle>(null);
   const xcRef = useRef<XingchiLoginHandle>(null);
+  const mmRef = useRef<MinimaxLoginHandle>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const enabledZepp = accounts.filter((a) => a.enabled);
   // 只有一个启用账号时默认勾上；多个账号默认不选，由用户明确挑要给谁建任务
@@ -199,7 +203,7 @@ export default function TaskCreateModal({
   // 支持一键登录的平台（WorkBuddy 两版、星驰）新建账号时只露出「平台 + 登录」：
   // 昵称、任务名称、执行时间默认收起进高级选项，昵称默认跟随账号，任务名留空自动命名，
   // 执行时间默认 09:00。
-  const loginSite = workbuddy || xingchi;
+  const loginSite = workbuddy || xingchi || minimax;
   const compactLogin = kind === "daily-checkin" && loginSite && creating;
   const stepProblem = kind === "zepp-step" ? stepErrors(currentStep)[0] ?? null : null;
   const blocked = busy || wbBusy || current?.cloud || (creating && !times.length) ||
@@ -239,6 +243,7 @@ export default function TaskCreateModal({
         return;
       }
       if (xingchi) xcRef.current?.start();
+      else if (minimax) mmRef.current?.start();
       else wbRef.current?.start();
       return;
     }
@@ -300,7 +305,9 @@ export default function TaskCreateModal({
       ? wbBusy ? "正在登录…" : current ? "重新登录并更新" : "登录 WorkBuddy"
       : xingchi
         ? wbBusy ? "正在登录…" : current ? "重新登录并更新" : "登录星驰"
-        : current?.kind === "manual-checkin" ? "验证并升级提醒" : current ? "验证并更新授权" : "验证并创建任务",
+        : minimax
+          ? wbBusy ? "正在登录…" : current ? "重新登录并更新" : "登录 MiniMax Code"
+          : current?.kind === "manual-checkin" ? "验证并升级提醒" : current ? "验证并更新授权" : "验证并创建任务",
   }[kind];
 
   // 计划页入场动画的 transform 会让 fixed 遮罩跟着列表滚动并被裁掉。
@@ -372,6 +379,7 @@ export default function TaskCreateModal({
                       <option value="workbuddy">WorkBuddy</option>
                       <option value="workbuddy-ai">WorkBuddy 国际版</option>
                       <option value="xingchi">星驰 API</option>
+                      <option value="minimax">MiniMax Code</option>
                       <option value="agentrouter-claim">AgentRouter · 自动领取</option>
                       <option value="agentrouter">AgentRouter · 只核验到账</option>
                     </select>
@@ -454,6 +462,25 @@ export default function TaskCreateModal({
                       void onReload()
                         .then(() => {
                           onNotify("星驰账号已保存，后续会自动续期");
+                          onClose();
+                        })
+                        .catch((error) => {
+                          onNotify(error instanceof Error ? error.message : String(error), "error");
+                        });
+                    }}
+                  /> : minimax ? <MinimaxLogin
+                    ref={mmRef}
+                    showTrigger={false}
+                    alias={alias}
+                    target={target || undefined}
+                    plan={creating ? { name: draft.name.trim() || undefined, schedule } : undefined}
+                    notify={onNotify}
+                    onBusy={setWbBusy}
+                    onDone={() => {
+                      // 凭据与任务已在命令内部落盘，这里只负责刷新列表并收尾
+                      void onReload()
+                        .then(() => {
+                          onNotify("MiniMax Code 账号已保存，后续会自动续期");
                           onClose();
                         })
                         .catch((error) => {

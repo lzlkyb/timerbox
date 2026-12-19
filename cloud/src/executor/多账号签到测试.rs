@@ -40,6 +40,7 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
                 }
                 Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
                 Site::Xingchi => json!({"enabled":true,"claimed_today":done}),
+                Site::Minimax => json!({"days":[{"is_today":true,"status": if done {3} else {1}}]}),
             };
             (StatusCode::OK, Json(json!({"code":0,"data":data})))
         };
@@ -64,6 +65,9 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
                 ),
             Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
             Site::Xingchi => app.route("/api/v1/user/checkin", get(status).post(claim)),
+            Site::Minimax => app
+                .route("/minimax-cloud/api/v1/signin/status", get(status))
+                .route("/minimax-cloud/api/v1/signin/claim", post(claim)),
         };
         for alias in ["good", "expired", "pending"] {
             let id = format!("{}-{alias}", site.id());

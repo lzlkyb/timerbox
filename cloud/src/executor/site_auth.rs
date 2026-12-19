@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::daily::{Site, WorkbuddyAuth};
+use crate::minimax_login::MinimaxAuth;
 use crate::xingchi_login::XingchiAuth;
 
 #[cfg(test)]
@@ -121,6 +122,62 @@ async fn refresh_xingchi(
     }
 }
 
+async fn refresh_minimax(
+    ctx: &SiteCtx<'_>,
+    client: &reqwest::Client,
+    auth: &MinimaxAuth,
+) -> std::result::Result<MinimaxAuth, RefreshError> {
+    match crate::minimax_login::renew_at(client, &ctx.refresh_origin, auth).await {
+        Ok(next) => {
+            // refresh_token 每次轮换，整份写回，否则下一次续期必然失败。
+            if let Err(e) = credentials::rewrite_minimax(
+                ctx.pool,
+                ctx.keys,
+                ctx.tenant,
+                ctx.device_id,
+                ctx.cred_kind,
+                ctx.subject,
+                &next,
+            )
+            .await
+            {
+                tracing::warn!(
+                    "账号 {}:{} MiniMax 续期结果存回失败: {e:#}",
+                    ctx.device_id,
+                    ctx.subject
+                );
+                return Err(RefreshError::Unsaved);
+            }
+            Ok(next)
+        }
+        Err(e) => {
+            tracing::warn!(
+                "账号 {}:{} MiniMax 续期失败: {e:#}",
+                ctx.device_id,
+                ctx.subject
+            );
+            Err(RefreshError::Failed)
+        }
+    }
+}
+
+async fn call_minimax(
+    ctx: &SiteCtx<'_>,
+    client: &reqwest::Client,
+    auth: &MinimaxAuth,
+) -> Result<Verdict> {
+    let api = crate::daily::Api::new(ctx.site, client.clone(), &auth.token).at_origin(&ctx.origin);
+    super::job::run_daily(
+        ctx.pool,
+        ctx.tenant,
+        &api,
+        ctx.account,
+        ctx.password,
+        ctx.job,
+    )
+    .await
+}
+
 async fn call_workbuddy(
     ctx: &SiteCtx<'_>,
     client: &reqwest::Client,
@@ -203,6 +260,52 @@ pub(super) async fn run_workbuddy(ctx: &SiteCtx<'_>) -> Result<Verdict> {
                 detail: e.detail(
                     "登录已过期，请在桌面端重新登录 WorkBuddy",
                     "登录已过期，请在桌面端重新登录 WorkBuddy",
+                ),
+            }),
+        };
+    }
+    Ok(verdict)
+}
+
+/// MiniMax Code：OAuth 设备授权发的双令牌，access 短期、refresh 轮换。
+/// 先按到期时间续期；首次请求被判 401 且带 refresh_token 时，续期后重跑一次。
+pub(super) async fn run_minimax(ctx: &SiteCtx<'_>) -> Result<Verdict> {
+    let mut auth = MinimaxAuth::from_payload(ctx.payload);
+    let (client, _) = http::client_for(&ctx.origin, ctx.allow_private).await?;
+    let mut refreshed = false;
+    if auth.needs_refresh(Utc::now().timestamp()) {
+        match refresh_minimax(ctx, &client, &auth).await {
+            Ok(next) => {
+                auth = next;
+                refreshed = true;
+            }
+            Err(e) => {
+                return Ok(Verdict::NeedsAuth {
+                    detail: e.detail(
+                        "MiniMax 授权已过期，请在桌面端重新登录",
+                        "MiniMax 授权续期后无法保存，请在桌面端重新登录",
+                    ),
+                });
+            }
+        }
+    } else if !auth.refreshable() && !crate::daily::valid(&auth.token) {
+        return Ok(Verdict::NeedsAuth {
+            detail: "MiniMax 凭据不可用，请在桌面端重新登录".into(),
+        });
+    }
+    let verdict = call_minimax(ctx, &client, &auth).await?;
+    if matches!(verdict, Verdict::NeedsAuth { .. }) && !refreshed && auth.refreshable() {
+        tracing::info!(
+            "账号 {}:{} 的 MiniMax 令牌被拒，尝试续期后重试",
+            ctx.device_id,
+            ctx.subject
+        );
+        return match refresh_minimax(ctx, &client, &auth).await {
+            Ok(next) => call_minimax(ctx, &client, &next).await,
+            Err(e) => Ok(Verdict::NeedsAuth {
+                detail: e.detail(
+                    "MiniMax 授权已过期，请在桌面端重新登录",
+                    "MiniMax 授权续期后无法保存，请在桌面端重新登录",
                 ),
             }),
         };

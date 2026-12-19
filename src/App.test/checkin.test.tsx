@@ -661,6 +661,104 @@ describe("WorkBuddy 后台签到", () => {
   });
 });
 
+describe("MiniMax Code 后台签到", () => {
+  it("走设备授权：浏览器打开确认页显示授权码，确认后自动保存并建任务", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { select.value = "minimax"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    // 新建时只露出平台与登录：没有访问令牌输入框，昵称/任务名/时点收在高级选项里
+    expect(host.querySelector('input[name="access"]')).toBeNull();
+    expect(host.querySelector('input[name="alias"]')).toBeNull();
+    expect(host.querySelector(".create-name")).toBeNull();
+    expect(host.textContent).toContain("同一账号只会有一个刷新渠道");
+
+    await click("登录 MiniMax Code");
+    expect(calls("start_minimax_login")).toHaveLength(1);
+    expect(argsOf("open_minimax_url")).toMatchObject({
+      url: "https://account.minimax.cn/oauth2/device/verify?user_code=ABCD12",
+    });
+    await settle();
+    await settle();
+    expect(argsOf("commit_minimax_login")).toMatchObject({ state: "mm-1", alias: "mm@example.org" });
+    expect(argsOf("commit_minimax_login").target).toBeUndefined();
+    expect(calls("commit_minimax_login")).toHaveLength(1);
+    expect(host.querySelector(".modal-overlay")).toBeNull();
+    expect(backend.config.tasks.map((t) => t.kind === "daily-checkin" && t.site)).toEqual(["minimax"]);
+    // 凭据不进配置，也不走手工令牌/密码绑定
+    expect(JSON.stringify(backend.config)).not.toContain("mm-1");
+    expect(calls("bind_daily")).toHaveLength(0);
+    expect(calls("bind_daily_login")).toHaveLength(0);
+  });
+
+  it("等待确认时展示授权码，确认页可重新打开", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === "poll_minimax_login") return { status: "pending" };
+      return answer(name, args);
+    });
+    await click("新建任务");
+    await click("后台自动签到");
+    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { select.value = "minimax"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await click("登录 MiniMax Code");
+    await settle();
+    expect(host.textContent).toContain("ABCD12");
+    expect(host.textContent).toContain("请在浏览器中确认授权 MiniMax Code");
+    const reopen = host.querySelector<HTMLButtonElement>('button[aria-label="重新打开确认页"]')!;
+    await press(reopen, "重新打开确认页");
+    expect(calls("open_minimax_url")).toHaveLength(2);
+    // 取消后回到初始按钮，并通知后端释放会话
+    await click("取消");
+    expect(calls("cancel_minimax_login").length).toBeGreaterThanOrEqual(1);
+    expect(button("登录 MiniMax Code")).toBeDefined();
+  });
+
+  it("更新已有 MiniMax 授权时不替换原计划", async () => {
+    backend.config = config({
+      tasks: [{ id: "daily-mm", kind: "daily-checkin", site: "minimax", name: "MiniMax 主号", enabled: true, cloud: false, schedule: checkinSchedule }],
+    });
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { siteSelect.value = "minimax"; siteSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+    const taskSelect = host.querySelectorAll<HTMLSelectElement>(".checkin-form select")[1];
+    await act(async () => { taskSelect.value = "daily-mm"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+    await click("重新登录并更新");
+    await settle();
+    await settle();
+
+    expect(calls("start_minimax_login")).toHaveLength(1);
+    expect(argsOf("commit_minimax_login")).toMatchObject({ state: "mm-1", target: "daily-mm", alias: "" });
+    expect(argsOf("commit_minimax_login").plan).toBeUndefined();
+  });
+
+  it("授权失败时提示原因并可以重新登录", async () => {
+    backend.config = config({ tasks: [] });
+    await mount();
+    mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+      if (name === "poll_minimax_login" && calls("poll_minimax_login").length === 1) {
+        return { status: "failed", reason: "授权已取消" };
+      }
+      return answer(name, args);
+    });
+    await click("新建任务");
+    await click("后台自动签到");
+    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => { select.value = "minimax"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await click("登录 MiniMax Code");
+    await settle();
+    await settle();
+    expect(toast()).toContain("授权已取消");
+    expect(calls("commit_minimax_login")).toHaveLength(0);
+    expect(button("登录 MiniMax Code")).toBeDefined();
+  });
+});
+
 describe("本机签到提醒", () => {
   it("从四个目标中创建 WorkBuddy 提醒，主动打开后单独确认", async () => {
     backend.config = config({ tasks: [] });

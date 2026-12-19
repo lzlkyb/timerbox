@@ -262,6 +262,118 @@ async fn xingchi_401_triggers_renew_then_succeeds() {
     assert_eq!(opened.payload["refresh_token"], "new-refresh");
 }
 
+fn mm_auth(token: &str, refresh: &str) -> Value {
+    json!({"token": token, "refresh_token": refresh, "expires_at": 0, "login": "mm@example.org"})
+}
+
+/// MiniMax Code：状态接口要求签名头，首次 401 后先续期再重试一次，轮换后的令牌
+/// 整份写回；签到路径先查询再领取，均带 x-signature / yy。
+#[tokio::test]
+async fn minimax_401_triggers_refresh_then_succeeds() {
+    let site = Site::Minimax;
+    let status_calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let refreshed = Arc::new(AtomicBool::new(false));
+    let refresh_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let claim_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let claimed = Arc::new(AtomicBool::new(false));
+    let (s_ref, s_seen) = (refreshed.clone(), status_calls.clone());
+    let (s_claimed, s_done_claim) = (claimed.clone(), claimed.clone());
+    let (r_seen, r_done) = (refresh_seen.clone(), refreshed.clone());
+    let status = axum::routing::get(move |headers: axum::http::HeaderMap| {
+        let (refreshed, seen) = (s_ref.clone(), s_seen.clone());
+        let (claimed, _) = (s_claimed.clone(), s_done_claim.clone());
+        async move {
+            let auth = headers["authorization"].to_str().unwrap().to_string();
+            // 签名头必须存在，否则服务端会判 invalid signature
+            assert!(
+                headers.contains_key("x-signature") && headers.contains_key("yy"),
+                "缺少签名头"
+            );
+            seen.lock().unwrap().push(auth.clone());
+            if auth == "Bearer old-access" && !refreshed.load(Ordering::SeqCst) {
+                return (StatusCode::UNAUTHORIZED, Json(json!({})));
+            }
+            let day_status = if claimed.load(Ordering::SeqCst) { 3 } else { 1 };
+            (
+                StatusCode::OK,
+                Json(json!({"base_resp": {"status_code": 0}, "data": {"days": [
+                    {"day_no": 1, "status": day_status, "points": 400, "is_today": true}
+                ]}})),
+            )
+        }
+    });
+    let (c_claimed, c_seen) = (claimed.clone(), claim_seen.clone());
+    let claim = post(move |headers: axum::http::HeaderMap| {
+        let (flag, seen) = (c_claimed.clone(), c_seen.clone());
+        async move {
+            assert!(headers.contains_key("x-signature") && headers.contains_key("yy"));
+            seen.lock()
+                .unwrap()
+                .push(headers["authorization"].to_str().unwrap().to_string());
+            flag.store(true, Ordering::SeqCst);
+            Json(json!({"base_resp": {"status_code": 0}, "data": {
+                "claim_result": 1, "points": 400, "day_no": 1
+            }}))
+        }
+    });
+    let refresh = post(move |body: String| {
+        let (seen, done) = (r_seen.clone(), r_done.clone());
+        async move {
+            // 续期走 x-www-form-urlencoded：grant_type=refresh_token&refresh_token=...
+            let decoded = url::form_urlencoded::parse(body.as_bytes())
+                .into_owned()
+                .collect::<std::collections::HashMap<_, _>>();
+            seen.lock()
+                .unwrap()
+                .push(decoded.get("refresh_token").cloned().unwrap_or_default());
+            assert_eq!(
+                decoded.get("grant_type").map(String::as_str),
+                Some("refresh_token")
+            );
+            done.store(true, Ordering::SeqCst);
+            Json(json!({
+                "access_token": "new-access", "refresh_token": "new-refresh",
+                "token_type": "Bearer", "expires_in": 3600
+            }))
+        }
+    });
+    let app = Router::new()
+        .route("/minimax-cloud/api/v1/signin/status", status)
+        .route("/minimax-cloud/api/v1/signin/claim", claim)
+        .route("/oauth2/token", refresh);
+    let auth = mm_auth("old-access", "old-refresh");
+    let e = env("mm@example.org", 17, site, auth.clone(), app).await;
+
+    let verdict = run_minimax(&ctx(&e, site, &auth)).await.unwrap();
+    assert!(matches!(verdict, Verdict::Done { .. }), "{verdict:?}");
+    assert_eq!(
+        status_calls.lock().unwrap().as_slice(),
+        [
+            "Bearer old-access",
+            "Bearer new-access",
+            "Bearer new-access"
+        ],
+        "首次 401 后应续期并用新令牌重试，提交后再回查一次状态"
+    );
+    assert_eq!(refresh_seen.lock().unwrap().as_slice(), ["old-refresh"]);
+    assert_eq!(claim_seen.lock().unwrap().as_slice(), ["Bearer new-access"]);
+
+    // 续期后的凭据整份写回：下一次打开看到的是轮换后的令牌
+    let opened = credentials::open(
+        &e.pool,
+        &e.keys,
+        e.tenant,
+        e.device_id,
+        site.credential(),
+        "t-1",
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(opened.payload["token"], "new-access");
+    assert_eq!(opened.payload["refresh_token"], "new-refresh");
+}
+
 /// 续期本身失败（refresh_token 已失效）仍然是「需重新授权」，不能误报成成功或无限重试。
 #[tokio::test]
 async fn workbuddy_401_with_dead_refresh_token_is_needs_auth() {
