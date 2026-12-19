@@ -66,12 +66,33 @@ struct Marker {
     slot: String,
 }
 
+/// 已下线站点的后台签到任务类型：云端不再执行它们。
+/// 旧版桌面端仍可能把这类任务推上来；见 `docs/已下线站点.md`。
+pub fn is_retired_kind(kind: &str) -> bool {
+    matches!(kind, "jianzhile-checkin")
+}
+
 pub async fn snapshot_with_handoffs(
     pool: &SqlitePool,
     auth: &DeviceAuth,
     tasks: &[SnapshotTask],
     mut handoffs: Handoffs,
 ) -> Result<Handoffs> {
+    // 已下线站点（简直了）的后台签到任务：旧版桌面端还会把它们推上来。
+    // 直接拒收整份快照会连累同一台设备上的其它任务，所以在这里静默丢弃
+    // 这些任务及其交接数据。云端不再执行它们，任务行会随本轮快照删除。
+    let dropped: Vec<&str> = tasks
+        .iter()
+        .filter(|t| is_retired_kind(&t.kind))
+        .map(|t| t.local_id.as_str())
+        .collect();
+    if !dropped.is_empty() {
+        tracing::warn!("快照忽略已下线任务类型的任务: {dropped:?}");
+    }
+    let tasks: Vec<&SnapshotTask> = tasks.iter().filter(|t| !is_retired_kind(&t.kind)).collect();
+    for id in &dropped {
+        handoffs.remove(*id);
+    }
     if tasks.len() > 100 {
         bail!("单台设备的任务最多 100 个");
     }
@@ -106,7 +127,7 @@ pub async fn snapshot_with_handoffs(
             .fetch_all(&mut *tx)
             .await?;
 
-    for t in tasks {
+    for t in &tasks {
         validate_task(t)?;
         if !seen.insert(&t.local_id) {
             bail!("任务标识重复");
@@ -406,5 +427,54 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.zepp_account_id, None);
         validate_task(&legacy).unwrap();
+    }
+
+    /// 已下线站点（简直了）的任务：旧桌面端推上来时不能连累整份快照，
+    /// 云端丢下它、结束它的交接，并随本轮快照把它从云端任务表删掉；
+    /// 同一份快照里的其它任务照常写入。
+    #[tokio::test]
+    async fn retired_kind_is_ignored_without_rejecting_snapshot() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let pool = crate::db::connect(&dir.path().join("retired.db")).await?;
+        sqlx::query("INSERT INTO tenants(id,email,password_hash,created_at) VALUES(1,'a','x',1)")
+            .execute(&pool)
+            .await?;
+        sqlx::query(
+            "INSERT INTO devices(id,tenant_id,name,token_hash,created_at) VALUES(1,1,'pc','t',1)",
+        )
+        .execute(&pool)
+        .await?;
+        let auth = DeviceAuth {
+            tenant: crate::models::TenantId(1),
+            device_id: 1,
+            name: "pc".into(),
+        };
+        let zepp: SnapshotTask = serde_json::from_value(json!({
+            "local_id": "zepp-1", "kind": "zepp-step", "name": "刷步", "schedule": {}
+        }))?;
+        let retired: SnapshotTask = serde_json::from_value(json!({
+            "local_id": "old-jz", "kind": "jianzhile-checkin", "name": "简直了", "schedule": {}
+        }))?;
+        assert!(is_retired_kind("jianzhile-checkin"));
+        assert!(!is_retired_kind("workbuddy-checkin"));
+        // 单独校验仍会拒收未知类型，避免把「已下线」放宽成「什么都收」。
+        assert!(validate_task(&retired).is_err());
+
+        replace_snapshot(&pool, &auth, std::slice::from_ref(&zepp)).await?;
+        // 带一条指向已下线任务的交接数据，模拟旧客户端刚切云端就升级/下线的情形。
+        let handoffs: Handoffs = serde_json::from_value(json!({
+            "old-jz": {"id":"h1","version":1,"pending":true,"cloud":true,"last":{"date":"","slot":""}}
+        }))?;
+        snapshot_with_handoffs(&pool, &auth, &[zepp.clone(), retired.clone()], handoffs).await?;
+        let kept: Vec<(String,)> =
+            sqlx::query_as("SELECT local_id FROM tasks WHERE tenant_id=1 AND device_id=1")
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(kept, vec![("zepp-1".to_string(),)]);
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM device_handoffs")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(left, 0);
+        Ok(())
     }
 }

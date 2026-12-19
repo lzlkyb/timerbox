@@ -192,14 +192,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let state = AppState::new(dir.clone(), AppConfig::default());
         assert!(create(&state, "unknown", None).is_err());
-        for site in [
-            "workbuddy",
-            "xingchi",
-            "toter",
-            "jianzhile",
-            "seekai",
-            "wong",
-        ] {
+        for site in ["workbuddy", "xingchi", "toter", "wong"] {
             let id = create(&state, site, None).unwrap();
             assert!(create(&state, site, None).is_err());
             let mut cfg = config::load(&dir);

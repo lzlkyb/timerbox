@@ -18,22 +18,14 @@ pub enum Site {
     Agentrouter,
     #[serde(rename = "agentrouter-claim")]
     AgentrouterClaim,
-    /// 简直了：标准 New API 站点，登录无 Turnstile，账号密码直连。
-    /// 签到响应是 `success`/`data` 形状（与 `crate::newapi` 同一套协议），
-    /// 不是 WorkBuddy/星驰那种 `code`/`data`，所以在 `parse`/`receipt` 里单独分支。
-    Jianzhile,
 }
 impl Site {
     pub fn is_agent(self) -> bool {
         matches!(self, Self::Agentrouter | Self::AgentrouterClaim)
     }
-    /// 标准 New API 形状的站点：外层 `success`/`data`，凭据要带 `New-Api-User`。
-    pub fn is_newapi(self) -> bool {
-        matches!(self, Self::Jianzhile)
-    }
     /// 账号密码直连（登录无 Turnstile）的站点。
     pub fn is_password(self) -> bool {
-        self.is_agent() || self == Self::Jianzhile
+        self.is_agent()
     }
     /// WorkBuddy 两个版本共用一套计费接口形状。
     pub fn is_workbuddy(self) -> bool {
@@ -46,7 +38,6 @@ impl Site {
             Self::Xingchi => "xingchi",
             Self::Agentrouter => "agentrouter",
             Self::AgentrouterClaim => "agentrouter-claim",
-            Self::Jianzhile => "jianzhile",
         }
     }
     pub fn label(self) -> &'static str {
@@ -56,7 +47,6 @@ impl Site {
             Self::Xingchi => "星驰 API",
             Self::Agentrouter => "AgentRouter 到账核验",
             Self::AgentrouterClaim => "AgentRouter 自动领取",
-            Self::Jianzhile => "简直了",
         }
     }
     pub fn kind(self) -> &'static str {
@@ -66,7 +56,6 @@ impl Site {
             Self::Xingchi => "xingchi-checkin",
             Self::Agentrouter => "agentrouter-audit-checkin",
             Self::AgentrouterClaim => "agentrouter-claim-checkin",
-            Self::Jianzhile => "jianzhile-checkin",
         }
     }
     pub fn credential(self) -> &'static str {
@@ -76,7 +65,6 @@ impl Site {
             Self::Xingchi => "xingchi-access",
             Self::Agentrouter => "agentrouter-audit-access",
             Self::AgentrouterClaim => "agentrouter-claim-access",
-            Self::Jianzhile => "jianzhile-access",
         }
     }
     /// 计费接口的归属域名。签到请求必须以它为 `X-Domain`，否则会被网关挡成 401。
@@ -86,7 +74,6 @@ impl Site {
             Self::WorkbuddyAi => "https://www.workbuddy.ai",
             Self::Xingchi => "https://api.xingchiapi.com",
             Self::Agentrouter | Self::AgentrouterClaim => "https://agentrouter.org",
-            Self::Jianzhile => "https://jianzhile.vip",
         }
     }
     /// 登录时 `X-Domain` 用的主机名（与 `origin` 不同：国内版登录域是 codebuddy.cn）。
@@ -105,8 +92,6 @@ const CLAIM: &str = "/v2/billing/meter/daily-checkin";
 /// 企业账号走 `/v2/billing/meter/get-enterprise-user-usage`（404 回退无 `/v2` 路径）。
 const CREDITS: &str = "/billing/meter/get-user-resource-summary";
 const ENTERPRISE_USAGE: &str = "/v2/billing/meter/get-enterprise-user-usage";
-/// New API 站点的签到接口：GET 查状态、POST 提交在同一路径上。
-const NEWAPI_CHECKIN: &str = "/api/user/checkin";
 
 /// 计费接口要求的身份头。上游按 `X-User-Id` 定位账号、按 `X-Domain` 选后端，
 /// 只带 `Authorization` 会被 openresty 直接挡成 401（实测国内与国际两版都是）。
@@ -219,28 +204,12 @@ fn flag(v: &Value) -> Option<bool> {
     })
 }
 fn parse(site: Site, v: &Value) -> State {
-    // 标准 New API 外层是 `success`，没有 `code`；在 `code` 校验之前先分流。
-    if site.is_newapi() {
-        if v["success"] != true {
-            return State::Unknown;
-        }
-        let data = &v["data"];
-        if data.get("enabled").is_some_and(|v| v != true) {
-            return State::Inactive;
-        }
-        // 状态字段挂在 `stats` 下（`stats.checked_in_today`），与 `crate::newapi` 一致。
-        return match flag(&data["stats"]["checked_in_today"]) {
-            Some(true) => State::Signed,
-            Some(false) => State::Ready,
-            None => State::Unknown,
-        };
-    }
     if v["code"].as_i64() != Some(0) {
         return State::Unknown;
     }
     let data = &v["data"];
     let (active, signed) = match site {
-        Site::Agentrouter | Site::AgentrouterClaim | Site::Jianzhile => return State::Unknown,
+        Site::Agentrouter | Site::AgentrouterClaim => return State::Unknown,
         Site::Workbuddy | Site::WorkbuddyAi => ("active", "today_checked_in"),
         Site::Xingchi => {
             if data
@@ -295,27 +264,15 @@ pub struct Api {
 }
 impl Api {
     pub fn new(site: Site, client: Client, token: &str) -> Self {
-        // 标准 New API 站点：调用方传的是 `uid:令牌`（与 AgentRouter 同一约定），
-        // 但 New API 要的是「Bearer 里只放令牌 + New-Api-User 放 uid」。
-        // 这里一次拆开，后面 request_to 直接用 `token` 与 `auth.uid`。
-        let (uid, bearer) = if site.is_newapi() {
-            match agent::parts(token) {
-                Some((uid, tok)) => (uid.to_string(), tok.to_string()),
-                None => (String::new(), token.to_string()),
-            }
-        } else {
-            (String::new(), token.to_string())
-        };
         Self {
             site,
             client,
             fallback: None,
             auth: WorkbuddyAuth {
-                token: bearer.clone(),
-                uid,
+                token: token.to_string(),
                 ..WorkbuddyAuth::default()
             },
-            token: bearer,
+            token: token.to_string(),
             origin: site.origin().to_string(),
         }
     }
@@ -380,22 +337,12 @@ impl Api {
             (Site::Workbuddy | Site::WorkbuddyAi, true) => (Method::POST, CLAIM),
             (Site::Xingchi, false) => (Method::GET, XINGCHI),
             (Site::Xingchi, true) => (Method::POST, XINGCHI),
-            // 标准 New API：查状态与提交在同一个路径上，作用域靠 GET / POST 区分。
-            (Site::Jianzhile, false) => (Method::GET, NEWAPI_CHECKIN),
-            (Site::Jianzhile, true) => (Method::POST, NEWAPI_CHECKIN),
         };
         let req = client
             .request(method, format!("{}{path}", self.origin))
             .bearer_auth(&self.token)
             .header("Accept", "application/json")
             .header("Content-Type", "application/json");
-        // 标准 New API 要求同时带用户 id，缺了会被判成未登录（与 `crate::newapi` 同款）。
-        if self.site.is_newapi() {
-            return match self.auth.uid.is_empty() {
-                true => req,
-                false => req.header("New-Api-User", &self.auth.uid),
-            };
-        }
         if !self.site.is_workbuddy() {
             return req;
         }
@@ -598,14 +545,6 @@ fn parse_credits_remaining(body: &Value) -> Option<f64> {
 fn receipt(site: Site, body: &Value) -> BalanceReading {
     let mut result = BalanceReading::default();
     let data = &body["data"];
-    // 标准 New API 的成功标志是 `success`，没有 `code`；分离出去单独判。
-    if site.is_newapi() {
-        if body["success"] != true {
-            return result;
-        }
-        result.reward = Reward::newapi(data, "quota_awarded");
-        return result;
-    }
     if body["code"] != 0 || flag(&data["already_claimed"]) == Some(true) {
         return result;
     }
@@ -618,7 +557,6 @@ fn receipt(site: Site, body: &Value) -> BalanceReading {
         }
         Site::Agentrouter | Site::AgentrouterClaim => return result,
         Site::Xingchi => result.reward = Reward::from_value(&data["amount"], Unit::Quota),
-        Site::Jianzhile => unreachable!("New API 站点已在上面单独处理"),
     }
     result
 }
@@ -770,78 +708,5 @@ mod tests {
             State::Signed
         );
         assert!(!valid("a b"));
-    }
-
-    /// 简直了是标准 New API：外层 `success`，状态挂在 `stats.checked_in_today`。
-    /// 这几个断言写死它的形状，避免以后有人把它当成 WorkBuddy 那种 `code/data`。
-    #[test]
-    fn jianzhile_uses_newapi_shape() {
-        assert_eq!(
-            parse(
-                Site::Jianzhile,
-                &json!({"success":true,"data":{"stats":{"checked_in_today":true}}})
-            ),
-            State::Signed
-        );
-        assert_eq!(
-            parse(
-                Site::Jianzhile,
-                &json!({"success":true,"data":{"stats":{"checked_in_today":false}}})
-            ),
-            State::Ready
-        );
-        // 拿 WorkBuddy 那套 `code` 形状喂给简直了，必须认不出来而不是误判。
-        assert_eq!(
-            parse(
-                Site::Jianzhile,
-                &json!({"code":0,"data":{"active":true,"today_checked_in":true}})
-            ),
-            State::Unknown
-        );
-        // 没有 `stats` 时不能当「未签」去提交。
-        assert_eq!(
-            parse(Site::Jianzhile, &json!({"success":true,"data":{}})),
-            State::Unknown
-        );
-        // 活动关闭要说 Inactive，而不是照常去签。
-        assert_eq!(
-            parse(
-                Site::Jianzhile,
-                &json!({"success":true,"data":{"enabled":false,"stats":{"checked_in_today":false}}})
-            ),
-            State::Inactive
-        );
-    }
-
-    /// 回执要认 New API 的 `quota_awarded`；别的数字字段（如签到天数）不能当奖励。
-    #[test]
-    fn jianzhile_receipt_uses_quota_awarded() {
-        let got = receipt(
-            Site::Jianzhile,
-            &json!({"success":true,"data":{"quota_awarded":500000}}),
-        );
-        assert_eq!(got.reward.unwrap().amount.as_u64(), Some(500000));
-        assert!(
-            receipt(Site::Jianzhile, &json!({"success":true,"data":{}}))
-                .reward
-                .is_none()
-        );
-        assert!(
-            receipt(Site::Jianzhile, &json!({"success":false,"data":{}}))
-                .reward
-                .is_none()
-        );
-    }
-
-    /// API 建构造要把 `uid:令牌` 拆开：New API 只认 Bearer 里的令牌，uid 走独立头。
-    #[test]
-    fn jianzhile_splits_uid_from_bearer() {
-        let api = Api::new(Site::Jianzhile, Client::new(), "42:tok");
-        assert_eq!(api.token, "tok");
-        assert_eq!(api.auth.uid, "42");
-        // 别的站点保持原样，不做拆分
-        let wb = Api::new(Site::Workbuddy, Client::new(), "42:tok");
-        assert_eq!(wb.token, "42:tok");
-        assert!(wb.auth.uid.is_empty());
     }
 }

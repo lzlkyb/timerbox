@@ -2,7 +2,5 @@
   {"id":"workbuddy","label":"WorkBuddy","origin":"https://www.workbuddy.cn","note":"这里只提醒。需要自动领取时，请选择「后台自动签到」。"},
   {"id":"xingchi","label":"星驰 API","origin":"https://xingchiapi.com","note":"这里只提醒。需要自动领取时，请选择「后台自动签到」。"},
   {"id":"toter","label":"肖恩 AI（Toter）","origin":"https://go.toter.me","note":"请自行核对领取记录。站点限制脚本接入，暂仅提供提醒。"},
-  {"id":"jianzhile","label":"简直了","origin":"https://jianzhile.vip","note":"仅提醒。需要定时查状态，请到「站点签到」选择简直了，验证需本人完成。"},
-  {"id":"seekai","label":"SeekAI","origin":"https://seekai.cc","note":"仅提醒。「站点签到」提供本机试用，绑定前请核对官方入口与活动规则。"},
   {"id":"wong","label":"WONG","origin":"https://wzw.pp.ua","note":"原域名连接异常，暂缓接入。请通过运营方核实入口后再登录。"}
 ]

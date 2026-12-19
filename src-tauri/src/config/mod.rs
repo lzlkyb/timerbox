@@ -293,8 +293,7 @@ impl TaskConfig {
 /// 授权流程，云端做不了。状态接口为空时同样不行 —— 云端无从确认这一天的结果。
 pub fn template_cloud_capable(tpl: &crate::checkin::template::SiteTemplate) -> bool {
     use crate::checkin::template::Action;
-    !tpl.local_trial()
-        && matches!(&tpl.action, Action::Click { status, .. } if !status.api.trim().is_empty())
+    matches!(&tpl.action, Action::Click { status, .. } if !status.api.trim().is_empty())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -423,9 +422,6 @@ impl AppConfig {
                 let Some(tpl) = crate::checkin::template::resolve(self, template) else {
                     return Some(format!("找不到「{}」的签到模板，无法由云端执行", task.name));
                 };
-                if tpl.local_trial() {
-                    return Some(format!("{} 当前仅支持本机试用", tpl.label));
-                }
                 if template_cloud_capable(&tpl) {
                     return None;
                 }

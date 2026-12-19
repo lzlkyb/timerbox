@@ -132,6 +132,14 @@ pub(super) async fn run_task(
             detail: "任务已不在云端执行列表里".into(),
         });
     };
+    // 已下线站点（简直了）的后台签到：任务行本该在快照里被丢掉，这里再兜一层，
+    // 防止快照到达前的在途作业或直接写入的任务行拿刷步凭据去跑。
+    if crate::device::is_retired_kind(&kind) {
+        tracing::warn!("作业 {} 的任务类型 {kind} 已下线", job.id);
+        return Ok(Verdict::Failed {
+            detail: "任务类型已下线，请在桌面端更新或删除这个任务".into(),
+        });
+    }
 
     if job.business_day != today_in(&timezone) {
         return Ok(Verdict::Skipped {
@@ -167,7 +175,7 @@ pub(super) async fn run_task(
             return Ok(verdict);
         }
         let token = opened.payload["token"].as_str().unwrap_or_default();
-        // 账号密码型站点（AgentRouter / 简直了）：凭据里存的可能是长期令牌，
+        // 账号密码型站点（AgentRouter）：凭据里存的可能是长期令牌，
         // 也可能只是加密保存的密码。后者每次执行前登录一次换短期令牌。
         // 换出来的令牌只活在本次调用里，不回写凭据。
         let login = crate::newapi_login::LoginAuth::from_payload(&opened.payload);
@@ -275,6 +283,14 @@ pub(super) async fn run_task(
             &job.business_day,
         )
         .await?
+    } else if kind != "zepp-step" {
+        // 兜底：`from_kind` 不认、也不是站点签到或刷步的 kind（比如已下线站点
+        // 残留在队列里的任务，或更新过的桌面端送来的新类型）。绝不能落入下面的
+        // 刷步分支——那会拿刷步凭据去跑一个完全无关的站点任务。
+        tracing::warn!("作业 {} 的任务类型 {kind} 已下线或不受支持", job.id);
+        Verdict::Failed {
+            detail: "任务类型已下线或不受支持，请在桌面端更新或删除这个任务".into(),
+        }
     } else {
         let schedule: Value =
             sqlx::query_scalar("SELECT schedule_json FROM tasks WHERE tenant_id = ? AND device_id = ? AND local_id = ?")

@@ -138,41 +138,6 @@ fn login_url_must_stay_on_the_official_origin() {
     }
 }
 
-/// 简直了（标准 New API）要 `Bearer 令牌` + `New-Api-User: uid`，两个缺一不可。
-/// 少了 `New-Api-User` 上游会按未登录处理，签到请求会被直接挡成 401。
-#[tokio::test]
-async fn jianzhile_carries_bearer_and_new_api_user() {
-    let seen: Arc<Mutex<Vec<HeaderMap>>> = Arc::new(Mutex::new(Vec::new()));
-    let app = Router::new()
-        .route(
-            "/api/user/checkin",
-            axum::routing::get(
-                |State(seen): State<Arc<Mutex<Vec<HeaderMap>>>>, headers: HeaderMap| async move {
-                    seen.lock().unwrap().push(headers);
-                    Json(json!({"success":true,"data":{"stats":{"checked_in_today":false}}}))
-                },
-            ),
-        )
-        .with_state(seen.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-    // 执行器传进来的是 `uid:令牌` 形式，Api 必须自己把它拆开。
-    let api = Api::new(Site::Jianzhile, client(), "42:long-lived").at_origin(&origin);
-    assert_eq!(api.status().await, SiteState::Ready);
-
-    let got = seen.lock().unwrap().pop().expect("应当收到一次请求");
-    assert_eq!(
-        got["authorization"], "Bearer long-lived",
-        "Bearer 里只能是令牌，不能带 uid"
-    );
-    assert_eq!(got["new-api-user"], "42", "缺 New-Api-User 会被判成未登录");
-    // New API 不认 WorkBuddy 那套身份头
-    assert!(got.get("x-user-id").is_none());
-    assert!(got.get("x-domain").is_none());
-}
-
 /// 读积分余额：个人账号走 `/billing/meter/get-user-resource-summary`（路径不带 /v2），
 /// 请求要带对身份头与桌面 UA；企业账号改走 `/v2/billing/meter/get-enterprise-user-usage`
 /// 并带企业头，否则个人接口对子账号返回空 Packages，会被误报成 0。

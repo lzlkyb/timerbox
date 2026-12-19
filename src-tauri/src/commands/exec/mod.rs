@@ -347,11 +347,7 @@ fn run_checkin(
     };
     // 定时执行成功也累计验收记录（只用于展示「本机已验证」；AgentRouter 已不再
     // 以两日证据作为调度准入）。
-    if result.outcome.is_success()
-        && result.template_id != "jianzhile.assisted"
-        && (result.template_id != "seekai.daily-checkin"
-            || matches!(result.outcome, CheckinOutcome::CheckedIn { .. }))
-    {
+    if result.outcome.is_success() {
         record_verification(state, cfg, connection, &result);
     }
     to_outcome(task, trigger, result, Some(connection))

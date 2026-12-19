@@ -3,28 +3,28 @@ import { siteBrand } from "./sites";
 
 describe("站点官方标识映射", () => {
   it("日常签到的站点与模板 id 都能拿到官方标识", () => {
-    for (const id of ["workbuddy", "workbuddy-ai", "xingchi", "agentrouter", "agentrouter-claim", "jianzhile"]) {
+    for (const id of ["workbuddy", "workbuddy-ai", "xingchi", "agentrouter", "agentrouter-claim"]) {
       expect(siteBrand(id), id).not.toBeNull();
     }
     expect(siteBrand("agentrouter.daily-login")).not.toBeNull();
-    expect(siteBrand("seekai.daily-checkin")).not.toBeNull();
-    expect(siteBrand("jianzhile.assisted")).not.toBeNull();
   });
 
   it("刷步、Zepp 账号、Toter 与回执里的任务类型标识都有图标", () => {
-    for (const id of ["zepp", "zepp-step", "xingchi-checkin", "workbuddy-ai-checkin", "agentrouter-claim-checkin", "jianzhile-checkin", "toter"]) {
+    for (const id of ["zepp", "zepp-step", "xingchi-checkin", "workbuddy-ai-checkin", "agentrouter-claim-checkin", "toter"]) {
       expect(siteBrand(id), id).not.toBeNull();
     }
   });
 
-  it("WorkBuddy 两个版本与 AgentRouter 两种模式各共用视觉，AgentRouter 与简直了靠主色环区分", () => {
+  it("WorkBuddy 两个版本与 AgentRouter 两种模式各共用视觉", () => {
     expect(siteBrand("workbuddy")!.logo).toBe(siteBrand("workbuddy-ai")!.logo);
     expect(siteBrand("agentrouter")!.logo).toBe(siteBrand("agentrouter-claim")!.logo);
-    // 两站官方 logo 字节相同，必须有不同的主色环，否则列表里分不出来
-    expect(siteBrand("agentrouter")!.logo).toBe(siteBrand("jianzhile")!.logo);
     expect(siteBrand("agentrouter")!.ring).toBeTruthy();
-    expect(siteBrand("jianzhile")!.ring).toBeTruthy();
-    expect(siteBrand("agentrouter")!.ring).not.toBe(siteBrand("jianzhile")!.ring);
+  });
+
+  it("已下线的站点不再有品牌标识", () => {
+    for (const id of ["jianzhile", "jianzhile.assisted", "jianzhile-checkin", "seekai", "seekai.daily-checkin"]) {
+      expect(siteBrand(id), id).toBeNull();
+    }
   });
 
   it("标识是内联 data URL，不依赖网络与页面 CSP", () => {

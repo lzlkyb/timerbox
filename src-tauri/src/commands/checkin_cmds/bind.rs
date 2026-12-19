@@ -61,8 +61,7 @@ pub fn start_site_bind(
     if let Some(task_id) = &task {
         let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         let valid = cfg.tasks.iter().any(|t| {
-            t.id == task_id.as_str() && (t.spec.checkin_ref().is_some_and(|(tp, _)| tp == tpl.id)
-                || (connection.is_none() && !t.cloud && matches!(&t.spec, TaskSpec::ManualCheckin { site, .. } if tpl.reminder_id() == Some(site.as_str()))))
+            t.id == task_id.as_str() && t.spec.checkin_ref().is_some_and(|(tp, _)| tp == tpl.id)
         });
         if !valid {
             return Err("任务不存在，或不是这个站点的签到任务".into());

@@ -278,19 +278,6 @@ export default function TaskCard({
     }
   }
 
-  async function assistCheckin() {
-    setPreviewing(true);
-    try {
-      onNotify(await api.assistCheckin(task.id));
-      // 重新走只读执行流程，把站点确认结果写进本账号的运行记录。
-      onRun();
-    } catch (e) {
-      onNotify("签到待核实。" + String(e), "error");
-    } finally {
-      setPreviewing(false);
-    }
-  }
-
   async function confirmToday() {
     if (!onConfirmManual || confirming || confirmed) return;
     setConfirming(true);
@@ -322,7 +309,7 @@ export default function TaskCard({
   const cloudOn = task.cloud;
   const claiming = task.kind === "daily-checkin" && task.site === "agentrouter-claim";
   const auditing = task.kind === "daily-checkin" && task.site === "agentrouter";
-  const { assisted, siteAudit, pending } = siteVerification(task, auth);
+  const { siteAudit, pending } = siteVerification(task, auth);
   const progress = bound?.verification?.first_day
     ? "已验证 1 天 · 重启 TimerBox 后请在另一天再执行一次"
     : "待验证 · 请先单独执行，跨日并重启验证后开始定时";
@@ -557,14 +544,14 @@ export default function TaskCard({
           ) : (
             <button
               className="btn btn-ghost btn-sm"
-              onClick={assisted ? assistCheckin : run}
+              onClick={run}
               disabled={handingOff || running || previewing || !canRun || switching || (task.cloud && waiting)}
               title={
                 isRunning
                   ? "正在执行这个任务"
                   : running
                     ? "有任务正在执行，请稍候"
-                    : blockReason ?? (assisted ? "在浏览器里完成签到，最多等待 3 分钟" : "立即执行这个任务")
+                    : blockReason ?? "立即执行这个任务"
               }
             >
               {isRunning ? (
@@ -572,7 +559,7 @@ export default function TaskCard({
               ) : (
                 <Play size={14} aria-hidden="true" />
               )}
-              {assisted ? (previewing ? "正在核对…" : "去签到并核对") : isRunning ? "执行中…" : "执行"}
+              {isRunning ? "执行中…" : "执行"}
             </button>
           )}
           <button className="icon-btn expand-task" title="任务详情与设置" aria-label={"查看详情与设置 " + task.name}

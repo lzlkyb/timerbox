@@ -193,13 +193,9 @@ export default function TaskCreateModal({
     (t) => (t.kind === "daily-checkin" || t.kind === "manual-checkin") && t.site === dailySite,
   );
   const current = kind === "daily-checkin" ? dailyTasks.find((t) => t.id === target) : undefined;
-  const original = tasks.find((t) => t.kind === "manual-checkin" && t.site === manualSite);
-  const upgradeId = manualSite === "seekai" ? "seekai.daily-checkin" : manualSite === "jianzhile" ? "jianzhile.assisted" : null;
-  const upgrade = templates.find((t) => t.id === upgradeId);
   const selected = candidates.find((s) => s.id === manualSite)!;
-  const upgrading = kind === "manual-checkin" && original && upgrade;
   const binding = !!newCheckin?.task;
-  const creating = !binding && !current && !upgrading;
+  const creating = !binding && !current;
   // 支持一键登录的平台（WorkBuddy 两版、星驰）新建账号时只露出「平台 + 登录」：
   // 昵称、任务名称、执行时间默认收起进高级选项，昵称默认跟随账号，任务名留空自动命名，
   // 执行时间默认 09:00。
@@ -236,12 +232,6 @@ export default function TaskCreateModal({
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (blocked) return;
-    if (upgrading && original) {
-      onNewCheckin({ template: upgrading.id, method: upgrading.methods[0].id, task: original.id });
-      setKind("site-checkin");
-      cardRef.current?.focus();
-      return;
-    }
     // 一键登录平台的授权由登录面板完成：底部主按钮就是登录入口，点了直接打开登录流程并等待结果。
     if (kind === "daily-checkin" && loginSite) {
       if (current?.cloud) {
@@ -304,7 +294,7 @@ export default function TaskCreateModal({
 
   const action = {
     "zepp-step": picked.length > 1 ? `创建 ${picked.length} 条任务` : "创建任务",
-    "manual-checkin": upgrading ? "绑定账号并升级原提醒" : "创建提醒",
+    "manual-checkin": "创建提醒",
     "site-checkin": binding ? "绑定账号" : "绑定账号并创建",
     "daily-checkin": workbuddy
       ? wbBusy ? "正在登录…" : current ? "重新登录并更新" : "登录 WorkBuddy"
@@ -384,7 +374,6 @@ export default function TaskCreateModal({
                       <option value="xingchi">星驰 API</option>
                       <option value="agentrouter-claim">AgentRouter · 自动领取</option>
                       <option value="agentrouter">AgentRouter · 只核验到账</option>
-                      <option value="jianzhile">简直了</option>
                     </select>
                   </span>
                 </label>
@@ -451,9 +440,7 @@ export default function TaskCreateModal({
                     <p className="hint">{strategy === "token"
                       ? "登录一次换一个可吊销的长期令牌，密码用完即弃，本机和云端都不保存密码。"
                       : "账号密码会加密保存在本机（云端执行时加密存储），每次执行前登录一次。适合站点不提供长期令牌的情况。"}
-                      {dailySite === "jianzhile"
-                        ? "到点自动签到，已签过会跳过。"
-                        : claim ? "领取时会核对流水，未到账才自动登录。" : "只读取余额与今日签到流水，不领取。"}</p>
+                      {claim ? "领取时会核对流水，未到账才自动登录。" : "只读取余额与今日签到流水，不领取。"}</p>
                   </> : xingchi ? <XingchiLogin
                     ref={xcRef}
                     showTrigger={false}

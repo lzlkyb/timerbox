@@ -56,7 +56,6 @@ impl daily::Site {
             Self::Xingchi,
             Self::Agentrouter,
             Self::AgentrouterClaim,
-            Self::Jianzhile,
         ]
         .into_iter()
         .find(|s| s.kind() == kind)
@@ -68,10 +67,32 @@ impl daily::Site {
             Self::Xingchi,
             Self::Agentrouter,
             Self::AgentrouterClaim,
-            Self::Jianzhile,
         ]
         .into_iter()
         .find(|s| s.credential() == kind)
     }
 }
 pub mod zepp;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 已下线站点（简直了）：站点枚举、kind 与凭据类型都不再认它。
+    /// 2026-12-19 实测站点 apex 443 未响应、www 502；下线记录与重新接入的
+    /// 前置条件见 `docs/已下线站点.md`。
+    #[test]
+    fn retired_sites_are_no_longer_recognized() {
+        assert_eq!(daily::Site::from_kind("jianzhile-checkin"), None);
+        assert_eq!(daily::Site::from_credential("jianzhile-access"), None);
+        // 仍在用的站点不受影响
+        assert_eq!(
+            daily::Site::from_kind("workbuddy-checkin"),
+            Some(daily::Site::Workbuddy)
+        );
+        assert_eq!(
+            daily::Site::from_credential("xingchi-access"),
+            Some(daily::Site::Xingchi)
+        );
+    }
+}

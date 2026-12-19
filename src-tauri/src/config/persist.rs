@@ -69,6 +69,8 @@ pub enum LoadNote {
     Corrupt(PathBuf),
     /// 旧版本读不懂这份配置、把它当成损坏留了档；已经把它找回来。
     Recovered(PathBuf),
+    /// 配置里有已下线站点（简直了 / SeekAI）留下的任务或授权，已从配置里清理掉。
+    Retired { tasks: usize, connections: usize },
 }
 
 impl LoadNote {
@@ -87,6 +89,10 @@ impl LoadNote {
                 "已从 {} 找回被旧版本留档的配置，账号、任务与站点授权都已恢复",
                 from.display()
             ),
+            Self::Retired { tasks, connections } => format!(
+                "已移除不再支持的站点（简直了 / SeekAI）相关的 {tasks} 个任务与 {connections} 条站点授权；\
+                 这些站点长期无法访问，不再提供支持"
+            ),
         }
     }
 }
@@ -103,34 +109,39 @@ pub fn load(data_dir: &Path) -> AppConfig {
 pub fn load_reported(data_dir: &Path) -> (AppConfig, Vec<LoadNote>) {
     let path = data_file(data_dir);
     let mut notes = Vec::new();
+    let mut retired: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     let live = match read_config(&path) {
-        ReadOutcome::Found(raw) => match decode_migrated(&raw) {
-            Some((cfg, migrated)) => {
-                if !migrated {
-                    cfg
-                } else if writes_blocked(&path) {
-                    // 只读模式下没法落盘：同样不采用会重生成 ID 的迁移结果
-                    decode_unmigrated(&raw).unwrap_or(cfg)
-                } else {
-                    // 迁移结果（账号稳定 ID、拆分出的任务）必须立刻落盘：
-                    // 否则每次启动都会重新生成 ID，云端凭据跟着对不上。
-                    match save(data_dir, &cfg) {
-                        Ok(()) => cfg,
-                        Err(e) => {
-                            log::warn!("配置迁移结果没能保存，本次不采用迁移结果: {e}");
-                            // 写盘失败时不采用迁移结果（v2 配置本身能按默认值读出来），
-                            // 避免运行中用的 ID 与磁盘上不一致。v1 没有任务列表，
-                            // 回退等于丢掉全部任务，那种情况仍保留内存里的迁移结果。
-                            decode_unmigrated(&raw).unwrap_or(cfg)
+        ReadOutcome::Found(raw) => {
+            retired = retired_from_raw(&raw);
+            match decode_migrated(&raw) {
+                Some((cfg, migrated)) => {
+                    if !migrated {
+                        cfg
+                    } else if writes_blocked(&path) {
+                        // 只读模式下没法落盘：同样不采用会重生成 ID 的迁移结果
+                        decode_unmigrated(&raw).unwrap_or(cfg)
+                    } else {
+                        // 迁移结果（账号稳定 ID、拆分出的任务）必须立刻落盘：
+                        // 否则每次启动都会重新生成 ID，云端凭据跟着对不上。
+                        match save(data_dir, &cfg) {
+                            Ok(()) => cfg,
+                            Err(e) => {
+                                log::warn!("配置迁移结果没能保存，本次不采用迁移结果: {e}");
+                                // 写盘失败时不采用迁移结果（v2 配置本身能按默认值读出来），
+                                // 避免运行中用的 ID 与磁盘上不一致。v1 没有任务列表，
+                                // 回退等于丢掉全部任务，那种情况仍保留内存里的迁移结果。
+                                decode_unmigrated(&raw).unwrap_or(cfg)
+                            }
                         }
                     }
                 }
+                None => {
+                    notes.extend(quarantine(&path, "config").map(LoadNote::Corrupt));
+                    retired = (Vec::new(), Vec::new());
+                    AppConfig::default()
+                }
             }
-            None => {
-                notes.extend(quarantine(&path, "config").map(LoadNote::Corrupt));
-                AppConfig::default()
-            }
-        },
+        }
         ReadOutcome::Missing => AppConfig::default(),
         ReadOutcome::Unavailable(error) => {
             WRITE_BLOCKED
@@ -142,6 +153,15 @@ pub fn load_reported(data_dir: &Path) -> (AppConfig, Vec<LoadNote>) {
             return (AppConfig::default(), notes);
         }
     };
+    // 配置里的已下线站点条目已经清掉并（若改过）落盘；顺手删掉它们留在本机的
+    // 凭据文件与浏览器配置目录。失败只记日志，不影响这次加载。
+    if (!retired.0.is_empty() || !retired.1.is_empty()) && !writes_blocked(&path) {
+        purge_retired_sites(data_dir, &retired.0, &retired.1);
+        notes.push(LoadNote::Retired {
+            tasks: retired.0.len(),
+            connections: retired.1.len(),
+        });
+    }
     // 现在的配置里没有任何账号和签到数据，而目录里可能留着一份旧版本读不懂的配置
     let live = if has_no_user_data(&live) && !writes_blocked(&path) {
         match reclaim_misjudged(data_dir, &live) {
@@ -169,11 +189,23 @@ pub(super) fn decode_migrated(raw: &[u8]) -> Option<(AppConfig, bool)> {
         let mut val: serde_json::Value = serde_json::from_slice(&plain).ok()?;
         migrate_legacy(&mut val);
         let migrated = migrate_v3(&mut val);
+        let retired = migrate_retired_sites(&mut val);
         let cfg = serde_json::from_value::<AppConfig>(val).ok()?;
         // v2 在迁移链上也会被顺手写回 schema=3，但只要没改内容就不必写盘
-        let changed = migrated || cfg.schema != original_schema(&plain);
+        let changed = migrated || retired || cfg.schema != original_schema(&plain);
         Some((cfg, changed))
     })
+}
+
+/// 从加密配置原文里读出已下线站点引用的任务 id 与授权 id。
+/// 配置解不开（或本来就没有）时返回空：那种情况本来也不会做清理。
+fn retired_from_raw(raw: &[u8]) -> (Vec<String>, Vec<String>) {
+    let text = String::from_utf8_lossy(raw);
+    store::decrypt(&text)
+        .ok()
+        .and_then(|plain| serde_json::from_slice::<serde_json::Value>(&plain).ok())
+        .map(|val| retired_refs(&val))
+        .unwrap_or_default()
 }
 
 fn original_schema(plain: &[u8]) -> u32 {
@@ -278,6 +310,124 @@ pub(super) fn reclaim_misjudged(data_dir: &Path, live: &AppConfig) -> Option<(Pa
         return Some((file, recovered));
     }
     None
+}
+
+/// 已下线的签到站点及其在旧配置里留下的引用形式：
+/// 后台签到 `kind=daily-checkin` + `site`、人工提醒 `kind=manual-checkin` + `site`、
+/// 站点签到 `kind=site-checkin` + `template`，以及站点授权 `site_connections.template`。
+///
+/// 2026-12-19 下线「简直了」「SeekAI」：站点不可达，用户确认移除，证据与重新接入
+/// 的前置条件见 `docs/已下线站点.md`。枚举变体删掉后旧配置里的 `"site":"jianzhile"`
+/// 会让整份配置反序列化失败（被当成损坏留档、回退默认配置），所以必须在解析前清掉。
+const RETIRED_DAILY_SITES: &[&str] = &["jianzhile"];
+const RETIRED_REMINDER_SITES: &[&str] = &["jianzhile", "seekai"];
+const RETIRED_TEMPLATES: &[&str] = &["jianzhile.assisted", "seekai.daily-checkin"];
+
+/// 旧配置 JSON 里命中「已下线站点」的任务 id 与站点授权 id。
+/// 授权按模板判，任务按类型+站点（或引用到已删授权）判。
+fn retired_refs(val: &serde_json::Value) -> (Vec<String>, Vec<String>) {
+    let mut conns = Vec::new();
+    let mut retired_conns: HashSet<String> = HashSet::new();
+    if let Some(list) = val.get("site_connections").and_then(|v| v.as_array()) {
+        for c in list {
+            let template = c
+                .get("template")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            if RETIRED_TEMPLATES.contains(&template)
+                && let Some(id) = c.get("id").and_then(|v| v.as_str())
+            {
+                retired_conns.insert(id.to_string());
+                conns.push(id.to_string());
+            }
+        }
+    }
+    let mut tasks = Vec::new();
+    if let Some(list) = val.get("tasks").and_then(|v| v.as_array()) {
+        for t in list {
+            let kind = t.get("kind").and_then(|v| v.as_str()).unwrap_or_default();
+            let site = t.get("site").and_then(|v| v.as_str()).unwrap_or_default();
+            let template = t
+                .get("template")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let connection = t
+                .get("connection")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let retired = match kind {
+                "daily-checkin" => RETIRED_DAILY_SITES.contains(&site),
+                "manual-checkin" => RETIRED_REMINDER_SITES.contains(&site),
+                // 授权没了，这条任务已经无处可跑
+                "site-checkin" => {
+                    RETIRED_TEMPLATES.contains(&template)
+                        || (!connection.is_empty() && retired_conns.contains(connection))
+                }
+                _ => false,
+            };
+            if retired && let Some(id) = t.get("id").and_then(|v| v.as_str()) {
+                tasks.push(id.to_string());
+            }
+        }
+    }
+    (tasks, conns)
+}
+
+/// 清掉旧配置里指向已下线站点的任务、授权与关联记录（`handoffs` / `daily_bindings`）。
+/// 返回是否改动过：改了就立即落盘（清理是一次性的，不落盘下次启动还得再清）。
+/// 只按内容判断、不依赖 schema 版本，可以安全地每轮启动重复执行。
+pub(super) fn migrate_retired_sites(val: &mut serde_json::Value) -> bool {
+    let (tasks, conns) = retired_refs(val);
+    if tasks.is_empty() && conns.is_empty() {
+        return false;
+    }
+    let Some(obj) = val.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for key in ["site_connections", "tasks"] {
+        if let Some(list) = obj.get_mut(key).and_then(|v| v.as_array_mut()) {
+            let ids: HashSet<&str> = if key == "tasks" {
+                tasks.iter().map(String::as_str).collect()
+            } else {
+                conns.iter().map(String::as_str).collect()
+            };
+            let before = list.len();
+            list.retain(|t| {
+                t.get("id")
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|id| !ids.contains(id))
+            });
+            changed |= list.len() != before;
+        }
+    }
+    for key in ["handoffs", "daily_bindings"] {
+        if let Some(map) = obj.get_mut(key).and_then(|v| v.as_object_mut()) {
+            for id in &tasks {
+                changed |= map.remove(id).is_some();
+            }
+        }
+    }
+    changed
+}
+
+/// 删除已下线站点任务留在本机的东西：后台签到凭据（`daily-credentials.dat`）、
+/// 当日签到标记文件，以及站点授权的浏览器配置目录（含其中的站点会话）。
+///
+/// 迁移本身只改配置 JSON，不碰磁盘；这里收拾迁移留下的本机文件。删除失败只记日志：
+/// 残留的加密凭据不会再被任何任务读到，浏览器目录下次清理还会再试。
+pub fn purge_retired_sites(data_dir: &Path, task_ids: &[String], conn_ids: &[String]) {
+    for id in task_ids {
+        if let Err(e) = crate::daily_store::delete(data_dir, id) {
+            log::warn!("清理已下线站点的本机凭据失败（{id}）: {e}");
+        }
+        let _ = fs::remove_file(crate::commands::daily_marker(data_dir, id));
+    }
+    for id in conn_ids {
+        if let Err(e) = crate::checkin::browser::remove_profile(data_dir, id) {
+            log::warn!("清理已下线站点的浏览器配置失败（{id}）: {e}");
+        }
+    }
 }
 
 /// 把 v1 的顶层时间表迁移成一条 `zepp-step` 任务。

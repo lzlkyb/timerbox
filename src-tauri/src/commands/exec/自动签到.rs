@@ -685,7 +685,7 @@ pub(crate) fn daily_result(
         template_id: site.kind().into(),
         template_version: 1,
         adapter_version: adapter.into(),
-        login_method: if site == Site::AgentrouterClaim || site == Site::Jianzhile {
+        login_method: if site == Site::AgentrouterClaim {
             "站内登录"
         } else {
             "访问令牌"
@@ -1096,7 +1096,6 @@ mod tests {
                         }
                         Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
                         Site::Xingchi => json!({"enabled":true,"claimed_today":signed}),
-                        Site::Jianzhile => json!({"stats":{"checked_in_today":signed}}),
                     };
                     let data = if claim {
                         json!({"credit":10,"amount":300})

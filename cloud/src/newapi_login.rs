@@ -1,7 +1,7 @@
 //! New API 系站点的账号密码登录：用账号密码换长期令牌，密码用完即弃。
 //!
 //! 只有登录接口没开人机验证的站点才走这条路（判据见 `docs/签到授权方式统一方案.md`）：
-//! AgentRouter、简直了这类 `turnstile_check=false` 的站点。开了 Turnstile 的站点
+//! AgentRouter 这类 `turnstile_check=false` 的站点。开了 Turnstile 的站点
 //! （星驰）服务端永远过不去，必须走浏览器授权，不在这里处理。
 //!
 //! 两条策略，由用户绑定的时候选：

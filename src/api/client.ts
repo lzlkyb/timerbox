@@ -38,7 +38,6 @@ export const api = {
   /** 手动执行前检查最小间隔：会被拦时返回原因，界面弹「仍要执行」二次确认 */
   zeppMinGapBlock: (taskId: string) =>
     invoke<string | null>("zepp_min_gap_block", { taskId }),
-  assistCheckin: (taskId: string) => invoke<string>("preview_checkin", { taskId, assist: true }),
   previewCheckin: (taskId: string) => invoke<string>("preview_checkin", { taskId }),
   bindDaily: (binding: import("./types").DailyBinding, plan?: TaskCreatePlan) => invoke<string>("bind_daily", { ...binding, plan }),
   /**

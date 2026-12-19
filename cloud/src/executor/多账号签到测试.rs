@@ -40,12 +40,7 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
                 }
                 Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
                 Site::Xingchi => json!({"enabled":true,"claimed_today":done}),
-                // 标准 New API：外层 `success`，状态在 `stats.checked_in_today` 下。
-                Site::Jianzhile => json!({"stats":{"checked_in_today":done}}),
             };
-            if site.is_newapi() {
-                return (StatusCode::OK, Json(json!({"success":true,"data":data})));
-            }
             (StatusCode::OK, Json(json!({"code":0,"data":data})))
         };
         let count = writes.clone();
@@ -69,7 +64,6 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
                 ),
             Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
             Site::Xingchi => app.route("/api/v1/user/checkin", get(status).post(claim)),
-            Site::Jianzhile => app.route("/api/user/checkin", get(status).post(claim)),
         };
         for alias in ["good", "expired", "pending"] {
             let id = format!("{}-{alias}", site.id());
@@ -552,4 +546,73 @@ async fn heartbeat_keeps_long_job_from_being_reclaimed_as_stale() {
             .await
             .unwrap();
     assert_eq!(status, "queued", "没有心跳的僵死作业仍要回收");
+}
+
+/// 已下线站点（简直了）的任务与在途作业：已进队列的旧作业不能落入刷步分支，
+/// 必须以「任务类型已下线」失败收尾，且不发任何站点请求。
+#[tokio::test]
+async fn retired_kind_job_fails_instead_of_running_as_zepp() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = crate::config::for_tests(dir.path().join("db"), dir.path().join("key"));
+    let pool = crate::db::connect(&cfg.db).await.unwrap();
+    let tenant = auth::create_tenant(&pool, "retired@example.org", "password-123", false)
+        .await
+        .unwrap();
+    let keys = Keyring::new([5; 32]);
+    let code = device::new_pairing_code(&pool, tenant).await.unwrap();
+    let dev = device::pair(&pool, &code, "测试机")
+        .await
+        .unwrap()
+        .unwrap()
+        .auth;
+    let now = Utc::now().timestamp();
+    sqlx::query(
+        "INSERT INTO tasks (tenant_id, device_id, local_id, kind, name, schedule_json, executor, enabled, created_at, updated_at) \
+         VALUES (?, ?, 'old-jz', 'jianzhile-checkin', '简直了', '{\"times\":[\"09:00\"]}', 'cloud', 1, ?, ?)",
+    )
+    .bind(tenant.0)
+    .bind(dev.device_id)
+    .bind(now)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let today = today_in("Asia/Shanghai");
+    sqlx::query(
+        "INSERT INTO cloud_jobs (id, tenant_id, device_id, task_local_id, kind, business_day, slot, status, run_at, updated_at, attempts) \
+         VALUES ('job-old-jz', ?, ?, 'old-jz', 'jianzhile-checkin', ?, 540, 'running', ?, ?, 1)",
+    )
+    .bind(tenant.0)
+    .bind(dev.device_id)
+    .bind(&today)
+    .bind(now)
+    .bind(now)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let job = Job {
+        tenant_id: tenant.0,
+        device_id: Some(dev.device_id),
+        id: "job-old-jz".into(),
+        task_local_id: "old-jz".into(),
+        kind: "jianzhile-checkin".into(),
+        business_day: today.clone(),
+        status: "running".into(),
+        attempts: 1,
+        run_at: now,
+        trigger: "queued".into(),
+        detail: String::new(),
+        updated_at: now,
+    };
+    let verdict = job::run_task(&pool, &keys, &cfg, &job).await.unwrap();
+    match verdict {
+        Verdict::Failed { detail } => assert!(detail.contains("已下线"), "{detail}"),
+        other => panic!("已下线任务应判失败，实际: {other:?}"),
+    }
+    // 也不应写运行记录 —— 作业只是认领了但没执行。
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM runs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
 }

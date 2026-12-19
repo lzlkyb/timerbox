@@ -279,14 +279,14 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       return "今日尚未签到，未提交";
     case "bind_daily": {
       const id = "daily-" + backend.config.tasks.length;
-      const known = ["agentrouter", "agentrouter-claim", "xingchi", "jianzhile"];
+      const known = ["agentrouter", "agentrouter-claim", "xingchi"];
       backend.config.tasks.push({ id, kind: "daily-checkin", site: known.includes(String(args.site)) ? (args.site as DailySite) : "workbuddy", name: String(args.alias), enabled: true, cloud: false, schedule: checkin.schedule });
       return id;
     }
     // 账号密码绑定：后端登录换凭据后落盘，这里只造出任务
     case "bind_daily_login": {
       const id = "daily-" + backend.config.tasks.length;
-      const known = ["agentrouter", "agentrouter-claim", "jianzhile"];
+      const known = ["agentrouter", "agentrouter-claim"];
       const site: DailySite = known.includes(String(args.site)) ? (args.site as DailySite) : "workbuddy";
       backend.config.tasks.push({ id, kind: "daily-checkin", site, name: String(args.alias), enabled: true, cloud: false, schedule: checkin.schedule });
       return id;

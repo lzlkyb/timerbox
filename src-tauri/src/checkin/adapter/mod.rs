@@ -18,15 +18,12 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-#[path = "人工签到核对.rs"]
-mod assisted;
 #[path = "到账核验.rs"]
 mod audit;
 pub(crate) use audit::binding_evidence;
 mod click;
 mod login;
 mod probe;
-pub use assisted::assist;
 
 use click::*;
 use login::*;
@@ -160,8 +157,6 @@ pub fn run(
         }
     };
     let step = match &input.tpl.action {
-        // 需要人工操作的模板在所有触发来源下都只能读状态，不能进入点击分支。
-        _ if input.tpl.assisted() => assisted::scheduled(verify_status(&mut browser, input)),
         Action::Relogin { .. } => relogin(&mut browser, input, before_submit, obs),
         Action::Click { .. } => click_checkin(&mut browser, input, before_submit, obs),
     };

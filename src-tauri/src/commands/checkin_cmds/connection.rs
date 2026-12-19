@@ -29,37 +29,28 @@ pub(super) fn save_connection(
     let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = current.clone();
     let mut stale = Vec::new();
-    // 浏览器登录期间提醒可能被删除。只升级用户明确选中的同站提醒，保留原计划。
-    let mut upgrade = None;
-    if tpl.local_trial() {
-        if let Some(id) = task {
-            let current = cfg
-                .tasks
-                .iter()
-                .find(|t| t.id == id && !t.cloud)
-                .ok_or("原任务已变更")?;
-            match &current.spec {
-                TaskSpec::ManualCheckin { site, .. }
-                    if !reauth && tpl.reminder_id() == Some(site.as_str()) =>
-                {
-                    upgrade = Some(id)
-                }
-                TaskSpec::SiteCheckin { template, .. } if *template == tpl.id => {}
-                _ => return Err("原任务已变更，请重新选择".into()),
-            }
+    if let Some(id) = task {
+        let current = cfg
+            .tasks
+            .iter()
+            .find(|t| t.id == id && !t.cloud)
+            .ok_or("原任务已变更")?;
+        match &current.spec {
+            TaskSpec::SiteCheckin { template, .. } if *template == tpl.id => {}
+            _ => return Err("原任务已变更，请重新选择".into()),
         }
-        if (create_task || upgrade.is_some())
-            && cfg.site_connections.iter().any(|c| {
-                c.template == tpl.id
-                    && c.account_id == ok.account_id
-                    && cfg
-                        .tasks
-                        .iter()
-                        .any(|t| t.spec.checkin_ref().is_some_and(|(_, id)| id == c.id))
-            })
-        {
-            return Err("该账号已有任务，请在原任务中操作".into());
-        }
+    }
+    if create_task
+        && cfg.site_connections.iter().any(|c| {
+            c.template == tpl.id
+                && c.account_id == ok.account_id
+                && cfg
+                    .tasks
+                    .iter()
+                    .any(|t| t.spec.checkin_ref().is_some_and(|(_, id)| id == c.id))
+        })
+    {
+        return Err("该账号已有任务，请在原任务中操作".into());
     }
     // 这个任务是不是「因为授权问题被应用暂停」的。必须在下面改动授权列表之前判断
     let task_was_auto_paused = task.is_some_and(|id| {
@@ -143,16 +134,6 @@ pub(super) fn save_connection(
         cfg.site_connections.push(conn.clone());
     }
 
-    if let Some(id) = upgrade
-        && let Some(t) = cfg.tasks.iter_mut().find(|t| t.id == id)
-    {
-        t.spec = TaskSpec::SiteCheckin {
-            template: tpl.id.clone(),
-            connection: conn_id.into(),
-        };
-        t.name = format!("{} · {}", tpl.label, conn.account_label);
-    }
-
     // 从任务的「绑定账号 / 重新授权」入口进来：任务指向这次授权，
     // 并且只在「它是被应用暂停的」时恢复启用。判断要在上面改授权列表**之前**做：
     // 重新绑定同一账号时，记着暂停清单的旧连接已经被移走了。
@@ -171,11 +152,7 @@ pub(super) fn save_connection(
         let id = super::super::task_cmds::new_task_id(crate::config::SITE_CHECKIN_ID);
         let mut task = config::TaskConfig {
             id: id.clone(),
-            name: if tpl.local_trial() {
-                format!("{} · {}", tpl.label, conn.account_label)
-            } else {
-                format!("{} 签到", tpl.label)
-            },
+            name: format!("{} 签到", tpl.label),
             enabled: true,
             cloud: false,
             schedule: config::Schedule::default_checkin(),

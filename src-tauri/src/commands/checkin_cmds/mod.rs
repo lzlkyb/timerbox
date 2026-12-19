@@ -54,11 +54,7 @@ pub fn list_checkin_templates(state: State<AppState>) -> Vec<SiteTemplateView> {
 }
 
 #[tauri::command]
-pub async fn preview_checkin(
-    app: AppHandle,
-    task_id: String,
-    assist: Option<bool>,
-) -> Result<String, String> {
+pub async fn preview_checkin(app: AppHandle, task_id: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use crate::checkin::{acceptance, adapter};
         let state = app.state::<AppState>();
@@ -86,22 +82,14 @@ pub async fn preview_checkin(
         let _lease = lock
             .try_lock()
             .map_err(|_| "该站点会话正在使用，请稍后再试")?;
-        let interactive = assist.unwrap_or(false);
-        if interactive && (!task.enabled || !tpl.assisted()) {
-            return Err("请先启用本机人工核对任务".into());
-        }
         let input = adapter::RunInput {
             tpl: &tpl,
             conn,
             profile_dir: browser::profile_dir(&state.data_dir, connection),
-            headless: !interactive,
+            headless: true,
             button_timeout: None,
         };
-        if interactive {
-            adapter::assist(&input)
-        } else {
-            adapter::preview(&input)
-        }
+        adapter::preview(&input)
     })
     .await
     .map_err(|_| "查询站点状态失败")?

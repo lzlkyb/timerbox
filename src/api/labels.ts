@@ -98,7 +98,6 @@ function credentialLabel(kind: string) {
     "xingchi-access": "星驰 API 凭据",
     "agentrouter-audit-access": "AgentRouter 到账核验 凭据",
     "agentrouter-claim-access": "AgentRouter 自动领取 凭据",
-    "jianzhile-access": "简直了 凭据",
     webhook: "Webhook",
     smtp: "邮件",
   };

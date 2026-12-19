@@ -4,6 +4,7 @@ mod cloud;
 mod defaults;
 mod load;
 mod migrate_v3;
+mod retired;
 mod sanitize;
 
 /// 走一遍真实的「解密 -> 迁移 -> 反序列化」路径，而不是直接 from_slice，
@@ -12,6 +13,7 @@ fn load_from_json(json: &str) -> AppConfig {
     let mut val: serde_json::Value = serde_json::from_str(json).unwrap();
     migrate_legacy(&mut val);
     migrate_v3(&mut val);
+    migrate_retired_sites(&mut val);
     serde_json::from_value(val).unwrap()
 }
 

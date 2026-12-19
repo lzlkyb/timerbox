@@ -109,7 +109,6 @@ pub fn eligible(cfg: &AppConfig, task: &TaskConfig, manual: bool) -> bool {
             // 登录会话，绑定成功即可按计划自动重登并核对到账流水；授权失效时由执行
             // 结果自动暂停任务并提示重新授权，不再先卡在「待验证」等跨日证据。
             || tpl.agentrouter()
-            || tpl.assisted()
             || (conn.verification.verified_day.is_some()
                 && conn.verification.scope == scope(conn, &tpl)))
 }

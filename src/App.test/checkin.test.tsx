@@ -432,45 +432,34 @@ describe("AgentRouter 账号密码直连", () => {
     await click("验证并创建任务");
     expect(argsOf("bind_daily_login")).toMatchObject({ strategy: "password" });
   });
-  it("简直了也是账号密码直连，不提访问令牌", async () => {
+  it("已下线的简直了 / SeekAI 不能再从后台自动签到里选", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { select.value = "jianzhile"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-    // 同样是填账号密码：没有令牌框，也没有用户 ID 框
-    expect(host.querySelector('input[name="access"]')).toBeNull();
-    expect(host.querySelector('input[name="accountId"]')).toBeNull();
-    expect(host.textContent).toContain("到点自动签到");
-    await type(input('input[name="alias"]'), "简直了主号");
-    await type(input('input[name="login"]'), "me@example.org");
-    await type(input('input[name="password"]'), "pw-123");
-    await click("验证并创建任务");
-    expect(argsOf("bind_daily_login")).toMatchObject({
-      site: "jianzhile", alias: "简直了主号", login: "me@example.org", password: "pw-123", strategy: "token",
-    });
-    expect(calls("bind_daily")).toHaveLength(0);
-    expect(JSON.stringify(backend.config)).not.toContain("pw-123");
-    expect(backend.config.tasks[0]).toMatchObject({ site: "jianzhile" });
+    const options = [...host.querySelectorAll<HTMLOptionElement>(".checkin-form select option")].map((o) => o.value);
+    expect(options).not.toContain("jianzhile");
+    expect(host.textContent).not.toContain("简直了");
   });
 
   it("更新已有账号密码授权时不替换原计划", async () => {
     backend.config = config({
-      tasks: [{ id: "daily-jz", kind: "daily-checkin", site: "jianzhile", name: "简直了主号", enabled: true, cloud: false, schedule: checkinSchedule }],
+      tasks: [{ id: "daily-ar", kind: "daily-checkin", site: "agentrouter", name: "AgentRouter 主号", enabled: true, cloud: false, schedule: checkinSchedule }],
     });
     await mount();
     await click("新建任务");
     await click("后台自动签到");
     const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { siteSelect.value = "jianzhile"; siteSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { siteSelect.value = "agentrouter"; siteSelect.dispatchEvent(new Event("change", { bubbles: true })); });
     const taskSelect = host.querySelectorAll<HTMLSelectElement>(".checkin-form select")[1];
-    await act(async () => { taskSelect.value = "daily-jz"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { taskSelect.value = "daily-ar"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
+    const strategy = host.querySelector<HTMLInputElement>('input[name="strategy"][value="password"]')!;
+    await act(async () => { strategy.click(); });
     await type(input('input[name="login"]'), "me@example.org");
     await type(input('input[name="password"]'), "pw");
     await click("验证并更新授权");
 
-    expect(argsOf("bind_daily_login")).toMatchObject({ target: "daily-jz", login: "me@example.org" });
+    expect(argsOf("bind_daily_login")).toMatchObject({ target: "daily-ar", login: "me@example.org" });
     expect(argsOf("bind_daily_login").plan).toBeUndefined();
   });
 
@@ -673,12 +662,16 @@ describe("WorkBuddy 后台签到", () => {
 });
 
 describe("本机签到提醒", () => {
-  it("从六个目标中创建 WorkBuddy 提醒，主动打开后单独确认", async () => {
+  it("从四个目标中创建 WorkBuddy 提醒，主动打开后单独确认", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
     await click("人工签到提醒");
-    expect(host.querySelectorAll(".checkin-form option")).toHaveLength(6);
+    const options = [...host.querySelectorAll<HTMLOptionElement>(".checkin-form option")];
+    expect(options).toHaveLength(4);
+    // 已下线的简直了 / SeekAI 不再出现在提醒目标里
+    expect(options.map((o) => o.value)).not.toContain("jianzhile");
+    expect(options.map((o) => o.value)).not.toContain("seekai");
     expect(host.textContent).toContain("暂不自动领取");
     await click("创建提醒");
     expect(argsOf("add_manual_checkin")).toEqual({ site: "workbuddy", plan: { schedule: checkinSchedule } });
@@ -756,23 +749,3 @@ it("独立签到可以单独查询，不触发任务", async () => {
   expect(toast()).toContain("今日尚未签到，未提交");
 });
 
-it("简直了旧提醒可以明确选择升级，不重复建任务", async () => {
-  const site = { ...tpl, id: "jianzhile.assisted", label: "简直了", origin: "https://jianzhile.vip" };
-  backend.templates = [tpl, site];
-  backend.config = config({ tasks: [{ id: "old", kind: "manual-checkin", site: "jianzhile",
-    name: "简直了", enabled: false, cloud: false, schedule: checkin.schedule }] });
-  await mount();
-  await click("新建任务");
-  await click("人工签到提醒");
-  const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-  await act(async () => {
-    select.value = "jianzhile";
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  await click("绑定账号并升级原提醒");
-  expect(host.textContent).toContain("仅在本机定时查状态");
-  await click("绑定账号");
-  expect(argsOf("start_site_bind")).toMatchObject({ template: site.id, task: "old" });
-  expect(argsOf("start_site_bind").plan).toBeUndefined();
-  expect(calls("add_manual_checkin")).toHaveLength(0);
-});

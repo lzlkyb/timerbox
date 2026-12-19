@@ -17,7 +17,7 @@
     },
     {
       "file": "newapi.png",
-      "label": "AgentRouter / 简直了（New API 默认 logo）",
+      "label": "AgentRouter（New API 默认 logo）",
       "source": "https://agentrouter.org/logo.png",
       "captured": "2026-12-19",
       "sha256": "32132a307cad98d7f93b0384de87411f087bb34c148c932dcd5eea92101cbec3"
@@ -28,13 +28,6 @@
       "source": "https://cdn.prod.website-files.com/607dba2ba33a21df7ea89f70/653f8134f29fc491d212f77d_Group%202161.png",
       "captured": "2026-12-19",
       "sha256": "134a4710e37c7933ffe43b45175e0a17c14f62607d426f86b3edf608aa685ec0"
-    },
-    {
-      "file": "seekai.png",
-      "label": "SeekAI",
-      "source": "https://seekai.cc/favicon.ico",
-      "captured": "2026-12-19",
-      "sha256": "30ec9b62c6669414438083f242f95dd48d1a16d4e4c4c97699b6629c82695b16"
     },
     {
       "file": "toter.svg",

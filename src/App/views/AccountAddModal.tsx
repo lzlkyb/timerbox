@@ -91,7 +91,6 @@ export default function AccountAddModal({
             <button type="button" onClick={() => onAddDaily("xingchi")}><span className="account-add-platform"><SiteLogo brand={siteBrand("xingchi")!} size="sm" /><strong>星驰 API</strong></span><small>登录一次，长期自动续期</small></button>
             <button type="button" onClick={() => onAddDaily("agentrouter-claim")}><span className="account-add-platform"><SiteLogo brand={siteBrand("agentrouter")!} size="sm" /><strong>AgentRouter · 自动领取</strong></span><small>自动领取并核对到账</small></button>
             <button type="button" onClick={() => onAddDaily("agentrouter")}><span className="account-add-platform"><SiteLogo brand={siteBrand("agentrouter")!} size="sm" /><strong>AgentRouter · 仅核验</strong></span><small>只检查到账状态，不自动领取</small></button>
-            <button type="button" onClick={() => onAddDaily("jianzhile")}><span className="account-add-platform"><SiteLogo brand={siteBrand("jianzhile")!} size="sm" /><strong>简直了</strong></span><small>账号登录</small></button>
           </div>
           <p className="account-add-hint"><CalendarCheck size={15} aria-hidden="true" />签到平台授权时会同时设置签到任务。</p>
           <button type="button" className="account-add-choice" onClick={onAddWebsite}>

@@ -238,22 +238,6 @@ impl SiteTemplate {
         self.id == "agentrouter.daily-login" || (cfg!(test) && self.id == "mock.agentrouter")
     }
 
-    pub fn assisted(&self) -> bool {
-        self.id == "jianzhile.assisted"
-    }
-
-    pub fn local_trial(&self) -> bool {
-        self.reminder_id().is_some()
-    }
-
-    pub fn reminder_id(&self) -> Option<&'static str> {
-        match self.id.as_str() {
-            "seekai.daily-checkin" => Some("seekai"),
-            "jianzhile.assisted" => Some("jianzhile"),
-            _ => None,
-        }
-    }
-
     pub fn method(&self, id: &str) -> Option<&LoginMethod> {
         self.methods.iter().find(|m| m.id == id)
     }

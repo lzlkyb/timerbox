@@ -108,11 +108,10 @@ export function checkinAuth(
 // （站内登录只读核验）；其他站点仍需跨日验收才进入定时。
 export function siteVerification(task: TaskConfig, auth: CheckinAuth | null) {
   const template = task.kind === "site-checkin" ? task.template : null;
-  const assisted = template === "jianzhile.assisted";
   const agentrouter = template === "agentrouter.daily-login";
   const siteAudit = agentrouter && auth?.state === "bound" && auth.connection.login_method === "site";
-  const pending = !task.cloud && !assisted && !agentrouter && auth?.state === "bound" && !auth.connection.verification?.verified_day;
-  return { assisted, siteAudit, pending };
+  const pending = !task.cloud && !agentrouter && auth?.state === "bound" && !auth.connection.verification?.verified_day;
+  return { siteAudit, pending };
 }
 
 /** 刷步任务绑定的账号此刻是什么状态。每条刷步任务只绑定一个账号。 */
@@ -251,9 +250,6 @@ export function cloudBlockReason(
   // 自行添加的站点模板存在配置里，所以只认后端给的模板列表
   const tpl = templates.find((t) => t.id === task.template);
   if (!tpl) return `找不到「${task.name}」的签到模板，无法由云端执行`;
-  if (tpl.id === "jianzhile.assisted" || tpl.id === "seekai.daily-checkin") {
-    return tpl.label + " 当前仅支持本机试用";
-  }
   if (!("Click" in tpl.action)) {
     return `「${tpl.label}」靠「退出后重新登录」签到，必须在浏览器里完成，暂不支持由云端执行`;
   }

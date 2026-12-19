@@ -229,12 +229,7 @@ fn expand(entry: &SiteEntry, file_protocol: &str) -> Result<BuiltinSite, String>
         .iter()
         .map(|id| {
             // 站内登录由用户在站点完成，只通过连续读取账号状态确认，不增加第三方跳转。
-            if id == "site"
-                && matches!(
-                    entry.id.as_str(),
-                    "seekai.daily-checkin" | "agentrouter.daily-login"
-                )
-            {
+            if id == "site" && entry.id == "agentrouter.daily-login" {
                 return Ok(template::LoginMethod {
                     id: id.clone(),
                     label: "站内登录".into(),

@@ -126,7 +126,7 @@ export default function AccountsView({
   const term = query.trim().toLowerCase();
   const matches = (...values: string[]) => values.some(value => value.toLowerCase().includes(term));
   const daily = tasks?.filter(t => t.kind === "daily-checkin") ?? [];
-  const dailySite: Record<DailySite, string> = { workbuddy: "WorkBuddy", "workbuddy-ai": "WorkBuddy 国际版", xingchi: "星驰 API", agentrouter: "AgentRouter", "agentrouter-claim": "AgentRouter", jianzhile: "简直了" };
+  const dailySite: Record<DailySite, string> = { workbuddy: "WorkBuddy", "workbuddy-ai": "WorkBuddy 国际版", xingchi: "星驰 API", agentrouter: "AgentRouter", "agentrouter-claim": "AgentRouter" };
   const zepp = tasks?.filter(t => t.kind === "zepp-step");
   // 脱敏标签可能相同，只按授权 ID 合并同一个站点账号的任务。
   const sites = connections.map(connection => {

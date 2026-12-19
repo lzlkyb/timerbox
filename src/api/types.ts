@@ -22,7 +22,7 @@ export interface Schedule {
  * 任务类型的参数。`kind` 是判别字段（后端 `#[serde(tag = "kind")]`）。
  * 加新任务类型时在这里加一个成员，并在 TaskCard 里加一个参数编辑区。
  */
-export type DailySite = "workbuddy" | "workbuddy-ai" | "xingchi" | "agentrouter" | "agentrouter-claim" | "jianzhile";
+export type DailySite = "workbuddy" | "workbuddy-ai" | "xingchi" | "agentrouter" | "agentrouter-claim";
 export interface DailyBinding { site: DailySite; accountId?: string; password?: string; target?: string; alias: string; token: string }
 /**
  * 账号密码绑定的凭据策略。
@@ -31,7 +31,7 @@ export interface DailyBinding { site: DailySite; accountId?: string; password?: 
  */
 export type LoginStrategy = "token" | "password";
 /** 支持账号密码直连的站点：登录接口没开人机验证的那几家。 */
-export const PASSWORD_SITES: DailySite[] = ["agentrouter", "agentrouter-claim", "jianzhile"];
+export const PASSWORD_SITES: DailySite[] = ["agentrouter", "agentrouter-claim"];
 /**
  * 刷步任务的步数设置：旧字段 min_step/max_step/verify/auto_bind 与新字段平铺在同一层。
  * `auto_bind` 允许缺省（旧配置 / 旧测试夹具不带它），读的时候按 `?? true` 处理，

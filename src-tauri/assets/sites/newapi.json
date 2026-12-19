@@ -7,8 +7,14 @@
       "label": "AgentRouter",
       "protocol": "newapi.v1",
       "origin": "https://agentrouter.org",
-      "alt_origins": ["https://ps.air-outer.com"],
-      "methods": ["github", "linuxdo", "site"],
+      "alt_origins": [
+        "https://ps.air-outer.com"
+      ],
+      "methods": [
+        "github",
+        "linuxdo",
+        "site"
+      ],
       "action": {
         "relogin": {
           "receipt_field": "checked_in",
@@ -16,7 +22,10 @@
           "already_messages": []
         }
       },
-      "balance": { "field": "quota", "per_unit": 500000 },
+      "balance": {
+        "field": "quota",
+        "per_unit": 500000
+      },
       "version": 3,
       "status": "pending",
       "verified_at": null,
@@ -28,7 +37,10 @@
       "protocol": "newapi.v1",
       "origin": "https://anyrouter.top",
       "alt_origins": [],
-      "methods": ["github", "linuxdo"],
+      "methods": [
+        "github",
+        "linuxdo"
+      ],
       "action": {
         "click": {
           "page": "/console",
@@ -39,52 +51,14 @@
           "status_field": "stats.checked_in_today"
         }
       },
-      "balance": { "field": "quota", "per_unit": 500000 },
+      "balance": {
+        "field": "quota",
+        "per_unit": 500000
+      },
       "version": 2,
       "status": "pending",
       "verified_at": null,
       "//": "2026-12-14 实测（纯 HTTP，Windows 本机 OpenSSL 栈）：/api/status 被阿里云盾挡成 200 + gzip 挑战页（arg1），算出 acw_sc__v2 并带上 acw_tc/cdn_sec_tc 后返回 200 JSON —— system_name=Any Router，version=v1.0.0-rc.52，checkin_enabled=true，turnstile_check=false。结论：这是标准的独立签到接口站点，签到不需要人机验证，云端能跑（云端走 newapi.rs 的 acw 解算，不依赖浏览器）。status 仍为 pending 的原因：带登录态的 /api/user/checkin 形状还没验证过（无凭据只回 401），今天已签字段按上游标准 stats.checked_in_today 填；本机 click 的按钮文案「签到」未实测，云端不使用该字段。"
-    },
-    {
-      "id": "seekai.daily-checkin",
-      "label": "SeekAI",
-      "origin": "https://seekai.cc",
-      "methods": [
-        "site"
-      ],
-      "action": {
-        "click": {
-          "page": "/console/personal",
-          "button_text": "Check in now",
-          "action_api": "/api/user/checkin",
-          "receipt_field": "quota_awarded",
-          "status_api": "/api/user/checkin",
-          "status_field": "stats.checked_in_today"
-        }
-      },
-      "version": 1,
-      "status": "pending"
-    },
-    {
-      "id": "jianzhile.assisted",
-      "label": "简直了",
-      "origin": "https://jianzhile.vip",
-      "methods": [
-        "github",
-        "linuxdo"
-      ],
-      "action": {
-        "click": {
-          "page": "/console/personal",
-          "button_text": "Check in now",
-          "action_api": "/api/user/checkin",
-          "receipt_field": "quota_awarded",
-          "status_api": "/api/user/checkin",
-          "status_field": "stats.checked_in_today"
-        }
-      },
-      "version": 1,
-      "status": "pending"
     }
   ]
 }

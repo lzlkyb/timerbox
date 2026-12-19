@@ -552,20 +552,19 @@ describe("站点官方标识", () => {
     expect(host.querySelector(".task-identity .tile-site-checkin")).toBeNull();
   });
 
-  it("AgentRouter 与简直了共用官方图，但主色环不同，列表中能区分", async () => {
+  it("AgentRouter 的两种模式共用官方图与主色环", async () => {
     const ar: TaskConfig = { ...checkinTask({ template: "custom:relay.example" }), kind: "daily-checkin", site: "agentrouter" };
     await mount(ar, [], false, { templates: [] });
     const arLogo = host.querySelector<HTMLElement>(".task-identity .site-logo")!;
     const arSrc = arLogo.querySelector("img")!.getAttribute("src")!;
     const arRing = arLogo.style.getPropertyValue("--site-logo-ring");
-
-    const jzl: TaskConfig = { ...checkinTask({ template: "custom:relay.example" }), kind: "daily-checkin", site: "jianzhile" };
-    await mount(jzl, [], false, { templates: [] });
-    const jzlLogo = host.querySelector<HTMLElement>(".task-identity .site-logo")!;
-    expect(jzlLogo.querySelector("img")!.getAttribute("src")).toBe(arSrc);
-    expect(jzlLogo.style.getPropertyValue("--site-logo-ring")).not.toBe(arRing);
     expect(arLogo.classList.contains("is-ring")).toBe(true);
-    expect(jzlLogo.classList.contains("is-ring")).toBe(true);
+
+    const claim: TaskConfig = { ...checkinTask({ template: "custom:relay.example" }), kind: "daily-checkin", site: "agentrouter-claim" };
+    await mount(claim, [], false, { templates: [] });
+    const claimLogo = host.querySelector<HTMLElement>(".task-identity .site-logo")!;
+    expect(claimLogo.querySelector("img")!.getAttribute("src")).toBe(arSrc);
+    expect(claimLogo.style.getPropertyValue("--site-logo-ring")).toBe(arRing);
   });
 
   it("刷步与 Zepp 账号显示 Zepp 官方标识，云端任务沿用原图块", async () => {
@@ -579,27 +578,5 @@ describe("站点官方标识", () => {
     await mount(relayTask, [conn({ template: relay.id })], false, { templates: [relay] });
     expect(host.querySelector(".task-identity .site-logo")).toBeNull();
     expect(host.querySelector(".task-identity .task-tile.tile-site-checkin")).not.toBeNull();
-  });
-});
-
-describe("本机试用的站点签到", () => {
-  it("简直了在授权后直接定时核对，保留人工签到入口", async () => {
-    const template = "jianzhile.assisted";
-    await mount(checkinTask({ template }), [conn({ template, verification: undefined })], false,
-      { templates: [{ ...relay, id: template, label: "简直了" }], onSetCloud });
-    expect(button("去签到并核对")).toBeDefined();
-    expect(host.textContent).not.toContain("跨日并重启");
-    await expand();
-    expect(host.textContent).toContain("仅支持本机试用");
-    expect(button("只查今日状态")).toBeDefined();
-  });
-  it("SeekAI 即使已验证也不开放云端", async () => {
-    const template = "seekai.daily-checkin";
-    await mount(checkinTask({ template }), [conn({ template })], false,
-      { templates: [{ ...relay, id: template, label: "SeekAI" }], onSetCloud });
-    expect(button("执行")).toBeDefined();
-    await expand();
-    expect(host.textContent).toContain("仅支持本机试用");
-    expect(host.querySelector('[aria-label="由云端执行"]')).toBeNull();
   });
 });

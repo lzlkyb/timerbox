@@ -163,10 +163,6 @@ fn drive(
         while handled < flow.obs().hits.len() {
             let hit = flow.obs().hits[handled].clone();
             handled += 1;
-            // 试用站点等浏览器回到站内，再同时确认账号和签到状态。仅有登录回调不足以开通。
-            if tpl.local_trial() {
-                continue;
-            }
             let Some(method) = tpl.methods.iter().find(|m| m.callback_api == hit.api) else {
                 continue;
             };
@@ -228,18 +224,6 @@ fn drive(
                     return Err("站点没有返回可识别的账号".into());
                 };
                 check_same_account(opts, &account_id)?;
-                if tpl.local_trial() {
-                    let status = tpl.action.status_query().ok_or("该站点缺少状态查询")?;
-                    let response = flow
-                        .eval(
-                            &session,
-                            &js_fetch("GET", &status.api),
-                            Duration::from_secs(20),
-                        )
-                        .map_err(|_| "无法查询今日签到状态，未绑定")?;
-                    crate::checkin::adapter::today_state(status, &response)
-                        .ok_or("未取得有效的今日签到状态，暂时无法绑定。可继续使用本机提醒。")?;
-                }
                 let (user_agent, ua_ch) = read_user_agent(&mut flow, &session);
                 let receipt = if tpl.agentrouter() {
                     crate::checkin::adapter::binding_evidence(&mut flow, &session, &account_id)
