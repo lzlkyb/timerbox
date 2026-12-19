@@ -1,0 +1,63 @@
+/*
+ * 玥玥会话：单条时间线。消息、状态条、计划卡、执行进度、结果卡都在 .agent-turn 里按顺序排。
+ * 这里只放新加的部分；面板、卡片、步进条的基础样式在 agent.css 和 agent-upgrade.css。
+ */
+
+/* 头部动态头像：取人物的上半身，脸看得清 */
+.agent-mark { position: relative; width: 46px; height: 46px; border-radius: 14px; }
+.agent-mark-sprite { position: absolute; top: -2px; left: -15px; display: block; width: 76px; height: 76px; background-position: 0 0; background-repeat: no-repeat; background-size: calc(var(--pet-frames) * 100%) 100%; }
+.agent-welcome-avatar { width: 100px; height: 100px; }
+
+/* 每轮对话上方的状态条：正在读取 / 已读取 / 等你确认 / 已核对 */
+.agent-state-bar { display: flex; align-items: center; gap: 7px; margin: 2px 0 10px 35px; color: var(--text-3); font-size: 11px; font-weight: 550; }
+.agent-state-bar:not(.is-working) .agent-state-dot { background: var(--text-3); box-shadow: none; animation: none; }
+.agent-state-bar.is-working { color: var(--accent-ink); }
+.agent-state-bar.is-success, .agent-state-bar.is-success .agent-state-dot { color: var(--ok); }
+.agent-state-bar.is-success .agent-state-dot { background: var(--ok); }
+.agent-state-bar.is-alert, .agent-state-bar.is-alert .agent-state-dot { color: var(--warn); }
+.agent-state-bar.is-alert .agent-state-dot { background: var(--warn); }
+
+/* 计划卡：字段可直接改，来源标在右边，确认区固定在卡片底部 */
+.agent-plan-card { padding-bottom: 0; }
+.agent-plan-card.is-open { border-color: var(--accent-line); box-shadow: var(--shadow-panel); }
+.agent-plan-fields { display: grid; gap: 7px; padding: 10px 11px; border: 1px solid var(--border-subtle); border-radius: var(--r-sm); background: var(--surface-2); }
+.agent-field { display: grid; grid-template-columns: 86px minmax(0, 1fr) auto; align-items: center; gap: 8px; color: var(--text-2); font-size: var(--fs-xs); }
+.agent-field > span:first-child { color: var(--text-3); }
+.agent-field input, .agent-field select { box-sizing: border-box; min-width: 0; max-width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--text); background: var(--surface-elevated); font-size: var(--fs-xs); }
+.agent-field-time { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.agent-field-time small { color: var(--text-3); white-space: nowrap; }
+.agent-field-days { display: flex; gap: 4px; }
+.agent-field-days button { width: 26px; height: 26px; padding: 0; border: 1px solid var(--border); border-radius: 7px; color: var(--text-2); background: var(--surface-elevated); font-size: 11px; }
+.agent-field-days button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-ink); background: var(--accent-soft); }
+.agent-source { padding: 2px 6px; border-radius: 999px; color: var(--text-3); background: var(--surface-3); font-size: 10px; font-weight: 600; white-space: nowrap; }
+.agent-source.is-user { color: var(--accent-ink); background: var(--accent-soft); }
+.agent-source.is-pending { color: var(--warn); background: var(--warn-soft); }
+.agent-plan-foot { position: sticky; bottom: 0; display: grid; gap: 8px; margin: 4px -14px 0; padding: 10px 14px 12px; border-top: 1px solid var(--border-subtle); border-radius: 0 0 var(--r-md) var(--r-md); background: var(--surface-elevated); }
+.agent-plan-notes { display: grid; gap: 4px; color: var(--text-3); font-size: 11px; line-height: 1.45; }
+.agent-plan-notes span { display: inline-flex; align-items: center; gap: 5px; color: var(--warn); }
+.agent-plan-notes span.is-issue { color: var(--danger); }
+.agent-plan-actions { justify-content: flex-end; }
+.agent-change-summary dd .agent-source { margin-left: 6px; vertical-align: 1px; }
+.agent-plan-card .agent-stepper { margin: 2px 0 4px; }
+
+/* 结果卡里的事实行和需要处理的卡片 */
+.agent-result-card .agent-fact { display: grid; grid-template-columns: 86px minmax(0, 1fr); align-items: baseline; gap: 2px 8px; padding: 8px 14px; border-top: 1px solid var(--border-subtle); font-size: var(--fs-xs); }
+.agent-result-card .agent-card-label + .agent-fact { border-top: 0; }
+.agent-fact > span { color: var(--text-3); }
+.agent-fact > strong { color: var(--text-2); font-weight: 550; overflow-wrap: anywhere; }
+.agent-fact > small { grid-column: 2; color: var(--text-3); font-size: 11px; }
+.agent-fact.is-danger > strong { color: var(--danger); }
+.agent-fact.is-warn > strong { color: var(--warn); }
+.agent-card-note { margin: 0; padding: 2px 14px 12px; color: var(--text-3); font-size: 11px; line-height: 1.5; }
+.agent-result-card.agent-alert-card { border-color: color-mix(in srgb, var(--danger) 30%, var(--border)); }
+.agent-result-card.agent-alert-card .agent-card-label svg { color: var(--danger); }
+.agent-result-card .agent-card-footer { justify-content: flex-end; gap: 16px; }
+
+/* 继续追问 */
+.agent-followup { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 2px 0 16px 35px; padding: 9px 12px; border: 1px dashed var(--border); border-radius: var(--r-sm); color: var(--text-3); font-size: var(--fs-xs); }
+.agent-undo { margin: -6px 0 16px 35px; }
+.agent-mode { color: var(--text-3); }
+
+@media (max-width: 900px) {
+  .agent-followup, .agent-undo, .agent-state-bar { margin-left: 0; }
+}

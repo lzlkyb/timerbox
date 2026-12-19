@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Clock3, Cloud, FileText, Play, Plus, RotateCcw, Search, X } from 'lucide-react';
 import '../../src/tokens.css';
 import '../../src/App.css';
@@ -19,13 +19,12 @@ import { defaultStepSettings } from '../../src/zeppPlan';
 import Editor from './Editor';
 import AgentPanel from './AgentPanel';
 import './agent.css';
-import petIdle from './pet-assets/idle.png?inline';
-import petWalk from './pet-assets/walk.png?inline';
-import petWave from './pet-assets/wave.png?inline';
-import petClick from './pet-assets/click.png?inline';
-import petSuccess from './pet-assets/success.png?inline';
-import petError from './pet-assets/error.png?inline';
-import petRest from './pet-assets/rest.png?inline';
+import './agent-upgrade.css';
+import PetStage from './PetStage';
+import { usePetMachine } from './usePetMachine';
+import { visualOf, type PetVisual } from './petState';
+import { PET_STATE_LABEL, type PetState } from '../../src/api/agent';
+import type { MockWorld } from './mockRuntime';
 
 const KEY = 'timerbox.design.current-ui.v1';
 const days = [0,1,2,3,4,5,6];
@@ -42,17 +41,15 @@ const sampleAccounts: Account[] = [
 ];
 const templates: SiteTemplate[] = [{ id: 'agentrouter.daily-login', label: 'AgentRouter', version: 1, origin: 'https://agentrouter.org', action: { Relogin: {} }, methods: [{ id: 'github', label: 'GitHub', verified: false }] }];
 const wait = () => new Promise(resolve => setTimeout(resolve, 350));
-type PetMood = 'idle' | 'walk' | 'click' | 'success' | 'error' | 'rest';
-const petArt: Record<PetMood | 'wave', string> = { idle: petIdle, walk: petWalk, wave: petWave, click: petClick, success: petSuccess, error: petError, rest: petRest };
-function FloatingPet({ mood, onOpen, onActivity, anchored = false }: { mood: PetMood; onOpen: () => void; onActivity: () => void; anchored?: boolean }) {
-  const [hovered, setHovered] = useState(false);
-  const shownMood = (mood === 'idle' || mood === 'walk') ? hovered ? 'wave' : 'idle' : mood;
-  const message = mood === 'success' ? '耶，完成啦！' : mood === 'error' ? '我来帮你看看' : mood === 'rest' ? '呼……休息一下' : '盒仔玥玥 · 点我聊天';
-  return <button type="button" className={'floating-pet' + (anchored ? ' is-anchored' : '') + (!['idle', 'walk'].includes(mood) ? ' is-reacting' : '')} aria-label="和盒仔玥玥聊天" title="和盒仔玥玥聊天" onClick={onOpen} onMouseEnter={() => { setHovered(true); onActivity(); }} onMouseLeave={() => setHovered(false)} onFocus={() => { setHovered(true); onActivity(); }} onBlur={() => setHovered(false)}>
-    <span className="floating-pet-bubble">{message}</span>
-    <span className={'floating-pet-art pet-art-' + shownMood} style={{ backgroundImage: `url("${petArt[shownMood]}")` }} aria-hidden="true"/>
-    <span className="floating-pet-shadow" aria-hidden="true"/>
-  </button>;
+/** 角色旁常驻的短状态语：待机时按当前页面说，其它状态按状态说 */
+function petStatus(visual: PetVisual, view: string) {
+  if (visual.cue) return '陪你等一会儿';
+  if (visual.state === 'idle') return ({ plan: '我在看今天的安排', accounts: '我在看账号状态', logs: '我在看执行记录' } as Record<string, string>)[view] ?? '告诉我想做什么';
+  return PET_STATE_LABEL[visual.state];
+}
+/** 只有需要用户注意时才出现的气泡 */
+function petSpeech(visual: PetVisual) {
+  return visual.state === 'success' ? '耶，完成啦！' : visual.state === 'concern' ? '我来帮你看看' : null;
 }
 function load(): TaskConfig[] { try { const data = JSON.parse(localStorage.getItem(KEY) || 'null'); return Array.isArray(data) && data.every(t => t.id && t.schedule && t.kind) ? data : structuredClone(initial); } catch { return structuredClone(initial); } }
 function timeStatus(t: TaskConfig) {
@@ -85,13 +82,16 @@ export function PreviewApp() {
   const [editing, setEditing] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
-  const [petMood, setPetMood] = useState<PetMood>('idle');
+  const [pet, petEvent] = usePetMachine();
   const [newCheckin, setNewCheckin] = useState<NewCheckin | null>(null);
   const [toast, setToast] = useState<{ text: string; tone?: string } | null>(null);
   const [note, setNote] = useState('');
   const [reset, setReset] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
   const [logs, setLogs] = useState<RunRecord[]>([]);
+  const logRef = useRef(logs); logRef.current = logs;
+  const accountsRef = useRef(accounts); accountsRef.current = accounts;
+  const runningRef = useRef(running); runningRef.current = running;
   const [showAccount, setShowAccount] = useState(false);
   const [draftUser, setDraftUser] = useState('');
   const [draftPassword, setDraftPassword] = useState('');
@@ -99,21 +99,16 @@ export function PreviewApp() {
   const createDirtyRef = useRef(false);
   const toastTimer = useRef<number | undefined>(undefined);
   const runTimer = useRef<number | undefined>(undefined);
-  const petMoodTimer = useRef<number | undefined>(undefined);
-  const petRestTimer = useRef<number | undefined>(undefined);
-  function showPetMood(mood: PetMood, duration = 1600) {
-    clearTimeout(petMoodTimer.current); setPetMood(mood);
-    if (duration > 0) petMoodTimer.current = window.setTimeout(() => setPetMood('idle'), duration);
-  }
-  function notify(text: string, tone?: 'info' | 'error') { setToast({ text, tone }); clearTimeout(toastTimer.current); toastTimer.current = window.setTimeout(() => setToast(null), 4500); if (tone === 'error') showPetMood('error', 2200); }
+  function notify(text: string, tone?: 'info' | 'error') { setToast({ text, tone }); clearTimeout(toastTimer.current); toastTimer.current = window.setTimeout(() => setToast(null), 4500); if (tone === 'error') petEvent({ type: 'result', ok: false, now: Date.now() }); }
   useEffect(() => { applyTheme(mode); }, [mode]);
+  // 首页只有一个定时器，在 usePetMachine 里；这里只把用户活动告诉状态机
   useEffect(() => {
-    const restLater = () => { clearTimeout(petRestTimer.current); petRestTimer.current = window.setTimeout(() => showPetMood('rest', 0), 60000); };
-    const wake = () => { setPetMood(mood => mood === 'rest' ? 'idle' : mood); restLater(); };
-    restLater(); window.addEventListener('pointerdown', wake); window.addEventListener('keydown', wake);
-    return () => { window.removeEventListener('pointerdown', wake); window.removeEventListener('keydown', wake); clearTimeout(petRestTimer.current); };
-  }, []);
-  useEffect(() => () => { clearTimeout(toastTimer.current); clearTimeout(runTimer.current); clearTimeout(petMoodTimer.current); clearTimeout(petRestTimer.current); }, []);
+    const wake = () => petEvent({ type: 'activity', now: Date.now() });
+    window.addEventListener('pointerdown', wake); window.addEventListener('keydown', wake);
+    return () => { window.removeEventListener('pointerdown', wake); window.removeEventListener('keydown', wake); };
+  }, [petEvent]);
+  useEffect(() => { petEvent({ type: 'panel', open: agentOpen, now: Date.now() }); }, [agentOpen, petEvent]);
+  useEffect(() => () => { clearTimeout(toastTimer.current); clearTimeout(runTimer.current); }, []);
   useEffect(() => {
     if (!creating) return;
     const mark = () => { createDirtyRef.current = true; };
@@ -157,24 +152,65 @@ export function PreviewApp() {
     return (await addTask('daily-checkin', undefined, { site: auth.site === 'workbuddy-ai' ? 'workbuddy-ai' : 'workbuddy', alias: auth.alias, token: '' }, { name, schedule: schedule(timeValues) }))!;
   };
   function openTask(id: string) { setView('plan'); setEditing(id); }
+  function executeOne(task: TaskConfig) {
+    return new Promise<RunRecord>(resolve => {
+      setRunning(task.id);
+      runTimer.current = window.setTimeout(() => {
+        const record: RunRecord = { id: crypto.randomUUID(), task_id: task.id, task_name: task.name, time: new Date().toLocaleString('sv-SE'), trigger: '手动', success: 1, failed: 0,
+          results: [{ user: '演示账号', success: true, step: 18962, cloud_step: 18962, device: '本机', message: '原型模拟执行完成', elapsed_ms: 800, from_cache: false }] };
+        // 日志先同步交给运行时，再排进界面：确认后的「回读核对」在执行返回后立刻读日志
+        logRef.current = [record, ...logRef.current]; setLogs(logRef.current);
+        setRunning(null);
+        resolve(record);
+      }, 800);
+    });
+  }
   function run(input: TaskConfig | TaskConfig[]) {
     if (running) return;
     const queue = Array.isArray(input) ? input : [input];
     if (!queue.length) return;
+    petEvent({ type: 'enter', state: 'executing', now: Date.now() });
     notify('正在演示执行 ' + queue.length + ' 项任务');
-    function execute(index: number) {
-      const task = queue[index];
-      setRunning(task.id);
-      runTimer.current = window.setTimeout(() => {
-      const record: RunRecord = { id: crypto.randomUUID(), task_id: task.id, task_name: task.name, time: new Date().toLocaleString('sv-SE'), trigger: '手动', success: 1, failed: 0,
-        results: [{ user: '演示账号', success: true, step: 18962, cloud_step: 18962, device: '本机', message: '原型模拟执行完成', elapsed_ms: 800, from_cache: false }] };
-        setLogs(items => [record, ...items]);
-        if (index + 1 < queue.length) execute(index + 1);
-        else { setRunning(null); showPetMood('success', 1800); notify('演示执行完成，可在执行日志查看'); }
-      }, 800);
+    async function execute(index: number) {
+      await executeOne(queue[index]);
+      if (index + 1 < queue.length) await execute(index + 1);
+      else { petEvent({ type: 'leave', state: 'executing', now: Date.now() }); petEvent({ type: 'result', ok: true, now: Date.now() }); notify('演示执行完成，可在执行日志查看'); }
     }
-    execute(0);
+    void execute(0);
   }
+  const visual = visualOf(pet, Date.now());
+  function openAgent() {
+    // 先让玥玥招一下手，抬手那一帧出现后再打开面板
+    petEvent({ type: 'greet', greeting: 'greet', now: Date.now() });
+    window.setTimeout(() => setAgentOpen(true), 420);
+  }
+  function closeAgent() {
+    // 先告诉状态机面板关了、对话里的状态都结束了，告别动作才排得进来
+    (['listening', 'thinking', 'speaking', 'executing'] as PetState[]).forEach(state => petEvent({ type: 'leave', state, now: Date.now() }));
+    petEvent({ type: 'panel', open: false, now: Date.now() }); petEvent({ type: 'greet', greeting: 'bye', now: Date.now() });
+    setAgentOpen(false);
+  }
+  // 玥玥运行时看到的世界：始终读最新的任务和日志，所以只需要建一次
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const world = useMemo<MockWorld>(() => ({
+    tasks: () => taskRef.current,
+    accounts: () => accountsRef.current,
+    logs: () => logRef.current,
+    createTask: async args => {
+      const picked = args.accountRefs.map(ref => accountsRef.current[Number(ref.slice(2)) - 1]?.id).filter(Boolean);
+      await addTask('zepp-step', undefined, undefined, { name: args.name, schedule: { times: args.times, weekdays: args.weekdays, jitter_mins: 10 }, account_ids: picked });
+    },
+    runTask: async taskId => {
+      const task = taskRef.current.find(item => item.id === taskId && item.enabled && !item.cloud);
+      if (!task) throw new Error('这项任务现在不能从本机执行');
+      if (runningRef.current) throw new Error('本机正在执行别的任务，等它结束再试');
+      return executeOne(task);
+    },
+    updateTask: async (taskId, patch) => {
+      await persist(taskRef.current.map(task => task.id !== taskId ? task
+        : { ...task, ...(patch.times ? { schedule: { ...task.schedule, times: patch.times } } : {}), ...(patch.cloud !== undefined ? { cloud: patch.cloud } : {}) }));
+    },
+  }), []);
   const status: Status = { next_run: tasks.filter(t => t.enabled).map(timeStatus)[0]?.next_run || '', tasks: tasks.map(timeStatus), last: null, binding: null, running: null, unverified: [], config_notes: [], config_readonly: false };
   const filters = [['all','全部'],['local','本地'],['cloud','云端'],['paused','已暂停'],['problem','需处理']];
   function include(t: TaskConfig, f: string) { return f === 'all' || f === 'local' && !t.cloud || f === 'cloud' && t.cloud || f === 'paused' && !t.enabled; }
@@ -194,7 +230,7 @@ export function PreviewApp() {
           <button className="btn btn-ghost" disabled={!!running || !tasks.some(t => t.enabled && !t.cloud)} onClick={() => run(tasks.filter(t => t.enabled && !t.cloud))}><Play size={15}/>执行本机任务</button>
           <button className="btn btn-primary" onClick={() => { createDirtyRef.current = false; setCreating(true); }}><Plus size={16}/>新建任务</button>
         </div></div>
-        <div className="schedule-pet-anchor"><ScheduleOverview tasks={tasks} remote={[]} device={null} cloudData={new Map()} status={status} last={null} onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/><FloatingPet anchored mood={petMood} onActivity={() => { if (petMood === 'rest') setPetMood('idle'); }} onOpen={() => { showPetMood('click', 420); window.setTimeout(() => { setAgentOpen(true); setPetMood('idle'); }, 420); }}/></div>
+        <div className="schedule-pet-anchor"><ScheduleOverview tasks={tasks} remote={[]} device={null} cloudData={new Map()} status={status} last={null} onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/><PetStage state={visual.state} cue={visual.cue} status={petStatus(visual, view)} speech={petSpeech(visual)} onGreet={() => petEvent({ type: 'greet', greeting: 'greet', now: Date.now() })} onOpen={openAgent}/></div>
         <div className="task-list-toolbar"><div className="task-filter" role="group" aria-label="任务筛选">{filters.map(([f,label]) => <button key={f} aria-pressed={filter === f} data-count={tasks.filter(t => include(t,f)).length} onClick={() => setFilter(f)}>{label}</button>)}</div>
           <label className="task-search"><Search size={15}/><input type="search" aria-label="搜索任务或账号" placeholder="搜索任务或账号" value={query} onChange={e => setQuery(e.target.value)}/></label></div>
         <div className="plan-workspace"><div className="panel task-list">
@@ -217,14 +253,13 @@ export function PreviewApp() {
     <footer className="app-footer"><div className="footer-inner shell-width"><span className="footer-status"><Clock3 size={14}/>{tasks.filter(t => t.enabled).length} 项定时计划 · {accounts.filter(a => a.enabled).length} 个已启用账号</span><div className="footer-actions">
       <span className="prototype-meta">交互设计稿 · 演示数据</span><button className="footer-button" onClick={() => setReset(true)}><RotateCcw size={14}/>重置演示</button><button className="footer-button" onClick={() => setView('logs')}><FileText size={14}/>日志文件</button></div></div></footer>
     {creating && <TaskCreateModal accounts={accounts} tasks={tasks} templates={templates} onTemplates={() => {}} newCheckin={newCheckin} onNewCheckin={setNewCheckin} onAddTask={addTask} onReload={async () => {}} onCreateCheckin={async plan => { await addTask('site-checkin', undefined, undefined, plan); }} onClose={closeCreate} onNotify={notify} checkinForm={checkinForm}/>}
-    {view !== 'plan' && <FloatingPet mood={petMood} onActivity={() => { if (petMood === 'rest') setPetMood('idle'); }} onOpen={() => { showPetMood('click', 420); window.setTimeout(() => { setAgentOpen(true); setPetMood('idle'); }, 420); }}/>}
-    {agentOpen && <AgentPanel tasks={tasks} accounts={accounts} onClose={() => setAgentOpen(false)} onOpenTask={id => { setAgentOpen(false); if (id) openTask(id); }} onCreate={async draft => {
-      await addTask('zepp-step', undefined, undefined, { name: draft.name, schedule: { times: [draft.time], weekdays: draft.weekdays, jitter_mins: 10 }, account_ids: [draft.accountId] });
-    }} onNotify={notify}/>}
+    {view !== 'plan' && <PetStage floating state={visual.state} cue={visual.cue} status={petStatus(visual, view)} speech={petSpeech(visual)} onGreet={() => petEvent({ type: 'greet', greeting: 'greet', now: Date.now() })} onOpen={openAgent}/>}
+    <AgentPanel open={agentOpen} page={view === 'plan' || view === 'accounts' || view === 'logs' || view === 'settings' ? view : 'plan'} pet={visual} onPetEvent={petEvent} world={world} onClose={closeAgent}
+      onOpenTask={id => { closeAgent(); if (id) openTask(id); }} onOpenLogs={() => { closeAgent(); setView('logs'); }} onNotify={notify}/>
     {selected && <Editor key={selected.id} task={selected} accounts={accounts} close={() => setEditing(null)} save={async value => { await persist(taskRef.current.map(t => t.id === value.id ? value : t)); notify('已保存，新的计划已生效'); }} remove={() => { void persist(taskRef.current.filter(t => t.id !== selected.id)).then(() => { setEditing(null); notify('任务已删除'); }).catch(() => notify('删除失败，请重试','error')); }}/ >}
     {note && <BaseDialog className="prototype-confirm" aria-label="设计稿范围" onDismiss={() => setNote('')}><h2>交互设计稿</h2><p>{note}</p><div className="modal-actions"><button className="btn btn-primary" onClick={() => setNote('')}>知道了</button></div></BaseDialog>}
     {reset && <BaseDialog className="prototype-confirm" aria-label="重置演示" onDismiss={() => setReset(false)}><h2>恢复初始演示数据？</h2><p>此设计稿中保存的任务修改会被清除。</p><div className="modal-actions"><button className="btn btn-ghost" onClick={() => setReset(false)}>取消</button><button className="btn btn-primary" onClick={() => { void persist(structuredClone(initial)).then(() => { setReset(false); setAccounts(sampleAccounts); setLogs([]); setFilter('all'); setQuery(''); notify('已恢复初始演示数据'); }).catch(() => notify('重置失败，请重试', 'error')); }}>恢复初始数据</button></div></BaseDialog>}
-    {toast && !editing && <div className="prototype-toast" role={toast.tone === 'error' ? 'alert' : 'status'}><Check size={16}/>{toast.text}<button className="icon-btn" aria-label="关闭提示" onClick={() => setToast(null)}><X size={14}/></button></div>}
+    {toast && !editing && <div className={'prototype-toast' + (agentOpen ? ' is-beside-agent' : '')} role={toast.tone === 'error' ? 'alert' : 'status'}><Check size={16}/>{toast.text}<button className="icon-btn" aria-label="关闭提示" onClick={() => setToast(null)}><X size={14}/></button></div>}
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<PreviewApp/>);

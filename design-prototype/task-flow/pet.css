@@ -1,0 +1,73 @@
+/*
+ * 盒仔玥玥首页角色舞台。
+ * 舞台（.pet-stage）和人物容器（.pet-character）的位置固定：切帧只改 .pet-body-frame 的
+ * background-position，呼吸在 .pet-breathe，影子在 .pet-shadow。人物不做任何 left / right / translateX。
+ * 素材每格 256：站立身高 228px，脚底在 y=241，各张图的头一样大。
+ */
+.pet-stage {
+  /* 一格 256 缩到 158：人物可见高度约 141px */
+  --pet-size: 158px;
+  /* 脚底线在格子里的高度：241 / 256 */
+  --pet-foot: 94.14%;
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: block;
+  width: 240px;
+  height: 186px;
+  padding: 0;
+  border: 0;
+  color: var(--text);
+  background: transparent;
+  cursor: pointer;
+}
+.pet-stage:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--r-md); }
+
+/* 常驻的一行短状态语 */
+.pet-status { position: absolute; z-index: 3; top: 82px; left: 0; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 5px 9px; border: 1px solid var(--border-subtle); border-radius: 8px; color: var(--text-2); background: color-mix(in srgb, var(--surface-elevated) 92%, transparent); box-shadow: 0 5px 16px color-mix(in srgb, var(--text) 8%, transparent); font-size: 11px; font-weight: 650; line-height: 1.3; white-space: nowrap; pointer-events: none; }
+.pet-status i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.pet-stage:not([data-state="idle"]):not([data-state="sleep"]) .pet-status i { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.pet-stage[data-state="concern"] .pet-status i { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+.pet-stage[data-state="sleep"] .pet-status i { background: var(--text-3); box-shadow: 0 0 0 3px var(--surface-3); }
+
+.pet-character { position: absolute; right: 0; bottom: 0; display: block; width: var(--pet-size); height: var(--pet-size); }
+/* 人物和状态语不接收鼠标事件，按下和抬起都落在舞台按钮上。
+   帧层每换一次动作就重建一次；鼠标正压在它上面时按下和抬起会落在两个元素上，浏览器就不派发 click */
+.pet-character, .pet-status { pointer-events: none; }
+/* 影子在脚底正下方，随呼吸轻缩放，不跟帧横移 */
+.pet-shadow { position: absolute; right: 0; bottom: calc(100% - var(--pet-foot) - 4px); left: 0; display: block; width: 46%; height: 7%; margin: auto; border-radius: 50%; background: color-mix(in srgb, var(--text) 17%, transparent); animation: pet-shadow 2.6s ease-in-out infinite; }
+.pet-breathe { position: absolute; inset: 0; display: block; animation: pet-breathe 2.6s ease-in-out infinite; }
+.pet-body-frame { position: absolute; inset: 0; display: block; background-position: 0 0; background-repeat: no-repeat; background-size: calc(var(--pet-frames) * 100%) 100%; }
+.pet-body-frame.pet-clip-loop { animation: pet-frame var(--pet-duration) steps(var(--pet-steps), end) infinite; }
+.pet-body-frame.pet-clip-once { animation: pet-frame var(--pet-duration) steps(var(--pet-steps), end) 1 both; }
+
+/* 只在需要用户注意时出现的一句话；平时悬停或键盘聚焦给一句提示。右缘固定，话长了往左长，不挡人物 */
+.pet-speech { position: absolute; z-index: 3; top: 32px; right: calc(100% - 96px); padding: 7px 10px; border: 1px solid var(--accent-line); border-radius: 11px 11px 4px 11px; color: var(--accent-ink); background: var(--surface-elevated); box-shadow: var(--shadow-panel); font-size: 12px; font-weight: 650; line-height: 1.35; white-space: nowrap; opacity: 0; transform: translateY(4px); transition: opacity var(--t-fast), transform var(--t-fast); pointer-events: none; }
+.pet-stage:hover .pet-speech, .pet-stage:focus-visible .pet-speech, .pet-speech.is-on { opacity: 1; transform: translateY(0); }
+
+/* 计划页：舞台固定在概览卡右上，脚底落在底部山丘线上，不碰「今日时间表」 */
+.schedule-pet-anchor > .pet-stage.is-anchored { right: max(277px, calc(50vw - 324px)); bottom: 56px; z-index: 2; }
+/* 其他页面：固定在右上 */
+.pet-stage.is-floating { position: fixed; top: 58px; right: clamp(270px, 31vw, 420px); z-index: 810; }
+
+@keyframes pet-frame { from { background-position: 0 0; } to { background-position: 100% 0; } }
+@keyframes pet-breathe { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
+@keyframes pet-shadow { 0%, 100% { transform: scaleX(1); opacity: .62; } 50% { transform: scaleX(.9); opacity: .4; } }
+
+@media (max-width: 900px) {
+  .pet-stage { --pet-size: 122px; width: 190px; height: 150px; }
+  .schedule-pet-anchor > .pet-stage.is-anchored { bottom: 48px; }
+  /* 窄窗口：舞台矮，状态语放到头顶上方左侧 */
+  .pet-status { top: 0; }
+  .pet-speech { top: 32px; font-size: 11px; }
+}
+@media (max-width: 580px) {
+  .pet-stage { --pet-size: 94px; width: 150px; height: 122px; }
+
+  .schedule-pet-anchor > .pet-stage.is-anchored { right: 14px; bottom: 48px; }
+  .pet-stage.is-floating { top: 76px; right: 4px; }
+  .pet-speech { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pet-body-frame, .pet-breathe, .pet-shadow { animation: none; }
+}
