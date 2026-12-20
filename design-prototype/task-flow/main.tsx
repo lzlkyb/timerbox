@@ -20,10 +20,9 @@ import Editor from './Editor';
 import AgentPanel from './AgentPanel';
 import './agent.css';
 import './agent-upgrade.css';
-import PetStage from './PetStage';
-import { usePetMachine } from './usePetMachine';
-import { visualOf, type PetVisual } from './petState';
-import { PET_STATE_LABEL, type PetState } from '../../src/api/agent';
+import PetStageLive from './PetStageLive';
+import { dispatch as petEvent } from './petStore';
+import type { PetState } from '../../src/api/agent';
 import type { MockWorld } from './mockRuntime';
 
 const KEY = 'timerbox.design.current-ui.v1';
@@ -41,16 +40,6 @@ const sampleAccounts: Account[] = [
 ];
 const templates: SiteTemplate[] = [{ id: 'agentrouter.daily-login', label: 'AgentRouter', version: 1, origin: 'https://agentrouter.org', action: { Relogin: {} }, methods: [{ id: 'github', label: 'GitHub', verified: false }] }];
 const wait = () => new Promise(resolve => setTimeout(resolve, 350));
-/** 角色旁常驻的短状态语：待机时按当前页面说，其它状态按状态说 */
-function petStatus(visual: PetVisual, view: string) {
-  if (visual.cue) return '陪你等一会儿';
-  if (visual.state === 'idle') return ({ plan: '我在看今天的安排', accounts: '我在看账号状态', logs: '我在看执行记录' } as Record<string, string>)[view] ?? '告诉我想做什么';
-  return PET_STATE_LABEL[visual.state];
-}
-/** 只有需要用户注意时才出现的气泡 */
-function petSpeech(visual: PetVisual) {
-  return visual.state === 'success' ? '耶，完成啦！' : visual.state === 'concern' ? '我来帮你看看' : null;
-}
 function load(): TaskConfig[] { try { const data = JSON.parse(localStorage.getItem(KEY) || 'null'); return Array.isArray(data) && data.every(t => t.id && t.schedule && t.kind) ? data : structuredClone(initial); } catch { return structuredClone(initial); } }
 function timeStatus(t: TaskConfig) {
   const now = new Date();
@@ -82,7 +71,6 @@ export function PreviewApp() {
   const [editing, setEditing] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
-  const [pet, petEvent] = usePetMachine();
   const [newCheckin, setNewCheckin] = useState<NewCheckin | null>(null);
   const [toast, setToast] = useState<{ text: string; tone?: string } | null>(null);
   const [note, setNote] = useState('');
@@ -101,7 +89,13 @@ export function PreviewApp() {
   const runTimer = useRef<number | undefined>(undefined);
   function notify(text: string, tone?: 'info' | 'error') { setToast({ text, tone }); clearTimeout(toastTimer.current); toastTimer.current = window.setTimeout(() => setToast(null), 4500); if (tone === 'error') petEvent({ type: 'result', ok: false, now: Date.now() }); }
   useEffect(() => { applyTheme(mode); }, [mode]);
-  // 首页只有一个定时器，在 usePetMachine 里；这里只把用户活动告诉状态机
+  // 软件启动、从别的页面回到计划页：玥玥招一下手，让用户知道她在这儿
+  const onPlan = view === 'plan';
+  useEffect(() => {
+    const timer = window.setTimeout(() => petEvent({ type: 'greet', greeting: 'greet', now: Date.now() }), 600);
+    return () => window.clearTimeout(timer);
+  }, [onPlan]);
+  // 首页只有一个定时器，在 petStore 里；这里只把用户活动告诉状态机
   useEffect(() => {
     const wake = () => petEvent({ type: 'activity', now: Date.now() });
     window.addEventListener('pointerdown', wake); window.addEventListener('keydown', wake);
@@ -178,7 +172,6 @@ export function PreviewApp() {
     }
     void execute(0);
   }
-  const visual = visualOf(pet, Date.now());
   function openAgent() {
     // 先让玥玥招一下手，抬手那一帧出现后再打开面板
     petEvent({ type: 'greet', greeting: 'greet', now: Date.now() });
@@ -230,7 +223,7 @@ export function PreviewApp() {
           <button className="btn btn-ghost" disabled={!!running || !tasks.some(t => t.enabled && !t.cloud)} onClick={() => run(tasks.filter(t => t.enabled && !t.cloud))}><Play size={15}/>执行本机任务</button>
           <button className="btn btn-primary" onClick={() => { createDirtyRef.current = false; setCreating(true); }}><Plus size={16}/>新建任务</button>
         </div></div>
-        <div className="schedule-pet-anchor"><ScheduleOverview tasks={tasks} remote={[]} device={null} cloudData={new Map()} status={status} last={null} onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/><PetStage state={visual.state} cue={visual.cue} status={petStatus(visual, view)} speech={petSpeech(visual)} onGreet={() => petEvent({ type: 'greet', greeting: 'greet', now: Date.now() })} onOpen={openAgent}/></div>
+        <div className="schedule-pet-anchor"><ScheduleOverview tasks={tasks} remote={[]} device={null} cloudData={new Map()} status={status} last={null} onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/><PetStageLive view={view} onGreet={() => petEvent({ type: 'greet', greeting: 'greet', now: Date.now() })} onOpen={openAgent}/></div>
         <div className="task-list-toolbar"><div className="task-filter" role="group" aria-label="任务筛选">{filters.map(([f,label]) => <button key={f} aria-pressed={filter === f} data-count={tasks.filter(t => include(t,f)).length} onClick={() => setFilter(f)}>{label}</button>)}</div>
           <label className="task-search"><Search size={15}/><input type="search" aria-label="搜索任务或账号" placeholder="搜索任务或账号" value={query} onChange={e => setQuery(e.target.value)}/></label></div>
         <div className="plan-workspace"><div className="panel task-list">
@@ -253,8 +246,8 @@ export function PreviewApp() {
     <footer className="app-footer"><div className="footer-inner shell-width"><span className="footer-status"><Clock3 size={14}/>{tasks.filter(t => t.enabled).length} 项定时计划 · {accounts.filter(a => a.enabled).length} 个已启用账号</span><div className="footer-actions">
       <span className="prototype-meta">交互设计稿 · 演示数据</span><button className="footer-button" onClick={() => setReset(true)}><RotateCcw size={14}/>重置演示</button><button className="footer-button" onClick={() => setView('logs')}><FileText size={14}/>日志文件</button></div></div></footer>
     {creating && <TaskCreateModal accounts={accounts} tasks={tasks} templates={templates} onTemplates={() => {}} newCheckin={newCheckin} onNewCheckin={setNewCheckin} onAddTask={addTask} onReload={async () => {}} onCreateCheckin={async plan => { await addTask('site-checkin', undefined, undefined, plan); }} onClose={closeCreate} onNotify={notify} checkinForm={checkinForm}/>}
-    {view !== 'plan' && <PetStage floating state={visual.state} cue={visual.cue} status={petStatus(visual, view)} speech={petSpeech(visual)} onGreet={() => petEvent({ type: 'greet', greeting: 'greet', now: Date.now() })} onOpen={openAgent}/>}
-    <AgentPanel open={agentOpen} page={view === 'plan' || view === 'accounts' || view === 'logs' || view === 'settings' ? view : 'plan'} pet={visual} onPetEvent={petEvent} world={world} onClose={closeAgent}
+    {view !== 'plan' && <PetStageLive floating view={view} onGreet={() => petEvent({ type: 'greet', greeting: 'greet', now: Date.now() })} onOpen={openAgent}/>}
+    <AgentPanel open={agentOpen} page={view === 'plan' || view === 'accounts' || view === 'logs' || view === 'settings' ? view : 'plan'} world={world} onClose={closeAgent}
       onOpenTask={id => { closeAgent(); if (id) openTask(id); }} onOpenLogs={() => { closeAgent(); setView('logs'); }} onNotify={notify}/>
     {selected && <Editor key={selected.id} task={selected} accounts={accounts} close={() => setEditing(null)} save={async value => { await persist(taskRef.current.map(t => t.id === value.id ? value : t)); notify('已保存，新的计划已生效'); }} remove={() => { void persist(taskRef.current.filter(t => t.id !== selected.id)).then(() => { setEditing(null); notify('任务已删除'); }).catch(() => notify('删除失败，请重试','error')); }}/ >}
     {note && <BaseDialog className="prototype-confirm" aria-label="设计稿范围" onDismiss={() => setNote('')}><h2>交互设计稿</h2><p>{note}</p><div className="modal-actions"><button className="btn btn-primary" onClick={() => setNote('')}>知道了</button></div></BaseDialog>}

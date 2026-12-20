@@ -40,9 +40,9 @@
 .agent-welcome { display: grid; gap: 18px; width: 100%; max-width: 390px; margin: auto; }
 .agent-welcome-intro { display: flex; align-items: flex-start; gap: 13px; }
 .agent-welcome-avatar { display: block; flex: none; width: 92px; height: 104px; overflow: hidden; background-color: transparent; background-repeat: no-repeat; background-position: 0 0; background-size: calc(var(--pet-frames, 6) * 100%) 100%; filter: drop-shadow(0 5px 7px color-mix(in srgb, var(--accent) 18%, transparent)); }
-/* A sheet with N frames travels N-1 frame widths from its first frame to its last. */
-.agent-pet-sprite.is-loop { animation: agent-pet-loop var(--pet-duration, 1.4s) steps(var(--pet-steps, 5), end) infinite; }
-.agent-pet-sprite.is-once { animation: agent-pet-once var(--pet-duration, 1.05s) steps(var(--pet-steps, 5), end) 1 both; }
+/* 循环用 jump-none：最后一帧也占一格，steps(N) 不会把它跳过去 */
+.agent-pet-sprite.is-loop { animation: agent-pet-loop var(--pet-duration, 1.4s) steps(var(--pet-frames, 6), jump-none) infinite; }
+.agent-pet-sprite.is-once { animation: agent-pet-once var(--pet-duration, 1.05s) steps(calc(var(--pet-frames, 6) - 1), end) 1 both; }
 .agent-welcome-kicker { color: var(--accent-ink); font-size: 11px; font-weight: 650; letter-spacing: .02em; }
 .agent-welcome-intro h3 { margin: 4px 0 5px; color: var(--text-strong); font-size: 19px; font-weight: 680; letter-spacing: -.025em; }
 .agent-welcome-intro p { margin: 0; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.55; }

@@ -160,7 +160,7 @@ test('conversation opens with the current page, safe capability copy and three s
     assert.match(text(t, '.agent-context'), /正在查看：任务计划/);
     assert.match(text(t, '.agent-body'), /密码、令牌和完整日志不会发送/);
     assert.equal(t.d.querySelectorAll('.agent-prompts button').length, 3);
-    assert.match(text(t, '.agent-compose-meta'), /本地规则/);
+    assert.match(text(t, '.agent-compose-meta'), /演示数据/);
     await t.click('模型设置');
     assert.match(text(t, '.prototype-toast'), /AI 管家/);
   } finally { t.close(); }
@@ -264,15 +264,15 @@ test('creating a task asks for what is missing and later answers refill the same
     await say(t, '每天早上 9 点刷步');
     assert.equal(cards(t, '.agent-plan-card').length, 1, 'still one card');
     // 卡片在回复之后的一次渲染里才换成新参数：等它，别靠固定延时（机器一忙就会偶发）
-    const timeField = () => lastPlan(t).querySelector('[aria-label="执行时间"]');
+    const timeField = () => lastPlan(t).querySelector('[aria-label^="执行时间"]');
     await until(() => timeField().value === '09:00', 'the time to be filled into the card');
     assert.match(lastPlan(t).textContent, /还缺：账号/);
     // 玥玥先把问题说完（播报），然后听你回答；这时不是在等确认
     await until(() => petState(t)[0] === 'listening', 'the pet to listen for the missing field');
     await say(t, '用备用账号');
     assert.equal(cards(t, '.agent-plan-card').length, 1);
-    const accountField = () => lastPlan(t).querySelector('select');
-    await until(() => accountField().value === '账号2', 'the account to be filled into the card');
+    const accountField = () => lastPlan(t).querySelector('input[aria-label^="备用账号"]');
+    await until(() => accountField().checked, 'the account to be filled into the card');
     assert.equal(lastPlan(t).querySelector('.agent-plan-actions .btn-primary').disabled, false);
     assert.deepEqual(petState(t), ['waitConfirm', 'waitConfirm']);
     assert.equal(t.saved(), null, 'nothing is saved before confirmation');
@@ -287,7 +287,8 @@ test('editing fields on the plan card re-validates and records the field as the 
     await until(() => lastPlan(t), 'the plan card');
     await say(t, '工作日早上 9 点给主账号刷步');
     const card = () => lastPlan(t);
-    assert.equal(card().querySelector('select').value, '账号1');
+    assert.equal(card().querySelectorAll('input[aria-label^="主账号"]')[0].checked, true);
+    assert.equal(card().querySelectorAll('input[aria-label^="备用账号"]')[0].checked, false);
     assert.equal(card().querySelectorAll('.agent-field-days button[aria-pressed="true"]').length, 5);
     await t.click('六'); await t.click('日');
     // 连点两下都不丢，且每次改动都等运行时重新校验后再看来源
@@ -297,10 +298,15 @@ test('editing fields on the plan card re-validates and records the field as the 
     await t.click('三');
     await until(() => card().querySelectorAll('.agent-field-days button[aria-pressed="true"]').length === 6 && /来自你的说明/.test(weekField()), 'Wednesday to be dropped and revalidated');
     assert.match(card().querySelector('.agent-field:nth-child(4)').textContent, /来自你的说明/);
-    await t.change(card().querySelector('[aria-label="执行时间"]'), '');
-    await until(() => /请选择执行时间/.test(card().textContent), 'the empty time to be rejected');
+    // 把唯一的时间清空：这一项就没了，卡片提醒还缺时间，按钮不能点
+    await t.change(card().querySelector('[aria-label^="执行时间"]'), '');
+    await until(() => /还缺：执行时间/.test(card().textContent), 'the empty time to be rejected');
     assert.equal(card().querySelector('.agent-plan-actions .btn-primary').disabled, true);
-    await t.change(card().querySelector('[aria-label="执行时间"]'), '18:45');
+    // 再加一个时间补回去
+    await t.click('加一个时间');
+    const newTime = () => card().querySelector('[aria-label^="执行时间"]');
+    await until(() => newTime(), 'a fresh time field');
+    await t.change(newTime(), '18:45');
     await until(() => card().querySelector('.agent-plan-actions .btn-primary').disabled === false, 'the corrected time to pass');
     assert.match(card().querySelector('.agent-field:nth-child(3)').textContent, /18:45/);
   } finally { t.close(); }

@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { ArrowUp, Check, ChevronRight, CircleAlert, ClipboardCheck, Clock3, ListChecks, Play, Settings2, Sparkles, X } from 'lucide-react';
 import { type AgentPage, type AgentResultCard, type AgentStep, type PetState } from '../../src/api/agent';
 import { clipFor, petAvatar, type PetCue } from './petClips';
 import PlanCard, { type PlanPhase } from './PlanCard';
 import { createMockRuntime, type AnyPlan, type AnyTurn, type MockWorld } from './mockRuntime';
-import type { PetEvent, PetVisual } from './petState';
+import { dispatch as petEvent, usePetVisual } from './petStore';
 import './timeline.css';
 
 type Entry =
@@ -13,6 +13,11 @@ type Entry =
 interface PlanView { plan: AnyPlan; phase: PlanPhase; steps?: AgentStep[] }
 
 const PAGE: Record<AgentPage, string> = { plan: '任务计划', accounts: '账号', logs: '执行日志', settings: '设置', cloud: '云端' };
+const SOURCE_LABEL: Record<'demo' | 'model' | 'local', string> = {
+  demo: '设计稿 · 演示数据',
+  model: '模型服务',
+  local: '本地规则',
+};
 const PRESENCE: Record<PetState, string> = { idle: '醒着呢', listening: '正在听', thinking: '正在查', executing: '执行中', speaking: '正在说', waitConfirm: '等你确认', concern: '需要处理', success: '完成啦', notice: '看到了', sleep: '打盹中', wake: '醒啦' };
 const TOOL_ICON: Record<string, ReactNode> = { 'task.list': <Clock3 size={14}/>, 'task.get': <ListChecks size={14}/>, 'run.list': <CircleAlert size={14}/>, 'task.create': <ClipboardCheck size={14}/>, 'task.run': <Play size={14}/>, 'task.update': <Settings2 size={14}/> };
 const danger = (card: AgentResultCard) => card.rows.some(row => row.tone === 'danger');
@@ -20,7 +25,7 @@ const warn = (card: AgentResultCard) => card.rows.some(row => row.tone === 'warn
 
 function PetSprite({ state, cue, className }: { state: PetState; cue: PetCue | null; className: string }) {
   const clip = clipFor(state, cue);
-  const style = { backgroundImage: 'url("' + clip.src + '")', '--pet-frames': clip.frames, '--pet-steps': clip.frames - 1, '--pet-duration': clip.duration + 's' } as CSSProperties;
+  const style = { backgroundImage: 'url("' + clip.src + '")', '--pet-frames': clip.frames, '--pet-duration': clip.duration + 's' } as CSSProperties;
   return <span key={clip.key} className={className + ' agent-pet-sprite ' + (clip.loop ? 'is-loop' : 'is-once')} style={style} aria-hidden="true"/>;
 }
 
@@ -28,25 +33,30 @@ function PetSprite({ state, cue, className }: { state: PetState; cue: PetCue | n
  * 玥玥会话：一条时间线。用户消息 → 状态条 → 回复 → 结果卡或计划卡 → 执行进度 → 结果卡 → 继续追问。
  * 查询、创建、修改、执行都走同一套结构；面板关了再开，时间线和上下文还在。
  */
-export default function AgentPanel({ open, page, pet, onPetEvent, world, onClose, onOpenTask, onOpenLogs, onNotify }: {
+export default function AgentPanel({ open, page, source = 'demo', world, onClose, onOpenTask, onOpenLogs, onNotify }: {
   open: boolean;
   page: AgentPage;
-  pet: PetVisual;
-  onPetEvent: (event: PetEvent) => void;
+  /** 这一份会话由什么在回答：正式软件接上运行时后传 model / local，设计稿是 demo */
+  source?: 'demo' | 'model' | 'local';
   world: MockWorld;
   onClose: () => void;
   onOpenTask: (id: string) => void;
   onOpenLogs: () => void;
   onNotify: (text: string, tone?: 'info' | 'error') => void;
 }) {
+  // 只有这一块订阅玥玥的状态：换动作时重绘的是面板头，不动整个页面
+  const pet = usePetVisual();
+  const onPetEvent = petEvent;
   // world 的方法都读最新的任务和日志，所以运行时只需要建一次
   const runtime = useMemo(() => createMockRuntime(world), []);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [plans, setPlans] = useState<Record<string, PlanView>>({});
   const [dismissed, setDismissed] = useState<number[]>([]);
   const [busy, setBusy] = useState<'' | 'send' | 'confirm'>('');
+  const [stopping, setStopping] = useState(false);
   const [input, setInput] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
   const session = useRef('session-' + Math.random().toString(36).slice(2));
@@ -104,10 +114,17 @@ export default function AgentPanel({ open, page, pet, onPetEvent, world, onClose
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
+  // 新内容自动滚进来；但用户自己往上翻了，就别把他拽回底部
+  const nearBottom = useRef(true);
   useEffect(() => {
     const body = bodyRef.current;
-    if (body) body.scrollTop = body.scrollHeight;
+    if (!body) return;
+    if (nearBottom.current) body.scrollTop = body.scrollHeight;
   }, [entries, plans, busy, open]);
+  function onScroll() {
+    const body = bodyRef.current;
+    if (body) nearBottom.current = body.scrollHeight - body.scrollTop - body.clientHeight < 80;
+  }
 
   async function ask(raw: string) {
     const text = raw.trim();
@@ -176,6 +193,24 @@ export default function AgentPanel({ open, page, pet, onPetEvent, world, onClose
     leave('waitConfirm');
   }
 
+  /** 对话框里的 Tab 不跑出去：焦点在面板内循环，关闭后回到打开它的地方 */
+  function trapFocus(event: ReactKeyboardEvent) {
+    if (event.key !== 'Tab') return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const items = Array.from(panel.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'));
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   function dismiss(id: number) {
     setDismissed(ids => [...ids, id]);
     leave('concern');
@@ -233,13 +268,13 @@ export default function AgentPanel({ open, page, pet, onPetEvent, world, onClose
 
   if (!open) return null;
   return <div className="agent-overlay" onClick={closeFromPanel}>
-    <aside className="agent-panel" role="dialog" aria-modal="true" aria-labelledby="agent-title" onClick={event => event.stopPropagation()}>
+    <aside ref={panelRef} className="agent-panel" role="dialog" aria-modal="true" aria-labelledby="agent-title" onClick={event => event.stopPropagation()} onKeyDown={trapFocus}>
       <header className="agent-head">
         <div className="agent-heading">
           <span className="agent-mark"><PetSprite state={pet.state} cue={pet.cue} className="agent-mark-sprite"/></span>
           <div>
             <div className="agent-title-line"><h2 id="agent-title">盒仔玥玥</h2><span className="agent-live"><i/>{PRESENCE[pet.state]}</span></div>
-            <p>TimerBox 的电子伙伴 · 本地规则（演示数据）</p>
+            <p>TimerBox 的电子伙伴 · {SOURCE_LABEL[source]}</p>
           </div>
         </div>
         <button type="button" className="icon-btn" aria-label="关闭盒仔玥玥" onClick={closeFromPanel}><X size={18}/></button>
@@ -249,11 +284,11 @@ export default function AgentPanel({ open, page, pet, onPetEvent, world, onClose
         <span className="agent-context-icon"><ListChecks size={14}/></span>
         <div><strong>正在查看：{PAGE[page]}</strong><span>{tasks.length} 项任务 · {accountCount} 个启用账号 · 本机工作区</span></div>
       </div>
-      <div className={'agent-state-line' + (busy === 'confirm' ? ' is-working' : lastOutcome === 'success' ? ' is-success' : lastEntry?.error || lastOutcome === 'failed' || lastOutcome === 'uncertain' ? ' is-alert' : '')} role="status">
+      <div className={'agent-state-line' + (busy === 'confirm' ? ' is-working' : lastOutcome === 'success' ? ' is-success' : lastEntry?.error || lastOutcome === 'failed' || lastOutcome === 'uncertain' ? ' is-alert' : '')} role="status" aria-live="polite">
         <span className="agent-state-dot"/><strong>{stateLabel()}</strong><small>查询、草稿、执行和结果都留在同一条会话里</small>
       </div>
 
-      <div className="agent-body" aria-live="polite" ref={bodyRef}>
+      <div className="agent-body" ref={bodyRef} onScroll={onScroll}>
         {entries.length === 0 && <div className="agent-welcome">
           <div className="agent-welcome-intro"><PetSprite state={pet.state} cue={pet.cue} className="agent-welcome-avatar"/><div><span className="agent-welcome-kicker">你的 TimerBox 小助手</span><h3>嗨，今天想先处理什么？</h3><p>查任务、看记录，或者直接告诉我想创建的计划。</p></div></div>
           <div className="agent-workspace-glance"><span><i/>已连接当前工作区</span><span>{enabledTasks} 项启用任务 · {accountCount} 个账号</span></div>
@@ -286,9 +321,11 @@ export default function AgentPanel({ open, page, pet, onPetEvent, world, onClose
         <form onSubmit={event => { event.preventDefault(); void ask(input); }}>
           {/* 回复出现后会「播报」0.9 秒；用户这时候接着打字，播报立刻让位给「在听」 */}
           <input ref={inputRef} value={input} onChange={event => { setInput(event.target.value); if (event.target.value) leave('speaking'); enter('listening'); }} onFocus={() => enter('listening')} onBlur={() => leave('listening')} placeholder="和盒仔玥玥说说，你想查什么或做什么" aria-label="向盒仔玥玥提问"/>
-          <button className="btn btn-primary" type="submit" disabled={!input.trim() || !!busy} aria-label="发送消息"><ArrowUp size={16}/></button>
+          {busy === 'send'
+            ? <button className="btn btn-ghost" type="button" aria-label="停下这一轮" disabled={stopping} onClick={() => { setStopping(true); void runtime.stop?.(session.current).finally(() => setStopping(false)); }}>{stopping ? '正在停…' : '停'}</button>
+            : <button className="btn btn-primary" type="submit" disabled={!input.trim() || !!busy} aria-label="发送消息"><ArrowUp size={16}/></button>}
         </form>
-        <div className="agent-compose-meta"><span><Sparkles size={12}/>只通过已授权的应用能力操作</span><span className="agent-mode">本地规则 · 演示数据</span><button type="button" onClick={() => onNotify('模型服务在设置页的「AI 管家」里配置')}>模型设置</button></div>
+        <div className="agent-compose-meta"><span><Sparkles size={12}/>只通过已授权的应用能力操作</span><span className="agent-mode">{SOURCE_LABEL[source]}</span><button type="button" onClick={() => onNotify('模型服务在设置页的「AI 管家」里配置')}>模型设置</button></div>
       </div>
     </aside>
   </div>;

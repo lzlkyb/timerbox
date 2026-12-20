@@ -26,8 +26,8 @@ export default function PetStage({ state, cue = null, status, speech = null, flo
   const clip = clipFor(state, cue);
   const frame = {
     backgroundImage: 'url("' + clip.src + '")',
+    // 循环动作按「帧数」走 jump-none：最后一帧也占一格，不会被 steps 跳过
     '--pet-frames': clip.frames,
-    '--pet-steps': clip.frames - 1,
     '--pet-duration': clip.duration + 's',
   } as CSSProperties;
   return <button type="button" className={'pet-stage ' + (floating ? 'is-floating' : 'is-anchored')} data-state={state} data-clip={clip.key}

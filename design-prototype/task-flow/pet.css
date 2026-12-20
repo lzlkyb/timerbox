@@ -38,8 +38,10 @@
 .pet-shadow { position: absolute; right: 0; bottom: calc(100% - var(--pet-foot) - 4px); left: 0; display: block; width: 46%; height: 7%; margin: auto; border-radius: 50%; background: color-mix(in srgb, var(--text) 17%, transparent); animation: pet-shadow 2.6s ease-in-out infinite; }
 .pet-breathe { position: absolute; inset: 0; display: block; animation: pet-breathe 2.6s ease-in-out infinite; }
 .pet-body-frame { position: absolute; inset: 0; display: block; background-position: 0 0; background-repeat: no-repeat; background-size: calc(var(--pet-frames) * 100%) 100%; }
-.pet-body-frame.pet-clip-loop { animation: pet-frame var(--pet-duration) steps(var(--pet-steps), end) infinite; }
-.pet-body-frame.pet-clip-once { animation: pet-frame var(--pet-duration) steps(var(--pet-steps), end) 1 both; }
+/* 循环：帧数那么多格，最后一帧也要显示，所以用 jump-none；用 end 会跳过最后一帧 */
+.pet-body-frame.pet-clip-loop { animation: pet-frame var(--pet-duration) steps(var(--pet-frames), jump-none) infinite; }
+/* 一次性：从第一帧走到最后一帧就停住 */
+.pet-body-frame.pet-clip-once { animation: pet-frame var(--pet-duration) steps(calc(var(--pet-frames) - 1), end) 1 both; }
 
 /* 只在需要用户注意时出现的一句话；平时悬停或键盘聚焦给一句提示。右缘固定，话长了往左长，不挡人物 */
 .pet-speech { position: absolute; z-index: 3; top: 32px; right: calc(100% - 96px); padding: 7px 10px; border: 1px solid var(--accent-line); border-radius: 11px 11px 4px 11px; color: var(--accent-ink); background: var(--surface-elevated); box-shadow: var(--shadow-panel); font-size: 12px; font-weight: 650; line-height: 1.35; white-space: nowrap; opacity: 0; transform: translateY(4px); transition: opacity var(--t-fast), transform var(--t-fast); pointer-events: none; }

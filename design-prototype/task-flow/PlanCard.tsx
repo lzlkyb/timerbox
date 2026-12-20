@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, CircleAlert, Loader2, Play, RotateCcw, Settings2, Sparkles, X } from 'lucide-react';
+import { Check, CircleAlert, Loader2, Play, Plus, RotateCcw, Settings2, Sparkles, X } from 'lucide-react';
 import { maskUser, type Account } from '../../src/api';
 import type { AgentChange, AgentPlan, AgentStep, TaskCreateArgs } from '../../src/api/agent';
 import { previewSchedule } from '../../src/timeEditor';
@@ -17,8 +17,8 @@ const TOOL: Record<string, { label: string; goal: string; confirm: string; cance
 };
 const weekdayLabels = ['日', '一', '二', '三', '四', '五', '六'];
 /** 和运行时校验时的整理方式一致：时间去重排序，星期排序 */
-const sameArgs = (a: TaskCreateArgs, b: TaskCreateArgs) => JSON.stringify([a.name.trim(), a.accountRefs, [...new Set(a.times.map(time => time.trim()))].sort(), [...a.weekdays].sort()])
-  === JSON.stringify([b.name.trim(), b.accountRefs, [...new Set(b.times.map(time => time.trim()))].sort(), [...b.weekdays].sort()]);
+const sameArgs = (a: TaskCreateArgs, b: TaskCreateArgs) => JSON.stringify([a.name.trim(), a.accountRefs, [...new Set(a.times.map(time => time.trim()))].sort(), [...a.weekdays].sort(), a.jitterMins])
+  === JSON.stringify([b.name.trim(), b.accountRefs, [...new Set(b.times.map(time => time.trim()))].sort(), [...b.weekdays].sort(), b.jitterMins]);
 
 /**
  * 时间线里的计划卡：目标、将改变的内容、每个字段的来源，确认区固定在卡片底部。
@@ -49,7 +49,9 @@ export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan
     optimistic.current = null;
     setArgs(prev => prev === plan.args ? prev : plan.args);
   }, [plan]);
-  const schedule = { times: args.times.filter(Boolean), weekdays: args.weekdays, jitter_mins: 10 };
+  // 随机延迟以计划里的值为准：用户没说就是运行时给的默认值
+  const jitter = args.jitterMins ?? 10;
+  const schedule = { times: args.times.filter(Boolean), weekdays: args.weekdays, jitter_mins: jitter };
   const next = args.times.length ? previewSchedule(schedule, new Date()) : null;
   const sourceOf = (field: string) => plan.changes.find(change => change.field === field)?.source ?? 'default';
   const tag = (field: string) => <small className={'agent-source is-' + sourceOf(field)}>{SOURCE[sourceOf(field)]}</small>;
@@ -85,13 +87,28 @@ export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan
 
           {creating ? <div className="agent-plan-fields">
             <label className="agent-field"><span>任务名称</span><input aria-label="任务名称" value={args.name} onChange={event => edit({ name: event.target.value })}/>{tag('name')}</label>
-            <label className="agent-field"><span>Zepp Life 账号</span><select aria-label="Zepp Life 账号" value={args.accountRefs[0] ?? ''} onChange={event => edit({ accountRefs: event.target.value ? [event.target.value] : [] })}>
-              <option value="">选择账号</option>
-              {accounts.map((account, index) => <option key={account.id} value={'账号' + (index + 1)} disabled={!account.enabled}>{index === 0 ? '主账号' : '备用账号'} · {maskUser(account.user)}{account.enabled ? '' : '（已停用）'}</option>)}
-            </select>{tag('account_refs')}</label>
-            <label className="agent-field"><span>执行时间</span><span className="agent-field-time"><input aria-label="执行时间" type="time" value={args.times[0] ?? ''} onChange={event => edit({ times: event.target.value ? [event.target.value] : [] })}/>{next && <small>下次 {next.day} {next.time}</small>}</span>{tag('times')}</label>
+            {/* 账号可以多选：说「主账号和备用账号」时两个都算 */}
+            <div className="agent-field"><span>Zepp Life 账号</span><span className="agent-field-accounts">
+              {accounts.map((account, index) => {
+                const ref = '账号' + (index + 1);
+                const picked = args.accountRefs.includes(ref);
+                return <label key={account.id} className={'agent-account-option' + (picked ? ' is-picked' : '') + (account.enabled ? '' : ' is-disabled')}>
+                  <input type="checkbox" checked={picked} disabled={!account.enabled} aria-label={(index === 0 ? '主账号' : '备用账号') + ' ' + maskUser(account.user)} onChange={() => edit({ accountRefs: picked ? args.accountRefs.filter(item => item !== ref) : [...args.accountRefs, ref] })}/>
+                  <span>{index === 0 ? '主账号' : '备用账号'} · {maskUser(account.user)}{account.enabled ? '' : '（已停用）'}</span>
+                </label>;
+              })}
+            </span>{tag('account_refs')}</div>
+            {/* 时间可以有多个：一天刷几次就是几个时点 */}
+            <div className="agent-field"><span>执行时间</span><span className="agent-field-times">
+              {args.times.map((time, index) => <span className="agent-field-time" key={index}>
+                <input aria-label={'执行时间 ' + (index + 1)} type="time" value={time} onChange={event => edit({ times: args.times.map((item, at) => at === index ? event.target.value : item).filter(Boolean) })}/>
+                <button type="button" className="agent-text-button" aria-label={'删除第 ' + (index + 1) + ' 个时间'} onClick={() => edit({ times: args.times.filter((_, at) => at !== index) })}>移除</button>
+              </span>)}
+              {args.times.length < 4 && <button type="button" className="btn btn-ghost btn-sm" onClick={() => edit({ times: [...args.times, '09:00'] })}><Plus size={13}/>加一个时间</button>}
+              {next && <small>下次 {next.day} {next.time}</small>}
+            </span>{tag('times')}</div>
             <div className="agent-field"><span>重复</span><span className="agent-field-days">{weekdayLabels.map((label, day) => <button key={day} type="button" aria-label={'周' + label} aria-pressed={args.weekdays.includes(day)} onClick={() => toggleDay(day)}>{label}</button>)}</span>{tag('weekdays')}</div>
-            <div className="agent-field"><span>执行位置</span><span className="agent-field-static">{plan.location} · 随机延后 0–10 分钟</span><small className="agent-source is-default">默认值</small></div>
+            <div className="agent-field"><span>执行位置</span><span className="agent-field-static">{plan.location} · 随机延后 0–{jitter} 分钟</span><small className={'agent-source is-' + (args.jitterMins === undefined ? 'default' : 'user')}>{args.jitterMins === undefined ? '默认值' : '来自你的说明'}</small></div>
           </div>
           : <dl className="agent-change-summary">
             {plan.changes.map(change => <div key={change.field}><dt>{change.label}</dt><dd>{change.before ? change.before + ' → ' : ''}{change.after}<small className={'agent-source is-' + change.source}>{SOURCE[change.source]}</small></dd></div>)}
