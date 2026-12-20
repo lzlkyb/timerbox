@@ -41,6 +41,9 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
                 Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
                 Site::Xingchi => json!({"enabled":true,"claimed_today":done}),
                 Site::Minimax => json!({"days":[{"is_today":true,"status": if done {3} else {1}}]}),
+                Site::Modelscope => {
+                    json!({"Success":true,"Data":{"records": if done { json!([{"type":"EARN","gmt_created":"2026-12-20 08:00:00","rule_key":"daily_active","total_amount":200}]) } else { json!([]) }}})
+                }
             };
             (StatusCode::OK, Json(json!({"code":0,"data":data})))
         };
@@ -68,6 +71,9 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
             Site::Minimax => app
                 .route("/minimax-cloud/api/v1/signin/status", get(status))
                 .route("/minimax-cloud/api/v1/signin/claim", post(claim)),
+            Site::Modelscope => app
+                .route("/openapi/v1/magicubes/transactions", get(status))
+                .route("/api/v1/users/login/info", get(claim)),
         };
         for alias in ["good", "expired", "pending"] {
             let id = format!("{}-{alias}", site.id());

@@ -180,6 +180,17 @@ pub fn validate(input: &CredentialInput) -> Result<(String, String)> {
                             .and_then(Value::as_str)
                             .is_some_and(daily::valid)
                 }
+            } else if site == daily::Site::Modelscope {
+                // 魔搭：静态 ms- 令牌，也兼容用户粘贴的整段 Cookie（只认其中的
+                // m_session_id，其余字段由绑定/上传入口丢弃）。这里先归一化再
+                // 校验，否则合法的 Cookie 串会因为含空格/分号被判格式非法。
+                obj.len() == 1
+                    && input
+                        .payload
+                        .get("token")
+                        .and_then(Value::as_str)
+                        .and_then(crate::modelscope::normalize)
+                        .is_some()
             } else {
                 obj.len() == 1
                     && obj

@@ -226,6 +226,7 @@ async fn meta_reports_invite_registration() {
     assert_eq!(body["built_at"], timerbox_cloud::version::BUILT_AT);
     assert_eq!(body["agentrouter_claim"], true);
     assert_eq!(body["minimax"], true);
+    assert_eq!(body["modelscope"], true);
     assert!(body.get("migrations").is_none());
     // 没配上游密钥就不宣告模型服务，桌面端据此继续用本地规则
     assert!(body.get("ai").is_none());

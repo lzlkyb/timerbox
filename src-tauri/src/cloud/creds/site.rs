@@ -108,6 +108,9 @@ pub(super) fn upload(
     if key.kind == crate::daily::Site::Minimax.credential() && !client.meta()?.minimax {
         return Err("请升级云端服务后再切换 MiniMax Code 自动签到".into());
     }
+    if key.kind == crate::daily::Site::Modelscope.credential() && !client.meta()?.modelscope {
+        return Err("请升级云端服务后再切换魔搭自动签到".into());
+    }
     let meta = client.put_credential(json!({
         "kind": key.kind,
         "subject": key.subject,

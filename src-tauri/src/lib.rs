@@ -21,6 +21,9 @@ pub mod migrate;
 /// MiniMax Code 设备授权、续期与签名。与云端共用同一份实现。
 #[path = "../../cloud/src/minimax_login.rs"]
 pub mod minimax_login;
+/// 魔搭 ModelScope 签到协议（Cookie 认证 + 账单回读）。与云端共用同一份实现。
+#[path = "../../cloud/src/modelscope.rs"]
+pub mod modelscope;
 pub mod net;
 /// New API 系站点的账号密码登录（换长期令牌 / 保存密码两条路）。
 /// 与云端共用同一份实现，避免两端对同一协议的判断出现漂移。

@@ -1,6 +1,7 @@
 import workbuddy from "../assets/sites/workbuddy.svg?inline";
 import xingchi from "../assets/sites/xingchi.svg?inline";
 import minimax from "../assets/sites/minimax.png?inline";
+import modelscope from "../assets/sites/modelscope.png?inline";
 import newapi from "../assets/sites/newapi.png?inline";
 import zepp from "../assets/sites/zepp.png?inline";
 import toter from "../assets/sites/toter.svg?inline";
@@ -16,6 +17,7 @@ export interface SiteBrand {
 const WORKBUDDY: SiteBrand = { logo: workbuddy };
 const XINGCHI: SiteBrand = { logo: xingchi };
 const MINIMAX: SiteBrand = { logo: minimax };
+const MODELSCOPE: SiteBrand = { logo: modelscope };
 const AGENTROUTER: SiteBrand = { logo: newapi, ring: "#0064fa" };
 const ZEPP: SiteBrand = { logo: zepp };
 const TOTER: SiteBrand = { logo: toter };
@@ -34,6 +36,8 @@ const BRANDS: Record<string, SiteBrand> = {
   "xingchi-checkin": XINGCHI,
   minimax: MINIMAX,
   "minimax-checkin": MINIMAX,
+  modelscope: MODELSCOPE,
+  "modelscope-checkin": MODELSCOPE,
   agentrouter: AGENTROUTER,
   "agentrouter-claim": AGENTROUTER,
   "agentrouter.daily-login": AGENTROUTER,

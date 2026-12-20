@@ -23,6 +23,13 @@
       "sha256": "e0b56bef2cc1f0306978f17841791b91a47b941202986ad69860e0bdcbd7b74b"
     },
     {
+      "file": "modelscope.png",
+      "label": "魔搭 ModelScope",
+      "source": "https://www.modelscope.cn/favicon.ico",
+      "captured": "2026-12-20",
+      "sha256": "8b4ba2c0359bb5122d6203781a8dd43f81f301e63e96410bfec8acdd188f156f"
+    },
+    {
       "file": "newapi.png",
       "label": "AgentRouter（New API 默认 logo）",
       "source": "https://agentrouter.org/logo.png",

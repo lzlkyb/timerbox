@@ -18,6 +18,9 @@ pub enum Site {
     /// MiniMax Code：官方 OAuth 设备授权 + 客户端签名签到接口（见 `minimax_login`）。
     /// 与星驰一样只认「短期 access + 滚动 refresh」，独立于 New API 一族。
     Minimax,
+    /// 魔搭 ModelScope：静态 `ms-` 令牌 + Cookie 认证，签到由 login/info 幂等触发，
+    /// 到账以魔粒账单为准（见 `modelscope`）。
+    Modelscope,
     Agentrouter,
     #[serde(rename = "agentrouter-claim")]
     AgentrouterClaim,
@@ -40,6 +43,7 @@ impl Site {
             Self::WorkbuddyAi => "workbuddy-ai",
             Self::Xingchi => "xingchi",
             Self::Minimax => "minimax",
+            Self::Modelscope => "modelscope",
             Self::Agentrouter => "agentrouter",
             Self::AgentrouterClaim => "agentrouter-claim",
         }
@@ -50,6 +54,7 @@ impl Site {
             Self::WorkbuddyAi => "WorkBuddy 国际版",
             Self::Xingchi => "星驰 API",
             Self::Minimax => "MiniMax Code",
+            Self::Modelscope => "魔搭 ModelScope",
             Self::Agentrouter => "AgentRouter 到账核验",
             Self::AgentrouterClaim => "AgentRouter 自动领取",
         }
@@ -60,6 +65,7 @@ impl Site {
             Self::WorkbuddyAi => "workbuddy-ai-checkin",
             Self::Xingchi => "xingchi-checkin",
             Self::Minimax => "minimax-checkin",
+            Self::Modelscope => "modelscope-checkin",
             Self::Agentrouter => "agentrouter-audit-checkin",
             Self::AgentrouterClaim => "agentrouter-claim-checkin",
         }
@@ -70,6 +76,7 @@ impl Site {
             Self::WorkbuddyAi => "workbuddy-ai-access",
             Self::Xingchi => "xingchi-access",
             Self::Minimax => "minimax-access",
+            Self::Modelscope => "modelscope-access",
             Self::Agentrouter => "agentrouter-audit-access",
             Self::AgentrouterClaim => "agentrouter-claim-access",
         }
@@ -81,6 +88,7 @@ impl Site {
             Self::WorkbuddyAi => "https://www.workbuddy.ai",
             Self::Xingchi => "https://api.xingchiapi.com",
             Self::Minimax => crate::minimax_login::API_ORIGIN,
+            Self::Modelscope => crate::modelscope::ORIGIN,
             Self::Agentrouter | Self::AgentrouterClaim => "https://agentrouter.org",
         }
     }
@@ -97,6 +105,15 @@ const XINGCHI: &str = "/api/v1/user/checkin";
 /// MiniMax Code 签到状态 / 领取路径（签名请求，见 `minimax_login::sign`）。
 const MINIMAX_STATUS: &str = "/minimax-cloud/api/v1/signin/status";
 const MINIMAX_CLAIM: &str = "/minimax-cloud/api/v1/signin/claim";
+const MODELSCOPE_STATUS: &str = crate::modelscope::TRANSACTIONS;
+const MODELSCOPE_CLAIM: &str = crate::modelscope::LOGIN_INFO;
+/// 签到触发后回读魔粒账单的重试间隔（毫秒）。账单落账不是立刻可见（参考脚本
+/// 默认等 2s 再读）；这里首次立即读、失败再退避重读 4 次，最坏累计约 6 秒，
+/// 避免「已到账却读到空账单」被误判成待核实而锁死当天。单测缩短间隔以免拖慢。
+#[cfg(not(test))]
+const MODELSCOPE_LEDGER_RETRY_MS: [u64; 4] = [800, 1_200, 1_800, 2_400];
+#[cfg(test)]
+const MODELSCOPE_LEDGER_RETRY_MS: [u64; 4] = [10, 10, 10, 10];
 const STATUS: &str = "/v2/billing/meter/checkin-activity-status";
 const CLAIM: &str = "/v2/billing/meter/daily-checkin";
 /// WorkBuddy 积分余额。注意路径**不带 `/v2`**（带 `/v2` 会 404），与签到接口不同；
@@ -233,7 +250,7 @@ fn parse(site: Site, v: &Value) -> State {
         }
         // MiniMax 的签到响应是 `{base_resp, data:{days:[...]}}`，不是这套扁平字段，
         // 由 `Api::status` 单独解析（见 `minimax_state`）。
-        Site::Minimax => return State::Unknown,
+        Site::Minimax | Site::Modelscope => return State::Unknown,
     };
     match (flag(&data[active]), flag(&data[signed])) {
         (Some(false), _) => State::Inactive,
@@ -277,16 +294,25 @@ pub struct Api {
     origin: String,
 }
 impl Api {
+    /// 魔搭凭据允许用户贴整段 Cookie：构造时统一抽成裸 `m_session_id`，后续
+    /// `valid` / 请求头 / 回写都只见到规整后的令牌，其余 Cookie 字段直接丢弃。
+    fn normalize(site: Site, token: &str) -> String {
+        match site {
+            Site::Modelscope => crate::modelscope::session_id(token),
+            _ => token.to_string(),
+        }
+    }
     pub fn new(site: Site, client: Client, token: &str) -> Self {
+        let token = Self::normalize(site, token);
         Self {
             site,
             client,
             fallback: None,
             auth: WorkbuddyAuth {
-                token: token.to_string(),
+                token: token.clone(),
                 ..WorkbuddyAuth::default()
             },
-            token: token.to_string(),
+            token,
             origin: site.origin().to_string(),
         }
     }
@@ -323,15 +349,16 @@ impl Api {
     #[cfg(test)]
     pub fn mock(site: Site, token: &str, origin: &str) -> Self {
         assert!(origin.starts_with("http://127.0.0.1:"));
+        let token = Self::normalize(site, token);
         Self {
             site,
             auth: WorkbuddyAuth {
-                token: token.to_string(),
+                token: token.clone(),
                 uid: "27".into(),
                 domain: site.login_domain().to_string(),
                 ..WorkbuddyAuth::default()
             },
-            token: token.to_string(),
+            token,
             origin: origin.to_string(),
             fallback: None,
             client: Client::builder()
@@ -369,6 +396,20 @@ impl Api {
         if self.site == Site::Minimax {
             return self.minimax_request(client, claim);
         }
+        if self.site == Site::Modelscope {
+            // 魔搭用 Cookie（m_session_id）认证，不是 Bearer；status 读账单，claim 打 login/info。
+            let path = if claim {
+                MODELSCOPE_CLAIM
+            } else {
+                MODELSCOPE_STATUS
+            };
+            return client
+                .get(format!("{}{path}", self.origin))
+                // `Api::new` / `mock` 已把整段 Cookie 抽成裸令牌，这里直接拼。
+                .header("Cookie", format!("m_session_id={}", self.token))
+                .header("User-Agent", crate::modelscope::UA)
+                .header("Accept", "application/json");
+        }
         let (method, path) = match (self.site, claim) {
             (Site::Agentrouter | Site::AgentrouterClaim, _) => {
                 unreachable!("核验任务只允许只读查询")
@@ -378,6 +419,7 @@ impl Api {
             (Site::Xingchi, false) => (Method::GET, XINGCHI),
             (Site::Xingchi, true) => (Method::POST, XINGCHI),
             (Site::Minimax, _) => unreachable!("MiniMax 走 minimax_request"),
+            (Site::Modelscope, _) => unreachable!("魔搭走 Cookie 分支"),
         };
         let req = client
             .request(method, format!("{}{path}", self.origin))
@@ -438,6 +480,20 @@ impl Api {
                 _ => State::Unknown,
             };
         }
+        if self.site == Site::Modelscope {
+            return match response.status().as_u16() {
+                401 => State::Auth,
+                // 403 是魔搭风控拦截，不是登录失效：不能提示用户换令牌。
+                403 => State::Retry,
+                429 | 500..=599 => State::Retry,
+                200 => response
+                    .json::<Value>()
+                    .await
+                    .map(|v| modelscope_state(&v))
+                    .unwrap_or(State::Unknown),
+                _ => State::Unknown,
+            };
+        }
         match response.status().as_u16() {
             401 | 403 => State::Auth,
             429 | 500..=599 => State::Retry,
@@ -454,6 +510,9 @@ impl Api {
         if self.site.is_agent() || today() != day {
             return None;
         }
+        if self.site == Site::Modelscope {
+            return self.modelscope_submit(day).await;
+        }
         let mut reading = BalanceReading::default();
         if let Ok(response) = self.send(true).await
             && response.status().is_success()
@@ -462,6 +521,49 @@ impl Api {
             reading = receipt(self.site, &body);
         }
         (self.status().await == State::Signed && today() == day).then_some(reading)
+    }
+
+    /// 魔搭签到：claim 响应只有身份信息，到账金额与结论都以魔粒账单为准。
+    ///
+    /// 账单存在落账延迟，读一次为空不能立刻判失败（调用方会把 `None` 记成
+    /// 「结果待核实」，当天不再重试）。这里按 [`MODELSCOPE_LEDGER_RETRY_MS`]
+    /// 退避重读，确认到账才返回。
+    async fn modelscope_submit(&self, day: &str) -> Option<BalanceReading> {
+        let response = self.send(true).await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let body = response.json::<Value>().await.ok()?;
+        if !crate::modelscope::envelope_ok(&body) {
+            return None;
+        }
+        let mut reading = self.modelscope_ledger(day).await;
+        for delay in MODELSCOPE_LEDGER_RETRY_MS {
+            if reading.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            reading = self.modelscope_ledger(day).await;
+        }
+        reading
+    }
+
+    /// 读一次魔粒账单：`day` 当天有签到规则的 EARN 记录就返回回执（金额记魔粒）。
+    async fn modelscope_ledger(&self, day: &str) -> Option<BalanceReading> {
+        if today() != day {
+            return None;
+        }
+        let check = self.send(false).await.ok()?;
+        if !check.status().is_success() {
+            return None;
+        }
+        let ledger = check.json::<Value>().await.ok()?;
+        let amount = crate::modelscope::daily_amount(&ledger, day)?;
+        let reward = Reward::from_value(&serde_json::json!(amount), Unit::Credit);
+        (today() == day).then_some(BalanceReading {
+            reward,
+            ..Default::default()
+        })
     }
 
     /// 尝试读取 WorkBuddy 积分余额，写入 `reading` 的 `credits` 字段。失败时不改
@@ -625,9 +727,24 @@ fn receipt(site: Site, body: &Value) -> BalanceReading {
         }
         Site::Agentrouter | Site::AgentrouterClaim => return result,
         Site::Xingchi => result.reward = Reward::from_value(&data["amount"], Unit::Quota),
-        Site::Minimax => {}
+        Site::Minimax | Site::Modelscope => {}
     }
     result
+}
+
+/// 魔搭签到状态解析（读魔粒账单，不触发签到）。
+///
+/// - `Success`/`Code` 信封不通过 → Unknown（未提交）。
+/// - 当日有 `daily_active` / `aliyun_bindlogin` 的 EARN 记录 → Signed。
+/// - 账单正常但当日没有签到记录 → Ready（可签到）。
+fn modelscope_state(body: &Value) -> State {
+    if !crate::modelscope::envelope_ok(body) {
+        return State::Unknown;
+    }
+    match crate::modelscope::daily_amount(body, &today()) {
+        Some(_) => State::Signed,
+        None => State::Ready,
+    }
 }
 
 /// MiniMax 签到状态解析（`GET signin/status` 的响应）。
@@ -668,7 +785,12 @@ fn minimax_state(body: &Value) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::get;
+    use axum::{Json, Router};
     use serde_json::json;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     /// 守卫：WorkBuddy 的 uid 是 UUID，不是数字。
     ///
@@ -857,6 +979,174 @@ mod tests {
             .is_none()
         );
         let _ = today;
+    }
+
+    /// 真 HTTP 守卫：魔搭用 Cookie 认证、status 只读账单、claim 打 login/info，
+    /// 403 判风控（Retry）而不是登录失效，到账金额从账单回读；粘贴整段 Cookie
+    /// 时只抽出 `m_session_id` 外发；账单落账延迟时重读而不是立刻判失败。
+    #[tokio::test]
+    async fn modelscope_http_claim_uses_cookie_and_reads_ledger() {
+        let day = today();
+        let claimed = Arc::new(AtomicBool::new(false));
+        let cookies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let risk = Arc::new(AtomicBool::new(false));
+        // claim 后前 `delayed` 次读账单返回空：模拟落账可见延迟，必须重读才能拿到。
+        let delayed = Arc::new(AtomicUsize::new(0));
+
+        let (c1, p1, k1, d1) = (
+            cookies.clone(),
+            paths.clone(),
+            claimed.clone(),
+            delayed.clone(),
+        );
+        let ledger_day = day.clone();
+        let risk_ledger = risk.clone();
+        let ledger = get(move |headers: HeaderMap| {
+            let (c, p, k, d, r) = (
+                c1.clone(),
+                p1.clone(),
+                k1.clone(),
+                d1.clone(),
+                risk_ledger.clone(),
+            );
+            async move {
+                c.lock()
+                    .unwrap()
+                    .push(headers["cookie"].to_str().unwrap_or("").to_string());
+                p.lock().unwrap().push("ledger".into());
+                if r.load(Ordering::SeqCst) {
+                    return (StatusCode::FORBIDDEN, Json(json!({"Success":false})));
+                }
+                if k.load(Ordering::SeqCst) {
+                    let left = d.load(Ordering::SeqCst);
+                    if left > 0 {
+                        d.store(left - 1, Ordering::SeqCst);
+                        return (
+                            StatusCode::OK,
+                            Json(json!({"Success":true,"Data":{"records":[]}})),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({"Success":true,"Data":{"records":[
+                            {"type":"EARN","gmt_created":format!("{ledger_day} 08:00:00"),
+                             "rule_key":"daily_active","total_amount":200}
+                        ]}})),
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        Json(json!({"Success":true,"Data":{"records":[]}})),
+                    )
+                }
+            }
+        });
+        let (c2, p2, k2, r2, d2) = (
+            cookies.clone(),
+            paths.clone(),
+            claimed.clone(),
+            risk.clone(),
+            delayed.clone(),
+        );
+        let login = get(move |headers: HeaderMap| {
+            let (c, p, k, r, d) = (c2.clone(), p2.clone(), k2.clone(), r2.clone(), d2.clone());
+            async move {
+                c.lock()
+                    .unwrap()
+                    .push(headers["cookie"].to_str().unwrap_or("").to_string());
+                p.lock().unwrap().push("login".into());
+                if r.load(Ordering::SeqCst) {
+                    (StatusCode::FORBIDDEN, Json(json!({"Success":false})))
+                } else {
+                    k.store(true, Ordering::SeqCst);
+                    // 第一次回读账单为空，第二次才看到签到记录
+                    d.store(1, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        Json(json!({"Success":true,"Data":{"NickName":"tester"}})),
+                    )
+                }
+            }
+        });
+        let app = Router::new()
+            .route("/openapi/v1/magicubes/transactions", ledger)
+            .route("/api/v1/users/login/info", login);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        // 粘贴整段 Cookie：其余字段（csrf_token 等）不得外发
+        let api = Api::mock(
+            Site::Modelscope,
+            "Cookie: m_session_id=ms-abc123; csrf_token=dropme",
+            &origin,
+        );
+        // 未签到：status 只读账单（不触发 login），判 Ready
+        assert_eq!(api.status().await, State::Ready);
+        assert_eq!(paths.lock().unwrap().as_slice(), ["ledger"]);
+        assert_eq!(
+            cookies.lock().unwrap().as_slice(),
+            ["m_session_id=ms-abc123"]
+        );
+
+        // claim：打 login/info 触发；第一次账单为空，重读确认到账并记金额
+        let reading = api.submit_once(&day).await.expect("应确认到账");
+        assert_eq!(
+            reading.reward.as_ref().unwrap().amount.as_f64(),
+            Some(200.0)
+        );
+        assert_eq!(
+            paths.lock().unwrap().as_slice(),
+            ["ledger", "login", "ledger", "ledger"]
+        );
+        assert!(
+            cookies
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| c == "m_session_id=ms-abc123")
+        );
+        assert_eq!(api.status().await, State::Signed);
+
+        // 403 风控：状态判 Retry，不是 Auth（不能提示用户换令牌）
+        risk.store(true, Ordering::SeqCst);
+        assert_eq!(api.status().await, State::Retry);
+        server.abort();
+    }
+
+    #[test]
+    fn modelscope_state_and_receipt() {
+        let day = today();
+        let rec = |rule: &str, amt: i64| {
+            json!({"type":"EARN","gmt_created":format!("{day} 08:00:00"),
+                   "rule_key":rule,"total_amount":amt})
+        };
+        // 账单里今日有签到规则 → Signed；只有点赞 → Ready（点赞不算签到）
+        let signed = json!({"Success":true,"Data":{"records":[
+            rec("daily_active", 200), rec("aliyun_bindlogin", 50)]}});
+        assert_eq!(modelscope_state(&signed), State::Signed);
+        let ready = json!({"Success":true,"Data":{"records":[rec("interaction_like", 2)]}});
+        assert_eq!(modelscope_state(&ready), State::Ready);
+        // 信封失败：Unknown（不提交）。账单信封正常但无 records：今日无签到记录 → Ready。
+        assert_eq!(modelscope_state(&json!({"Code":500})), State::Unknown);
+        assert_eq!(
+            modelscope_state(&json!({"Success":true,"Data":{}})),
+            State::Ready
+        );
+        // 跨日记录不算今日签到
+        let yesterday = json!({"Success":true,"Data":{"records":[
+            json!({"type":"EARN","gmt_created":"2000-01-01 08:00:00","rule_key":"daily_active","total_amount":200})]}});
+        assert_eq!(modelscope_state(&yesterday), State::Ready);
+        // 回执金额从账单取（魔粒记积分）
+        let reading = BalanceReading {
+            reward: crate::modelscope::daily_amount(&signed, &day)
+                .and_then(|a| Reward::from_value(&serde_json::json!(a), Unit::Credit)),
+            ..BalanceReading::default()
+        };
+        let reward = reading.reward.expect("应记到 250 魔粒");
+        assert_eq!(reward.amount.as_f64(), Some(250.0));
+        assert_eq!(reward.unit, Unit::Credit);
     }
 
     #[test]

@@ -61,6 +61,8 @@ pub(super) async fn api_meta(State(state): State<AppState>) -> impl IntoResponse
     meta["agentrouter_claim"] = json!(true);
     // 桌面端据此决定能否把 MiniMax Code 任务切到云端执行；旧服务端没有此字段，按不支持处理。
     meta["minimax"] = json!(true);
+    // 桌面端据此决定能否把魔搭任务切到云端执行；旧服务端没有此字段，按不支持处理。
+    meta["modelscope"] = json!(true);
     // 桌面端据此决定要不要显示「注册新账号」；旧服务端没有 register_open，按关闭处理。
     let mode = crate::settings::registration_mode(&state.pool, &state.config.registration_default)
         .await

@@ -231,3 +231,30 @@ fn minimax_requires_refresh_token() {
     check(serde_json::json!({"token": "a", "refresh_token": "rt", "login": "x".repeat(200)}))
         .expect_err("过长的 login 必须拒绝");
 }
+
+/// 守卫：魔搭接受裸 `ms-` 令牌，也要接受用户粘贴的整段 Cookie（桌面端绑定入口
+/// 明说了可以贴 Cookie）。只认裸令牌会让 Cookie 串在云端校验这一步被拒，
+/// 表现为「本机绑定成功、切云端时却报授权格式无效」。
+#[test]
+fn modelscope_accepts_bare_token_and_pasted_cookie() {
+    let kind = daily::Site::Modelscope.credential();
+    let origin = daily::Site::Modelscope.origin();
+    let check = |payload: serde_json::Value| {
+        let mut next = input(kind, payload);
+        next.origin = origin.into();
+        validate(&next)
+    };
+    check(serde_json::json!({"token": "ms-abc123"})).expect("裸 ms- 令牌必须通过");
+    check(serde_json::json!({
+        "token": "Cookie: m_session_id=ms-abc123; csrf_token=secret",
+    }))
+    .expect("粘贴整段 Cookie 必须通过");
+    check(serde_json::json!({"token": "m_session_id=\"ms-abc123\""}))
+        .expect("带引号的 m_session_id 必须通过");
+    // 认不出 m_session_id 的 Cookie 串（空格/分号残留）与多余字段都必须拒绝
+    check(serde_json::json!({"token": "csrf_token=only"}))
+        .expect_err("无 m_session_id 的串必须拒绝");
+    check(serde_json::json!({"token": "ms-abc 123"})).expect_err("含空白必须拒绝");
+    check(serde_json::json!({"token": ""})).expect_err("空令牌必须拒绝");
+    check(serde_json::json!({"token": "ms-abc123", "uid": "x"})).expect_err("多余字段必须拒绝");
+}

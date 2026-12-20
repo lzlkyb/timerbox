@@ -31,6 +31,7 @@ pub mod membership_ops;
 pub mod membership_report;
 pub mod minimax_login;
 pub mod models;
+pub mod modelscope;
 pub mod newapi;
 pub mod newapi_login;
 pub mod notices;
@@ -65,6 +66,7 @@ impl daily::Site {
             Self::WorkbuddyAi,
             Self::Xingchi,
             Self::Minimax,
+            Self::Modelscope,
             Self::Agentrouter,
             Self::AgentrouterClaim,
         ]
@@ -77,6 +79,7 @@ impl daily::Site {
             Self::WorkbuddyAi,
             Self::Xingchi,
             Self::Minimax,
+            Self::Modelscope,
             Self::Agentrouter,
             Self::AgentrouterClaim,
         ]

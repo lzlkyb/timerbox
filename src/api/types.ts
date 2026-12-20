@@ -22,7 +22,7 @@ export interface Schedule {
  * 任务类型的参数。`kind` 是判别字段（后端 `#[serde(tag = "kind")]`）。
  * 加新任务类型时在这里加一个成员，并在 TaskCard 里加一个参数编辑区。
  */
-export type DailySite = "workbuddy" | "workbuddy-ai" | "xingchi" | "minimax" | "agentrouter" | "agentrouter-claim";
+export type DailySite = "workbuddy" | "workbuddy-ai" | "xingchi" | "minimax" | "modelscope" | "agentrouter" | "agentrouter-claim";
 export interface DailyBinding { site: DailySite; accountId?: string; password?: string; target?: string; alias: string; token: string }
 /**
  * 账号密码绑定的凭据策略。

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import candidates from "../../../src-tauri/assets/sites/签到候选.json";
 import { Bell, ChevronDown, Clock3, Footprints, KeyRound, Monitor, X, CalendarCheck } from "lucide-react";
 import {
@@ -380,6 +381,7 @@ export default function TaskCreateModal({
                       <option value="workbuddy-ai">WorkBuddy 国际版</option>
                       <option value="xingchi">星驰 API</option>
                       <option value="minimax">MiniMax Code</option>
+                      <option value="modelscope">魔搭 ModelScope</option>
                       <option value="agentrouter-claim">AgentRouter · 自动领取</option>
                       <option value="agentrouter">AgentRouter · 只核验到账</option>
                     </select>
@@ -488,7 +490,7 @@ export default function TaskCreateModal({
                         });
                     }}
                   /> : <>
-                    <label className="field"><span>{agent ? "个人访问令牌" : "星驰面板访问令牌"}</span>
+                    <label className="field"><span>{agent ? "个人访问令牌" : dailySite === "modelscope" ? "魔搭访问令牌" : "星驰面板访问令牌"}</span>
                       <input key={dailySite + target} name="access" type="password" required autoComplete="off" maxLength={4096} />
                     </label>
                     {claim ? <>
@@ -496,7 +498,7 @@ export default function TaskCreateModal({
                         <input key={target} name="password" type="password" required autoComplete="off" maxLength={512} />
                       </label>
                       <p className="hint">先核对流水，未到账时自动登录领取。凭据保存在本机。</p>
-                    </> : <p className="hint">{dailySite === "agentrouter" ? "仅查询本人账号的余额与今日签到流水，不登录、不领取。需要站点允许查询个人流水的访问令牌，不能使用模型密钥。" : "仅使用本人获准用于签到的令牌。"}先只读验证，加密保存在本机。{agent ? "新任务仅在本机执行。" : "切换云端时才会上传，"}过期需重新授权。</p>}
+                    </> : <p className="hint">{dailySite === "agentrouter" ? "仅查询本人账号的余额与今日签到流水，不登录、不领取。需要站点允许查询个人流水的访问令牌，不能使用模型密钥。" : dailySite === "modelscope" ? <>粘贴从魔搭控制台生成的 ms- 访问令牌（也可贴整段 Cookie）。<button type="button" className="secondary-link" onClick={() => void openUrl("https://www.modelscope.cn/my/myaccesstoken").catch(() => onNotify("无法打开浏览器，请手动访问 https://www.modelscope.cn/my/myaccesstoken", "error"))}>去魔搭创建访问令牌</button></> : "仅使用本人获准用于签到的令牌。"}先只读验证，加密保存在本机。{agent ? "新任务仅在本机执行。" : "切换云端时才会上传，"}过期需重新授权。</p>}
                   </>}
                 </>}
               </div>}

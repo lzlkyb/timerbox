@@ -67,6 +67,14 @@ pub(crate) fn daily_payload_check(site: Site, payload: &Value) -> Result<(), Str
                 && text("uid").is_some_and(daily::valid_uid)
                 && text("domain").is_some_and(|d| !d.is_empty())
         }
+        Site::Modelscope => {
+            // 魔搭：静态 ms- 令牌，兼容整段 Cookie（只取 m_session_id，其他字段丢弃）。
+            // 与云端 credentials::validate 的魔搭分支同口径。
+            obj.len() == 1
+                && text("token")
+                    .and_then(crate::modelscope::normalize)
+                    .is_some()
+        }
         _ => obj
             .get("token")
             .and_then(Value::as_str)
@@ -461,6 +469,17 @@ pub async fn bind_daily(
     if site == Site::Minimax {
         return Err("MiniMax Code 请用设备授权登录，不支持手工填访问令牌".into());
     }
+    // 魔搭允许贴整段 Cookie：这里统一抽成裸 `m_session_id` 再校验/落盘，
+    // 其余 Cookie 字段（csrf_token 等）不保存也不外发。
+    let normalized;
+    let token = if site == Site::Modelscope {
+        normalized = crate::modelscope::normalize(token).ok_or_else(|| {
+            "请填写魔搭 ms- 访问令牌，或粘贴包含 m_session_id 的整段 Cookie".to_string()
+        })?;
+        normalized.as_str()
+    } else {
+        token
+    };
     // WorkBuddy 两版要带 uid / domain，光有令牌打不通计费接口；
     // 旧格式（只有令牌）在这里就会被明确拒绝，而不是等到执行时 401。
     let status = if site.is_workbuddy() {
@@ -1158,6 +1177,7 @@ mod tests {
                         Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
                         Site::Xingchi => json!({"enabled":true,"claimed_today":signed}),
                         Site::Minimax => unreachable!("MiniMax 不走这个 mock"),
+                        Site::Modelscope => unreachable!("魔搭不走这个 mock"),
                     };
                     let data = if claim {
                         json!({"credit":10,"amount":300})
@@ -1285,5 +1305,30 @@ mod tests {
                 .as_deref(),
             Some("me@example.org")
         );
+    }
+
+    #[test]
+    fn modelscope_static_token_payload() {
+        // 魔搭静态 ms- 令牌，以及用户粘贴的整段 Cookie（只取其中的 m_session_id）
+        daily_payload_check(Site::Modelscope, &json!({"token":"ms-abc123"}))
+            .expect("魔搭静态令牌必须通过");
+        daily_payload_check(
+            Site::Modelscope,
+            &json!({"token":"Cookie: m_session_id=ms-abc123; csrf_token=secret"}),
+        )
+        .expect("粘贴整段 Cookie 必须通过");
+        for bad in [
+            json!({"token":""}),
+            json!({"token":"has space"}),
+            json!({"token":"csrf_token=only"}),
+            json!({"token":"ms-abc123","extra":"x"}),
+            json!({"refresh_token":"rt"}),
+            json!({}),
+        ] {
+            assert!(
+                daily_payload_check(Site::Modelscope, &bad).is_err(),
+                "魔搭这个必须被拒: {bad}"
+            );
+        }
     }
 }

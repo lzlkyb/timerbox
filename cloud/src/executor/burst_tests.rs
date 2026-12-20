@@ -57,7 +57,7 @@ async fn mock_load(
             }
             Site::Agentrouter | Site::AgentrouterClaim => unreachable!(),
             Site::Xingchi => app.route("/api/v1/user/checkin", get(handle)),
-            Site::Minimax => unreachable!(),
+            Site::Minimax | Site::Modelscope => unreachable!(),
         };
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

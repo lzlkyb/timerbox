@@ -171,6 +171,22 @@ describe("新建任务弹窗", () => {
     expect(dialog()).toBeNull();
   });
 
+  it("魔搭显示专用令牌标签，并可打开访问令牌页", async () => {
+    mocks.openUrl.mockResolvedValue(undefined);
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
+    await act(async () => {
+      siteSelect.value = "modelscope";
+      siteSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(dialog()!.textContent).toContain("魔搭访问令牌");
+    expect(dialog()!.textContent).not.toContain("星驰面板访问令牌");
+    await click("去魔搭创建访问令牌");
+    expect(mocks.openUrl).toHaveBeenCalledWith("https://www.modelscope.cn/my/myaccesstoken");
+  });
+
   it("多个启用账号：多选后按账号各建一条刷步任务", async () => {
     backend.config = config({
       accounts: [
