@@ -17,6 +17,7 @@ import {
 import BaseDialog from "../../BaseDialog";
 import ConfirmDialog from "../../ConfirmDialog";
 import { durationLabel, fmtDate, fmtDateTime, monthsLabel, tierName, tierSub, yuan } from "./membershipModel";
+import { downloadBlob } from "../../download";
 import IncidentAdmin from "./IncidentAdmin";
 
 export type MembershipAdminSection = "membership" | "orders" | "codes" | "referrals" | "incidents";
@@ -133,8 +134,10 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
   const [generated, setGenerated] = useState<string[]>([]);
   const [generatedBatch, setGeneratedBatch] = useState<{ id: number; key: string } | null>(null);
   const [copiedAll, setCopiedAll] = useState(false);
+  const [generatedSaved, setGeneratedSaved] = useState(false);
   const [codes, setCodes] = useState<{ codes: AdminMembershipCode[]; summary: { unused: number; used: number; disabled: number } } | null>(null);
   const [codeBatches, setCodeBatches] = useState<AdminMembershipCodeBatch[]>([]);
+  const [batchError, setBatchError] = useState("");
   const [batchDetail, setBatchDetail] = useState<AdminCodeBatchDetail | null>(null);
   const [confirmDisableBatch, setConfirmDisableBatch] = useState<AdminMembershipCodeBatch | null>(null);
   const [batchDisableNote, setBatchDisableNote] = useState("");
@@ -213,11 +216,16 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
     try {
       const [data, batches] = await Promise.all([
         api.adminListMembershipCodes(),
-        api.adminListCodeBatches().catch(() => ({ batches: [] as AdminMembershipCodeBatch[] })),
+        // 批次接口单独容错：失败不能伪装成「没有批次」，要明确告诉管理员是加载失败
+        api
+          .adminListCodeBatches()
+          .then((r) => ({ ok: true as const, batches: r.batches ?? [] as AdminMembershipCodeBatch[], error: "" }))
+          .catch((e) => ({ ok: false as const, batches: [] as AdminMembershipCodeBatch[], error: String(e) })),
       ]);
       if (alive.current) {
         setCodes(data);
-        setCodeBatches(batches.batches ?? []);
+        setCodeBatches(batches.batches);
+        setBatchError(batches.ok ? "" : batches.error);
       }
     } catch (e) {
       setNotice({ kind: "error", text: String(e) });
@@ -549,6 +557,14 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
 
   async function createCodes(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // 原码只返回一次：上一批还没复制或下载就生成新批次，会把上一批原码从内存里冲掉
+    if (generated.length > 0 && !copiedAll && !generatedSaved) {
+      setNotice({
+        kind: "error",
+        text: "上一批兑换码还没复制或下载（原码只显示这一次）。请先保存后再生成新的一批。",
+      });
+      return;
+    }
     const months = Math.max(0, Math.round(Number(codeMonths) || 0));
     const count = Math.max(1, Math.min(500, Math.round(Number(codeCount) || 1)));
     if (months <= 0) {
@@ -590,6 +606,7 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
         setGenerated(r.codes ?? []);
         setGeneratedBatch(r.batch_id ? { id: r.batch_id, key: r.batch_key ?? "" } : null);
         setCopiedAll(false);
+        setGeneratedSaved(false);
         setNotice({
           kind: "success",
           text: `已生成 ${(r.codes ?? []).length} 个兑换码${r.batch_key ? `（批次 ${r.batch_key}）` : ""}，原码只显示这一次。`,
@@ -606,12 +623,8 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
     try {
       // 原码只在生成时返回一次：下载的是当前内存里的这批原码，之后无法从服务端取回
       const blob = new Blob([generated.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `timerbox-codes-${generatedBatch?.key || "batch"}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(blob, `timerbox-codes-${generatedBatch?.key || "batch"}.csv`);
+      setGeneratedSaved(true);
     } catch {
       setNotice({ kind: "error", text: "当前环境不支持自动下载，请手动选中兑换码复制。" });
     }
@@ -1332,7 +1345,7 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
                 <input type="number" min={0} max={50} value={codePerUserLimit} onChange={(e) => setCodePerUserLimit(e.target.value)} />
               </label>
               <label>
-                每人累计上限（天，≤365）
+                本批次每人累计上限（天，≤365）
                 <input type="number" min={1} max={365} value={codeDaysCap} onChange={(e) => setCodeDaysCap(e.target.value)} />
               </label>
               <button className="btn btn-primary btn-sm" type="submit" disabled={!!busy}>
@@ -1357,7 +1370,7 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
                 </div>
               </div>
             )}
-            <p className="membership-admin-note">用户侧入口在「云端中心 → 会员卡 → 兑换会员码」，先预览再确认；同一用户经兑换码累计获得时长不超过 365 天（批次可另设更小上限）。</p>
+            <p className="membership-admin-note">用户侧入口在「云端中心 → 会员卡 → 兑换会员码」，先预览再确认；同一用户经所有兑换码累计获得时长不超过 365 天，各批次可另设本批次每人上限（只统计本批次兑换，不占用其它批次额度）。</p>
           </div>
 
           <div className="panel cloud-list cloud-admin-panel">
@@ -1426,7 +1439,12 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
                 <RefreshCw size={14} aria-hidden="true" />刷新批次
               </button>
             </div>
-            {codeBatches.length === 0 && <p className="cloud-center-empty">还没有兑换码批次。</p>}
+            {batchError && (
+              <p className="secondary-alert" role="alert">
+                兑换码批次加载失败：{batchError}。当前云端版本可能不支持批次功能，可点「刷新批次」重试。
+              </p>
+            )}
+            {!batchError && codeBatches.length === 0 && <p className="cloud-center-empty">还没有兑换码批次。</p>}
             {codeBatches.length > 0 && (
               <div className="membership-table-wrap">
                 <table className="membership-table">
@@ -1448,7 +1466,7 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
                           {[
                             b.allowed_email ? `仅 ${b.allowed_email}` : "",
                             b.per_user_limit > 0 ? `每人 ${b.per_user_limit} 次` : "每人次数不限",
-                            `累计 ${b.user_days_cap} 天内`,
+                            `本批次每人累计 ${b.user_days_cap} 天内`,
                           ]
                             .filter(Boolean)
                             .join("；")}

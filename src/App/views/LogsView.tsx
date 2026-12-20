@@ -3,6 +3,7 @@ import { memo, useLayoutEffect, useMemo, useState } from "react";
 import { Check, CircleAlert, Download, History, Minus, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
 import type { LastRun, RunRecord, TaskConfig } from "../../api";
 import { exportRuns, type RunExportFormat } from "../../runExport";
+import { downloadBlob } from "../../download";
 import { balanceText, runVerdict, skippedStep, stepText, uncertainStep } from "../../执行明细";
 import { checkinDetail, checkinTone, retryText } from "../../checkin";
 import { useTwoStep } from "../../useTwoStep";
@@ -91,22 +92,27 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
 
   /** 导出当前筛选结果（CSV / JSON，只含脱敏展示字段） */
   const [exportNote, setExportNote] = useState("");
+  const [exporting, setExporting] = useState<"" | RunExportFormat>("");
   function exportFiltered(format: RunExportFormat) {
-    if (matches.length === 0) return;
-    const content = exportRuns(matches.map((m) => m.record), format);
-    const blob = new Blob([format === "csv" ? "\ufeff" + content : content], {
-      type: format === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8",
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    const stamp = new Date().toISOString().slice(0, 10);
-    a.href = url;
-    a.download = `timerbox-runs-${stamp}.${format}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    setExportNote(`已导出 ${matches.length} 条记录（${format.toUpperCase()}）`);
+    if (matches.length === 0 || exporting) return;
+    setExporting(format);
+    setExportNote("");
+    // 先让按钮切到「正在导出…」再序列化：日志量大时主线程会忙一小会儿，不至于看起来像没反应
+    window.setTimeout(() => {
+      try {
+        const content = exportRuns(matches.map((m) => m.record), format);
+        const blob = new Blob([format === "csv" ? "\ufeff" + content : content], {
+          type: format === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8",
+        });
+        const stamp = new Date().toISOString().slice(0, 10);
+        downloadBlob(blob, `timerbox-runs-${stamp}.${format}`);
+        setExportNote(`已导出 ${matches.length} 条记录（${format.toUpperCase()}）`);
+      } catch (e) {
+        setExportNote(`导出失败：${String(e)}`);
+      } finally {
+        setExporting("");
+      }
+    }, 0);
   }
 
   return (
@@ -122,19 +128,19 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
             className="btn btn-ghost"
             type="button"
             onClick={() => exportFiltered("csv")}
-            disabled={matches.length === 0}
+            disabled={matches.length === 0 || !!exporting}
             title="导出当前筛选结果为 CSV（不含凭据等敏感字段）"
           >
-            <Download size={16} aria-hidden="true" />导出 CSV
+            <Download size={16} aria-hidden="true" />{exporting === "csv" ? "正在导出…" : "导出 CSV"}
           </button>
           <button
             className="btn btn-ghost"
             type="button"
             onClick={() => exportFiltered("json")}
-            disabled={matches.length === 0}
+            disabled={matches.length === 0 || !!exporting}
             title="导出当前筛选结果为 JSON（不含凭据等敏感字段）"
           >
-            <Download size={16} aria-hidden="true" />导出 JSON
+            <Download size={16} aria-hidden="true" />{exporting === "json" ? "正在导出…" : "导出 JSON"}
           </button>
           {clearArmed ? (
             <button

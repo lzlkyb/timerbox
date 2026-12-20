@@ -10,6 +10,7 @@ import {
   type ServiceIncidentOverview,
 } from "../../api";
 import ConfirmDialog from "../../ConfirmDialog";
+import { downloadBlob } from "../../download";
 import { fmtDateTime, tierName } from "./membershipModel";
 
 type Notice = { kind: "success" | "error"; text: string };
@@ -348,14 +349,7 @@ export default function IncidentAdmin({ overview, onNotice }: Props) {
       try {
         const r = await api.adminExportIncidentBatch(b.id);
         const blob = new Blob([r.csv], { type: "text/csv;charset=utf-8" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `${b.batch_key.replace(/[^a-zA-Z0-9_-]/g, "_")}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        downloadBlob(blob, `${b.batch_key.replace(/[^a-zA-Z0-9_-]/g, "_")}.csv`);
         const rows = Math.max(0, r.csv.split("\n").filter((l) => l.trim()).length - 1);
         say({ kind: "success", text: `已导出 ${rows} 条补偿结果（CSV）。` });
       } catch (err) {
