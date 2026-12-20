@@ -118,6 +118,7 @@ fn settings_read_public_build_info_and_accept_older_responses() {
         assert_eq!(result["agentrouter_claim"], true);
         // 旧服务端没有 minimax 能力位时按不支持处理
         assert_eq!(result["minimax"], false);
+        assert_eq!(result["membership"], false);
         // 旧服务端不返回 register_open 时按未开放处理，不能丢掉字段变成 null
         assert_eq!(result["register_open"], false);
         if with_build {
@@ -357,6 +358,256 @@ fn backfill_runs_page_through_the_window_and_stop_at_before() {
     assert!(
         second.contains("since=1198"),
         "下一页回看一秒接着取，页边界同一秒的记录不会漏：{second}"
+    );
+}
+
+#[test]
+fn membership_for_user_and_admin_paths_expose_expected_routes_and_bodies() {
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({
+                "tier": "plus", "name": "Plus", "subtitle": "个人版", "status": "active",
+                "current_period_end": 1800000000, "membership_enabled": true,
+                "entitlements": {"cloud_tasks": 15}, "usage": {"cloud_tasks": 2}
+            })
+            .to_string(),
+        )
+    });
+    let status = client.app_membership().unwrap();
+    assert_eq!(status.tier, "plus");
+    assert_eq!(status.entitlements.cloud_tasks, 15);
+    assert_eq!(status.usage.cloud_tasks, 2);
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "GET");
+    assert_eq!(req.target, "/api/app/membership");
+    assert_eq!(req.authorization, "Bearer device-token");
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"plans": [{"tier": "plus", "name": "Plus", "periods": [{"months": 1, "price_cents": 1990}]}]})
+                .to_string(),
+        )
+    });
+    let plans = client.app_membership_plans().unwrap();
+    assert_eq!(plans[0].periods[0].price_cents, 1990);
+    assert_eq!(got.recv().unwrap().target, "/api/app/membership/plans");
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"order_no": "TB1", "tier": "plus", "months": 1, "pay_cents": 1297, "status": "pending"})
+                .to_string(),
+        )
+    });
+    let order = client.app_create_order("plus", 1, "idem-1").unwrap();
+    assert_eq!(order.pay_cents, 1297);
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/api/app/billing/orders");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["tier"], "plus");
+    assert_eq!(body["months"], 1);
+    assert_eq!(body["idem_key"], "idem-1");
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"tier": "plus", "months": 1, "new_period_end": 1800000000, "already_redeemed": false})
+                .to_string(),
+        )
+    });
+    let preview = client.app_redeem_preview("AB12CD34").unwrap();
+    assert_eq!(preview.new_period_end, 1800000000);
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/membership/redeem/preview");
+    assert_eq!(
+        serde_json::from_str::<Value>(&req.body).unwrap()["code"],
+        "AB12CD34"
+    );
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"tier": "plus", "months": 1, "new_period_end": 1800000000, "already_redeemed": false})
+                .to_string(),
+        )
+    });
+    client.app_redeem("AB12CD34").unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/api/app/membership/redeem");
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"order_no": "TB1", "status": "paid"}).to_string(),
+        )
+    });
+    let order = client.app_order("TB1").unwrap();
+    assert_eq!(order.status, "paid");
+    assert_eq!(got.recv().unwrap().target, "/api/app/billing/orders/TB1");
+
+    let (client, got) = fake_cloud(|_| (200, json!({"ok": true}).to_string()));
+    client.app_cancel_order("TB1").unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/api/app/billing/orders/TB1/cancel");
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"ok": true, "changed": true, "unread": 0}).to_string(),
+        )
+    });
+    client.app_read_all_notices().unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/notices/read-all");
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"notices": [{"id": 3, "title": "t", "body": "b"}], "unread": 1}).to_string(),
+        )
+    });
+    let page = client.app_notices().unwrap();
+    assert_eq!(page.notices[0].id, 3);
+    assert_eq!(page.unread, 1);
+    assert_eq!(got.recv().unwrap().target, "/api/app/notices");
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"ok": true, "changed": true, "unread": 0}).to_string(),
+        )
+    });
+    let mark = client.app_mark_notice_read(7).unwrap();
+    assert!(mark.changed);
+    assert_eq!(mark.unread, 0);
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/api/app/notices/7/read");
+}
+
+#[test]
+fn admin_membership_and_billing_routes_encode_query_and_paths() {
+    let (client, got) =
+        fake_cloud(|_| (200, json!({"codes": ["AAAA1111"], "count": 1}).to_string()));
+    let out = client
+        .admin_membership_codes("plus", 1, 0, 1, 0, "活动")
+        .unwrap();
+    assert_eq!(out["count"], 1);
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/api/app/admin/membership/codes");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["tier"], "plus");
+    assert_eq!(body["note"], "活动");
+    assert_eq!(body["expires_at"], 0);
+
+    let (client, got) = fake_cloud(|_| (200, json!({"orders": []}).to_string()));
+    client.admin_billing_orders("lin@example.com").unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(
+        req.target,
+        "/api/app/admin/billing/orders?q=lin%40example%2Ecom"
+    );
+
+    let (client, got) = fake_cloud(|_| (200, json!({"orders": []}).to_string()));
+    client.admin_billing_orders("").unwrap();
+    assert_eq!(got.recv().unwrap().target, "/api/app/admin/billing/orders");
+
+    let (client, got) = fake_cloud(|_| (200, json!({"unmatched": []}).to_string()));
+    client.admin_unmatched().unwrap();
+    assert_eq!(
+        got.recv().unwrap().target,
+        "/api/app/admin/billing/unmatched"
+    );
+
+    let (client, got) = fake_cloud(|_| (200, json!({"ok": true}).to_string()));
+    client.admin_ignore_unmatched(9, "重复流水").unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/billing/unmatched/9/ignore");
+    assert_eq!(
+        serde_json::from_str::<Value>(&req.body).unwrap()["note"],
+        "重复流水"
+    );
+
+    let (client, got) = fake_cloud(|_| (200, json!({"ok": true, "disabled": 1}).to_string()));
+    client.admin_disable_code("abcd1234efgh").unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/api/app/admin/membership/codes/disable");
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"ok": true, "granted": 2, "skipped": 0}).to_string(),
+        )
+    });
+    client
+        .admin_grant_batch("comp_2026", "starter", 1, 0, &[2, 3], "故障补偿")
+        .unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/membership/grants");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["batch_key"], "comp_2026");
+    assert_eq!(body["tenant_ids"], json!([2, 3]));
+    assert_eq!(body["reason"], "故障补偿");
+
+    let (client, got) = fake_cloud(|_| (200, json!({"codes": [], "summary": {}}).to_string()));
+    client.admin_membership_code_list().unwrap();
+    assert_eq!(got.recv().unwrap().method, "GET");
+
+    let (client, got) = fake_cloud(|_| (200, json!({"ok": true, "refund_no": "RF1"}).to_string()));
+    let r = client
+        .admin_record_refund("TB/1", 1997, "ALI1", "用户申请")
+        .unwrap();
+    assert_eq!(r["refund_no"], "RF1");
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/billing/orders/TB%2F1/refund");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["amount_cents"], 1997);
+    assert_eq!(body["channel_refund_no"], "ALI1");
+    assert_eq!(body["note"], "用户申请");
+
+    let (client, got) = fake_cloud(|_| (200, json!({"ok": true}).to_string()));
+    client.admin_link_unmatched(9, "TB1", "补单").unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/billing/unmatched/9/link");
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(body["order_no"], "TB1");
+    assert_eq!(body["note"], "补单");
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"cutoff": 1700000000, "eligible": [2, 3], "already_granted": 1, "granted": 0, "skipped": 0, "dry_run": true})
+                .to_string(),
+        )
+    });
+    let out = client.admin_launch_gift(true).unwrap();
+    assert_eq!(out["eligible"], json!([2, 3]));
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/membership/launch-gift");
+    assert_eq!(
+        serde_json::from_str::<Value>(&req.body).unwrap()["dry_run"],
+        true
+    );
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"ok": true, "membership_enabled": true}).to_string(),
+        )
+    });
+    client.admin_set_membership(true).unwrap();
+    let req = got.recv().unwrap();
+    assert_eq!(req.target, "/api/app/admin/membership/settings");
+    assert_eq!(
+        serde_json::from_str::<Value>(&req.body).unwrap()["enabled"],
+        true
     );
 }
 

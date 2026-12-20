@@ -401,6 +401,8 @@ export interface CloudMeta {
   registration: "invite" | "open" | "closed";
   /** 云端当前是否开放自助注册。旧服务端没有这个字段，按未开放处理。 */
   register_open?: boolean;
+  /** 云端是否支持会员中心（旧服务端没有这个字段，按不支持处理）。 */
+  membership?: boolean;
   revision?: string | null;
   built_at?: string | null;
 }
@@ -462,6 +464,10 @@ export interface AppCloudDashboard {
   cloud_run_quota?: { used: number; limit: number; timezone: string } | null;
   email: string;
   is_admin: boolean;
+  /** 会员状态、额度与用量（方案 §8 可选字段；旧服务端没有，按未提供处理）。 */
+  membership?: MembershipStatus | null;
+  /** 未读站内通知条数（旧服务端没有，按 0 处理）。 */
+  unread_notices?: number;
   /** 云端是否提供桌面管理接口；旧服务没有这个字段，不要当成 true。 */
   admin_api?: boolean;
   tasks: {
@@ -541,6 +547,12 @@ export interface CloudAdminTenant {
   /** 服务端附带的中文来源；旧服务端不返回。 */
   source_label?: string;
   created_at: number;
+  /** `tenants.plan` 原始值；旧服务端不返回。 */
+  plan?: string;
+  /** 有效档位（`plan` 与有效订阅中较高者）；旧服务端不返回。 */
+  tier?: string;
+  /** 有效订阅到期时间（Unix 秒）；没有有效订阅为 null。 */
+  current_period_end?: number | null;
 }
 
 export interface CloudAdminSite {
@@ -576,6 +588,194 @@ export interface CloudAdminOverview {
   stats?: CloudAdminStats;
   trends?: CloudAdminDay[];
   workers?: CloudAdminWorker[];
+  /** 会员开关（`settings.membership_enabled`）；旧服务端不返回。 */
+  membership_enabled?: boolean;
+  /** 商业概览；旧服务端不返回。 */
+  business?: CloudAdminBusiness;
+  /** 首发赠送批次进度；旧服务端不返回。 */
+  launch_gift?: CloudAdminLaunchGift;
+}
+
+export interface CloudAdminPlanCount {
+  tier: string;
+  count: number;
+}
+
+export interface CloudAdminBusiness {
+  active_paid: number;
+  legacy: number;
+  new_paid_30d: number;
+  paid_30d_cents: number;
+  refunds_30d_cents: number;
+  refunds_30d: number;
+  expiring_7d: number;
+  unmatched_pending: number;
+  paid_subs: number;
+  plan_counts: CloudAdminPlanCount[];
+  window_days: number;
+}
+
+export interface CloudAdminLaunchGift {
+  batch_key: string;
+  cutoff: number | null;
+  granted: number;
+  failed: number;
+  last_at: number | null;
+}
+
+/** 会员档位额度与用量（`/api/app/membership` 与 dashboard.membership 同形）。 */
+export interface MembershipEntitlements {
+  cloud_tasks: number;
+  cloud_accounts: number;
+  devices: number;
+  daily_cloud_runs: number;
+  log_retention_days: number;
+  webhook: boolean;
+  batch_create: boolean;
+  support_hours: number;
+}
+
+export interface MembershipDailyRuns {
+  used: number;
+  limit: number;
+  timezone: string;
+  reset_at: number;
+}
+
+export interface MembershipUsage {
+  cloud_tasks: number;
+  cloud_accounts: number;
+  devices: number;
+  daily_cloud_runs: MembershipDailyRuns;
+}
+
+export interface MembershipStatus {
+  tier: string;
+  name: string;
+  subtitle: string;
+  status: string;
+  current_period_end: number | null;
+  subscription_tier?: string | null;
+  subscription_source?: string | null;
+  subscription_source_ref?: string | null;
+  first_purchase_used?: boolean;
+  auto_renew?: boolean;
+  membership_enabled: boolean;
+  /** 支付宝个人收款码图片（data URL）；云端没配时为 null。 */
+  alipay_qr?: string | null;
+  entitlements: MembershipEntitlements;
+  usage: MembershipUsage;
+}
+
+export interface MembershipPlanPeriod {
+  months: number;
+  price_cents: number;
+  first_price_cents: number | null;
+}
+
+export interface MembershipPlan {
+  tier: string;
+  name: string;
+  subtitle: string;
+  monthly_price_cents: number;
+  max_tasks: number;
+  max_accounts: number;
+  max_devices: number;
+  daily_runs: number;
+  log_retention_days: number;
+  webhook: boolean;
+  batch_create: boolean;
+  support_hours: number;
+  sort_order: number;
+  periods: MembershipPlanPeriod[];
+}
+
+export interface BillingOrder {
+  order_no: string;
+  tier: string;
+  tier_name: string;
+  tier_subtitle: string;
+  months: number;
+  channel: string;
+  list_price_cents: number;
+  pay_cents: number;
+  price_kind: "first" | "regular" | string;
+  status: "pending" | "paid" | "expired" | "cancelled" | "refunded" | string;
+  created_at: number;
+  expires_at: number;
+  paid_at: number | null;
+  remaining_seconds: number;
+}
+
+export interface MembershipNotice {
+  id: number;
+  kind: string;
+  title: string;
+  body: string;
+  created_at: number;
+  read_at: number | null;
+}
+
+export interface MembershipNoticePage {
+  notices: MembershipNotice[];
+  unread: number;
+}
+
+export interface RedeemPreview {
+  tier: string;
+  name: string;
+  subtitle: string;
+  months: number;
+  days: number;
+  add_days: number;
+  current_period_end: number | null;
+  new_period_end: number;
+  already_redeemed: boolean;
+}
+
+export interface AdminBillingOrder {
+  order_no: string;
+  tenant_id: number;
+  email: string;
+  tier: string;
+  tier_name: string;
+  tier_subtitle: string;
+  months: number;
+  list_price_cents: number;
+  pay_cents: number;
+  price_kind: string;
+  status: string;
+  pay_trade_no: string;
+  created_at: number;
+  paid_at: number | null;
+}
+
+export interface AdminUnmatchedTxn {
+  id: number;
+  trade_no: string;
+  amount_cents: number;
+  trans_dt: string;
+  other_account: string;
+  type_tag: string;
+  reason: string;
+  status: string;
+  linked_order_no: string | null;
+  note: string;
+  created_at: number;
+}
+
+export interface AdminMembershipCode {
+  id: string;
+  batch: string;
+  tier: string;
+  days: number;
+  months: number;
+  expires_at: number;
+  status: string;
+  note: string;
+  created_at: number;
+  used_at: number | null;
+  used_by: number | null;
 }
 
 export interface CloudAdminStats {

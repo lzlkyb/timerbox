@@ -32,8 +32,9 @@ pub mod client_ip;
 mod session;
 
 mod app_admin;
-mod app_api;
+pub(crate) mod app_api;
 mod console;
+mod membership_admin;
 
 mod api;
 
@@ -68,6 +69,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/runs", get(api_runs))
         .merge(app_api::routes())
         .merge(app_admin::routes())
+        .merge(membership_admin::routes())
         .route("/api/device/pair", post(api_pair))
         .route("/api/device/snapshot", post(api_snapshot))
         .route("/api/device/heartbeat", post(api_heartbeat))
@@ -79,6 +81,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/invite", post(admin_new_invite))
         .route("/admin/tenant/{id}/password", post(admin_password))
         .route("/metrics", get(metrics))
+        .merge(crate::web_billing::routes())
         .merge(crate::web_exec::routes())
         .merge(crate::web_ai::routes())
         .merge(crate::web_notify::routes())

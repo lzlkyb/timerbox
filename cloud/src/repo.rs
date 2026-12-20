@@ -174,7 +174,7 @@ pub const REGISTER_SOURCE_SQL: &str = "CASE \
 /// 管理端：列租户。故意不带密码哈希与任何凭据；只给管理端 handler 调用。
 pub async fn admin_list_tenants(pool: &SqlitePool) -> Result<Vec<TenantSummary>> {
     let sql = format!(
-        "SELECT t.id, t.email, t.is_admin, t.status, t.created_at, {} AS source \
+        "SELECT t.id, t.email, t.is_admin, t.status, t.created_at, {} AS source, t.plan \
          FROM tenants t ORDER BY t.id",
         REGISTER_SOURCE_SQL
     );

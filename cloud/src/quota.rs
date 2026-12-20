@@ -1,16 +1,20 @@
 //! 套餐与配额：防止一个租户把整台服务器占满。
 //!
-//! 三档：invite（邀请制老用户，最宽松）、free（开放注册的默认档）、pro（留给以后）。
+//! 有效额度来自 `membership::effective_limits_in`（档位 + 有效订阅 + 历史权益 + 会员开关）。
+//! `limits(plan)` 只是按套餐编码查表（供不拿数据库的调用点用），未知套餐按 Free，不授予高额度。
+//!
 //! 配额在写入处检查：快照里的任务数、上传的凭据数、每天新建的云端作业数。
 
-use anyhow::Result;
 use chrono::{DateTime, NaiveDate, TimeZone};
 use chrono_tz::Tz;
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
+use anyhow::Result;
+
+use crate::membership::{self, Tier};
 use crate::models::TenantId;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// 租户下任务镜像总数
     pub tasks: i64,
@@ -18,28 +22,28 @@ pub struct Limits {
     pub credentials: i64,
     /// 每天新建的云端作业数
     pub cloud_runs: i64,
+    /// 绑定设备数（后续批次接入拦截）
+    pub devices: i64,
+    /// 明细日志保留天数
+    pub log_retention_days: i64,
+    /// 是否允许 Webhook 通知渠道
+    pub webhook: bool,
+    /// 是否允许多账号批量创建与错峰
+    pub batch_create: bool,
+    /// 人工支持时效（小时），0 = 无
+    pub support_hours: i64,
 }
 
+/// 按套餐编码查额度。未知套餐或缺失按 Free；兼容 `invite` 旧值（迁移前）。
 pub fn limits(plan: &str) -> Limits {
-    match plan {
-        "free" => Limits {
-            tasks: 10,
-            credentials: 5,
-            cloud_runs: 30,
-        },
-        "pro" => Limits {
-            tasks: 50,
-            credentials: 20,
-            cloud_runs: 300,
-        },
-        _ => Limits {
-            tasks: 100,
-            credentials: 50,
-            cloud_runs: 500,
-        },
-    }
+    let tier = match plan {
+        "invite" => Tier::LegacyInvite,
+        _ => Tier::from_plan(plan).unwrap_or(Tier::Free),
+    };
+    tier.limits()
 }
 
+/// 租户 `tenants.plan` 字段（不做有效订阅计算）。
 pub async fn plan_of(pool: &SqlitePool, tenant: TenantId) -> Result<String> {
     let row: Option<(String,)> = sqlx::query_as("SELECT plan FROM tenants WHERE id = ?")
         .bind(tenant.0)
@@ -48,43 +52,138 @@ pub async fn plan_of(pool: &SqlitePool, tenant: TenantId) -> Result<String> {
     Ok(row.map(|(p,)| p).unwrap_or_else(|| "free".into()))
 }
 
+/// 租户的有效额度：档位 + 有效订阅 + 历史权益 + 会员开关。
 pub async fn for_tenant(pool: &SqlitePool, tenant: TenantId) -> Result<Limits> {
-    Ok(limits(&plan_of(pool, tenant).await?))
+    let mut conn = pool.acquire().await?;
+    effective_limits_in(&mut conn, tenant, chrono::Utc::now().timestamp()).await
+}
+
+/// 在已有连接 / 事务里算有效额度（避免检查时另开连接看不到事务里的写入）。
+pub async fn effective_limits_in(
+    conn: &mut SqliteConnection,
+    tenant: TenantId,
+    now: i64,
+) -> Result<Limits> {
+    membership::effective_limits_in(conn, tenant, now).await
+}
+
+/// 配额不足的结构化错误（方案 §8）：`code` 稳定、`error` 可读，附带当前用量、
+/// 上限与建议升级到的档位。旧客户端只读 `error` 字段，不受影响。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotaExceeded {
+    pub code: &'static str,
+    pub error: String,
+    pub used: i64,
+    pub limit: i64,
+    pub required_tier: &'static str,
+}
+
+impl QuotaExceeded {
+    /// 写进 JSON 响应的形状：`{"code","error","used","limit","required_tier"}`。
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "code": self.code,
+            "error": self.error,
+            "used": self.used,
+            "limit": self.limit,
+            "required_tier": self.required_tier,
+        })
+    }
+}
+
+impl std::fmt::Display for QuotaExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.error)
+    }
+}
+
+impl std::error::Error for QuotaExceeded {}
+
+/// 当前档位之上、能解决这次超限的最近付费档。
+fn next_paid_tier(tier: Tier) -> &'static str {
+    match tier {
+        Tier::Free => "starter",
+        Tier::Starter => "plus",
+        Tier::Plus => "pro",
+        Tier::Pro | Tier::Max | Tier::LegacyPro | Tier::LegacyInvite => "max",
+    }
+}
+
+fn quota_failure(code: &'static str, error: String) -> QuotaExceeded {
+    QuotaExceeded {
+        code,
+        error,
+        used: 0,
+        limit: 0,
+        required_tier: "starter",
+    }
 }
 
 /// 再加 `adding` 条凭据会不会超。已经存在的主体算覆盖，不占新名额。
-pub async fn check_credentials(pool: &SqlitePool, tenant: TenantId, adding: i64) -> Result<()> {
-    let lim = for_tenant(pool, tenant).await?;
+pub async fn check_credentials(
+    pool: &SqlitePool,
+    tenant: TenantId,
+    adding: i64,
+) -> std::result::Result<(), QuotaExceeded> {
+    let now = chrono::Utc::now().timestamp();
+    let lim = for_tenant(pool, tenant)
+        .await
+        .map_err(|e| quota_failure("quota_check_failed", format!("读取套餐额度失败：{e}")))?;
     let (used,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM credentials WHERE tenant_id = ?")
         .bind(tenant.0)
         .fetch_one(pool)
-        .await?;
+        .await
+        .map_err(|e| quota_failure("quota_check_failed", format!("读取凭据用量失败：{e}")))?;
     if used + adding > lim.credentials {
-        anyhow::bail!("凭据数量超过当前套餐上限（{} 条）", lim.credentials);
+        let tier = membership::effective_tier(pool, tenant, now)
+            .await
+            .unwrap_or(Tier::Free);
+        return Err(QuotaExceeded {
+            code: "cloud_account_limit_reached",
+            error: format!(
+                "云端账号（凭据）已达当前套餐上限（{} 条），可删除不用的凭据或升级会员",
+                lim.credentials
+            ),
+            used,
+            limit: lim.credentials,
+            required_tier: next_paid_tier(tier),
+        });
     }
     Ok(())
 }
 
 /// 整份替换某台设备的快照后，租户的任务总数会不会超。
 pub async fn check_tasks(
-    db: &mut sqlx::SqliteConnection,
+    db: &mut SqliteConnection,
     tenant: TenantId,
     device_id: i64,
     incoming: i64,
-) -> Result<()> {
-    let plan: String = sqlx::query_scalar("SELECT plan FROM tenants WHERE id = ?")
-        .bind(tenant.0)
-        .fetch_one(&mut *db)
-        .await?;
-    let lim = limits(&plan);
+) -> std::result::Result<(), QuotaExceeded> {
+    let now = chrono::Utc::now().timestamp();
+    let lim = effective_limits_in(db, tenant, now)
+        .await
+        .map_err(|e| quota_failure("quota_check_failed", format!("读取套餐额度失败：{e}")))?;
     let (others,): (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE tenant_id = ? AND device_id != ?")
             .bind(tenant.0)
             .bind(device_id)
-            .fetch_one(db)
-            .await?;
+            .fetch_one(&mut *db)
+            .await
+            .map_err(|e| quota_failure("quota_check_failed", format!("读取任务用量失败：{e}")))?;
     if others + incoming > lim.tasks {
-        anyhow::bail!("任务数量超过当前套餐上限（{} 个）", lim.tasks);
+        let tier = membership::effective_tier_in(db, tenant, now)
+            .await
+            .unwrap_or(Tier::Free);
+        return Err(QuotaExceeded {
+            code: "cloud_task_limit_reached",
+            error: format!(
+                "云端任务已达当前套餐上限（{} 个），可切换回本地、删除任务或升级会员",
+                lim.tasks
+            ),
+            used: others + incoming,
+            limit: lim.tasks,
+            required_tier: next_paid_tier(tier),
+        });
     }
     Ok(())
 }
@@ -125,6 +224,17 @@ pub async fn cloud_runs_used(
     now: i64,
 ) -> Result<i64> {
     let (day_start, day_end) = day_window(timezone, now);
+    let mut conn = pool.acquire().await?;
+    cloud_runs_used_in(&mut conn, tenant, day_start, day_end).await
+}
+
+/// 事务内查询某业务日时段已用额度（`day_window` 给出的半开区间）。
+pub async fn cloud_runs_used_in(
+    db: &mut SqliteConnection,
+    tenant: TenantId,
+    day_start: i64,
+    day_end: i64,
+) -> Result<i64> {
     let (used,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM cloud_jobs \
          WHERE tenant_id = ? AND created_at >= ? AND created_at < ? AND trigger <> 'handoff'",
@@ -132,7 +242,7 @@ pub async fn cloud_runs_used(
     .bind(tenant.0)
     .bind(day_start)
     .bind(day_end)
-    .fetch_one(pool)
+    .fetch_one(&mut *db)
     .await?;
     Ok(used)
 }
@@ -155,8 +265,10 @@ mod tests {
 
     #[test]
     fn free_plan_is_the_tightest() {
-        assert!(limits("free").tasks < limits("invite").tasks);
+        assert!(limits("free").tasks < limits("legacy_invite").tasks);
         assert!(limits("pro").credentials > limits("free").credentials);
+        // 未知套餐按 Free，不授予宽额度
+        assert_eq!(limits("nonsense").tasks, limits("free").tasks);
     }
 
     #[test]

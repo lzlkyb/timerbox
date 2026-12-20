@@ -175,6 +175,15 @@ export default function App() {
               onClick={() => navigate("cloud")}
             >
               <Cloud size={15} aria-hidden="true" />云端
+              {cloud.dashboard && (cloud.dashboard.unread_notices ?? 0) > 0 ? (
+                <span
+                  className="membership-unread"
+                  aria-label={`${cloud.dashboard.unread_notices} 条未读通知`}
+                  title={`${cloud.dashboard.unread_notices} 条未读通知`}
+                >
+                  {(cloud.dashboard.unread_notices ?? 0) > 99 ? "99+" : cloud.dashboard.unread_notices}
+                </span>
+              ) : null}
             </button>
             <div className="theme-switch" role="group" aria-label="界面主题">
               {THEME_MODES.map((m) => {
@@ -401,6 +410,7 @@ export default function App() {
           <CloudCenterView onViewCloudTasks={() => { navigate("plan"); setFocusTask({ cloud: true }); }}
             active={view === "cloud"}
             cloud={cloud}
+            onNotify={notify}
           />
             </>
           )}

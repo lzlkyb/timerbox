@@ -158,7 +158,7 @@ pub async fn create_tenant(
     password: &str,
     is_admin: bool,
 ) -> Result<TenantId> {
-    create_tenant_with_plan(pool, email, password, is_admin, "invite").await
+    create_tenant_with_plan(pool, email, password, is_admin, "free").await
 }
 
 /// 建租户并指定套餐。套餐决定任务、凭据、每日云端执行的配额（见 `quota.rs`）。
@@ -332,8 +332,9 @@ pub async fn join_with_invite(
     if expires_at < now {
         bail!("邀请码已过期，请向管理员要一个新的");
     }
+    // 新加入的用户按新档位 Free 建号；旧 `invite` 值已迁移为 `legacy_invite`（历史权益）。
     let res = sqlx::query(
-        "INSERT INTO tenants (email, password_hash, is_admin, created_at) VALUES (?, ?, 0, ?)",
+        "INSERT INTO tenants (email, password_hash, is_admin, plan, created_at) VALUES (?, ?, 0, 'free', ?)",
     )
     .bind(&email)
     .bind(hash)

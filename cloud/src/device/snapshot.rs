@@ -100,7 +100,9 @@ pub async fn snapshot_with_handoffs(
     // 与执行器领取使用同一个写事务边界，先停止新领取再检查在途作业。
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     // 两台设备同时上传时，后取得写锁的一方必须看见前一份快照占用的名额。
-    crate::quota::check_tasks(&mut tx, auth.tenant, auth.device_id, tasks.len() as i64).await?;
+    crate::quota::check_tasks(&mut tx, auth.tenant, auth.device_id, tasks.len() as i64)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.error))?;
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT local_id, receipt FROM device_handoffs WHERE tenant_id=? AND device_id=?",
     )

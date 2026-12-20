@@ -26,6 +26,10 @@ pub async fn connect(path: &Path) -> Result<SqlitePool> {
         .connect_with(opts)
         .await?;
     run_migrations(&pool).await?;
+    // 套餐展示表：幂等写入默认档位；管理员手改过的行不覆盖。
+    if let Err(e) = crate::membership::seed_plans(&pool).await {
+        tracing::warn!("写入默认套餐定义失败: {e:#}");
+    }
     Ok(pool)
 }
 

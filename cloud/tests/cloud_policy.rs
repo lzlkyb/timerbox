@@ -67,6 +67,10 @@ async fn free_plan_quotas_are_enforced() {
         .execute(&t.pool)
         .await
         .unwrap();
+    // 会员开关打开后，Free 档按新方案 1 任务 / 3 账号 / 30 次执行。
+    settings::set(&t.pool, timerbox_cloud::membership::ENABLED, "1")
+        .await
+        .unwrap();
     let dev = cloud_device(&t, "site-checkin", Some("conn-1")).await;
     let limit = timerbox_cloud::quota::limits("free").credentials;
     for i in 0..limit {

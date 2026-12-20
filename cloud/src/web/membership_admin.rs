@@ -1,0 +1,397 @@
+//! 管理员会员运营接口（方案 §8 / §10）：兑换码、赠送批次、首发赠送、待认领流水、
+//! 人工关联、退款登记、会员开关，以及订单/兑换码查询。
+//!
+//! 权限与 [super::app_admin] 相同：每次请求按会话里的 `is_admin` 在服务端校验；
+//! 所有动作复用 [crate::membership_ops] 的库函数（事务、幂等、审计都在那边）。
+
+use super::app_api::AppAuth;
+use super::*;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use serde::Deserialize;
+use serde_json::json;
+
+pub(super) fn routes() -> axum::Router<AppState> {
+    axum::Router::new()
+        .route(
+            "/api/app/admin/membership/codes",
+            get(list_codes).post(create_codes),
+        )
+        .route(
+            "/api/app/admin/membership/codes/disable",
+            post(disable_code),
+        )
+        .route("/api/app/admin/membership/grants", post(grant_batch))
+        .route("/api/app/admin/membership/launch-gift", post(launch_gift))
+        .route("/api/app/admin/membership/settings", post(set_membership))
+        .route("/api/app/admin/billing/orders", get(list_orders))
+        .route("/api/app/admin/billing/unmatched", get(list_unmatched))
+        .route(
+            "/api/app/admin/billing/unmatched/{id}/link",
+            post(link_unmatched),
+        )
+        .route(
+            "/api/app/admin/billing/unmatched/{id}/ignore",
+            post(ignore_unmatched),
+        )
+        .route(
+            "/api/app/admin/billing/orders/{no}/refund",
+            post(record_refund),
+        )
+}
+
+fn json_error(status: StatusCode, message: &str) -> Response {
+    (status, axum::Json(json!({"error": message}))).into_response()
+}
+
+fn require_admin(auth: &Auth) -> Result<(), Response> {
+    if auth.is_admin {
+        Ok(())
+    } else {
+        Err(json_error(StatusCode::FORBIDDEN, "需要管理员权限"))
+    }
+}
+
+fn bad_request(message: impl Into<String>) -> Response {
+    json_error(StatusCode::BAD_REQUEST, &message.into())
+}
+
+#[derive(Deserialize)]
+struct LimitQuery {
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    q: Option<String>,
+}
+
+async fn list_orders(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Query(q): Query<LimitQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::membership_report::recent_orders(
+        &state.pool,
+        q.q.as_deref().unwrap_or(""),
+        q.limit.unwrap_or(100),
+    )
+    .await
+    {
+        Ok(rows) => axum::Json(json!({"orders": rows})).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取订单失败"),
+    }
+}
+
+async fn list_unmatched(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Query(q): Query<LimitQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::membership_report::unmatched_list(&state.pool, q.limit.unwrap_or(100)).await {
+        Ok(rows) => axum::Json(json!({"unmatched": rows})).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取待认领流水失败"),
+    }
+}
+
+async fn list_codes(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Query(q): Query<LimitQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::membership_report::codes_list(&state.pool, q.limit.unwrap_or(200)).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取兑换码失败"),
+    }
+}
+
+#[derive(Deserialize)]
+struct CreateCodesRequest {
+    tier: String,
+    #[serde(default)]
+    months: i64,
+    #[serde(default)]
+    days: i64,
+    #[serde(default = "default_count")]
+    count: u32,
+    /// 兑换截止时间（Unix 秒；0 = 长期有效）
+    #[serde(default)]
+    expires_at: i64,
+    #[serde(default)]
+    note: String,
+}
+
+fn default_count() -> u32 {
+    1
+}
+
+/// 生成兑换码：原码只在本次响应里返回一次。
+async fn create_codes(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<CreateCodesRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let Some(tier) = crate::membership::Tier::from_plan(req.tier.trim()) else {
+        return bad_request("套餐不存在");
+    };
+    if req.months <= 0 && req.days <= 0 {
+        return bad_request("必须指定时长（月数或天数）");
+    }
+    if req.months < 0 || req.days < 0 {
+        return bad_request("时长不能为负");
+    }
+    if req.count == 0 || req.count > 500 {
+        return bad_request("生成数量需在 1–500 之间");
+    }
+    let spec = crate::membership_ops::CodeBatch {
+        operator: &auth.email,
+        tier,
+        months: req.months,
+        days: req.days,
+        count: req.count,
+        expires_at: req.expires_at,
+        note: req.note.trim(),
+    };
+    match crate::membership_ops::create_code_batch(&state.pool, spec).await {
+        Ok(codes) => axum::Json(json!({"codes": codes, "count": codes.len()})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct DisableCodeRequest {
+    /// 摘要前缀（列表里的 `id`，12 位）
+    id: String,
+}
+
+async fn disable_code(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<DisableCodeRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let prefix = req.id.trim();
+    if prefix.len() < 8 || prefix.len() > 64 || !prefix.chars().all(|c| c.is_ascii_hexdigit()) {
+        return bad_request("兑换码标识无效");
+    }
+    match crate::membership_ops::disable_code(&state.pool, &auth.email, prefix).await {
+        Ok(n) => axum::Json(json!({"ok": true, "disabled": n})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct GrantRequest {
+    batch_key: String,
+    tier: String,
+    #[serde(default)]
+    months: i64,
+    #[serde(default)]
+    days: i64,
+    tenant_ids: Vec<i64>,
+    reason: String,
+}
+
+/// 批量赠送/补偿（方案 §3.12）：按 `(batch_key, tenant_id)` 幂等，重跑不重复加时长。
+async fn grant_batch(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<GrantRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let key = req.batch_key.trim();
+    if key.is_empty() || key.len() > 80 {
+        return bad_request("批次标识需在 1–80 个字符");
+    }
+    let Some(tier) = crate::membership::Tier::from_plan(req.tier.trim()) else {
+        return bad_request("套餐不存在");
+    };
+    if !matches!(
+        tier,
+        crate::membership::Tier::Starter
+            | crate::membership::Tier::Plus
+            | crate::membership::Tier::Pro
+            | crate::membership::Tier::Max
+    ) {
+        return bad_request("批量赠送只支持付费档");
+    }
+    if req.months <= 0 && req.days <= 0 {
+        return bad_request("必须指定时长（月数或天数）");
+    }
+    if req.months < 0 || req.days < 0 {
+        return bad_request("时长不能为负");
+    }
+    if req.reason.trim().is_empty() {
+        return bad_request("赠送/补偿必须填写原因");
+    }
+    if req.tenant_ids.is_empty() || req.tenant_ids.len() > 2000 {
+        return bad_request("请选择 1–2000 个租户");
+    }
+    let reason: String = req.reason.trim().chars().take(200).collect();
+    match crate::membership_ops::grant_batch(
+        &state.pool,
+        crate::membership_ops::GrantBatch {
+            operator: &auth.email,
+            batch_key: key,
+            tier,
+            months: req.months,
+            days: req.days,
+            tenant_ids: &req.tenant_ids,
+            reason: &reason,
+        },
+    )
+    .await
+    {
+        Ok((ok, skipped)) => {
+            axum::Json(json!({"ok": true, "granted": ok, "skipped": skipped})).into_response()
+        }
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct LaunchGiftRequest {
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// 老用户首发赠送（1 个月 Plus）：默认先预览名单，`dry_run=false` 才真正发放；
+/// 按批次幂等，重跑只跳过不重复发。
+async fn launch_gift(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<LaunchGiftRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::membership_gifts::run_launch_gift(
+        &state.pool,
+        &auth.email,
+        chrono::Utc::now().timestamp(),
+        req.dry_run,
+    )
+    .await
+    {
+        Ok(result) => axum::Json(result).into_response(),
+        Err(e) => {
+            tracing::error!("首发赠送执行失败: {e:#}");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "首发赠送执行失败")
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct MembershipSettingRequest {
+    enabled: bool,
+}
+
+async fn set_membership(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<MembershipSettingRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::admin::set_membership_enabled(&state, &auth.email, req.enabled).await {
+        Ok(()) => {
+            axum::Json(json!({"ok": true, "membership_enabled": req.enabled})).into_response()
+        }
+        Err(e) => super::app_admin::op_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct LinkRequest {
+    order_no: String,
+    note: String,
+}
+
+async fn link_unmatched(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(id): Path<i64>,
+    axum::Json(req): axum::Json<LinkRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let order_no = req.order_no.trim();
+    if order_no.is_empty() {
+        return bad_request("请填写关联的订单号");
+    }
+    match crate::membership_ops::link_unmatched(&state.pool, &auth.email, id, order_no, &req.note)
+        .await
+    {
+        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct NoteRequest {
+    note: String,
+}
+
+async fn ignore_unmatched(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(id): Path<i64>,
+    axum::Json(req): axum::Json<NoteRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::membership_ops::ignore_unmatched(&state.pool, &auth.email, id, &req.note).await {
+        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RefundRequest {
+    amount_cents: i64,
+    #[serde(default)]
+    channel_refund_no: String,
+    note: String,
+}
+
+async fn record_refund(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(order_no): Path<String>,
+    axum::Json(req): axum::Json<RefundRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::membership_ops::record_refund(
+        &state.pool,
+        &auth.email,
+        &order_no,
+        req.amount_cents,
+        req.channel_refund_no.trim(),
+        req.note.trim(),
+    )
+    .await
+    {
+        Ok(refund_no) => axum::Json(json!({"ok": true, "refund_no": refund_no})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}

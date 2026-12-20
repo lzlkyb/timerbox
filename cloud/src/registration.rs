@@ -381,6 +381,13 @@ pub async fn register_account(
     {
         tracing::warn!("注册审计记录失败: {e:#}");
     }
+    // 新用户注册福利：会员开关打开时自动赠 1 个月 Starter（幂等；失败只记日志，不影响注册结果）。
+    if let Err(e) =
+        crate::membership_gifts::grant_register_gift(&state.pool, tenant, Utc::now().timestamp())
+            .await
+    {
+        tracing::warn!("注册赠送失败 {email}: {e:#}");
+    }
     tracing::info!("自助注册成功: {email}");
     Ok(tenant)
 }

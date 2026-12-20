@@ -110,16 +110,26 @@ python3 -I ops/release.py verify
 | `TIMERBOX_AI_UPSTREAM_BASE` | Agnes AI 地址 | 上游的 OpenAI 兼容基址。生产必须是 https，本机地址可以用 http |
 | `TIMERBOX_AI_MODEL` | `agnes-3.0-flash` | 转发时用的模型名。客户端请求里的模型名一律被换成它 |
 | `TIMERBOX_AI_DAILY_LIMIT` | `300` | 每个账号每天能转发多少次请求，`0` 不限。内存计数，重启清零 |
+| `TIMERBOX_ALIPAY_APP_ID` / `TIMERBOX_ALIPAY_APP_PRIVATE_KEY` / `TIMERBOX_ALIPAY_PUBLIC_KEY` | — | 支付宝开放平台应用与 RSA2 密钥（值可以是 PEM 文件路径或内容）。配了 APP_ID 后后两项必填；三项齐备后 `billing` 后台循环才会调 `alipay.data.bill.accountlog.query` 查账，不配则只做过期关闭、待支付订单不会自动确认到账 |
+| `TIMERBOX_ALIPAY_GATEWAY` | `https://openapi.alipay.com/gateway.do` | 支付宝开放平台网关，仅测试/沙箱时才需要改 |
+| `TIMERBOX_ALIPAY_QR_IMAGE` | — | 支付宝个人收款码图片：本地 png / jpg / webp 路径（≤512 KB），或直接给 `data:image/...;base64,...`。读入后经 `/api/app/membership` 的 `alipay_qr` 下发给桌面端支付弹窗；不配时弹窗提示联系管理员 |
 | `TIMERBOX_ALLOW_EPHEMERAL_KEY` | `0` | 仅开发：密钥文件缺失时用进程内随机密钥 |
 | `TIMERBOX_ALLOW_PRIVATE_SITES` | `0` | 仅开发：放行回环与内网地址，让 mock 上游能跑 |
 
 ## 套餐与配额
 
-| 套餐 | 任务 | 凭据 | 每日云端作业 | 来源 |
+会员体系（`docs/云端付费会员制方案.md`）上线后共五档 + 历史档，有效档位取 `tenants.plan` 与有效订阅中较高者：
+
+| 套餐 | 任务 | 凭据 | 每日云端作业 | 说明 |
 |---|---|---|---|---|
-| invite | 100 | 50 | 500 | 邀请码注册 |
-| free | 10 | 5 | 30 | 开放注册的默认档 |
-| pro | 50 | 20 | 300 | 预留，需管理员手工改 `tenants.plan` |
+| free | 1（开关关闭时沿用旧值 10） | 3（旧值 5） | 30 | 默认档；`settings.membership_enabled` 控制新额度是否生效 |
+| starter | 5 | 10 | 100 | 轻享版；新用户注册赠 1 个月 |
+| plus | 15 | 20 | 200 | 个人版；老用户首发赠 1 个月 |
+| pro | 40 | 50 | 400 | 畅享版 |
+| max | 100 | 100 | 800 | 专业版 |
+| legacy_pro / legacy_invite | 50 / 100 | 20 / 50 | 300 / 500 | 迁移产生，旧 `plan` 映射，不再新增 |
+
+价格表与周期折扣由 `billing.rs` 与 `membership_plans` 表维护（月付原价、季付 95 折、半年 9 折、年付 8 折；首购特价仅首单月付）；旧 `invite` 档已由迁移 `0020` 转为 `legacy_invite`。
 
 站点级还有一道全局闸：同一站点一天最多被云端访问 `site_limits.daily_cap` 次（默认 200），
 管理员可以按站点调上限或整体暂停。这是为了避免一个站点被服务器 IP 打得太狠，连累所有租户。

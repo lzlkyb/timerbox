@@ -14,6 +14,7 @@ pub(crate) enum Worker {
     Scheduler,
     Notify,
     Retention,
+    Billing,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,7 +26,7 @@ pub struct WorkerSnapshot {
     pub last_poll_seconds: Option<u64>,
 }
 use Worker::*;
-const ALL: [Worker; 3] = [Scheduler, Notify, Retention];
+const ALL: [Worker; 4] = [Scheduler, Notify, Retention, Billing];
 const STALE: Duration = Duration::from_secs(55);
 
 impl Worker {
@@ -34,6 +35,7 @@ impl Worker {
             Scheduler => "scheduler",
             Notify => "notify",
             Retention => "retention",
+            Billing => "billing",
         }
     }
 }
@@ -60,7 +62,7 @@ impl Status {
 
 #[derive(Default)]
 pub struct Workers {
-    status: [Mutex<Status>; 3],
+    status: [Mutex<Status>; 4],
     stop: watch::Sender<bool>,
 }
 
@@ -207,6 +209,7 @@ pub async fn run(state: Arc<AppState>) {
         workers.supervise(Scheduler, || executor::run_forever(state.clone())),
         workers.supervise(Notify, || notify::run_forever(state.clone())),
         workers.supervise(Retention, || retention::run_forever(state.clone())),
+        workers.supervise(Billing, || crate::web_billing::run_forever(state.clone())),
     );
 }
 

@@ -1,0 +1,451 @@
+/* 会员设计稿样式：只用 src/tokens.css 的语义变量与现有组件类名，新类统一 membership- 前缀。
+   目标是让接入 src/App/views/ 时能原样搬过去。 */
+
+/* 顶栏云端入口的未读角标 */
+.cloud-entry { position: relative; }
+.membership-unread {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: var(--r-pill);
+  background: var(--danger);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* 页脚演示标记 */
+.membership-draft-tag {
+  padding: 0 6px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+/* 非目标页占位 */
+.membership-placeholder {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 17px 18px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.membership-placeholder svg { flex: none; margin-top: 2px; color: var(--accent-ink); }
+
+/* 首发福利 / 通知横幅：在 notice-banner 的两列网格里把操作区放到第三列 */
+.notice-banner.membership-notice {
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: start;
+  margin: 0 0 12px;
+}
+.membership-notice .cloud-center-actions { align-self: start; flex-wrap: wrap; }
+.notice-banner.membership-notice .notice-banner-text > span { color: var(--text-2); line-height: 1.55; }
+
+/* ── 会员卡片 ── */
+.membership-card {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 15px 18px 13px;
+}
+.membership-card-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+}
+.membership-tier { display: flex; align-items: flex-start; gap: 11px; min-width: 0; }
+.membership-tier-badge {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.membership-tier-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.membership-tier-line strong { color: var(--text-strong); font-size: var(--fs-lg); font-weight: 650; letter-spacing: -.01em; }
+.membership-tier-line > span:not(.secondary-badge) { color: var(--text-3); font-size: var(--fs-sm); }
+.membership-card p { margin: 3px 0 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+.membership-card .membership-source { color: var(--text-3); font-size: var(--fs-xs); }
+.membership-card-actions { display: flex; flex-wrap: wrap; gap: 7px; flex: none; }
+
+.membership-expiring {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.membership-expiring svg { flex: none; }
+.membership-expiring > span { flex: 1 1 240px; min-width: 0; color: var(--text-2); }
+.membership-expiring > .btn { flex: none; }
+
+.membership-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.membership-metric { display: grid; gap: 3px; min-width: 0; }
+.membership-metric span { color: var(--text-3); font-size: var(--fs-xs); }
+.membership-metric strong { color: var(--text); font-size: var(--fs-base); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+.membership-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.membership-card-foot > span { display: inline-flex; align-items: center; gap: 5px; }
+.membership-card-foot svg { color: var(--ok); }
+.membership-card-links { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.membership-card-links .secondary-link { font-size: var(--fs-xs); }
+
+/* ── 套餐比较 ── */
+.membership-plans { margin-top: 12px; padding: 15px 18px 14px; }
+.membership-plans-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 18px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.membership-plans-head h2 { margin: 0; color: var(--text); font-size: var(--fs-base); font-weight: 650; }
+.membership-plans-head p { margin: 4px 0 0; color: var(--text-3); font-size: var(--fs-sm); line-height: 1.5; }
+.membership-plans-head .secondary-options small { font-size: 11px; font-weight: 500; color: inherit; opacity: .8; }
+
+.membership-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 9px;
+}
+.membership-plan {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 13px 11px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+}
+.membership-plan.is-featured {
+  border-color: var(--accent-line);
+  background: var(--surface-elevated);
+  box-shadow: 0 1px 2px rgba(54, 40, 21, .04);
+}
+.membership-plan.is-current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.membership-plan-flag {
+  position: absolute;
+  top: -9px;
+  right: 8px;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.membership-plan-flag.is-current { background: var(--accent-ink); color: var(--surface-1); }
+.membership-plan header h3 { margin: 0; color: var(--text-strong); font-size: var(--fs-base); font-weight: 650; letter-spacing: -.01em; }
+.membership-plan header h3 small { color: var(--text-3); font-size: 11px; font-weight: 500; }
+.membership-plan header p { margin: 3px 0 0; min-height: 30px; color: var(--text-3); font-size: 11px; line-height: 1.4; }
+.membership-price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 4px; margin-top: 6px; }
+.membership-price strong { color: var(--text-strong); font-size: 22px; font-weight: 650; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.membership-price span { color: var(--text-3); font-size: 11px; }
+.membership-price del { color: var(--text-3); font-size: 11px; }
+.membership-price-note { margin: 2px 0 8px; min-height: 16px; color: var(--text-3); font-size: 11px; }
+.membership-plan ul { display: grid; gap: 4px; margin: 0 0 11px; padding: 8px 0 0; border-top: 1px solid var(--border-subtle); list-style: none; }
+.membership-plan li { display: flex; align-items: flex-start; gap: 5px; color: var(--text-2); font-size: 11.5px; line-height: 1.45; }
+.membership-plan li svg { flex: none; margin-top: 1px; color: var(--ok); }
+.membership-plan > .btn { margin-top: auto; width: 100%; }
+
+.membership-plans-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 11px;
+  padding-top: 11px;
+  border-top: 1px solid var(--border-subtle);
+}
+.membership-plans-foot p { margin: 0; color: var(--text-3); font-size: var(--fs-xs); }
+.membership-plans-foot .secondary-link { font-size: var(--fs-xs); margin-inline-start: 6px; }
+.membership-faq { display: grid; gap: 9px; margin: 11px 0 0; padding: 11px 12px; border-radius: var(--r-md); background: var(--surface-2); }
+.membership-faq > div { display: grid; gap: 2px; }
+.membership-faq dt { color: var(--text); font-size: var(--fs-sm); font-weight: 600; }
+.membership-faq dd { margin: 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.55; }
+
+/* ── 额度用量 ── */
+.membership-usage { margin-top: 12px; padding: 14px 18px; }
+.membership-usage-head h2 { margin: 0; color: var(--text); font-size: var(--fs-base); font-weight: 650; }
+.membership-usage-head p { margin: 4px 0 10px; color: var(--text-3); font-size: var(--fs-sm); line-height: 1.5; }
+.membership-usage-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 22px; }
+.membership-usage-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(60px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.membership-usage-row > span { overflow-wrap: anywhere; }
+.membership-usage-row strong { color: var(--text); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.membership-usage-row strong.is-warn { color: var(--warn); }
+.membership-bar { height: 6px; border-radius: var(--r-pill); background: var(--surface-3); overflow: hidden; }
+.membership-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.membership-bar i.is-warn { background: var(--warn); }
+
+/* ── 订单表 ── */
+.membership-orders { margin-top: 12px; }
+.membership-orders .cloud-center-empty { padding: 0 17px 15px; }
+.membership-table-wrap { overflow-x: auto; padding: 0 17px 13px; }
+.membership-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.membership-table th {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-align: start;
+  white-space: nowrap;
+}
+.membership-table td { padding: 9px 8px; border-top: 1px solid var(--border-subtle); color: var(--text-2); vertical-align: middle; }
+.membership-table td:first-child { white-space: nowrap; }
+.membership-table code { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-2); }
+.membership-table .tag { margin-inline-start: 6px; }
+.membership-row-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.membership-orders-note { margin: 0; padding: 0 17px 13px; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.55; }
+
+/* ── 升级提示条 ── */
+.membership-upgrade-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 13px 18px;
+}
+.membership-upgrade-hint strong { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.membership-upgrade-hint p { margin: 3px 0 0; color: var(--text-3); font-size: var(--fs-sm); line-height: 1.5; }
+.membership-upgrade-hint > div { min-width: 0; }
+
+/* ── 支付弹窗 ── */
+.membership-pay-dialog { width: min(640px, calc(100vw - 30px)); }
+.membership-pay { display: grid; }
+.membership-pay-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 18px 11px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.membership-pay-head h2 { margin: 0; color: var(--text-strong); font-size: var(--fs-lg); font-weight: 650; }
+.membership-pay-head p { margin: 3px 0 0; color: var(--text-3); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.membership-pay-body { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; padding: 15px 18px; }
+.membership-pay-qr {
+  display: grid;
+  place-items: center;
+  align-self: start;
+  width: 204px;
+  height: 204px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: #fff;
+}
+.membership-pay-info { display: grid; align-content: start; gap: 9px; min-width: 0; }
+.membership-amount {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+}
+.membership-amount > span { color: var(--text-2); font-size: var(--fs-xs); }
+.membership-amount strong { color: var(--text-strong); font-size: 27px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.membership-amount .btn { margin-inline-start: auto; align-self: center; }
+.membership-pay-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.membership-pay-warn svg { flex: none; margin-top: 1px; color: var(--warn); }
+.membership-pay-info dl { display: grid; gap: 3px; margin: 0; }
+.membership-pay-info dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: var(--fs-xs); }
+.membership-pay-info dt { flex: none; color: var(--text-3); }
+.membership-pay-info dd { margin: 0; min-width: 0; color: var(--text-2); text-align: end; overflow-wrap: anywhere; }
+.membership-pay-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.membership-pay-status > div { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.membership-pay-status svg { flex: none; color: var(--accent-ink); }
+.membership-pay-timer { color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.membership-spin { animation: spin .9s linear infinite; }
+.membership-pay-foot { display: grid; gap: 9px; padding: 11px 18px 15px; border-top: 1px solid var(--border-subtle); }
+.membership-pay-foot p { margin: 0; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.5; }
+.membership-pay-foot .cloud-access-actions { margin-top: 0; }
+
+/* ── 兑换弹窗 ── */
+.membership-redeem-dialog .cloud-login-card { text-align: start; }
+.membership-redeem-dialog .cloud-login-card > p { margin: 6px 0 14px; color: var(--text-2); line-height: 1.6; }
+.membership-redeem-dialog .cloud-login-card form { gap: 10px; }
+.membership-redeem-dialog .cloud-error { margin: 0; }
+.membership-redeem-dialog .hint { margin: 0; line-height: 1.5; }
+.membership-redeem-preview { display: grid; gap: 1px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--border-subtle); overflow: hidden; }
+.membership-redeem-preview > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 9px 12px; background: var(--surface-1); }
+.membership-redeem-preview span { color: var(--text-3); font-size: var(--fs-xs); flex: none; }
+.membership-redeem-preview strong { color: var(--text); font-size: var(--fs-sm); font-weight: 600; text-align: end; overflow-wrap: anywhere; }
+.membership-redeem-preview > div:last-child strong { color: var(--accent-ink); }
+
+/* ── 通知记录弹窗 ── */
+.membership-notices-dialog { width: min(560px, calc(100vw - 30px)); }
+.membership-notice-card { text-align: start; }
+.membership-notice-card h2 { margin: 0; }
+.membership-notice-card > p:first-of-type { margin: 5px 0 13px; color: var(--text-3); font-size: var(--fs-sm); line-height: 1.55; }
+.membership-notice-list { display: grid; gap: 8px; max-height: min(46vh, 380px); margin: 0 0 14px; padding: 0; overflow: auto; list-style: none; }
+.membership-notice-list li { display: grid; gap: 4px; padding: 10px 11px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-1); }
+.membership-notice-list li.is-unread { border-color: var(--accent-line); background: var(--accent-soft); }
+.membership-notice-list li > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.membership-notice-list strong { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.membership-notice-list li > div span { color: var(--text-3); font-size: var(--fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.membership-notice-list p { margin: 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.55; }
+
+/* ── 到期保留项选择 ── */
+.membership-keep-list { display: grid; gap: 6px; margin: 0 0 14px; }
+.membership-keep-list label { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--text-2); font-size: var(--fs-sm); cursor: pointer; }
+.membership-keep-list input { width: auto; min-height: 0; }
+.membership-keep-list label:has(input:checked) { border-color: var(--accent-line); background: var(--accent-soft); }
+
+/* ── 管理端：会员 / 订单 / 兑换码 ── */
+.membership-admin-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+.membership-admin-kpis > div { display: grid; gap: 2px; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-1); }
+.membership-admin-kpis span { color: var(--text-3); font-size: var(--fs-xs); }
+.membership-admin-kpis strong { color: var(--text); font-size: var(--fs-base); font-weight: 650; font-variant-numeric: tabular-nums; }
+.membership-admin-note { margin: 0; padding: 0 17px 13px; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.55; }
+.membership-unmatched { flex-wrap: wrap; }
+.membership-unmatched > div:first-child { flex: 1 1 260px; }
+.membership-unmatched-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: 0 1 auto; }
+.membership-inline-input { width: 150px; min-height: 30px; padding: 3px 8px; font-family: var(--font-mono); font-size: var(--fs-xs); }
+.membership-codes-box { margin: 0 17px 12px; padding: 11px 12px; border: 1px solid var(--accent-line); border-radius: var(--r-md); background: var(--accent-soft); }
+.membership-codes-box strong { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.membership-code-grid { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 6px; }
+.membership-code-grid code { padding: 3px 7px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-1); color: var(--text); font-family: var(--font-mono); font-size: var(--fs-sm); letter-spacing: .04em; }
+.membership-codes-box .hint { margin: 0; color: var(--text-2); }
+
+/* ── 窄窗口 ── */
+@media (max-width: 980px) {
+  .membership-plan-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .membership-plan-flag { top: -9px; }
+}
+@media (max-width: 800px) {
+  .membership-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .membership-usage-grid { grid-template-columns: minmax(0, 1fr); }
+  .membership-admin-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .notice-banner.membership-notice { grid-template-columns: 16px minmax(0, 1fr); }
+  .notice-banner.membership-notice .cloud-center-actions { grid-column: 2; }
+}
+@media (max-width: 720px) {
+  .membership-plan-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .membership-pay-body { grid-template-columns: minmax(0, 1fr); }
+  .membership-pay-qr { justify-self: center; }
+  .membership-card-actions { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .membership-spin { animation: none; }
+}
+
+/* ── 设计稿：演示场景切换条（接入真实 UI 时不带这段） ── */
+.membership-demo-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 14px;
+  padding: 7px 9px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.membership-demo-label { color: var(--text-3); font-size: var(--fs-xs); font-weight: 600; margin-inline: 2px 4px; }
+.membership-demo-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.3;
+}
+.membership-demo-chip strong { font-weight: 600; }
+.membership-demo-chip small { color: var(--text-3); font-size: 10.5px; }
+.membership-demo-chip:hover { border-color: var(--border-strong); background: var(--surface-3); }
+.membership-demo-chip[aria-pressed="true"] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); }
+.membership-demo-chip[aria-pressed="true"] small { color: var(--accent-ink); opacity: .82; }
+.membership-expiring-actions { display: flex; flex-wrap: wrap; gap: 4px; flex: none; }
+.membership-usage-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.membership-usage-warn svg { flex: none; margin-top: 1px; color: var(--warn); }

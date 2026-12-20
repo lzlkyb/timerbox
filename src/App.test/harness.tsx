@@ -7,12 +7,20 @@ import type {
   AgentSettingsPatch,
   AgentSettingsView,
   AgentTestResult,
+  AdminBillingOrder,
+  AdminMembershipCode,
+  AdminUnmatchedTxn,
   AppConfig,
   AppCloudDashboard,
+  BillingOrder,
   CheckinResult,
   CloudAdminOverview,
   CloudState,
   DailySite,
+  MembershipNotice,
+  MembershipNoticePage,
+  MembershipPlan,
+  MembershipStatus,
   ProbeReport,
   RunRecord,
   SiteCheckinTask,
@@ -169,6 +177,17 @@ export interface Backend {
   cloudDashboard?: AppCloudDashboard;
   cloudAdmin?: CloudAdminOverview;
   cloudAdminError?: string;
+  /** 会员中心数据：不给就按「旧服务端、没有会员能力」返回空 */
+  membershipPlans?: MembershipPlan[];
+  membershipStatus?: MembershipStatus;
+  membershipOrders?: BillingOrder[];
+  membershipNotices?: MembershipNoticePage;
+  /** 轮询订单状态时覆盖返回的状态（模拟扫码后到账/订单过期） */
+  membershipOrderStatus?: string;
+  /** 管理员：兑换码列表 / 订单 / 待认领流水 */
+  adminCodes?: { codes: AdminMembershipCode[]; summary: { unused: number; used: number; disabled: number } };
+  adminOrders?: AdminBillingOrder[];
+  adminUnmatched?: AdminUnmatchedTxn[];
   /** AI 管家的设置视图；没给的部分按「没填密钥、没连接云端，只用本地规则」 */
   ai?: Partial<AgentSettingsView>;
   /** 已连接的云端提供的官方 AI 服务；不给就是没连接，或云端没启用 */
@@ -533,6 +552,151 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         account_is_admin: false,
       };
       return JSON.parse(JSON.stringify(backend.cloud));
+    // ---------- 会员中心 ----------
+    case "get_membership_plans":
+      return JSON.parse(JSON.stringify(backend.membershipPlans ?? []));
+    case "get_membership_status":
+      if (!backend.membershipStatus) throw "当前云端版本尚未提供会员接口";
+      return JSON.parse(JSON.stringify(backend.membershipStatus));
+    case "create_membership_order": {
+      const plans = backend.membershipPlans ?? [];
+      const plan = plans.find((p) => p.tier === args.tier);
+      const months = Number(args.months);
+      const period = plan?.periods.find((x) => x.months === months);
+      const list = period?.price_cents ?? plan?.monthly_price_cents ?? 0;
+      const first = period?.first_price_cents ?? null;
+      const price = first ?? list;
+      const now = Math.floor(Date.now() / 1000);
+      const order: BillingOrder = {
+        order_no: "TB" + String((backend.membershipOrders?.length ?? 0) + 1).padStart(6, "0"),
+        tier: String(args.tier),
+        tier_name: plan?.name ?? String(args.tier),
+        tier_subtitle: plan?.subtitle ?? "",
+        months,
+        channel: "alipay",
+        list_price_cents: list,
+        pay_cents: price + 7,
+        price_kind: first != null ? "first" : "regular",
+        status: "pending",
+        created_at: now,
+        expires_at: now + 900,
+        paid_at: null,
+        remaining_seconds: 900,
+      };
+      backend.membershipOrders = [order, ...(backend.membershipOrders ?? [])];
+      return JSON.parse(JSON.stringify(order));
+    }
+    case "list_membership_orders":
+      return JSON.parse(JSON.stringify(backend.membershipOrders ?? []));
+    case "get_membership_order": {
+      const found = (backend.membershipOrders ?? []).find((o) => o.order_no === args.orderNo);
+      if (!found) throw "订单不存在";
+      return JSON.parse(JSON.stringify({ ...found, status: backend.membershipOrderStatus ?? found.status }));
+    }
+    case "cancel_membership_order": {
+      backend.membershipOrders = (backend.membershipOrders ?? []).map((o) =>
+        o.order_no === args.orderNo ? { ...o, status: "cancelled" } : o,
+      );
+      return null;
+    }
+    case "preview_redeem_code":
+      return {
+        tier: "plus",
+        name: "Plus",
+        subtitle: "个人版",
+        months: 1,
+        days: 0,
+        add_days: 30,
+        current_period_end: null,
+        new_period_end: 1_800_000_000,
+        already_redeemed: false,
+      };
+    case "redeem_membership_code":
+      backend.membershipNotices = {
+        notices: [
+          {
+            id: 99,
+            kind: "membership",
+            title: "兑换码已到账：Plus 个人版",
+            body: "增加 1 个月，新的到期时间 2027-01-15 00:00。",
+            created_at: 1_700_000_500,
+            read_at: null,
+          },
+          ...(backend.membershipNotices?.notices ?? []),
+        ],
+        unread: (backend.membershipNotices?.unread ?? 0) + 1,
+      };
+      return {
+        tier: "plus",
+        name: "Plus",
+        subtitle: "个人版",
+        months: 1,
+        days: 0,
+        add_days: 30,
+        current_period_end: null,
+        new_period_end: 1_800_000_000,
+        already_redeemed: false,
+      };
+    case "list_membership_notices":
+      return JSON.parse(JSON.stringify(backend.membershipNotices ?? { notices: [], unread: 0 }));
+    case "mark_membership_notice_read": {
+      const page = backend.membershipNotices ?? { notices: [], unread: 0 };
+      let changed = false;
+      const notices = page.notices.map((n) => {
+        if (n.id === args.id && n.read_at == null) {
+          changed = true;
+          return { ...n, read_at: 1_700_001_000 };
+        }
+        return n;
+      });
+      const unread = notices.filter((n) => n.read_at == null).length;
+      backend.membershipNotices = { notices, unread };
+      return { ok: true, changed, unread };
+    }
+    case "mark_all_membership_notices_read": {
+      const page = backend.membershipNotices ?? { notices: [], unread: 0 };
+      const changed = page.notices.some((n) => n.read_at == null);
+      const notices: MembershipNotice[] = page.notices.map((n) => (n.read_at == null ? { ...n, read_at: 1_700_001_000 } : n));
+      backend.membershipNotices = { notices, unread: 0 };
+      if (backend.cloudDashboard) backend.cloudDashboard = { ...backend.cloudDashboard, unread_notices: 0 };
+      return { ok: true, changed, unread: 0 };
+    }
+    // ---------- 管理员会员运营 ----------
+    case "admin_create_membership_codes": {
+      const count = Number(args.count) || 1;
+      const codes = Array.from({ length: count }, (_, i) => "CODE" + String(i + 1).padStart(6, "0"));
+      return { codes, count };
+    }
+    case "admin_list_membership_codes":
+      return JSON.parse(JSON.stringify(backend.adminCodes ?? { codes: [], summary: { unused: 0, used: 0, disabled: 0 } }));
+    case "admin_disable_membership_code":
+      return { ok: true, disabled: 1 };
+    case "admin_grant_membership_batch": {
+      const ids = (args.tenantIds as number[]) ?? [];
+      return { ok: true, granted: ids.length, skipped: 0 };
+    }
+    case "admin_run_launch_gift":
+      return {
+        cutoff: 1_700_000_000,
+        eligible: args.dryRun ? [2, 3] : [],
+        already_granted: 0,
+        granted: args.dryRun ? 0 : 2,
+        skipped: 0,
+        dry_run: Boolean(args.dryRun),
+      };
+    case "admin_set_membership_enabled":
+      if (backend.cloudAdmin) backend.cloudAdmin = { ...backend.cloudAdmin, membership_enabled: Boolean(args.enabled) };
+      return { ok: true, membership_enabled: Boolean(args.enabled) };
+    case "admin_list_billing_orders":
+      return { orders: JSON.parse(JSON.stringify(backend.adminOrders ?? [])) };
+    case "admin_list_unmatched":
+      return { unmatched: JSON.parse(JSON.stringify(backend.adminUnmatched ?? [])) };
+    case "admin_link_unmatched":
+      return { ok: true };
+    case "admin_ignore_unmatched":
+      return { ok: true };
+    case "admin_record_refund":
+      return { ok: true, refund_no: "RFTEST0001" };
     case "trigger_cloud_task":
       return { status: "queued" };
     case "trigger_remote_cloud_task":

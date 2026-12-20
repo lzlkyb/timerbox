@@ -10,11 +10,11 @@ pub async fn trigger(
     task_local_id: &str,
 ) -> Result<Trigger> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let task: Option<(String, String, i64, String)> = sqlx::query_as(
-        "SELECT kind, timezone, schedule_version, plan FROM tasks JOIN tenants ON tenants.id=tasks.tenant_id
+    let task: Option<(String, String, i64)> = sqlx::query_as(
+        "SELECT kind, timezone, schedule_version FROM tasks JOIN tenants ON tenants.id=tasks.tenant_id
          WHERE tenant_id=? AND device_id=? AND local_id=? AND executor='cloud' AND enabled=1 AND tenants.status='active'",
     ).bind(tenant.0).bind(device).bind(task_local_id).fetch_optional(&mut *tx).await?;
-    let Some((kind, timezone, version, plan)) = task else {
+    let Some((kind, timezone, version)) = task else {
         return Ok(Trigger::NotCloud);
     };
     let now = Utc::now().timestamp();
@@ -40,9 +40,11 @@ pub async fn trigger(
         }
     } else {
         let (start, end) = crate::quota::day_window(&timezone, now);
-        let used:i64=sqlx::query_scalar("SELECT count(*) FROM cloud_jobs WHERE tenant_id=? AND created_at>=? AND created_at<? AND trigger <> 'handoff'")
-            .bind(tenant.0).bind(start).bind(end).fetch_one(&mut *tx).await?;
-        if used >= crate::quota::limits(&plan).cloud_runs {
+        let used = crate::quota::cloud_runs_used_in(&mut tx, tenant, start, end).await?;
+        let limit = crate::quota::effective_limits_in(&mut tx, tenant, now)
+            .await?
+            .cloud_runs;
+        if used >= limit {
             return Ok(Trigger::QuotaFull);
         }
         sqlx::query(

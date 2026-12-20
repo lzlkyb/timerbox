@@ -60,7 +60,7 @@ async fn api_upsert(
     .await
     .unwrap_or(false);
     if let Err(e) = quota::check_credentials(&state.pool, dev.tenant, i64::from(!exists)).await {
-        return json_err(StatusCode::FORBIDDEN, &e.to_string());
+        return (StatusCode::FORBIDDEN, Json(e.to_json())).into_response();
     }
     match credentials::upsert(
         &state.pool,

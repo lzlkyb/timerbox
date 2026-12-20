@@ -34,7 +34,7 @@ fn json_error(status: StatusCode, message: &str) -> Response {
 }
 
 /// Native App 会话只用于用户交互；后台心跳继续使用独立设备令牌。
-pub(super) struct AppAuth(pub(super) Auth);
+pub(crate) struct AppAuth(pub(crate) Auth);
 
 impl FromRequestParts<AppState> for AppAuth {
     type Rejection = Response;
@@ -326,11 +326,22 @@ async fn dashboard(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Res
         }
         Err(_) => None,
     };
+    // 会员信息（方案 §8 的可选字段）：旧客户端不认识这些键会忽略，读失败时整项为 null，
+    // 不让会员接口故障影响任务/设备列表的展示。
+    let membership = crate::web_billing::status_value(&state, auth.tenant)
+        .await
+        .ok();
+    let unread_notices = crate::notices::counts(&state.pool, auth.tenant.0)
+        .await
+        .map(|c| c.unread)
+        .unwrap_or(0);
     axum::Json(json!({
         "email": auth.email,
         "cloud_run_quota": quota,
         "is_admin": auth.is_admin,
         "admin_api": true,
+        "membership": membership,
+        "unread_notices": unread_notices,
         "tasks": tasks,
         "devices": devices,
         "runs": runs,

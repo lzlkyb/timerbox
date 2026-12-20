@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Check, Copy, Gauge, RefreshCw, ServerCog, Users } from "lucide-react";
+import { Activity, Check, Copy, Crown, Gauge, ReceiptText, RefreshCw, ServerCog, Ticket, Users } from "lucide-react";
 import { api, type CloudAdminInvite, type CloudAdminOverview, type CloudAdminTenant } from "../../api";
 import { actionLabel, auditDetailLabel, sourceLabel, workerLabel } from "../../api/labels";
 import ConfirmDialog from "../../ConfirmDialog";
+import MembershipAdmin from "./MembershipAdmin";
+import { fmtDateTime, tierName, yuan } from "./membershipModel";
 
 const REGISTRATION_LABELS: Record<string, string> = {
   invite: "邀请制",
@@ -23,10 +25,13 @@ interface Notice {
   text: string;
 }
 
-type AdminSection = "overview" | "users" | "platform" | "audit";
+type AdminSection = "overview" | "users" | "membership" | "orders" | "codes" | "platform" | "audit";
 const ADMIN_SECTIONS: { id: AdminSection; label: string; icon: typeof Users }[] = [
   { id: "overview", label: "运营概览", icon: Gauge },
   { id: "users", label: "用户与邀请", icon: Users },
+  { id: "membership", label: "会员管理", icon: Crown },
+  { id: "orders", label: "订单与对账", icon: ReceiptText },
+  { id: "codes", label: "兑换码与赠送", icon: Ticket },
   { id: "platform", label: "平台设置", icon: ServerCog },
   { id: "audit", label: "安全审计", icon: Activity },
 ];
@@ -149,6 +154,19 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
     });
   }
 
+  async function toggleMembership(next: boolean) {
+    await act("membership-switch", async () => {
+      await api.adminSetMembershipEnabled(next);
+      setNotice({
+        kind: "success",
+        text: next
+          ? "会员开关已开启：Free 按 1 个云端任务 / 3 个账号 / 每日 30 次执行。"
+          : "会员开关已关闭：Free 沿用旧额度（10 任务 / 5 凭据 / 30 次）。",
+      });
+      await load();
+    });
+  }
+
   async function rotateKeys() {
     setConfirmRotate(false);
     await act("rotate", async () => {
@@ -225,6 +243,8 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
           aria-selected={section === id} aria-controls={"cloud-admin-" + id} onClick={() => setSection(id)}>
           <Icon size={15} aria-hidden="true" />{label}
           {id === "users" && overview && <span>{overview.tenants.length}</span>}
+          {id === "membership" && overview && <span>{overview.tenants.length}</span>}
+          {id === "orders" && overview?.business && overview.business.unmatched_pending > 0 && <span>{overview.business.unmatched_pending}</span>}
           {id === "audit" && overview && <span>{overview.audit.length}</span>}
         </button>)}
       </nav>
@@ -238,6 +258,9 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
       {error && !overview && !loading && <button className="btn btn-primary btn-sm" type="button" onClick={() => void load()}>重试读取管理信息</button>}
       {overview && (
         <>
+          {(section === "membership" || section === "orders" || section === "codes") && (
+            <MembershipAdmin section={section} overview={overview} onReload={load} />
+          )}
           {section === "overview" && <section className="cloud-admin-overview" id="cloud-admin-overview" role="tabpanel" aria-label="云端运营概览">
             <div className="cloud-admin-section-head"><div><p className="cloud-admin-eyebrow">运营状态</p><h2>服务运行情况</h2><p>先处理异常，再查看用户、配额和系统变更。</p></div>
               <button className="btn btn-ghost btn-sm" type="button" onClick={() => void load()} disabled={loading || !!busy}><RefreshCw size={14} aria-hidden="true" />{loading ? "刷新中…" : "刷新数据"}</button>
@@ -272,6 +295,32 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
               <small>重启 {worker.restarts} · 错误 {worker.errors}{worker.last_poll_seconds == null ? " · 暂无轮询记录" : ` · 上次轮询 ${worker.last_poll_seconds} 秒前`}</small>
             </div>)}</section>}
           </>}
+                      {overview.business && (
+              <section className="cloud-admin-chart">
+                <div className="cloud-admin-subhead">
+                  <div>
+                    <h3>商业概览</h3>
+                    <p>会员体系 · 开关{overview.membership_enabled ? "已开启" : "关闭时只展示，不限制旧用户"}</p>
+                  </div>
+                  <b>{yuan(overview.business.paid_30d_cents)} <small>实收（近 {overview.business.window_days ?? 30} 天）</small></b>
+                </div>
+                <div className="membership-admin-kpis">
+                  <div><span>有效付费会员</span><strong>{overview.business.active_paid}</strong></div>
+                  <div><span>新付费用户（30 天）</span><strong>{overview.business.new_paid_30d}</strong></div>
+                  <div><span>退款</span><strong>{overview.business.refunds_30d} 笔 · {yuan(overview.business.refunds_30d_cents)}</strong></div>
+                  <div><span>到期用户（7 天）</span><strong>{overview.business.expiring_7d}</strong></div>
+                </div>
+                <p className="membership-admin-note" style={{ padding: 0 }}>
+                  套餐分布：{overview.business.plan_counts.length > 0
+                    ? overview.business.plan_counts.map((p) => `${tierName(p.tier)} ${p.count}`).join(" · ")
+                    : "暂无数据"}。
+                  {overview.launch_gift && (
+                    <> 首发赠送批次 <code>{overview.launch_gift.batch_key}</code> 已发放 {overview.launch_gift.granted} 人，失败 {overview.launch_gift.failed}。
+                      {overview.launch_gift.last_at ? ` 最近 ${fmtDateTime(overview.launch_gift.last_at)}。` : ""}</>
+                  )}
+                </p>
+              </section>
+            )}
           </section>}
           {section === "users" && <section id="cloud-admin-users" role="tabpanel" aria-label="用户与邀请">
           <div className="panel cloud-list cloud-admin-panel">
@@ -375,6 +424,25 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
           </section>}
 
           {section === "platform" && <section id="cloud-admin-platform" className="cloud-admin-platform" role="tabpanel" aria-label="平台设置">
+          <div className="panel cloud-list cloud-admin-panel">
+            <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">会员开关</p><h2>灰度与开关</h2><p>会员功能默认关闭；关闭时 Free 沿用旧额度（10 任务 / 5 凭据），打开后 Free 变为 1 任务 / 3 账号 / 30 次每日执行。</p></div>
+              <span className={"tag" + (overview.membership_enabled ? " tag-online" : "")}>{overview.membership_enabled ? "已开启" : "关闭（默认）"}</span>
+            </div>
+            <div className="cloud-admin-form">
+              <button
+                className="btn btn-sm"
+                type="button"
+                disabled={!!busy}
+                onClick={() => void toggleMembership(!overview.membership_enabled)}
+              >
+                {busy === "membership-switch" ? "保存中…" : overview.membership_enabled ? "关闭会员开关" : "开启会员开关"}
+              </button>
+            </div>
+            <p className="cloud-admin-hint">
+              新注册用户注册赠 1 个月 Starter 仅在开关打开时生效。完整会员运营入口在「会员管理」「订单与对账」「兑换码与赠送」分区。
+            </p>
+          </div>
+
           <div className="panel cloud-list cloud-admin-panel">
             <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">访问控制</p><h2>注册方式</h2><p>决定新用户如何进入云端服务。</p></div></div>
             <p className="cloud-admin-hint">

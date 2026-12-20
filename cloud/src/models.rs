@@ -101,4 +101,13 @@ pub struct TenantSummary {
     pub created_at: i64,
     /// 注册来源（SQL 派生，不落库）：open 开放注册 / invite 邀请注册 / admin 管理员创建
     pub source: String,
+    /// `tenants.plan` 原始值（兼容字段）
+    #[sqlx(default)]
+    pub plan: String,
+    /// 有效档位（`plan` 与有效订阅中较高者），管理员列表与会员管理用
+    #[sqlx(default)]
+    pub tier: Option<String>,
+    /// 有效订阅的到期时间（Unix 秒；没有有效订阅为 null）
+    #[sqlx(default)]
+    pub current_period_end: Option<i64>,
 }

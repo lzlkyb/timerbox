@@ -141,6 +141,7 @@ pub fn worker_label(value: &str) -> String {
         "scheduler" => "任务调度".into(),
         "notify" => "通知投递".into(),
         "retention" => "数据清理".into(),
+        "billing" => "会员查账".into(),
         other => other.into(),
     }
 }
@@ -149,6 +150,20 @@ pub fn worker_label(value: &str) -> String {
 pub fn action_label(value: &str) -> String {
     match value {
         "account.export" => "导出账号数据".into(),
+        "billing.order.create" => "创建会员订单".into(),
+        "billing.order.failed" => "创建会员订单失败".into(),
+        "billing.order.cancel" => "关闭会员订单".into(),
+        "billing.refund" => "登记退款".into(),
+        "billing.unmatched.link" => "关联待认领流水".into(),
+        "billing.unmatched.ignore" => "忽略待认领流水".into(),
+        "membership.code.redeem" => "兑换会员码".into(),
+        "membership.codes.create" => "生成兑换码".into(),
+        "membership.codes.disable" => "停用兑换码".into(),
+        "membership.grants.batch" => "批量发放会员".into(),
+        "membership.gift.launch" => "首发赠送".into(),
+        "membership.gift.register" => "注册赠送".into(),
+        "membership.settings" => "修改会员开关".into(),
+        "membership.migrate_legacy" => "迁移历史套餐".into(),
         "admin.password.change" => "管理员修改自己的密码".into(),
         "admin.password.reset" => "管理员重置密码".into(),
         "admin.recovery.generate" => "生成管理员恢复码".into(),

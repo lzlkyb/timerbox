@@ -47,6 +47,9 @@ pub struct Config {
     /// 云端自带的模型服务（把桌面端 AI 管家的请求转发给上游）。`None` = 没启用：
     /// 转发接口不存在，`/api/meta` 里也没有 `ai` 字段。上游密钥只在这里，见 [`crate::web_ai`]。
     pub ai: Option<crate::web_ai::Upstream>,
+    /// 支付宝个人收款码图片（data URL）。来自 `TIMERBOX_ALIPAY_QR_IMAGE`（图片路径或 data URL）。
+    /// 只用于支付弹窗展示，不是秘密；没配时支付弹窗不显示二维码并提示联系管理员。
+    pub alipay_qr: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +120,7 @@ impl Config {
             },
             metrics_token: non_empty("TIMERBOX_METRICS_TOKEN"),
             ai: crate::web_ai::Upstream::from_env()?,
+            alipay_qr: load_qr_image()?,
         })
     }
 
@@ -182,6 +186,43 @@ fn parse_smtp_env() -> Result<Option<SmtpSettings>> {
     }
 }
 
+/// 读取支付宝收款码图片：`TIMERBOX_ALIPAY_QR_IMAGE` 可以是图片文件路径（png/jpg/jpeg/webp），
+/// 也可以直接是 `data:image/...`。读取失败直接报错（配置错了早发现，别等支付弹窗空白）。
+fn load_qr_image() -> Result<Option<String>> {
+    let Some(raw) = non_empty("TIMERBOX_ALIPAY_QR_IMAGE") else {
+        return Ok(None);
+    };
+    if raw.starts_with("data:image/") {
+        if raw.len() > 700_000 {
+            bail!("TIMERBOX_ALIPAY_QR_IMAGE 的 data URL 过大（上限约 512 KB）");
+        }
+        return Ok(Some(raw));
+    }
+    let path = std::path::Path::new(&raw);
+    let bytes = std::fs::read(path)
+        .map_err(|e| anyhow::anyhow!("读取支付宝收款码图片失败 {}：{e}", path.display()))?;
+    if bytes.len() > 512 * 1024 {
+        bail!("支付宝收款码图片超过 512 KB，请压缩后再放");
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "png" => "image/png",
+        _ => bail!(
+            "支付宝收款码图片只支持 png / jpg / webp：{}",
+            path.display()
+        ),
+    };
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(Some(format!("data:{mime};base64,{encoded}")))
+}
+
 pub(crate) fn env_or(key: &str, default: &str) -> String {
     std::env::var(key)
         .ok()
@@ -226,6 +267,7 @@ pub fn for_tests(db: PathBuf, master_key: PathBuf) -> Config {
         registration_default: "invite".into(),
         metrics_token: None,
         ai: None,
+        alipay_qr: None,
     }
 }
 

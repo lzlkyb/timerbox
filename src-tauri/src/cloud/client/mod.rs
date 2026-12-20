@@ -13,7 +13,9 @@ use std::time::Duration;
 use crate::net::FallbackClient;
 
 mod admin;
+mod membership;
 pub use admin::*;
+pub use membership::*;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// 拉云端执行记录时一页要多少条。服务器上限 200；一次要满，离线期间攒下的结果
@@ -37,6 +39,9 @@ pub struct Meta {
     /// 旧服务端没有这个字段，按未开放处理。
     #[serde(default)]
     pub register_open: bool,
+    /// 云端是否支持会员中心（旧服务端没有这个字段，按不支持处理）。
+    #[serde(default)]
+    pub membership: bool,
     /// 云端自带的模型服务：AI 管家的模型请求可以交给它转发，用户不必自己配密钥。
     /// 旧服务端或没配上游密钥的云端没有这个字段，按不支持处理。
     #[serde(default)]

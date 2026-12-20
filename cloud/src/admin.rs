@@ -38,6 +38,15 @@ pub struct AdminOverview {
     /// Zepp 出站出口只读状态：每个出口绑了多少账号、是否正在限流冷却。
     #[serde(default)]
     pub zepp_egresses: Vec<AdminZeppEgress>,
+    /// 会员功能开关（`settings.membership_enabled`）：关闭时 Free 沿用旧额度
+    #[serde(default)]
+    pub membership_enabled: bool,
+    /// 商业概览（方案 §10）：只读聚合，旧客户端忽略未知字段
+    #[serde(default)]
+    pub business: crate::membership_report::BusinessStats,
+    /// 首发赠送批次进度
+    #[serde(default)]
+    pub launch_gift: crate::membership_gifts::LaunchGiftStatus,
 }
 
 /// 一个 Zepp 出口的只读状态。只含出口 id、类型、脱敏地址与统计，不含任何代理凭据。
@@ -136,7 +145,17 @@ pub fn mode_label(mode: &str) -> &'static str {
 
 /// 管理端：列租户。故意不带密码哈希与任何凭据。
 pub async fn tenants(pool: &SqlitePool) -> anyhow::Result<Vec<TenantSummary>> {
-    crate::repo::admin_list_tenants(pool).await
+    let mut rows = crate::repo::admin_list_tenants(pool).await?;
+    // 有效档位与到期时间：与 membership::effective_tier 同口径，一次聚合不逐条查
+    let now = chrono::Utc::now().timestamp();
+    let tiers = crate::membership_report::tenant_tiers(pool, now).await?;
+    for row in &mut rows {
+        if let Some((tier, end)) = tiers.get(&row.id) {
+            row.tier = Some(tier.as_str().to_string());
+            row.current_period_end = *end;
+        }
+    }
+    Ok(rows)
 }
 
 /// 有配额记录的站点 + 今天实际被访问过的站点，取并集。
@@ -182,6 +201,12 @@ pub async fn sites(pool: &SqlitePool) -> anyhow::Result<Vec<AdminSite>> {
 pub async fn overview(state: &AppState) -> anyhow::Result<AdminOverview> {
     let stats = stats(&state.pool).await?;
     let trends = trends(&state.pool).await?;
+    let now = chrono::Utc::now().timestamp();
+    let business = crate::membership_report::business_stats(&state.pool, now).await?;
+    let launch_gift = crate::membership_gifts::launch_status(&state.pool).await?;
+    let membership_enabled = crate::membership::enabled(&state.pool)
+        .await
+        .unwrap_or(false);
     Ok(AdminOverview {
         registration: crate::settings::registration_mode(
             &state.pool,
@@ -197,6 +222,9 @@ pub async fn overview(state: &AppState) -> anyhow::Result<AdminOverview> {
         trends,
         workers: state.workers.snapshot(),
         zepp_egresses: zepp_egresses(state).await?,
+        membership_enabled,
+        business,
+        launch_gift,
     })
 }
 
@@ -409,6 +437,34 @@ pub async fn set_registration(state: &AppState, actor: &str, mode: &str) -> Resu
         actor,
         "registration.mode",
         &format!("注册方式 → {}", mode_label(mode)),
+    )
+    .await?;
+    Ok(())
+}
+
+/// 会员开关（`settings.membership_enabled`）。关闭时 Free 沿用旧额度（10 任务 / 5 凭据 /
+/// 30 次），打开后按新方案 Free 1/3/30（发布时随首发赠送一起打开）。写审计。
+pub async fn set_membership_enabled(
+    state: &AppState,
+    actor: &str,
+    enabled: bool,
+) -> Result<(), OpError> {
+    crate::settings::set(
+        &state.pool,
+        crate::membership::ENABLED,
+        if enabled { "1" } else { "0" },
+    )
+    .await?;
+    audit::record(
+        &state.pool,
+        None,
+        actor,
+        "membership.settings",
+        if enabled {
+            "会员开关已开启（Free 新额度 1 任务 / 3 账号 / 30 次/日）"
+        } else {
+            "会员开关已关闭（Free 沿用旧额度 10 任务 / 5 凭据）"
+        },
     )
     .await?;
     Ok(())

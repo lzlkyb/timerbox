@@ -1,0 +1,266 @@
+//! 会员相关站内通知的文案与写入（方案 §3.8 / §9.3）。
+//!
+//! 所有写入都是幂等的：每条通知带稳定 `dedup`（订单号 / 批次 / 到期时间），
+//! 重复结算、重跑批次或服务重启不会刷出重复消息。
+
+use anyhow::Result;
+use sqlx::SqlitePool;
+
+use crate::billing;
+use crate::bjtime;
+use crate::membership::Tier;
+use crate::notices;
+
+/// 时长文案：「1 个月」「3 个月」「7 天」。
+pub fn duration_label(months: i64, days: i64) -> String {
+    if months > 0 {
+        format!("{months} 个月")
+    } else {
+        format!("{days} 天")
+    }
+}
+
+fn tier_label(tier: Tier) -> String {
+    format!("{}（{}）", tier.display_name(), tier.subtitle())
+}
+
+/// 购买到账通知。`order_no` 对应的订单必须已处于 paid 状态。
+pub async fn order_paid(pool: &SqlitePool, order_no: &str) -> Result<()> {
+    let row: Option<(i64, String, i64)> =
+        sqlx::query_as("SELECT tenant_id, tier, months FROM billing_orders WHERE order_no = ?")
+            .bind(order_no)
+            .fetch_optional(pool)
+            .await?;
+    let Some((tenant_id, tier_s, months)) = row else {
+        return Ok(());
+    };
+    let tier = Tier::from_plan(&tier_s).unwrap_or(Tier::Free);
+    let end: Option<i64> = sqlx::query_scalar(
+        "SELECT ends_at FROM subscriptions WHERE tenant_id = ? AND source = 'purchase' AND source_ref = ?",
+    )
+    .bind(tenant_id)
+    .bind(order_no)
+    .fetch_optional(pool)
+    .await?;
+    let body = match end {
+        Some(end) => format!(
+            "订单 {order_no}，{}，有效期至 {}。到期不自动续费。",
+            duration_label(months, 0),
+            bjtime::fmt_short(end)
+        ),
+        None => format!(
+            "订单 {order_no}，{}，权益已到账。到期不自动续费。",
+            duration_label(months, 0)
+        ),
+    };
+    let title = format!("{} 已开通", tier_label(tier));
+    notices::create(
+        pool,
+        tenant_id,
+        "membership",
+        &format!("order:{order_no}"),
+        &title,
+        &body,
+        chrono::Utc::now().timestamp(),
+    )
+    .await?;
+    Ok(())
+}
+
+/// 赠送到账通知。`kind`：`launch`（老用户首发）/ `register`（新用户注册）。
+#[allow(clippy::too_many_arguments)]
+pub async fn gift(
+    pool: &SqlitePool,
+    tenant_id: i64,
+    kind: &str,
+    tier: Tier,
+    months: i64,
+    days: i64,
+    end: i64,
+    now: i64,
+) -> Result<()> {
+    let when = bjtime::fmt_short(end);
+    let (title, body) = match kind {
+        "register" => (
+            format!("已赠送 {}", tier_label(tier)),
+            format!("新用户注册福利：有效期至 {when}，到期后按 Free 执行，不自动扣款。"),
+        ),
+        _ => (
+            format!("已为你开通 {}", tier_label(tier)),
+            format!(
+                "上线首发福利：免费版从 10 个云端托管任务收紧为 1 个，老用户自动获赠 {} 作为过渡。\
+                 有效期至 {when}，到期后按 Free 执行，不自动扣款。",
+                duration_label(months, days)
+            ),
+        ),
+    };
+    // 注册赠送一户一次；首发批次按到期时间区分（续期/补偿后再赠送会得到新的到期时间）
+    let dedup = if kind == "register" {
+        format!("gift:register:{tenant_id}")
+    } else {
+        format!("gift:launch:{tenant_id}:{end}")
+    };
+    notices::create(pool, tenant_id, "membership", &dedup, &title, &body, now).await?;
+    Ok(())
+}
+
+/// 兑换码到账通知。
+pub async fn code_redeemed(
+    pool: &SqlitePool,
+    tenant_id: i64,
+    tier: Tier,
+    months: i64,
+    days: i64,
+    end: i64,
+    now: i64,
+) -> Result<()> {
+    notices::create(
+        pool,
+        tenant_id,
+        "membership",
+        &format!("code:{tenant_id}:{end}:{tier}", tier = tier.as_str()),
+        &format!("兑换码已到账：{} {}", tier.display_name(), tier.subtitle()),
+        &format!(
+            "增加 {}，新的到期时间 {}。",
+            duration_label(months, days),
+            bjtime::fmt_short(end)
+        ),
+        now,
+    )
+    .await?;
+    Ok(())
+}
+
+/// 到期前提醒（7 / 3 / 1 天）与到期回落通知。后台循环每 30 秒调用一次，按 dedup 幂等。
+///
+/// 返回本次新写入的条数。
+pub async fn sync_expiry(pool: &SqlitePool, now: i64) -> Result<u64> {
+    let mut created = 0_u64;
+    // 当前有效订阅（每个租户取最晚到期的一条）：7 天内到期发提醒
+    let ending: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT s.tenant_id, s.tier, MAX(s.ends_at) AS ends_at \
+         FROM subscriptions s JOIN tenants t ON t.id = s.tenant_id \
+         WHERE s.status = 'active' AND s.ends_at > ? AND s.ends_at <= ? AND t.status = 'active' \
+         GROUP BY s.tenant_id, s.tier",
+    )
+    .bind(now)
+    .bind(now + 7 * 86_400)
+    .fetch_all(pool)
+    .await?;
+    for (tenant_id, tier_s, ends_at) in ending {
+        let tier = Tier::from_plan(&tier_s).unwrap_or(Tier::Free);
+        if tier == Tier::Free {
+            continue;
+        }
+        // 有更晚到期的有效订阅说明当前不是到期点（队列里还有后续权益）
+        let later: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
+        )
+        .bind(tenant_id)
+        .bind(now)
+        .fetch_one(pool)
+        .await?;
+        if later.unwrap_or(0) > ends_at {
+            continue;
+        }
+        let left_days = (ends_at - now + 86_399) / 86_400;
+        let bucket = if left_days <= 1 {
+            1
+        } else if left_days <= 3 {
+            3
+        } else {
+            7
+        };
+        let title = if bucket == 1 && left_days <= 0 {
+            format!("{} 会员今天到期", tier.display_name())
+        } else {
+            format!("{} 会员约 {bucket} 天后到期", tier.display_name())
+        };
+        let body = format!(
+            "到期时间 {}。到期后回落到 Free：1 个云端任务 / 3 个账号 / 30 次每日执行；\
+             超出上限的云端任务会暂停并由你选择保留项。续费可保持现有额度，到期不自动扣款。",
+            bjtime::fmt_short(ends_at)
+        );
+        let n: i64 = sqlx::query_scalar(
+            "INSERT INTO user_notices (tenant_id, kind, dedup, title, body, created_at) \
+             VALUES (?, 'expiry', ?, ?, ?, ?) \
+             ON CONFLICT(tenant_id, dedup) WHERE dedup <> '' DO NOTHING RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(format!("expiry:{tier_s}:{ends_at}:{bucket}"))
+        .bind(&title)
+        .bind(&body)
+        .bind(now)
+        .fetch_optional(pool)
+        .await?
+        .unwrap_or(0);
+        if n > 0 {
+            created += 1;
+        }
+    }
+    // 刚过期（24 小时内）且没有后续有效订阅的租户：发「已到期回落 Free」通知
+    let expired: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT s.tenant_id, s.tier, MAX(s.ends_at) AS ends_at \
+         FROM subscriptions s JOIN tenants t ON t.id = s.tenant_id \
+         WHERE s.status = 'active' AND s.ends_at <= ? AND s.ends_at > ? AND t.status = 'active' \
+         GROUP BY s.tenant_id, s.tier",
+    )
+    .bind(now)
+    .bind(now - 86_400)
+    .fetch_all(pool)
+    .await?;
+    for (tenant_id, tier_s, ends_at) in expired {
+        let tier = Tier::from_plan(&tier_s).unwrap_or(Tier::Free);
+        if tier == Tier::Free {
+            continue;
+        }
+        let later: Option<i64> = sqlx::query_scalar(
+            "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
+        )
+        .bind(tenant_id)
+        .bind(now)
+        .fetch_one(pool)
+        .await?;
+        if later.is_some() {
+            continue;
+        }
+        let n: i64 = sqlx::query_scalar(
+            "INSERT INTO user_notices (tenant_id, kind, dedup, title, body, created_at) \
+             VALUES (?, 'expiry', ?, ?, ?, ?) \
+             ON CONFLICT(tenant_id, dedup) WHERE dedup <> '' DO NOTHING RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(format!("expired:{tier_s}:{ends_at}"))
+        .bind(format!("{} 已到期，已回落到 Free", tier.display_name()))
+        .bind(
+            "你的会员已到期。配置与凭据保留 30 天，续费即可恢复；正在按 Free 规则执行，到期未自动扣款。",
+        )
+        .bind(now)
+        .fetch_optional(pool)
+        .await?
+        .unwrap_or(0);
+        if n > 0 {
+            created += 1;
+        }
+    }
+    Ok(created)
+}
+
+/// 给订单结算用：读订单并产出通知（`billing::process_transaction` 调用）。
+/// 与 [`order_paid`] 同义，保留独立入口便于测试直接注入。
+pub async fn order_paid_for(pool: &SqlitePool, order_no: &str) -> Result<()> {
+    order_paid(pool, order_no).await
+}
+
+/// 测试/运维辅助：某租户权益的当前到期时间（没有有效订阅返回 None）。
+pub async fn current_end(pool: &SqlitePool, tenant_id: i64, now: i64) -> Result<Option<i64>> {
+    let _ = billing::ORDER_TTL_SECS;
+    let end: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
+    )
+    .bind(tenant_id)
+    .bind(now)
+    .fetch_one(pool)
+    .await?;
+    Ok(end)
+}

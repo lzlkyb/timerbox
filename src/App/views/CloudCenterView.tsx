@@ -6,6 +6,7 @@ import { triggerLabel } from "../../api/labels";
 import { CircleAlert, RefreshCw, ShieldCheck, LogOut } from "lucide-react";
 import CloudAccess from "./CloudAccess";
 import CloudAdminView from "./CloudAdminView";
+import MembershipPart from "./MembershipPart";
 import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
 
@@ -39,9 +40,11 @@ interface Props {
   active: boolean;
   cloud: CloudCtl;
   onViewCloudTasks?: () => void;
+  /** 会员中心操作结果的全局提示（成功/失败） */
+  onNotify?: (msg: string, tone?: "info" | "error") => void;
 }
 
-export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Props) {
+export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNotify }: Props) {
   const state = cloud.cloud;
   const dashboard = state?.account_email && cloud.dashboard?.email !== state.account_email ? null : cloud.dashboard;
   const adminReady = dashboard?.is_admin === true && dashboard.admin_api === true;
@@ -206,6 +209,15 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks }: Pro
           {loading && !dashboard ? <div className="panel cloud-center-empty">正在读取云端信息…</div> : null}
           {dashboard && current === "overview" && (
             <>
+              {dashboard.membership && (
+                <MembershipPart
+                  accountEmail={dashboard.email}
+                  onChanged={async () => {
+                    await cloud.refreshDashboard();
+                  }}
+                  notify={(text) => onNotify?.(text)}
+                />
+              )}
               <div className="cloud-stat-grid">
                 <button className="panel cloud-stat" onClick={() => selectSection("tasks")}><span>云端执行</span><strong className="secondary-blue">{hosted.length}</strong><small>共同步 {dashboard.tasks.length} 项任务</small></button>
                 <button className="panel cloud-stat" onClick={() => selectSection("devices")}><span>设备</span><strong>{dashboard.devices.length}</strong><small>查看设备与关联任务</small></button>

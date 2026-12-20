@@ -20,7 +20,6 @@ struct Task {
     timezone: String,
     schedule_version: i64,
     next_run_at: i64,
-    plan: String,
     active: bool,
 }
 
@@ -38,7 +37,7 @@ async fn seed_at(pool: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let tasks = sqlx::query_as::<_, Task>(
         "SELECT t.id, t.tenant_id, t.device_id, t.local_id, t.kind, t.schedule_json, \
-                t.timezone, t.schedule_version, t.next_run_at, a.plan, a.status = 'active' AS active \
+                t.timezone, t.schedule_version, t.next_run_at, a.status = 'active' AS active \
          FROM tasks AS t JOIN tenants AS a ON a.id = t.tenant_id \
          WHERE t.executor = 'cloud' AND t.enabled = 1 AND t.device_id IS NOT NULL \
            AND t.next_run_at <= ? ORDER BY t.next_run_at, t.id LIMIT ?",
@@ -157,10 +156,13 @@ async fn advance(
                 return Ok(Some(fire));
             }
             let (start, end) = quota::day_window(&task.timezone, now);
-            let used: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM cloud_jobs WHERE tenant_id = ? AND created_at >= ? AND created_at < ? AND trigger <> 'handoff'",
-            ).bind(task.tenant_id).bind(start).bind(end).fetch_one(&mut *db).await?;
-            let limit = quota::limits(&task.plan).cloud_runs;
+            let used =
+                quota::cloud_runs_used_in(db, crate::models::TenantId(task.tenant_id), start, end)
+                    .await?;
+            let limit =
+                quota::effective_limits_in(db, crate::models::TenantId(task.tenant_id), now)
+                    .await?
+                    .cloud_runs;
             if used >= limit {
                 tracing::warn!(
                     "今日云端执行次数已用完（{used}/{limit}），跳过 tenant={} task={} day={} slot={}",

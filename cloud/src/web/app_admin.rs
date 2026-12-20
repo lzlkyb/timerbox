@@ -37,7 +37,7 @@ fn require_admin(auth: &Auth) -> Result<(), Response> {
     }
 }
 
-fn op_error(err: crate::admin::OpError) -> Response {
+pub(super) fn op_error(err: crate::admin::OpError) -> Response {
     match err {
         crate::admin::OpError::Invalid(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
         crate::admin::OpError::NotFound(msg) => json_error(StatusCode::NOT_FOUND, msg),

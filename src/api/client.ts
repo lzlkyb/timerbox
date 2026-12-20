@@ -3,7 +3,7 @@ import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
 import type {
   AgentPage, AgentPlan, AgentSettingsPatch, AgentSettingsView, AgentTestResult, AgentTurn, TaskCreateArgs,
 } from "./agent";
-import type { AppCloudDashboard, AppConfig, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, ProbeReport, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
+import type { AdminBillingOrder, AdminMembershipCode, AdminUnmatchedTxn, AppCloudDashboard, AppConfig, BillingOrder, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, MembershipNoticePage, MembershipPlan, MembershipStatus, ProbeReport, RedeemPreview, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
 
 export const api = {
   getConfig: async () => {
@@ -206,6 +206,79 @@ export const api = {
   cloudConnectDevice: () => invoke<CloudState>("cloud_connect_device"),
   cloudLogout: () => invoke<CloudState>("cloud_logout"),
   getAppCloudDashboard: () => invoke<AppCloudDashboard>("get_app_cloud_dashboard"),
+  // ---------- 会员中心（云端中心） ----------
+  getMembershipPlans: () => invoke<MembershipPlan[]>("get_membership_plans"),
+  getMembershipStatus: () => invoke<MembershipStatus>("get_membership_status"),
+  createMembershipOrder: (tier: string, months: number, idemKey: string) =>
+    invoke<BillingOrder>("create_membership_order", { tier, months, idemKey }),
+  listMembershipOrders: () => invoke<BillingOrder[]>("list_membership_orders"),
+  getMembershipOrder: (orderNo: string) =>
+    invoke<BillingOrder>("get_membership_order", { orderNo }),
+  cancelMembershipOrder: (orderNo: string) =>
+    invoke<void>("cancel_membership_order", { orderNo }),
+  previewRedeemCode: (code: string) => invoke<RedeemPreview>("preview_redeem_code", { code }),
+  redeemMembershipCode: (code: string) => invoke<RedeemPreview>("redeem_membership_code", { code }),
+  listMembershipNotices: () => invoke<MembershipNoticePage>("list_membership_notices"),
+  markMembershipNoticeRead: (id: number) =>
+    invoke<{ ok: boolean; changed: boolean; unread: number }>("mark_membership_notice_read", { id }),
+  markAllMembershipNoticesRead: () =>
+    invoke<{ ok: boolean; changed: boolean; unread: number }>("mark_all_membership_notices_read"),
+  // ---------- 会员运营（管理员） ----------
+  adminCreateMembershipCodes: (input: {
+    tier: string;
+    months: number;
+    days: number;
+    count: number;
+    expiresAt: number;
+    note: string;
+  }) =>
+    invoke<{ codes: string[]; count: number }>("admin_create_membership_codes", {
+      tier: input.tier,
+      months: input.months,
+      days: input.days,
+      count: input.count,
+      expiresAt: input.expiresAt,
+      note: input.note,
+    }),
+  adminListMembershipCodes: () =>
+    invoke<{ codes: AdminMembershipCode[]; summary: { unused: number; used: number; disabled: number } }>(
+      "admin_list_membership_codes",
+    ),
+  adminDisableMembershipCode: (id: string) =>
+    invoke<{ ok: boolean; disabled: number }>("admin_disable_membership_code", { id }),
+  adminGrantMembershipBatch: (input: {
+    batchKey: string;
+    tier: string;
+    months: number;
+    days: number;
+    tenantIds: number[];
+    reason: string;
+  }) => invoke<{ ok: boolean; granted: number; skipped: number }>("admin_grant_membership_batch", input),
+  adminRunLaunchGift: (dryRun: boolean) =>
+    invoke<{
+      cutoff: number;
+      eligible: number[];
+      already_granted: number;
+      granted: number;
+      skipped: number;
+      dry_run: boolean;
+    }>("admin_run_launch_gift", { dryRun }),
+  adminSetMembershipEnabled: (enabled: boolean) =>
+    invoke<{ ok: boolean; membership_enabled: boolean }>("admin_set_membership_enabled", { enabled }),
+  adminListBillingOrders: (query?: string) =>
+    invoke<{ orders: AdminBillingOrder[] }>("admin_list_billing_orders", { query: query ?? null }),
+  adminListUnmatched: () => invoke<{ unmatched: AdminUnmatchedTxn[] }>("admin_list_unmatched"),
+  adminLinkUnmatched: (id: number, orderNo: string, note: string) =>
+    invoke<{ ok: boolean }>("admin_link_unmatched", { id, orderNo, note }),
+  adminIgnoreUnmatched: (id: number, note: string) =>
+    invoke<{ ok: boolean }>("admin_ignore_unmatched", { id, note }),
+  adminRecordRefund: (orderNo: string, amountCents: number, channelRefundNo: string, note: string) =>
+    invoke<{ ok: boolean; refund_no: string }>("admin_record_refund", {
+      orderNo,
+      amountCents,
+      channelRefundNo,
+      note,
+    }),
   getCloudAdminOverview: () => invoke<CloudAdminOverview>("get_cloud_admin_overview"),
   createCloudInvite: () => invoke<CloudAdminInvite>("create_cloud_invite"),
   setCloudTenantStatus: (tenantId: number, status: "active" | "disabled") =>
