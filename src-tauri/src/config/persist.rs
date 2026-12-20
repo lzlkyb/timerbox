@@ -110,8 +110,11 @@ pub fn load_reported(data_dir: &Path) -> (AppConfig, Vec<LoadNote>) {
     let path = data_file(data_dir);
     let mut notes = Vec::new();
     let mut retired: (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    // 原始配置（密文）留一份引用：清理已下线站点前要备份，方便用户事后找回
+    let mut original: Option<Vec<u8>> = None;
     let live = match read_config(&path) {
         ReadOutcome::Found(raw) => {
+            original = Some(raw.clone());
             retired = retired_from_raw(&raw);
             match decode_migrated(&raw) {
                 Some((cfg, migrated)) => {
@@ -156,6 +159,10 @@ pub fn load_reported(data_dir: &Path) -> (AppConfig, Vec<LoadNote>) {
     // 配置里的已下线站点条目已经清掉并（若改过）落盘；顺手删掉它们留在本机的
     // 凭据文件与浏览器配置目录。失败只记日志，不影响这次加载。
     if (!retired.0.is_empty() || !retired.1.is_empty()) && !writes_blocked(&path) {
+        // 清理不可恢复：先把清理前的原配置（仍是密文）另存一份，用户想找回时还能还原
+        if let Some(raw) = original.as_deref() {
+            backup_before_retire(data_dir, raw);
+        }
         purge_retired_sites(data_dir, &retired.0, &retired.1);
         notes.push(LoadNote::Retired {
             tasks: retired.0.len(),
@@ -195,6 +202,18 @@ pub(super) fn decode_migrated(raw: &[u8]) -> Option<(AppConfig, bool)> {
         let changed = migrated || retired || cfg.schema != original_schema(&plain);
         Some((cfg, changed))
     })
+}
+
+/// 清理已下线站点前把原始配置（密文）备份到 `config.pre-retired.bak`。
+/// 已有备份时不覆盖：清理只发生一次，重复启动不会把最早那份原始配置冲掉。
+fn backup_before_retire(data_dir: &Path, raw: &[u8]) {
+    let backup = data_dir.join("config.pre-retired.bak");
+    if backup.exists() {
+        return;
+    }
+    if let Err(e) = crate::atomic::write(&backup, raw) {
+        log::warn!("清理已下线站点前备份配置失败: {e}");
+    }
 }
 
 /// 从加密配置原文里读出已下线站点引用的任务 id 与授权 id。

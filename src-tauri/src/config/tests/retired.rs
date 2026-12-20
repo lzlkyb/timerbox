@@ -101,6 +101,16 @@ pub(super) fn load_reported_cleans_retired_sites_and_persists_once() {
         "{}",
         notes[0].describe()
     );
+    // 清理不可恢复：清理前的原配置（密文）另存了一份备份，用户想找回时还能还原
+    let backup = dir.join("config.pre-retired.bak");
+    assert!(backup.exists(), "清理前应备份原配置");
+    let backup_text = String::from_utf8(std::fs::read(&backup).unwrap()).unwrap();
+    let plain = crate::store::decrypt(&backup_text).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&plain),
+        json,
+        "备份内容应是清理前的完整配置"
+    );
 
     // 立刻落盘了：用普通 load 再读一次不再有清理提示
     let (cfg2, notes2) = load_reported(&dir);
