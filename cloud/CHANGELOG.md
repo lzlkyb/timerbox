@@ -2,6 +2,8 @@
 
 ## 未发布
 
+## 0.9.1
+
 - AI 转发默认上游基址由 `https://apihub.agnes-ai.com/v1` 改为 `https://apihub.agnes-ai.cn/v1`（`.com` 在国内网络 DNS 污染 / 443 超时，同一密钥对 `.cn` 正常）；`TIMERBOX_AI_UPSTREAM_BASE` 覆盖逻辑不变，桌面端默认地址与文档同步更新。无迁移、无新路由、旧客户端兼容。
 
 ## 0.9.0

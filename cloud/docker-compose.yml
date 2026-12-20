@@ -31,7 +31,7 @@ services:
       # 所以必须用一个只放二进制的独立目录。
       context: /home/ubuntu/tb-runtime
       dockerfile: Dockerfile
-    image: ${TIMERBOX_CLOUD_IMAGE:-timerbox-cloud:0.9.0}
+    image: ${TIMERBOX_CLOUD_IMAGE:-timerbox-cloud:0.9.1}
     restart: unless-stopped
     stop_grace_period: 35s
     ports:
