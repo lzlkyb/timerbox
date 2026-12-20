@@ -38,10 +38,10 @@
     },
     {
       "file": "zepp.png",
-      "label": "Zepp Life",
-      "source": "https://cdn.prod.website-files.com/607dba2ba33a21df7ea89f70/653f8134f29fc491d212f77d_Group%202161.png",
-      "captured": "2026-12-19",
-      "sha256": "134a4710e37c7933ffe43b45175e0a17c14f62607d426f86b3edf608aa685ec0"
+      "label": "Zepp Life（原小米运动，App Store trackId 938688461）",
+      "source": "https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/fa/49/8d/fa498dba-e9d9-8a78-3b0c-4626585a110e/AppIcon-0-0-1x_U007emarketing-0-6-0-0-85-220.png/512x512bb.png",
+      "captured": "2026-12-20",
+      "sha256": "3a80a80c416e55382c5e96477d8d2bd1f5fd3d97b50fb0ffe774589bc711bcb4"
     },
     {
       "file": "toter.svg",
