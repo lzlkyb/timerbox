@@ -35,6 +35,8 @@ pub mod membership_notify;
 pub mod membership_ops;
 pub mod membership_referral;
 pub mod membership_report;
+pub mod membership_shadow;
+pub mod membership_suspend;
 pub mod minimax_login;
 pub mod models;
 pub mod modelscope;

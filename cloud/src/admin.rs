@@ -152,11 +152,21 @@ pub async fn tenants(pool: &SqlitePool) -> anyhow::Result<Vec<TenantSummary>> {
     // 有效档位与到期时间：与 membership::effective_tier 同口径，一次聚合不逐条查
     let now = chrono::Utc::now().timestamp();
     let tiers = crate::membership_report::tenant_tiers(pool, now).await?;
+    let suspended: std::collections::HashSet<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT tenant_id FROM subscriptions \
+         WHERE status = 'suspended' AND suspended_by_admin = 1 AND ends_at > ?",
+    )
+    .bind(now)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
     for row in &mut rows {
         if let Some((tier, end)) = tiers.get(&row.id) {
             row.tier = Some(tier.as_str().to_string());
             row.current_period_end = *end;
         }
+        row.suspended = suspended.contains(&row.id);
     }
     Ok(rows)
 }

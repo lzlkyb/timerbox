@@ -230,12 +230,64 @@ pub(crate) async fn status_value(
     // 注册赠礼（方案 §3.8）：是否拿到过来自注册批次的赠送，以及对应有效期
     let register_gift =
         crate::membership_gifts::register_gift_value(&state.pool, tenant, now).await;
+    // 管理员暂停说明（方案 §5.1 / §10）：只读管理员暂停的订阅，展示原因与剩余有效期
+    let suspended_rows: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT tier, ends_at, suspend_note FROM subscriptions \
+         WHERE tenant_id = ? AND status = 'suspended' AND suspended_by_admin = 1 AND ends_at > ? \
+         ORDER BY ends_at DESC",
+    )
+    .bind(tenant.0)
+    .bind(now)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let suspended = !suspended_rows.is_empty();
+    let suspended_until = suspended_rows.first().map(|s| s.1);
+    let suspended_note = suspended_rows
+        .iter()
+        .map(|s| s.2.trim())
+        .find(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let suspended_tier = suspended_rows
+        .iter()
+        .filter_map(|s| Tier::from_plan(&s.0))
+        .max_by_key(|t| t.rank())
+        .map(|t| t.as_str().to_string());
+    // 队列区间（方案 §3.13）：当前与待生效段分开展示，页面据此显示「待生效 Plus 区间」
+    let period_rows: Vec<(String, i64, i64, String)> = sqlx::query_as(
+        "SELECT tier, starts_at, ends_at, source FROM subscriptions \
+         WHERE tenant_id = ? AND status = 'active' AND ends_at > ? ORDER BY starts_at ASC, id ASC",
+    )
+    .bind(tenant.0)
+    .bind(now)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let periods: Vec<Value> = period_rows
+        .into_iter()
+        .map(|(tier_s, starts_at, ends_at, source)| {
+            let t = Tier::from_plan(&tier_s).unwrap_or(Tier::Free);
+            json!({
+                "tier": tier_s,
+                "tier_name": t.display_name(),
+                "starts_at": starts_at,
+                "ends_at": ends_at,
+                "source": source,
+                "pending": starts_at > now,
+            })
+        })
+        .collect();
     Ok(json!({
         "tier": tier.as_str(),
         "name": tier.display_name(),
         "subtitle": tier.subtitle(),
         "status": if tier == Tier::Free { "free" } else { "active" },
+        "suspended": suspended,
+        "suspended_tier": suspended_tier,
+        "suspended_until": suspended_until,
+        "suspended_note": suspended_note,
         "current_period_end": expires,
+        "periods": periods,
         "subscription_tier": sub.as_ref().map(|s| s.0.clone()),
         "subscription_source": source,
         "subscription_source_ref": source_ref,
@@ -566,7 +618,9 @@ fn preview_json(p: &crate::membership_ops::RedeemPreview) -> Value {
         "days": p.days,
         "add_days": p.add_days(),
         "current_period_end": p.current_end,
+        "start_at": p.start_at,
         "new_period_end": p.new_end,
+        "pending_periods": p.pending_periods,
         "already_redeemed": p.already_redeemed,
     })
 }

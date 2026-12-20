@@ -302,7 +302,18 @@ pub async fn effective_limits_in(
 ) -> Result<Limits> {
     let tier = effective_tier_in(conn, tenant, now).await?;
     let on = enabled_in(conn).await?;
-    Ok(limits_for(tier, on))
+    let actual = limits_for(tier, on);
+    if !on {
+        // 观察模式（方案 §11 第一阶段）：开关关闭时只记录新旧额度差异，实际仍用旧口径。
+        // 写入失败（如只读连接）直接忽略，绝不影响配额检查。
+        let shadow = limits_for(tier, true);
+        let day = crate::bjtime::date_of(now)
+            .map(|d| d.format("%Y-%m-%d").to_string())
+            .unwrap_or_default();
+        let _ =
+            crate::membership_shadow::record_diffs(conn, tenant, &day, now, &actual, &shadow).await;
+    }
+    Ok(actual)
 }
 
 /// 把默认档位写入 `membership_plans`（幂等；管理员手改过的行不覆盖）。

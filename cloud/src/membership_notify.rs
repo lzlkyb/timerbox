@@ -201,11 +201,46 @@ pub async fn sync_expiry(pool: &SqlitePool, now: i64) -> Result<u64> {
         } else {
             format!("{} 会员约 {bucket} 天后到期", tier.display_name())
         };
-        let body = format!(
-            "到期时间 {}。到期后回落到 Free：1 个云端任务 / 3 个账号 / 30 次每日执行；\
-             超出上限的云端任务会暂停并由你选择保留项。续费可保持现有额度，到期不自动扣款。",
-            bjtime::fmt_short(ends_at)
+        // 到期后受影响的任务与账号（按回落档位核算，与会员中心到期前卡片同一口径）
+        let impact = crate::membership_downgrade::expiry_impact(
+            pool,
+            crate::models::TenantId(tenant_id),
+            now,
+        )
+        .await
+        .unwrap_or_default();
+        let mut body = format!(
+            "到期时间 {}。到期后回落到 {}：{} 个云端任务 / {} 个账号 / 每日 {} 次执行。",
+            bjtime::fmt_short(ends_at),
+            if impact.tier_name.is_empty() {
+                "Free（免费版）".to_string()
+            } else {
+                impact.tier_name.clone()
+            },
+            impact.limit_tasks,
+            impact.limit_accounts,
+            impact.limit_runs,
         );
+        if impact.affected_tasks > 0 {
+            body.push_str(&format!(
+                "你当前有 {} 个云端任务，到期后将超出上限 {} 个，超出的任务会暂停并由你选择保留项（不静默删除）；",
+                impact.cloud_tasks, impact.affected_tasks
+            ));
+        } else if impact.cloud_tasks > 0 {
+            body.push_str(&format!(
+                "你当前有 {} 个云端任务，在额度内，到期不受影响；",
+                impact.cloud_tasks
+            ));
+        }
+        if impact.affected_accounts > 0 {
+            body.push_str(&format!(
+                "当前有 {} 个云端账号，超出上限 {} 个（超额账号不会删除，但到期后不能新增账号）；",
+                impact.accounts, impact.affected_accounts
+            ));
+        } else if impact.accounts > 0 {
+            body.push_str(&format!("当前 {} 个云端账号在额度内；", impact.accounts));
+        }
+        body.push_str("续费可保持现有额度，到期不自动扣款。");
         let n: i64 = sqlx::query_scalar(
             "INSERT INTO user_notices (tenant_id, kind, dedup, title, body, created_at) \
              VALUES (?, 'expiry', ?, ?, ?, ?) \

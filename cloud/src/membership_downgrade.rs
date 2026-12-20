@@ -76,7 +76,37 @@ pub struct DowngradeState {
     pub keep_until: Option<i64>,
     /// 当前是否仍在保留窗口内（过期 30 天内续费可保留原配置与凭据）
     pub within_keep_window: bool,
+    /// 到期（或无有效订阅）后回落的档位与上限（到期提醒 / 到期前卡片用）
+    pub expiry_tier: String,
+    pub expiry_tier_name: String,
+    pub expiry_limit_tasks: i64,
+    pub expiry_limit_accounts: i64,
+    pub expiry_limit_runs: i64,
+    /// 按当前任务与保留顺序，到期后会被暂停的任务数
+    pub expiry_will_pause: i64,
+    /// 当前云端账号数，以及到期后超出上限的账号数（超额账号不删除，只是不能再新增）
+    pub expiry_accounts: i64,
+    pub expiry_affected_accounts: i64,
     pub tasks: Vec<DowngradeTask>,
+}
+
+/// 到期影响评估（到期提醒与到期前卡片用）：按到期后回落的档位核算任务与账号。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ExpiryImpact {
+    /// 回落后档位（`tenants.plan`，通常为 free）
+    pub tier: String,
+    pub tier_name: String,
+    pub limit_tasks: i64,
+    pub limit_accounts: i64,
+    pub limit_runs: i64,
+    /// 当前云端任务总数
+    pub cloud_tasks: i64,
+    /// 到期后因超出上限会被暂停的任务数（按保留顺序 keep 优先、启用优先）
+    pub affected_tasks: i64,
+    /// 当前云端账号数
+    pub accounts: i64,
+    /// 到期后超出账号上限的数量
+    pub affected_accounts: i64,
 }
 
 /// 到期后配置与凭据至少保留的天数（方案 §5.3 / §3.4：过期 30 天内续费保留原配置与凭据）。
@@ -157,13 +187,65 @@ fn kept_set(tasks: &[CloudTask], limit: i64) -> std::collections::HashSet<String
         .collect()
 }
 
+/// 到期（或没有有效订阅）后回落的档位与额度：只看 `tenants.plan` 与会员开关。
+async fn expiry_target(
+    conn: &mut SqliteConnection,
+    tenant: TenantId,
+) -> Result<(Tier, crate::quota::Limits)> {
+    let plan: Option<String> = sqlx::query_scalar("SELECT plan FROM tenants WHERE id = ?")
+        .bind(tenant.0)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let tier = plan
+        .as_deref()
+        .and_then(Tier::from_plan)
+        .unwrap_or(Tier::Free);
+    let enabled = membership::enabled_in(conn).await?;
+    Ok((tier, membership::limits_for(tier, enabled)))
+}
+
+/// 到期影响评估：到期后按回落档位核算受影响的任务数与账号数。
+pub async fn expiry_impact(pool: &SqlitePool, tenant: TenantId, _now: i64) -> Result<ExpiryImpact> {
+    let mut conn = pool.acquire().await?;
+    let (target, limits) = expiry_target(&mut conn, tenant).await?;
+    let tasks = cloud_tasks(&mut conn, tenant).await?;
+    let kept = kept_set(&tasks, limits.tasks);
+    let affected_tasks = tasks.iter().filter(|t| !kept.contains(&t.local_id)).count() as i64;
+    let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM credentials WHERE tenant_id = ?")
+        .bind(tenant.0)
+        .fetch_one(&mut *conn)
+        .await?;
+    Ok(ExpiryImpact {
+        tier: target.as_str().to_string(),
+        tier_name: tier_name(target),
+        limit_tasks: limits.tasks,
+        limit_accounts: limits.credentials,
+        limit_runs: limits.cloud_runs,
+        cloud_tasks: tasks.len() as i64,
+        affected_tasks,
+        accounts,
+        affected_accounts: (accounts - limits.credentials).max(0),
+    })
+}
+
 /// 当前降级状态（只读，给会员中心与 API）。
 pub async fn state(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<DowngradeState> {
     let tier = membership::effective_tier(pool, tenant, now).await?;
     let mut conn = pool.acquire().await?;
     let limit = task_limit(&mut conn, tenant, now).await?;
     let tasks = cloud_tasks(&mut conn, tenant).await?;
+    // 到期后回落的档位与影响（到期前卡片与到期提醒同一口径）
+    let (exp_target, exp_limits) = expiry_target(&mut conn, tenant).await?;
+    let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM credentials WHERE tenant_id = ?")
+        .bind(tenant.0)
+        .fetch_one(&mut *conn)
+        .await?;
     drop(conn);
+    let exp_kept = kept_set(&tasks, exp_limits.tasks);
+    let expiry_will_pause = tasks
+        .iter()
+        .filter(|t| !exp_kept.contains(&t.local_id))
+        .count() as i64;
     let total = tasks.len() as i64;
     let kept = kept_set(&tasks, limit);
     let will_pause = tasks.iter().filter(|t| !kept.contains(&t.local_id)).count() as i64;
@@ -210,6 +292,14 @@ pub async fn state(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<Down
         expired_at,
         keep_until,
         within_keep_window: keep_until.map(|k| now < k).unwrap_or(false),
+        expiry_tier: exp_target.as_str().to_string(),
+        expiry_tier_name: tier_name(exp_target),
+        expiry_limit_tasks: exp_limits.tasks,
+        expiry_limit_accounts: exp_limits.credentials,
+        expiry_limit_runs: exp_limits.cloud_runs,
+        expiry_will_pause,
+        expiry_accounts: accounts,
+        expiry_affected_accounts: (accounts - exp_limits.credentials).max(0),
         tasks: list,
     })
 }
@@ -496,16 +586,52 @@ pub async fn resume_if_covered(pool: &SqlitePool, tenant: TenantId, now: i64) ->
     Ok(resumed)
 }
 
-/// 到期提醒用：到期后将受影响（超出上限）的任务数。
+/// 一次降级核对的摘要（管理员暂停/恢复后回传给运营端）。
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+pub struct ReconcileSummary {
+    pub limit: i64,
+    pub total: i64,
+    pub paused: usize,
+    pub resumed: usize,
+}
+
+/// 管理员暂停 / 恢复权益后立即按新档位核对任务暂停状态（幂等）。
+/// 不发「已到期」通知：由调用方按暂停/恢复原因写站内通知与审计。
+pub async fn reconcile_manual(
+    pool: &SqlitePool,
+    tenant: TenantId,
+    now: i64,
+) -> Result<ReconcileSummary> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let out = reconcile_in_tx(&mut tx, tenant, now).await?;
+    tx.commit().await?;
+    let summary = ReconcileSummary {
+        limit: out.limit,
+        total: out.total,
+        paused: out.paused.len(),
+        resumed: out.resumed.len(),
+    };
+    if !out.paused.is_empty() || !out.resumed.is_empty() {
+        let _ = audit::record(
+            pool,
+            Some(tenant),
+            "system:downgrade",
+            "membership.downgrade",
+            &format!(
+                "上限 {}，暂停 {} 个，恢复 {} 个",
+                out.limit,
+                out.paused.len(),
+                out.resumed.len()
+            ),
+        )
+        .await;
+    }
+    Ok(summary)
+}
+
+/// 到期提醒用：到期后将受影响（超出回落档位上限）的任务数。
 pub async fn affected_count(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<i64> {
-    let mut conn = pool.acquire().await?;
-    let limit = task_limit(&mut conn, tenant, now).await?;
-    let total: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE tenant_id = ? AND executor = 'cloud'")
-            .bind(tenant.0)
-            .fetch_one(&mut *conn)
-            .await?;
-    Ok((total - limit).max(0))
+    Ok(expiry_impact(pool, tenant, now).await?.affected_tasks)
 }
 
 /// 到期时间文案（通知用）。

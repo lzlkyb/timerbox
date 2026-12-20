@@ -113,4 +113,7 @@ pub struct TenantSummary {
     /// 有效订阅的到期时间（Unix 秒；没有有效订阅为 null）
     #[sqlx(default)]
     pub current_period_end: Option<i64>,
+    /// 会员权益是否被管理员暂停（`subscriptions.suspended_by_admin = 1` 且未到期）
+    #[sqlx(default)]
+    pub suspended: bool,
 }

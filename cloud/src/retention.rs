@@ -110,17 +110,71 @@ async fn prune_runs_by_tier(
         // 灰度前 Free 也是 90 天
         return prune_table(pool, "runs", "created_at", now - 90 * DAY, workers).await;
     }
-    // 需要清理的最早 cut off：取所有有效档位里最短的那一个，再按租户细分
+    // 清理前 3 天提醒：明细日志按档位保留期到期前通知用户（方案 §5.3）
+    const PRUNE_NOTICE_DAYS: i64 = 3;
     let tenants: Vec<i64> = sqlx::query_scalar("SELECT id FROM tenants ORDER BY id")
         .fetch_all(pool)
         .await?;
     for tid in tenants {
-        let days = crate::membership::log_retention_days(pool, crate::models::TenantId(tid), now)
+        let tenant = crate::models::TenantId(tid);
+        let days = crate::membership::log_retention_days(pool, tenant, now)
             .await
             .unwrap_or(90);
-        total += prune_runs_for_tenant(pool, tid, now - days * DAY, workers).await?;
+        let cutoff = now - days * DAY;
+        if let Err(e) = notice_expiring_runs(pool, tid, now, days, cutoff, PRUNE_NOTICE_DAYS).await
+        {
+            tracing::warn!("写入运行明细清理提醒失败 tid={tid}: {e:#}");
+        }
+        total += prune_runs_for_tenant(pool, tid, cutoff, workers).await?;
     }
     Ok(total)
+}
+
+/// 清理前 3 天提醒（方案 §5.3）：对即将在 3 天内按档位保留期清理的运行明细写站内通知。
+/// 通知按 `(tenant, 期限日所在周)` 去重，同一租户每周最多一条；清理任务每 6 小时跑一次也不会刷屏。
+async fn notice_expiring_runs(
+    pool: &SqlitePool,
+    tenant_id: i64,
+    now: i64,
+    days: i64,
+    cutoff: i64,
+    notice_days: i64,
+) -> Result<()> {
+    // 即将在 3 天内到期清理的记录：到期时间 = created_at + days*DAY，落在 [now, now + 3 天)
+    let soon = cutoff + notice_days * DAY;
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM runs WHERE tenant_id = ? AND created_at >= ? AND created_at < ?",
+    )
+    .bind(tenant_id)
+    .bind(cutoff)
+    .bind(soon)
+    .fetch_one(pool)
+    .await?;
+    if n == 0 {
+        return Ok(());
+    }
+    let tier = crate::membership::effective_tier(pool, crate::models::TenantId(tenant_id), now)
+        .await
+        .unwrap_or(crate::membership::Tier::Free);
+    let bucket = cutoff.div_euclid(DAY).div_euclid(7);
+    let title = format!("{n} 条运行明细将在 {notice_days} 天内到期清理");
+    let body = format!(
+        "你当前是 {}（{}），明细日志保留 {days} 天。现有 {n} 条运行记录将在 {notice_days} 天内陆续达到保留期并被清理。\
+         如需留存，请在桌面端「执行日志」导出 CSV / JSON；升级会员可延长保留期。清理只影响明细日志，不影响任务与账号配置。",
+        tier.display_name(),
+        tier.subtitle()
+    );
+    let _ = crate::notices::create(
+        pool,
+        tenant_id,
+        "retention",
+        &format!("retention:runs:{tenant_id}:{bucket}"),
+        &title,
+        &body,
+        now,
+    )
+    .await;
+    Ok(())
 }
 
 async fn prune_runs_for_tenant(
@@ -371,5 +425,87 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(left, "fresh");
+    }
+
+    #[tokio::test]
+    async fn prune_notifies_once_before_runs_expire() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::connect(&dir.path().join("notice.db")).await.unwrap();
+        let now = chrono::Utc::now().timestamp();
+        crate::settings::set(&pool, crate::membership::ENABLED, "1")
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO tenants (id, email, password_hash, plan, created_at) \
+             VALUES (1, 'retention@example.com', 'x', 'free', ?)",
+        )
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Plus 档：明细日志保留 30 天
+        sqlx::query(
+            "INSERT INTO subscriptions (tenant_id, tier, status, source, source_ref, starts_at, ends_at, created_at) \
+             VALUES (1, 'plus', 'active', 'grant', 'g1', ?, ?, ?)",
+        )
+        .bind(now - 100)
+        .bind(now + 20 * DAY)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (id, at) in [
+            ("old", now - 31 * DAY),
+            ("expiring-1", now - 29 * DAY),
+            ("expiring-2", now - 28 * DAY),
+            ("fresh", now - 3600),
+        ] {
+            sqlx::query(
+                "INSERT INTO runs (id, tenant_id, task_local_id, business_day, outcome, trigger, created_at) \
+                 VALUES (?, 1, 't', '2026-01-01', 'done', 'schedule', ?)",
+            )
+            .bind(id)
+            .bind(at)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        assert!(crate::membership::enabled(&pool).await.unwrap());
+        let tier = crate::membership::effective_tier(&pool, crate::models::TenantId(1), now)
+            .await
+            .unwrap();
+        assert_eq!(tier, crate::membership::Tier::Plus);
+        let days = crate::membership::log_retention_days(&pool, crate::models::TenantId(1), now)
+            .await
+            .unwrap();
+        assert_eq!(days, 30, "Plus 档明细日志保留 30 天");
+        let before: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM user_notices WHERE tenant_id = 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(before, 0);
+
+        prune(&pool, now).await.unwrap();
+        // 同一天/同一周重跑：不重复通知
+        prune(&pool, now + 3600).await.unwrap();
+        let notices: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT kind, title, body FROM user_notices WHERE tenant_id = 1")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(notices.len(), 1, "清理前提醒同租户同周只发一次");
+        assert_eq!(notices[0].0, "retention");
+        assert!(notices[0].1.contains("2 条运行明细"), "{}", notices[0].1);
+        assert!(notices[0].1.contains("3 天内"), "{}", notices[0].1);
+        assert!(notices[0].2.contains("保留 30 天"), "{}", notices[0].2);
+        assert!(notices[0].2.contains("执行日志"), "{}", notices[0].2);
+        assert!(notices[0].2.contains("CSV / JSON"), "{}", notices[0].2);
+        // 过期的 old 被清掉；窗口内与未到期记录保留
+        let left: Vec<String> = sqlx::query_scalar("SELECT id FROM runs ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, vec!["expiring-1", "expiring-2", "fresh"]);
     }
 }

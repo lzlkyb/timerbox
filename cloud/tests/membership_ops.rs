@@ -403,3 +403,182 @@ async fn refund_records_once_and_keeps_first_purchase_used() {
     .unwrap();
     assert_eq!(n, 1);
 }
+
+#[tokio::test]
+async fn code_batch_restrictions_batch_admin_and_natural_days() {
+    let c = setup().await;
+    let a = tenant(&c.pool, "a@example.com").await;
+    let b = tenant(&c.pool, "b@example.com").await;
+
+    // 1) 指定用户 + 每人限兑 1 次 + 批次备注与停用
+    let created = ops::create_code_batch_with(
+        &c.pool,
+        ops::CodeBatch {
+            operator: "admin",
+            tier: Tier::Plus,
+            months: 1,
+            days: 0,
+            count: 3,
+            expires_at: 0,
+            note: "VIP 专用",
+        },
+        ops::CodeBatchOptions {
+            allowed_email: "B@Example.com",
+            per_user_limit: 1,
+            user_days_cap: 365,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.allowed_tenant_id, Some(b.0));
+    assert_eq!(created.codes.len(), 3);
+    let stored_batch: String =
+        sqlx::query_scalar("SELECT batch FROM membership_codes WHERE batch_id = ? LIMIT 1")
+            .bind(created.batch_id)
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    assert_eq!(stored_batch, created.batch_key);
+
+    // A 不是指定用户：预览与兑换均拒绝
+    let err = ops::preview_code(&c.pool, a, &created.codes[0])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("仅限指定用户"), "{err}");
+    let err = ops::redeem_code(&c.pool, a, &created.codes[0])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("仅限指定用户"), "{err}");
+
+    // B 兑换第一张成功，并记录自然日天数
+    ops::redeem_code(&c.pool, b, &created.codes[0])
+        .await
+        .unwrap();
+    let (days_col, natural): (i64, i64) = sqlx::query_as(
+        "SELECT days, natural_days FROM membership_code_redemptions WHERE tenant_id = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(b.0)
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!(days_col, 30, "旧列按月数×30 保持原语义");
+    assert!((28..=31).contains(&natural), "自然月实际天数 {natural}");
+
+    // 同批次第二张：每人限兑 1 次拦截（可读提示），预览同口径
+    let err = ops::redeem_code(&c.pool, b, &created.codes[1])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("每人最多兑换 1 次"), "{err}");
+    let err = ops::preview_code(&c.pool, b, &created.codes[1])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("每人最多兑换 1 次"), "{err}");
+
+    // 批次列表与详情：统计、备注、指定用户、兑换记录，不含原码
+    let list = timerbox_cloud::membership_report::code_batches_list(&c.pool, 20)
+        .await
+        .unwrap();
+    let row = list["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == created.batch_id)
+        .unwrap()
+        .clone();
+    assert_eq!(row["used"], 1);
+    assert_eq!(row["unused"], 2);
+    assert_eq!(row["allowed_email"], "b@example.com");
+    assert_eq!(row["note"], "VIP 专用");
+    let detail = timerbox_cloud::membership_report::code_batch_detail(&c.pool, created.batch_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail["redemptions"].as_array().unwrap().len(), 1);
+    assert_eq!(detail["redemptions"][0]["email"], "b@example.com");
+    assert_eq!(detail["codes"].as_array().unwrap().len(), 3);
+    assert!(!detail.to_string().contains(&created.codes[0]));
+
+    // 停用批次：未兑换的码被停用，已兑换权益不受影响；重复停用幂等
+    let n = ops::disable_code_batch(&c.pool, "admin", created.batch_id, "活动结束")
+        .await
+        .unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(
+        ops::disable_code_batch(&c.pool, "admin", created.batch_id, "")
+            .await
+            .unwrap(),
+        0
+    );
+    let err = ops::redeem_code(&c.pool, b, &created.codes[1])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("停用"), "{err}");
+    let now = chrono::Utc::now().timestamp();
+    assert_eq!(
+        membership::effective_tier(&c.pool, b, now + 60)
+            .await
+            .unwrap(),
+        Tier::Plus
+    );
+
+    // 2) 批次设置更小的累计天数上限（15 天）+ 每人可兑 2 次
+    let limited = ops::create_code_batch_with(
+        &c.pool,
+        ops::CodeBatch {
+            operator: "admin",
+            tier: Tier::Starter,
+            months: 0,
+            days: 10,
+            count: 2,
+            expires_at: 0,
+            note: "小上限",
+        },
+        ops::CodeBatchOptions {
+            allowed_email: "",
+            per_user_limit: 2,
+            user_days_cap: 15,
+        },
+    )
+    .await
+    .unwrap();
+    ops::redeem_code(&c.pool, a, &limited.codes[0])
+        .await
+        .unwrap();
+    let err = ops::redeem_code(&c.pool, a, &limited.codes[1])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("不能超过 15 天"), "{err}");
+    assert!(err.contains("最多还能兑换 5 天"), "{err}");
+    let err = ops::preview_code(&c.pool, a, &limited.codes[1])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("不能超过 15 天"), "{err}");
+
+    // 超过通用 365 天的批次上限被拒
+    let bad = ops::create_code_batch_with(
+        &c.pool,
+        ops::CodeBatch {
+            operator: "admin",
+            tier: Tier::Starter,
+            months: 1,
+            days: 0,
+            count: 1,
+            expires_at: 0,
+            note: "",
+        },
+        ops::CodeBatchOptions {
+            allowed_email: "",
+            per_user_limit: 1,
+            user_days_cap: 400,
+        },
+    )
+    .await;
+    assert!(bad.is_err());
+}

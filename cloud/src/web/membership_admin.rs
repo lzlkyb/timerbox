@@ -22,7 +22,28 @@ pub(super) fn routes() -> axum::Router<AppState> {
             "/api/app/admin/membership/codes/disable",
             post(disable_code),
         )
+        .route(
+            "/api/app/admin/membership/code-batches",
+            get(list_code_batches),
+        )
+        .route(
+            "/api/app/admin/membership/code-batches/{id}",
+            get(code_batch_detail),
+        )
+        .route(
+            "/api/app/admin/membership/code-batches/{id}/disable",
+            post(disable_code_batch),
+        )
         .route("/api/app/admin/membership/grants", post(grant_batch))
+        // 单个会员权益暂停 / 恢复（方案 §5.1 / §10）：必须填原因，写审计与站内通知
+        .route(
+            "/api/app/admin/membership/suspend",
+            post(suspend_membership),
+        )
+        .route(
+            "/api/app/admin/membership/shadow-diffs",
+            get(list_shadow_diffs),
+        )
         .route("/api/app/admin/membership/launch-gift", post(launch_gift))
         .route("/api/app/admin/membership/settings", post(set_membership))
         .route(
@@ -155,13 +176,22 @@ struct CreateCodesRequest {
     expires_at: i64,
     #[serde(default)]
     note: String,
+    /// 指定用户邮箱（空 = 不限制）
+    #[serde(default)]
+    allowed_email: String,
+    /// 每人最多兑换次数（默认 1）
+    #[serde(default)]
+    per_user_limit: Option<i64>,
+    /// 每人经兑换码累计天数上限（默认 365，可调小）
+    #[serde(default)]
+    user_days_cap: Option<i64>,
 }
 
 fn default_count() -> u32 {
     1
 }
 
-/// 生成兑换码：原码只在本次响应里返回一次。
+/// 生成兑换码与批次：原码只在本次响应里返回一次；批次可按指定用户/次数/累计天数限制。
 async fn create_codes(
     State(state): State<AppState>,
     AppAuth(auth): AppAuth,
@@ -191,8 +221,106 @@ async fn create_codes(
         expires_at: req.expires_at,
         note: req.note.trim(),
     };
-    match crate::membership_ops::create_code_batch(&state.pool, spec).await {
-        Ok(codes) => axum::Json(json!({"codes": codes, "count": codes.len()})).into_response(),
+    let opts = crate::membership_ops::CodeBatchOptions {
+        allowed_email: req.allowed_email.trim(),
+        per_user_limit: req.per_user_limit.unwrap_or(0),
+        user_days_cap: req.user_days_cap.unwrap_or(365),
+    };
+    match crate::membership_ops::create_code_batch_with(&state.pool, spec, opts).await {
+        Ok(created) => {
+            let batch = crate::membership_report::code_batch_detail(&state.pool, created.batch_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|v| v["batch"].clone());
+            axum::Json(json!({
+                "codes": created.codes,
+                "count": created.codes.len(),
+                "batch_id": created.batch_id,
+                "batch_key": created.batch_key,
+                "allowed_tenant_id": created.allowed_tenant_id,
+                "batch": batch,
+            }))
+            .into_response()
+        }
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct BatchLimitQuery {
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn list_code_batches(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Query(q): Query<BatchLimitQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::membership_report::code_batches_list(&state.pool, q.limit.unwrap_or(50)).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取兑换码批次失败"),
+    }
+}
+
+async fn code_batch_detail(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(id): Path<i64>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::membership_report::code_batch_detail(&state.pool, id).await {
+        Ok(Some(v)) => axum::Json(v).into_response(),
+        Ok(None) => bad_request("兑换码批次不存在"),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取批次详情失败"),
+    }
+}
+
+#[derive(Deserialize)]
+struct ShadowQuery {
+    #[serde(default)]
+    days: Option<i64>,
+}
+
+/// 权益计算观察模式只读汇总（方案 §11 第一阶段）：开关关闭期间记录的新旧额度差异。
+async fn list_shadow_diffs(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Query(q): Query<ShadowQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let now = chrono::Utc::now().timestamp();
+    match crate::membership_shadow::admin_summary(&state.pool, q.days.unwrap_or(14), now).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取观察模式差异失败"),
+    }
+}
+
+#[derive(Deserialize)]
+struct DisableBatchRequest {
+    #[serde(default)]
+    note: String,
+}
+
+async fn disable_code_batch(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(id): Path<i64>,
+    axum::Json(req): axum::Json<DisableBatchRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::membership_ops::disable_code_batch(&state.pool, &auth.email, id, &req.note).await {
+        Ok(n) => axum::Json(json!({"ok": true, "disabled": n})).into_response(),
         Err(e) => bad_request(e.to_string()),
     }
 }
@@ -217,6 +345,49 @@ async fn disable_code(
     }
     match crate::membership_ops::disable_code(&state.pool, &auth.email, prefix).await {
         Ok(n) => axum::Json(json!({"ok": true, "disabled": n})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SuspendMembershipRequest {
+    tenant_id: i64,
+    /// true = 暂停会员权益，false = 恢复
+    suspended: bool,
+    note: String,
+}
+
+/// 管理员暂停 / 恢复单个会员权益：暂停后有效档位回落到 `tenants.plan`（通常 Free），
+/// 超限任务暂停并释放排队预留；恢复后按原到期时间继续生效。重复操作幂等。
+async fn suspend_membership(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<SuspendMembershipRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let now = chrono::Utc::now().timestamp();
+    match crate::membership_suspend::set_suspended(
+        &state.pool,
+        &auth.email,
+        req.tenant_id,
+        req.suspended,
+        &req.note,
+        now,
+    )
+    .await
+    {
+        Ok(out) => axum::Json(json!({
+            "ok": true,
+            "suspended": out.suspended,
+            "changed": out.changed,
+            "paused_tasks": out.paused_tasks,
+            "resumed_tasks": out.resumed_tasks,
+            "tier": out.tier,
+            "ends_at": out.ends_at,
+        }))
+        .into_response(),
         Err(e) => bad_request(e.to_string()),
     }
 }

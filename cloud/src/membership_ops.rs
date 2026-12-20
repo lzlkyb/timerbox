@@ -8,7 +8,7 @@
 use anyhow::{Result, bail};
 use chrono::Utc;
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::audit;
 use crate::billing::{self, GrantSpec, Order};
@@ -41,8 +41,50 @@ pub struct CodeBatch<'a> {
     pub note: &'a str,
 }
 
+/// 批次级限制（方案 §3.13）：指定用户、每人最多兑换次数、每人累计天数上限（≤365，可调小）。
+pub struct CodeBatchOptions<'a> {
+    /// 指定用户邮箱（空 = 不限制）
+    pub allowed_email: &'a str,
+    /// 每人最多兑换该批次的次数（0 = 不限）
+    pub per_user_limit: i64,
+    /// 每人经兑换码累计天数上限（1–365）
+    pub user_days_cap: i64,
+}
+
+impl Default for CodeBatchOptions<'_> {
+    fn default() -> Self {
+        Self {
+            allowed_email: "",
+            per_user_limit: 0,
+            user_days_cap: 365,
+        }
+    }
+}
+
+/// 生成结果：批次标识与原码（原码只返回这一次）。
+pub struct CreatedCodeBatch {
+    pub batch_id: i64,
+    pub batch_key: String,
+    pub allowed_tenant_id: Option<i64>,
+    pub codes: Vec<String>,
+}
+
 /// 批量生成兑换码（返回原码，只此一次）。`days`/`months` 二选一，`months>0` 用自然月。
+/// 兼容旧调用：无指定用户、每人次数不限、累计上限 365 天。
 pub async fn create_code_batch(pool: &SqlitePool, spec: CodeBatch<'_>) -> Result<Vec<String>> {
+    Ok(
+        create_code_batch_with(pool, spec, CodeBatchOptions::default())
+            .await?
+            .codes,
+    )
+}
+
+/// 批量生成兑换码并登记批次（方案 §3.13）。
+pub async fn create_code_batch_with(
+    pool: &SqlitePool,
+    spec: CodeBatch<'_>,
+    opts: CodeBatchOptions<'_>,
+) -> Result<CreatedCodeBatch> {
     let CodeBatch {
         operator,
         tier,
@@ -61,22 +103,90 @@ pub async fn create_code_batch(pool: &SqlitePool, spec: CodeBatch<'_>) -> Result
     if months <= 0 && days <= 0 {
         bail!("必须指定时长（月数或天数）");
     }
+    if !(0..=50).contains(&opts.per_user_limit) {
+        bail!("每人最多兑换次数需在 0–50 之间（0 = 不限）");
+    }
+    if !(1..=365).contains(&opts.user_days_cap) {
+        bail!("每人累计天数上限需在 1–365 天之间（不能超过通用上限 365 天）");
+    }
+    if months < 0 || days < 0 {
+        bail!("时长不能为负");
+    }
+    let note: String = note.trim().chars().take(200).collect();
+    let email = opts.allowed_email.trim().to_lowercase();
     let now = Utc::now().timestamp();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    // 指定用户：必须是存在的普通账号
+    let allowed_tenant_id: Option<i64> = if email.is_empty() {
+        None
+    } else {
+        let id: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM tenants WHERE lower(email) = ? AND is_admin = 0 AND status = 'active'",
+        )
+        .bind(&email)
+        .fetch_optional(&mut *tx)
+        .await?;
+        match id {
+            Some(id) => Some(id),
+            None => bail!("指定用户不存在（或为管理员/已停用账号）"),
+        }
+    };
+    // 生成唯一批次标识：CB + 8 位大写随机字符
+    let mut batch_key = String::new();
+    for _ in 0..8 {
+        let candidate = format!("CB{}", crate::auth::random_token(8).to_uppercase());
+        let exists: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM membership_code_batches WHERE batch_key = ?")
+                .bind(&candidate)
+                .fetch_one(&mut *tx)
+                .await?;
+        if exists == 0 {
+            batch_key = candidate;
+            break;
+        }
+    }
+    if batch_key.is_empty() {
+        bail!("批次标识生成失败，请重试");
+    }
+    let batch_id: i64 = sqlx::query_scalar(
+        "INSERT INTO membership_code_batches \
+         (batch_key, tier, days, months, total_count, expires_at, note, allowed_tenant_id, allowed_email, \
+          per_user_limit, user_days_cap, status, created_by, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?) RETURNING id",
+    )
+    .bind(&batch_key)
+    .bind(tier.as_str())
+    .bind(days.max(0))
+    .bind(months.max(0))
+    .bind(count as i64)
+    .bind(expires_at.max(0))
+    .bind(&note)
+    .bind(allowed_tenant_id)
+    .bind(&email)
+    .bind(opts.per_user_limit)
+    .bind(opts.user_days_cap)
+    .bind(operator)
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await?;
     let mut out = Vec::new();
     for _ in 0..count {
         let raw = crate::auth::random_token(10).to_uppercase();
         let h = code_hash(&raw);
         sqlx::query(
-            "INSERT INTO membership_codes (code_hash, batch, tier, days, months, expires_at, status, note, created_by, created_at) \
-             VALUES (?, '', ?, ?, ?, ?, 'unused', ?, ?, ?)",
+            "INSERT INTO membership_codes \
+             (code_hash, batch, batch_id, allowed_tenant_id, tier, days, months, expires_at, status, note, created_by, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unused', ?, ?, ?)",
         )
         .bind(&h)
+        .bind(&batch_key)
+        .bind(batch_id)
+        .bind(allowed_tenant_id)
         .bind(tier.as_str())
         .bind(days.max(0))
         .bind(months.max(0))
         .bind(expires_at.max(0))
-        .bind(note)
+        .bind(&note)
         .bind(operator)
         .bind(now)
         .execute(&mut *tx)
@@ -90,15 +200,39 @@ pub async fn create_code_batch(pool: &SqlitePool, spec: CodeBatch<'_>) -> Result
         operator,
         "membership.codes.create",
         &format!(
-            "{} {} 个（{} 月 {} 天）",
+            "{} {} 个（{} 月 {} 天）批次 {}{}{}",
             tier.as_str(),
             count,
             months,
-            days
+            days,
+            batch_key,
+            if allowed_tenant_id.is_some() {
+                format!(" 限定 {email}")
+            } else {
+                String::new()
+            },
+            if opts.per_user_limit != 0 || opts.user_days_cap != 365 {
+                format!(
+                    " 每人限兑{}次 累计上限{}天",
+                    if opts.per_user_limit == 0 {
+                        "不限".to_string()
+                    } else {
+                        opts.per_user_limit.to_string()
+                    },
+                    opts.user_days_cap
+                )
+            } else {
+                String::new()
+            }
         ),
     )
     .await?;
-    Ok(out)
+    Ok(CreatedCodeBatch {
+        batch_id,
+        batch_key,
+        allowed_tenant_id,
+        codes: out,
+    })
 }
 
 /// 停用未兑换的兑换码。已兑换的不受影响。
@@ -127,6 +261,75 @@ pub async fn disable_code(
     Ok(n)
 }
 
+/// 停用整个批次（方案 §3.13）：批次置 disabled、未兑换的码置 disabled，已兑换的不受影响。
+/// 重复调用幂等（已停用返回 0）。
+pub async fn disable_code_batch(
+    pool: &SqlitePool,
+    operator: &str,
+    batch_id: i64,
+    note: &str,
+) -> Result<u64> {
+    let note: String = note.trim().chars().take(200).collect();
+    let now = Utc::now().timestamp();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT batch_key, status FROM membership_code_batches WHERE id = ?")
+            .bind(batch_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((batch_key, status)) = row else {
+        bail!("兑换码批次不存在");
+    };
+    if status == "disabled" {
+        tx.commit().await?;
+        return Ok(0);
+    }
+    sqlx::query(
+        "UPDATE membership_code_batches \
+         SET status = 'disabled', disabled_at = ?, disabled_by = ?, disabled_note = ? WHERE id = ?",
+    )
+    .bind(now)
+    .bind(operator)
+    .bind(&note)
+    .bind(batch_id)
+    .execute(&mut *tx)
+    .await?;
+    let n = sqlx::query(
+        "UPDATE membership_codes SET status = 'disabled' WHERE batch_id = ? AND status = 'unused'",
+    )
+    .bind(batch_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    audit::record(
+        pool,
+        None,
+        operator,
+        "membership.code_batch.disable",
+        &format!(
+            "批次 {batch_key} 停用未兑换码 {n} 个{}",
+            if note.is_empty() {
+                String::new()
+            } else {
+                format!("：{note}")
+            }
+        ),
+    )
+    .await?;
+    Ok(n)
+}
+
+/// 待生效区间（队列语义，方案 §3.13）：页面分别显示当前套餐到期日与待生效区间。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PendingPeriod {
+    pub tier: String,
+    pub tier_name: String,
+    pub starts_at: i64,
+    pub ends_at: i64,
+    pub source: String,
+}
+
 /// 兑换码解析后的权益：套餐、时长、当前到期与新的到期时间。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedeemPreview {
@@ -135,20 +338,203 @@ pub struct RedeemPreview {
     pub days: i64,
     /// 当前有效订阅的到期时间（没有则 None）
     pub current_end: Option<i64>,
+    /// 本次兑换权益开始生效的时间（排队时为当前队列末端）
+    pub start_at: i64,
     /// 兑换后新的到期时间
     pub new_end: i64,
+    /// 兑换后仍然待生效（`starts_at > now`）的区间列表（含本次兑换段）
+    pub pending_periods: Vec<PendingPeriod>,
     /// 同一租户重复提交已用过的码：返回原成功结果（幂等）
     pub already_redeemed: bool,
 }
 
 impl RedeemPreview {
     pub fn add_days(&self) -> i64 {
-        if self.months > 0 {
-            self.months * 30
-        } else {
-            self.days
+        natural_days_for(
+            self.current_end,
+            self.days,
+            self.months,
+            Utc::now().timestamp(),
+        )
+    }
+}
+
+/// 列出待生效区间：现有有效订阅中 `starts_at > now` 的段，按开始时间排序；
+/// 传入 `extra` 时把本次即将新增的段一并纳入（仅当它排在当前时间之后）。
+async fn queued_periods(
+    conn: &mut SqliteConnection,
+    tenant: TenantId,
+    now: i64,
+    extra: Option<(Tier, i64, i64, &str)>,
+) -> Result<Vec<PendingPeriod>> {
+    let rows: Vec<(String, i64, i64, String)> = sqlx::query_as(
+        "SELECT tier, starts_at, ends_at, source FROM subscriptions \
+         WHERE tenant_id = ? AND status = 'active' AND ends_at > ? AND starts_at > ? \
+         ORDER BY starts_at, id",
+    )
+    .bind(tenant.0)
+    .bind(now)
+    .bind(now)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out: Vec<PendingPeriod> = rows
+        .into_iter()
+        .map(|(tier, starts_at, ends_at, source)| {
+            let t = Tier::from_plan(&tier).unwrap_or(Tier::Free);
+            PendingPeriod {
+                tier,
+                tier_name: t.display_name().to_string(),
+                starts_at,
+                ends_at,
+                source,
+            }
+        })
+        .collect();
+    if let Some((tier, starts_at, ends_at, source)) = extra {
+        if starts_at > now {
+            out.push(PendingPeriod {
+                tier: tier.as_str().to_string(),
+                tier_name: tier.display_name().to_string(),
+                starts_at,
+                ends_at,
+                source: source.to_string(),
+            });
+            out.sort_by_key(|p| p.starts_at);
         }
     }
+    Ok(out)
+}
+
+/// 本次兑换按自然日估算/记录的时长：`days` 直接用；自然月按实际日历天数（跨月 28–31 天不等）。
+fn natural_days_for(current_end: Option<i64>, days: i64, months: i64, now: i64) -> i64 {
+    if months > 0 {
+        let (start, end) = billing::extend_window(current_end, 0, days.max(0), months, now);
+        ((end - start) / 86_400).max(1)
+    } else {
+        days.max(0)
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct CodeRow {
+    code_id: i64,
+    tier_s: String,
+    days: i64,
+    months: i64,
+    expires_at: i64,
+    status: String,
+    batch_id: i64,
+    allowed_tenant_id: Option<i64>,
+}
+
+struct BatchRule {
+    batch_key: String,
+    per_user_limit: i64,
+    user_days_cap: i64,
+    status: String,
+}
+
+async fn load_code(conn: &mut SqliteConnection, h: &str) -> Result<Option<CodeRow>> {
+    Ok(sqlx::query_as::<_, CodeRow>(
+        "SELECT id AS code_id, tier AS tier_s, days, months, expires_at, status, batch_id, allowed_tenant_id \
+         FROM membership_codes WHERE code_hash = ?",
+    )
+    .bind(h)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+async fn load_batch_rule(conn: &mut SqliteConnection, batch_id: i64) -> Result<Option<BatchRule>> {
+    let row: Option<(String, i64, i64, String)> = sqlx::query_as(
+        "SELECT batch_key, per_user_limit, user_days_cap, status FROM membership_code_batches WHERE id = ?",
+    )
+    .bind(batch_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.map(
+        |(batch_key, per_user_limit, user_days_cap, status)| BatchRule {
+            batch_key,
+            per_user_limit,
+            user_days_cap,
+            status,
+        },
+    ))
+}
+
+async fn max_active_end(
+    conn: &mut SqliteConnection,
+    tenant: TenantId,
+    now: i64,
+) -> Result<Option<i64>> {
+    let end: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
+    )
+    .bind(tenant.0)
+    .bind(now)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(end)
+}
+
+/// 校验指定用户、批次状态、批次每人次数与每人累计自然日上限（方案 §3.13）。
+async fn ensure_redeem_allowed(
+    conn: &mut SqliteConnection,
+    tenant: TenantId,
+    code: &CodeRow,
+    now: i64,
+    current_end: Option<i64>,
+) -> Result<()> {
+    if let Some(aid) = code.allowed_tenant_id {
+        if aid != tenant.0 {
+            bail!("该兑换码仅限指定用户兑换，你的账号不能使用");
+        }
+    }
+    let mut cap = 365_i64;
+    let mut scope = String::new();
+    if code.batch_id > 0 {
+        let Some(batch) = load_batch_rule(conn, code.batch_id).await? else {
+            bail!("兑换码批次不存在");
+        };
+        if batch.status != "active" {
+            bail!("该兑换码所属批次已停用，请联系发码管理员");
+        }
+        let used_in_batch: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM membership_code_redemptions r \
+             JOIN membership_codes c ON c.id = r.code_id \
+             WHERE c.batch_id = ? AND r.tenant_id = ?",
+        )
+        .bind(code.batch_id)
+        .bind(tenant.0)
+        .fetch_one(&mut *conn)
+        .await?;
+        if batch.per_user_limit > 0 && used_in_batch >= batch.per_user_limit {
+            bail!(
+                "本批次每人最多兑换 {} 次，你已兑换 {} 次",
+                batch.per_user_limit,
+                used_in_batch
+            );
+        }
+        if batch.user_days_cap < cap {
+            cap = batch.user_days_cap;
+            scope = format!("（批次 {} 设置上限 {} 天）", batch.batch_key, cap);
+        }
+    }
+    // 同一用户经兑换码累计自然日上限（旧记录没有 natural_days 时回退 days 列）
+    let used_days: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(CASE WHEN natural_days > 0 THEN natural_days ELSE days END), 0) \
+         FROM membership_code_redemptions WHERE tenant_id = ?",
+    )
+    .bind(tenant.0)
+    .fetch_one(&mut *conn)
+    .await?;
+    let add_days = natural_days_for(current_end, code.days, code.months, now);
+    if used_days + add_days > cap {
+        let left = (cap - used_days).max(0);
+        bail!(
+            "同一用户经兑换码累计时长不能超过 {cap} 天{scope}（已用 {used_days} 天，本次 +{add_days} 天超出；最多还能兑换 {left} 天）"
+        );
+    }
+    Ok(())
 }
 
 /// 校验兑换码但不消费（方案 §3.13「预览不占用代码」）：与 [`redeem_code`] 共用校验规则。
@@ -162,102 +548,74 @@ pub async fn preview_code(
         bail!("请输入兑换码");
     }
     let now = Utc::now().timestamp();
-    let row: Option<(i64, String, i64, i64, i64, String)> = sqlx::query_as(
-        "SELECT id, tier, days, months, expires_at, status FROM membership_codes WHERE code_hash = ?",
-    )
-    .bind(&h)
-    .fetch_optional(pool)
-    .await?;
-    let Some((code_id, tier_s, days, months, expires_at, status)) = row else {
+    let mut conn = pool.acquire().await?;
+    let Some(code) = load_code(&mut conn, &h).await? else {
         bail!("兑换码不存在，请检查大小写与连字符");
     };
-    let current_end = current_end_for(pool, tenant, now).await?;
-    if status == "used" {
+    let current_end = max_active_end(&mut conn, tenant, now).await?;
+    if code.status == "used" {
         let mine: Option<(i64,)> = sqlx::query_as(
             "SELECT 1 FROM membership_code_redemptions WHERE code_id = ? AND tenant_id = ?",
         )
-        .bind(code_id)
+        .bind(code.code_id)
         .bind(tenant.0)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
         if mine.is_some() {
-            let tier = Tier::from_plan(&tier_s).unwrap_or(Tier::Free);
-            let end: Option<i64> = sqlx::query_scalar(
-                "SELECT ends_at FROM subscriptions WHERE tenant_id = ? AND source = 'code' AND source_ref = ?",
+            let tier = Tier::from_plan(&code.tier_s).unwrap_or(Tier::Free);
+            let own: Option<(i64, i64)> = sqlx::query_as(
+                "SELECT starts_at, ends_at FROM subscriptions WHERE tenant_id = ? AND source = 'code' AND source_ref = ?",
             )
             .bind(tenant.0)
             .bind(&h)
-            .fetch_optional(pool)
+            .fetch_optional(&mut *conn)
             .await?;
+            let pending_periods = queued_periods(&mut conn, tenant, now, None).await?;
+            let (own_start, own_end) = own.unzip();
             return Ok(RedeemPreview {
                 tier,
-                months,
-                days,
+                months: code.months,
+                days: code.days,
                 current_end,
-                new_end: end.unwrap_or_else(|| current_end.unwrap_or(now)),
+                start_at: own_start.unwrap_or_else(|| current_end.unwrap_or(now)),
+                new_end: own_end.unwrap_or_else(|| current_end.unwrap_or(now)),
+                pending_periods,
                 already_redeemed: true,
             });
         }
         bail!("这个码刚被别人用掉了，或已被停用；请联系发码管理员核对批次");
     }
-    if status == "disabled" {
+    if code.status == "disabled" {
         bail!("兑换码已停用，请联系发码管理员");
     }
-    if expires_at > 0 && expires_at < now {
+    if code.expires_at > 0 && code.expires_at < now {
         bail!("兑换码已过期；批次截止后不能再兑换，请找管理员重新发一个");
     }
-    let tier = Tier::from_plan(&tier_s).ok_or_else(|| anyhow::anyhow!("兑换码套餐无效"))?;
-    let mut conn = pool.acquire().await?;
-    ensure_under_365(&mut conn, tenant, days, months).await?;
+    let tier = Tier::from_plan(&code.tier_s).ok_or_else(|| anyhow::anyhow!("兑换码套餐无效"))?;
+    ensure_redeem_allowed(&mut conn, tenant, &code, now, current_end).await?;
+    let (start_at, new_end) = billing::extend_window(current_end, 0, code.days, code.months, now);
+    let pending_periods = queued_periods(
+        &mut conn,
+        tenant,
+        now,
+        Some((tier, start_at, new_end, "code")),
+    )
+    .await?;
     drop(conn);
-    let (_, new_end) = billing::extend_window(current_end, 0, days, months, now);
     Ok(RedeemPreview {
         tier,
-        months,
-        days,
+        months: code.months,
+        days: code.days,
         current_end,
+        start_at,
         new_end,
+        pending_periods,
         already_redeemed: false,
     })
 }
 
-async fn current_end_for(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<Option<i64>> {
-    let end: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
-    )
-    .bind(tenant.0)
-    .bind(now)
-    .fetch_one(pool)
-    .await?;
-    Ok(end)
-}
-
-/// 同一用户经兑换码累计获得时长上限 365 天（方案 §3.13）。
-async fn ensure_under_365(
-    db: &mut sqlx::SqliteConnection,
-    tenant: TenantId,
-    days: i64,
-    months: i64,
-) -> Result<()> {
-    let used_days: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(days), 0) FROM membership_code_redemptions WHERE tenant_id = ?",
-    )
-    .bind(tenant.0)
-    .fetch_optional(&mut *db)
-    .await?
-    .unwrap_or(0);
-    let add_days = if months > 0 { months * 30 } else { days };
-    if used_days + add_days > 365 {
-        let left = (365 - used_days).max(0);
-        bail!(
-            "同一用户经兑换码累计时长不能超过 365 天（已用 {used_days} 天，本次 +{add_days} 天超出；最多还能兑换 {left} 天）"
-        );
-    }
-    Ok(())
-}
-
 /// 用户兑换：事务内校验未过期、未停用、未被他人使用，并写订阅与流水。
-/// 单用户经兑换码累计时长上限 365 天（方案 §3.13）。
+/// 单用户经兑换码累计自然日上限默认 365 天（方案 §3.13），批次可设更小上限。
 pub async fn redeem_code(
     pool: &SqlitePool,
     tenant: TenantId,
@@ -266,67 +624,61 @@ pub async fn redeem_code(
     let h = code_hash(raw_code);
     let now = Utc::now().timestamp();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let row: Option<(i64, String, i64, i64, i64, String)> = sqlx::query_as(
-        "SELECT id, tier, days, months, expires_at, status FROM membership_codes WHERE code_hash = ?",
-    )
-    .bind(&h)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some((code_id, tier_s, days, months, expires_at, status)) = row else {
+    let Some(code) = load_code(&mut tx, &h).await? else {
         bail!("兑换码不存在");
     };
-    if status == "used" {
+    if code.status == "used" {
         // 重试同一请求：返回已成功的结果而不是报错（幂等）
         let red: Option<(i64,)> = sqlx::query_as(
             "SELECT 1 FROM membership_code_redemptions WHERE code_id = ? AND tenant_id = ?",
         )
-        .bind(code_id)
+        .bind(code.code_id)
         .bind(tenant.0)
         .fetch_optional(&mut *tx)
         .await?;
         if red.is_some() {
-            let tier = Tier::from_plan(&tier_s).unwrap_or(Tier::Free);
-            let current_end: Option<i64> = sqlx::query_scalar(
-                "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
-            )
-            .bind(tenant.0)
-            .bind(now)
-            .fetch_one(&mut *tx)
-            .await?;
-            let own_end: Option<i64> = sqlx::query_scalar(
-                "SELECT ends_at FROM subscriptions WHERE tenant_id = ? AND source = 'code' AND source_ref = ?",
+            let tier = Tier::from_plan(&code.tier_s).unwrap_or(Tier::Free);
+            let current_end = max_active_end(&mut tx, tenant, now).await?;
+            let own: Option<(i64, i64)> = sqlx::query_as(
+                "SELECT starts_at, ends_at FROM subscriptions WHERE tenant_id = ? AND source = 'code' AND source_ref = ?",
             )
             .bind(tenant.0)
             .bind(&h)
             .fetch_optional(&mut *tx)
             .await?;
+            let pending_periods = queued_periods(&mut tx, tenant, now, None).await?;
+            let (own_start, own_end) = own.unzip();
             tx.commit().await?;
             return Ok(RedeemPreview {
                 tier,
-                months,
-                days,
+                months: code.months,
+                days: code.days,
                 current_end,
+                start_at: own_start.unwrap_or_else(|| current_end.unwrap_or(now)),
                 new_end: own_end.or(current_end).unwrap_or(now),
+                pending_periods,
                 already_redeemed: true,
             });
         }
         bail!("兑换码已被使用");
     }
-    if status == "disabled" {
+    if code.status == "disabled" {
         bail!("兑换码已停用");
     }
-    if expires_at > 0 && expires_at < now {
+    if code.expires_at > 0 && code.expires_at < now {
         bail!("兑换码已过期");
     }
-    let tier = Tier::from_plan(&tier_s).ok_or_else(|| anyhow::anyhow!("兑换码套餐无效"))?;
-    ensure_under_365(&mut tx, tenant, days, months).await?;
-    let add_days = if months > 0 { months * 30 } else { days };
-    let current_end: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
+    let tier = Tier::from_plan(&code.tier_s).ok_or_else(|| anyhow::anyhow!("兑换码套餐无效"))?;
+    let current_end = max_active_end(&mut tx, tenant, now).await?;
+    ensure_redeem_allowed(&mut tx, tenant, &code, now, current_end).await?;
+    let (pred_start, pred_end) =
+        billing::extend_window(current_end, 0, code.days, code.months, now);
+    let pending_periods = queued_periods(
+        &mut tx,
+        tenant,
+        now,
+        Some((tier, pred_start, pred_end, "code")),
     )
-    .bind(tenant.0)
-    .bind(now)
-    .fetch_one(&mut *tx)
     .await?;
     // 标记已用（条件更新防并发双花）
     let changed = sqlx::query(
@@ -334,14 +686,14 @@ pub async fn redeem_code(
     )
     .bind(now)
     .bind(tenant.0)
-    .bind(code_id)
+    .bind(code.code_id)
     .execute(&mut *tx)
     .await?
     .rows_affected();
     if changed != 1 {
         bail!("兑换码刚刚被用掉了");
     }
-    let (_start, end) = billing::grant_subscription(
+    let (start, end) = billing::grant_subscription(
         &mut tx,
         GrantSpec {
             tenant_id: tenant.0,
@@ -349,18 +701,27 @@ pub async fn redeem_code(
             source: "code",
             source_ref: &h,
             base: 0,
-            days,
-            months,
+            days: code.days,
+            months: code.months,
             now,
         },
     )
     .await?;
+    // 入库列语义不变：`days` 沿用旧口径（月数 × 30），`natural_days` 记录实际自然日天数
+    let days_col = if code.months > 0 {
+        code.months * 30
+    } else {
+        code.days
+    };
+    let actual_natural_days = ((end - start) / 86_400).max(1);
     let event_id: i64 = sqlx::query_scalar(
-        "INSERT INTO membership_code_redemptions (code_id, tenant_id, days, created_at) VALUES (?, ?, ?, ?) RETURNING id",
+        "INSERT INTO membership_code_redemptions (code_id, tenant_id, days, natural_days, created_at) \
+         VALUES (?, ?, ?, ?, ?) RETURNING id",
     )
-    .bind(code_id)
+    .bind(code.code_id)
     .bind(tenant.0)
-    .bind(add_days)
+    .bind(days_col)
+    .bind(actual_natural_days)
     .bind(now)
     .fetch_one(&mut *tx)
     .await?;
@@ -370,16 +731,23 @@ pub async fn redeem_code(
         Some(tenant),
         "user",
         "membership.code.redeem",
-        &format!("{} {} 个月 / {} 天，到 {end}", tier.as_str(), months, days),
+        &format!(
+            "{} {} 个月 / {} 天，到 {end}",
+            tier.as_str(),
+            code.months,
+            code.days
+        ),
     )
     .await?;
     let _ = event_id;
     Ok(RedeemPreview {
         tier,
-        months,
-        days,
+        months: code.months,
+        days: code.days,
         current_end,
+        start_at: start,
         new_end: end,
+        pending_periods,
         already_redeemed: false,
     })
 }
