@@ -69,6 +69,15 @@ services:
       TIMERBOX_AI_UPSTREAM_BASE: ${TIMERBOX_AI_UPSTREAM_BASE:-}
       TIMERBOX_AI_MODEL: ${TIMERBOX_AI_MODEL:-}
       TIMERBOX_AI_DAILY_LIMIT: ${TIMERBOX_AI_DAILY_LIMIT:-}
+      # 支付宝个人收款码查账（可选）。三项齐备后 billing 后台循环才会调
+      # alipay.data.bill.accountlog.query 确认到账；不填只做过期关闭。
+      # 私钥只放在 .env 或挂载的文件里，不写库也不进镜像。
+      TIMERBOX_ALIPAY_APP_ID: ${TIMERBOX_ALIPAY_APP_ID:-}
+      TIMERBOX_ALIPAY_APP_PRIVATE_KEY: ${TIMERBOX_ALIPAY_APP_PRIVATE_KEY:-}
+      TIMERBOX_ALIPAY_PUBLIC_KEY: ${TIMERBOX_ALIPAY_PUBLIC_KEY:-}
+      TIMERBOX_ALIPAY_GATEWAY: ${TIMERBOX_ALIPAY_GATEWAY:-}
+      # 收款码图片：容器内路径（放 ./data/ 下，容器里是 /data/...）或 data URL
+      TIMERBOX_ALIPAY_QR_IMAGE: ${TIMERBOX_ALIPAY_QR_IMAGE:-}
       TZ: Asia/Shanghai
       RUST_LOG: timerbox_cloud=info
     volumes:
