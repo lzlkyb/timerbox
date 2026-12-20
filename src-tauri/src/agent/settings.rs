@@ -26,7 +26,8 @@ pub const KEY_ID: &str = "model-api-key";
 
 pub const AGNES_PRESET: &str = "agnes";
 pub const CUSTOM_PRESET: &str = "custom";
-pub const AGNES_BASE_URL: &str = "https://apihub.agnes-ai.com/v1";
+/// Agnes 默认接入地址：`.com` 国内不可达（DNS 污染 / 443 超时），`.cn` 可用。
+pub const AGNES_BASE_URL: &str = "https://apihub.agnes-ai.cn/v1";
 pub const AGNES_MODEL: &str = "agnes-3.0-flash";
 
 /// 工具调用形态：原生 `tools`，或写进提示词的 JSON 计划。
@@ -43,7 +44,7 @@ const MAX_KEY_CHARS: usize = 512;
 pub struct AiSettings {
     /// `agnes` 或 `custom`
     pub preset: String,
-    /// OpenAI 兼容接口的基址，如 `https://apihub.agnes-ai.com/v1`
+    /// OpenAI 兼容接口的基址，如 `https://apihub.agnes-ai.cn/v1`
     pub base_url: String,
     pub model: String,
     /// 是否允许把对话内容、脱敏账号别名和时间表发给模型。关闭后只用本地规则
@@ -538,7 +539,7 @@ mod tests {
     fn default_preset_is_agnes_and_old_configs_get_it_too() {
         let settings = AiSettings::default();
         assert_eq!(settings.preset, AGNES_PRESET);
-        assert_eq!(settings.base_url, "https://apihub.agnes-ai.com/v1");
+        assert_eq!(settings.base_url, "https://apihub.agnes-ai.cn/v1");
         assert_eq!(settings.model, "agnes-3.0-flash");
         assert!(settings.allow_send);
         // 升级前的配置没有 ai 字段：读出来必须是默认值，而不是读不出来

@@ -41,7 +41,10 @@ const DEVICE_RATE_WINDOW: Duration = Duration::from_secs(30);
 const DEVICE_DAILY_LIMIT: u32 = 200;
 /// 每个账号每天多少次请求。一轮对话通常 2–4 次。
 const DEFAULT_DAILY_LIMIT: u32 = 300;
-pub const DEFAULT_UPSTREAM_BASE: &str = "https://apihub.agnes-ai.com/v1";
+/// Agnes 上游基址。2026-12-18 实测 `apihub.agnes-ai.com` 在国内网络被 DNS 污染 /
+/// 443 超时，同一把密钥对 `apihub.agnes-ai.cn` 正常（`api.agnes-ai.cn` 是官网会 401）。
+/// 服务器仍可用 `TIMERBOX_AI_UPSTREAM_BASE` 覆盖。
+pub const DEFAULT_UPSTREAM_BASE: &str = "https://apihub.agnes-ai.cn/v1";
 pub const DEFAULT_MODEL: &str = "agnes-3.0-flash";
 /// 透传给桌面端的上游错误说明最多这么长。
 const MAX_ERROR_CHARS: usize = 300;

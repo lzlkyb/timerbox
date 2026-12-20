@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- AI 转发默认上游基址由 `https://apihub.agnes-ai.com/v1` 改为 `https://apihub.agnes-ai.cn/v1`（`.com` 在国内网络 DNS 污染 / 443 超时，同一密钥对 `.cn` 正常）；`TIMERBOX_AI_UPSTREAM_BASE` 覆盖逻辑不变，桌面端默认地址与文档同步更新。无迁移、无新路由、旧客户端兼容。
+
 ## 0.9.0
 
 - 上线后审查修复（无迁移、无新路由、旧客户端兼容）：兑换码批次「每人累计天数上限」改为只统计本批次兑换（其它批次已用天数不再占用本批次额度），通用 365 天上限仍跨全部兑换码累计，拒绝文案分别说明；到期提醒核算受影响范围失败时不再发「0 个任务 / 0 个账号 / 每日 0 次」的假通知（跳过本轮、30 秒后重试），「不到 1 天」档文案修正；`/api/app/membership` 读取暂停订阅与订阅区间失败改为报错，不再静默返回 `suspended=false` / 空区间；观察模式补齐 `webhook_allowed` / `batch_create_allowed` 在开关关闭时的差异记录，`record_diffs` 合并为单条多行 `INSERT OR IGNORE`；补偿批次序号改为已有最大序号 +1（删批次/归档不再撞唯一键），`run_batch` 用条件更新抢占执行权并拒绝并发重复执行（异常中断退回原状态可立即重试），补偿导出 CSV 增加公式注入防护（`= + - @` 等开头前置单引号，与桌面端导出一致），导出接口 `?format=json` 改为返回结构化 `recipients` 名单（不再把 CSV 塞回 `json` 字段），未知格式返回 400；保留清理新增 `membership_shadow_diffs`（180 天）、`billing_daily_closes` / `billing_unmatched_transactions` / `payment_events`（400 天），`prune_runs_by_tier` 一次取全部租户档位不再逐户查库；AI 转发：`tools` / `tool_choice` 做结构校验并计入 60 000 字上限、设备计数键改用完整 64 位 id、内存计数表超过 4096 键时清理过期项、错误脱敏在精确替换外再兜底 `Bearer` / `sk-` 令牌；支付宝验签原文提取改为跳过其它字符串值里的同名文字；推荐规则读取时按常量上限收紧（30 天 / 50 人）；MiniMax 续期按凭据串行化并在拿锁后复用已被其它任务刷新过的凭据，避免并发轮换把账号打成「需重新授权」。

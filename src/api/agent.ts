@@ -199,7 +199,7 @@ export type AgentPage = "plan" | "accounts" | "logs" | "settings" | "cloud";
 export interface AgentAiSettings {
   /** `agnes` 或 `custom` */
   preset: string;
-  /** OpenAI 兼容接口的基址，如 `https://apihub.agnes-ai.com/v1` */
+  /** OpenAI 兼容接口的基址，如 `https://apihub.agnes-ai.cn/v1` */
   base_url: string;
   model: string;
   /** 是否允许把对话内容、脱敏账号别名和时间表发给模型；关闭后只用本地规则 */

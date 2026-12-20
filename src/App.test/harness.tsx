@@ -250,7 +250,7 @@ export interface Backend {
 export function aiDefaults(): AgentSettingsView {
   return {
     preset: "agnes",
-    baseUrl: "https://apihub.agnes-ai.com/v1",
+    baseUrl: "https://apihub.agnes-ai.cn/v1",
     model: "agnes-3.0-flash",
     allowSend: true,
     toolMode: "native",
