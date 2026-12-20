@@ -54,6 +54,36 @@ it("不同平台的积分单位分别汇总，不相加", () => {
   expect(summary.rewards).toHaveLength(2);
 });
 
+it("刷步类记录也按账号归组：次数照常统计，余额与授权标未知", () => {
+  const day = "2026-12-17";
+  const result = (user: string, success: boolean) => ({
+    user, success, step: null, cloud_step: null, device: "", message: success ? "ok" : "失败",
+    elapsed_ms: 1, from_cache: false, skipped: false,
+  });
+  const logs: RunRecord[] = [
+    {
+      id: "z1", task_id: "task-z", task_name: "刷步", time: day + " 08:00:00", trigger: "本机",
+      results: [result("138****0000", true)], success: 1, failed: 0,
+    },
+    {
+      id: "z2", task_id: "task-z", task_name: "刷步", time: "2026-12-16 08:00:00", trigger: "本机",
+      results: [result("138****0000", false)], success: 0, failed: 1,
+    },
+  ];
+  const usage = accountUsage(logs, day, { tasks: [{ id: "task-z", name: "刷步" } as TaskConfig] });
+  expect(usage).toHaveLength(1);
+  const [item] = usage;
+  expect(item.site).toBe("Zepp Life");
+  expect(item.label).toContain("138****0000");
+  expect(item.todayRuns).toBe(1);
+  expect(item.totalRuns).toBe(2);
+  expect(item.latestStatus).toBe("成功");
+  expect(item.auth).toBe("unknown");
+  expect(item.rewards.size).toBe(0);
+  expect(item.tasks.map(task => [task.name, task.runs])).toEqual([["刷步", 2]]);
+  expect(summarizeUsage(usage).totalRuns).toBe(2);
+});
+
 it("缺失积分不回退为 0：usage 里不捏造余额，最近结果、相关任务和授权状态按回执归属", () => {
   const day = "2026-12-17";
   const records: RunRecord[] = [

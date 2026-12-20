@@ -14,6 +14,8 @@ export interface AccountUsageTask {
 export interface AccountUsageItem {
   key: string;
   label: string;
+  /** 平台展示名（签到类取回执站点，刷步类固定 Zepp Life） */
+  site: string;
   historical: boolean;
   records: RunRecord[];
   latest: RunRecord;
@@ -79,16 +81,56 @@ function authState(records: RunRecord[], connections: SiteConnection[] | undefin
  * 按账号聚合用量与成果：归属直接沿用 accountResults，保证账号页汇总、
  * 单账号筛选和日志筛选共用同一套账号归属。
  */
+/**
+ * 刷步 / Zepp 类记录没有 checkin 回执，按 results 里的账号标签单独归组，
+ * 让「我的账号资产」也能看到这部分任务的今日与累计执行次数（余额与积分标未知）。
+ */
+function zeppUsage(logs: RunRecord[], day: string, options: { tasks?: TaskConfig[] }): AccountUsageItem[] {
+  const groups = new Map<string, { key: string; label: string; records: RunRecord[] }>();
+  for (const record of logs) {
+    if (record.checkin || record.results.length === 0) continue;
+    const user = record.results.map(row => row.user?.trim() ?? "").find(Boolean) || record.task_name?.trim() || "未知账号";
+    const key = JSON.stringify(["zepp", user]);
+    const group = groups.get(key);
+    if (group) {
+      if (!group.records.some(row => row.id === record.id)) group.records.push(record);
+    } else {
+      groups.set(key, { key, label: "Zepp Life · " + user, records: [record] });
+    }
+  }
+  return [...groups.values()].map(group => {
+    group.records.sort((a, b) => b.time.localeCompare(a.time));
+    const latest = group.records[0];
+    const last = latest.results[latest.results.length - 1];
+    const ok = last ? last.success : latest.failed === 0;
+    return {
+      ...group,
+      site: "Zepp Life",
+      historical: false,
+      latest,
+      rewards: new Map<string, { today: number; week: number }>(),
+      todayRuns: group.records.filter(record => record.time.slice(0, 10) === day).length,
+      totalRuns: group.records.length,
+      latestStatus: ok ? "成功" : "失败",
+      latestTone: ok ? "ok" : "warn",
+      tasks: relatedTasks(group.records, options.tasks),
+      auth: "unknown",
+      authLabel: "未知",
+    } satisfies AccountUsageItem;
+  });
+}
+
 export function accountUsage(
   logs: RunRecord[],
   day: string,
   options: { tasks?: TaskConfig[]; connections?: SiteConnection[] } = {},
 ): AccountUsageItem[] {
-  return accountResults(logs, day).map(group => {
+  const checkinItems: AccountUsageItem[] = accountResults(logs, day).map(group => {
     const outcome = group.latest.checkin!.outcome;
     const auth = authState(group.records, options.connections);
     return {
       ...group,
+      site: group.latest.checkin!.site,
       todayRuns: group.records.filter(record =>
         record.checkin?.business_day === day || record.time.slice(0, 10) === day).length,
       totalRuns: group.records.length,
@@ -99,6 +141,7 @@ export function accountUsage(
       authLabel: auth.label,
     };
   });
+  return [...checkinItems, ...zeppUsage(logs, day, options)];
 }
 
 /** 汇总给定账号（全部账号或筛选后的账号），同口径共用。 */
@@ -109,7 +152,7 @@ export function summarizeUsage(accounts: AccountUsageItem[]): UsageSummary {
   for (const account of accounts) {
     todayRuns += account.todayRuns;
     totalRuns += account.totalRuns;
-    const site = account.latest.checkin?.site || "未知平台";
+    const site = account.site;
     for (const [unit, value] of account.rewards) {
       const key = JSON.stringify([site, unit]);
       const current = rewards.get(key);

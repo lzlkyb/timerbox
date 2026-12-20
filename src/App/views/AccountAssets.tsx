@@ -69,14 +69,17 @@ export default function AccountAssets({ logs, query = "", accountKey = "", onVie
         const credits = creditsReading?.checkin?.balance?.credits;
         const rewardSummary = [...group.rewards].map(([unit, value]) => ({ unit, ...value }));
         // 余额和积分已经在上面的指标里展示，详情行里不再重复一遍。
-        const latestCheckin = group.latest.checkin!;
-        const detail = balanceText(credits && latestCheckin.balance
-          ? { ...latestCheckin, balance: { ...latestCheckin.balance, credits: null } }
-          : latestCheckin);
+        // 刷步类记录没有 checkin 回执：相关字段留空，只展示次数、结果与授权状态。
+        const latestCheckin = group.latest.checkin;
+        const detail = latestCheckin
+          ? balanceText(credits && latestCheckin.balance
+            ? { ...latestCheckin, balance: { ...latestCheckin.balance, credits: null } }
+            : latestCheckin)
+          : "";
         const readAt = credits?.at || creditsReading?.time || "";
         return <article className="account-asset" key={group.key}>
           <div className="asset-title">
-            {siteBrand(latestCheckin.template_id) && <SiteLogo brand={siteBrand(latestCheckin.template_id)!} size="xs" />}
+            {latestCheckin && siteBrand(latestCheckin.template_id) && <SiteLogo brand={siteBrand(latestCheckin.template_id)!} size="xs" />}
             <h3>{group.label}</h3>
             <span className="secondary-badge muted">{group.historical ? "历史记录" : "独立统计"}</span>
             {onViewLog && <button type="button" className="btn btn-ghost btn-sm asset-link" onClick={() => onViewLog(group.latest.id)}>查看执行明细</button>}
@@ -114,7 +117,7 @@ export default function AccountAssets({ logs, query = "", accountKey = "", onVie
               ? group.tasks.map(task => `${task.name} ×${task.runs}`).join("、")
               : "暂无"}
           </p>
-          <p className="asset-note">第三方总积分：未知 · 凭据到期：未知 · 积分到期：未知（站点回执未提供，可能为未知）</p>
+          <p className="asset-note">第三方总积分：未知、凭据到期：未知、积分到期：未知（站点回执未提供）。</p>
           {detail && <p className="asset-note">{detail}</p>}
           {group.historical && <p className="asset-note">旧记录缺少账号信息和授权标识，已单独保留。</p>}
         </article>;
