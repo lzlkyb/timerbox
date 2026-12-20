@@ -330,6 +330,44 @@ describe("会员中心（云端中心概览）", () => {
     expect(calls("get_membership_status").length).toBeGreaterThan(before);
   });
 
+  it("在 Max 有效期内兑换 Plus 码：确认页显示待生效开始时间，会员卡显示待生效区间", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const maxEnd = nowSec + 20 * 86_400;
+    const plusEnd = maxEnd + 31 * 86_400;
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = {
+      ...status(),
+      tier: "max",
+      name: "Max",
+      current_period_end: maxEnd,
+      periods: [
+        { tier: "max", tier_name: "Max", starts_at: nowSec - 86_400, ends_at: maxEnd, source: "purchase", pending: false },
+        { tier: "plus", tier_name: "Plus", starts_at: maxEnd, ends_at: plusEnd, source: "code", pending: true },
+      ],
+    };
+    backend.redeemPreview = {
+      current_period_end: maxEnd,
+      start_at: maxEnd,
+      new_period_end: plusEnd,
+      pending_periods: [{ tier: "plus", tier_name: "Plus", starts_at: maxEnd, ends_at: plusEnd, source: "code" }],
+    };
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await openCloud();
+    const card = host.querySelector("#view-cloud")!;
+    expect(card.textContent).toContain("待生效区间");
+    expect(card.textContent).toContain("Plus（");
+    await clickIn(card, "兑换会员码");
+    const dialog = host.querySelector('dialog[open]')!;
+    await type(input('dialog[open] input'), "pluscode1");
+    await clickIn(dialog, "预览");
+    expect(dialog.textContent).toContain("开始生效");
+    expect(dialog.textContent).toContain("排队待生效");
+    expect(dialog.textContent).toContain("待生效区间");
+    expect(dialog.textContent).toContain("当前套餐到期前保持现有权益不变");
+  });
+
   it("未读通知横幅与通知记录：全部标为已读会清空未读", async () => {
     loggedIn({ unread: 1 });
     backend.membershipPlans = plans();
@@ -388,6 +426,76 @@ describe("会员中心（云端中心概览）", () => {
     const page = host.querySelector("#view-cloud")!.textContent ?? "";
     expect(page).toContain("天后到期");
     expect(page).toContain("生效中");
+  });
+
+  it("到期前提醒显示受影响的任务数与账号数", async () => {
+    const soon = Math.floor(Date.now() / 1000) + 3 * 86_400;
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status({
+      tier: "plus",
+      name: "Plus",
+      subtitle: "个人版",
+      current_period_end: soon,
+      subscription_tier: "plus",
+      subscription_source: "purchase",
+      usage: {
+        cloud_tasks: 3,
+        cloud_accounts: 4,
+        devices: 1,
+        daily_cloud_runs: { used: 4, limit: 200, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 },
+      },
+    });
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    backend.membershipDowngrade = {
+      tier: "plus",
+      tier_name: "Plus（个人版）",
+      limit_tasks: 15,
+      cloud_tasks: 3,
+      will_pause: 0,
+      paused_now: 0,
+      over_limit: false,
+      current_period_end: soon,
+      expiry_tier: "free",
+      expiry_tier_name: "Free（免费版）",
+      expiry_limit_tasks: 1,
+      expiry_limit_accounts: 3,
+      expiry_limit_runs: 30,
+      expiry_will_pause: 2,
+      expiry_accounts: 4,
+      expiry_affected_accounts: 1,
+      tasks: [],
+    };
+    await openCloud();
+    const text = host.querySelector("#view-cloud")!.textContent ?? "";
+    expect(text).toContain("到期后回落到 Free（免费版）");
+    expect(text).toContain("3 个云端任务，将有 2 个超出上限");
+    expect(text).toContain("4 个云端账号中有 1 个超出上限");
+    // 未超出上限时不展示保留项卡片
+    expect(text).not.toContain("到期后保留哪些云端任务？");
+  });
+
+  it("会员权益被管理员暂停时会员中心显示原因说明", async () => {
+    const until = Math.floor(Date.now() / 1000) + 20 * 86_400;
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status({
+      tier: "free",
+      name: "Free",
+      subtitle: "免费版",
+      suspended: true,
+      suspended_tier: "plus",
+      suspended_until: until,
+      suspended_note: "风控核查",
+    });
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await openCloud();
+    const text = host.querySelector("#view-cloud")!.textContent ?? "";
+    expect(text).toContain("会员权益已被管理员暂停：风控核查");
+    expect(text).toContain("恢复后继续生效");
+    expect(text).toContain("暂停期间按 Free 档位执行");
   });
 
   it("会员到期降级后展示受影响任务并允许选择保留项", async () => {
@@ -716,6 +824,46 @@ describe("管理端会员运营分区", () => {
     expect(text).toContain("已发放 12 人");
   });
 
+  it("运营概览展示转化与续费、容量与未采集的成本项", async () => {
+    const base = adminOverview();
+    await openAdmin({
+      business: {
+        ...base.business!,
+        conversion: { free_base: 10, paid_users: 2, rate_pct: 20 },
+        renewal: { expired_users: 4, renewed_users: 1, churned_users: 3, rate_pct: 25, trend: [] },
+        capacity: {
+          runs_today: 12,
+          runs_7d: 80,
+          queued_jobs: 3,
+          due_jobs: 1,
+          oldest_due_seconds: 120,
+          job_latency_avg_secs: 5.5,
+          job_latency_max_secs: 20,
+          finished_jobs_7d: 76,
+          retry_jobs_7d: 4,
+          retry_rate_pct: 5.26,
+          plan_utilization_pct: 33.33,
+          paid_tenants_with_limit: 2,
+          site_saturation_pct: 40,
+          busiest_site: "demo",
+          storage_cost: "未采集",
+          compute_cost: "未采集",
+          uncollected: ["存储成本", "执行成本", "带宽成本"],
+        },
+      },
+    });
+    const text = host.querySelector(".cloud-admin")!.textContent ?? "";
+    expect(text).toContain("转化与续费");
+    expect(text).toContain("20%");
+    expect(text).toContain("首次付费 2 / 窗口初免费普通账号 10");
+    expect(text).toContain("到期续费 25%");
+    expect(text).toContain("流失 3 人");
+    expect(text).toContain("队列逾期 1 个、最久 120 秒");
+    expect(text).toContain("存储成本 未采集");
+    expect(text).toContain("执行成本 未采集");
+    expect(text).toContain("demo 40%");
+  });
+
   it("会员管理分区：租户档位、预览首发名单并确认发放", async () => {
     await openAdmin();
     await section("会员管理");
@@ -757,6 +905,42 @@ describe("管理端会员运营分区", () => {
     expect(host.querySelector("#cloud-admin-membership")!.textContent).toContain("America/New_York");
   });
 
+  it("会员管理展示权益计算观察模式的差异汇总与明细", async () => {
+    await openAdmin();
+    backend.adminShadowDiffs = {
+      enabled: false,
+      window_days: 14,
+      from_day: "2026-12-07",
+      summary: { tenants: 3, tighten_tenants: 2, records: 4 },
+      diffs: [
+        { day: "2026-12-20", scope: "cloud_tasks", old_limit: 10, new_limit: 1, tenants: 2, tightened: 2, loosened: 0 },
+        { day: "2026-12-20", scope: "cloud_accounts", old_limit: 5, new_limit: 3, tenants: 1, tightened: 1, loosened: 0 },
+      ],
+    };
+    await section("会员管理");
+    const panel = host.querySelector("#membership-shadow-panel")!;
+    expect(panel).not.toBeNull();
+    const text = panel.textContent ?? "";
+    expect(text).toContain("权益计算观察");
+    expect(text).toContain("受影响账号 3 个");
+    expect(text).toContain("会被收紧 2 个");
+    expect(text).toContain("共 4 条差异记录");
+    expect(text).toContain("会员开关当前关闭，实际配额保持旧口径");
+    const table = panel.querySelector('table[aria-label="观察模式差异明细"]')!;
+    expect(table.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(table.textContent).toContain("云端任务数");
+    expect(table.textContent).toContain("云端账号数");
+    expect(table.textContent).toContain("10");
+    expect(argsOf("admin_list_shadow_diffs").days).toBe(14);
+    // 切换观察窗口重新请求
+    const select = panel.querySelector<HTMLSelectElement>('select[aria-label="观察窗口"]')!;
+    await act(async () => {
+      select.value = "30";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(argsOf("admin_list_shadow_diffs", calls("admin_list_shadow_diffs").length - 1).days).toBe(30);
+  });
+
   it("平台设置里可以打开会员开关", async () => {
     await openAdmin();
     await section("平台设置");
@@ -764,6 +948,44 @@ describe("管理端会员运营分区", () => {
     expect(calls("admin_set_membership_enabled")).toHaveLength(1);
     expect(argsOf("admin_set_membership_enabled").enabled).toBe(true);
     expect(backend.cloudAdmin?.membership_enabled).toBe(true);
+  });
+
+  it("会员管理可暂停与恢复单个会员权益（必须填原因并二次确认）", async () => {
+    await openAdmin();
+    await section("会员管理");
+    const findRow = () =>
+      [...host.querySelectorAll("#cloud-admin-membership .cloud-list-row")].find((el) =>
+        el.textContent?.includes("lin@example.com"),
+      )!;
+    await clickIn(findRow(), "暂停权益");
+    const dialog = host.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain("lin@example.com");
+    expect(dialog.textContent).toContain("回落到 Free");
+    // 不填原因：拦截，不发请求
+    await clickIn(dialog, "确认暂停权益");
+    expect(calls("admin_set_membership_suspend")).toHaveLength(0);
+    expect(host.querySelector(".cloud-msg-error")?.textContent ?? "").toContain("必须填写原因");
+    const noteInput = dialog.querySelector<HTMLInputElement>('input[aria-label="暂停/恢复原因"]')!;
+    await type(noteInput, "风控核查");
+    await clickIn(dialog, "确认暂停权益");
+    expect(calls("admin_set_membership_suspend")).toHaveLength(1);
+    expect(argsOf("admin_set_membership_suspend")).toMatchObject({ tenantId: 2, suspended: true, note: "风控核查" });
+    expect(host.querySelector('dialog[open]')).toBeNull();
+    expect(findRow().textContent).toContain("已暂停");
+    expect(findRow().textContent).toContain("会员权益已暂停");
+    expect(host.querySelector(".cloud-msg-success")?.textContent ?? "").toContain("已暂停 lin@example.com");
+
+    // 恢复：二次确认后调用接口
+    await clickIn(findRow(), "恢复权益");
+    const dialog2 = host.querySelector('dialog[open]')!;
+    expect(dialog2.textContent).toContain("恢复后");
+    const note2 = dialog2.querySelector<HTMLInputElement>('input[aria-label="暂停/恢复原因"]')!;
+    await type(note2, "复核无误");
+    await clickIn(dialog2, "确认恢复权益");
+    expect(calls("admin_set_membership_suspend")).toHaveLength(2);
+    expect(argsOf("admin_set_membership_suspend", 1)).toMatchObject({ tenantId: 2, suspended: false, note: "复核无误" });
+    expect(findRow().textContent).not.toContain("已暂停");
+    expect(host.querySelector(".cloud-msg-success")?.textContent ?? "").toContain("已恢复 lin@example.com");
   });
 
   it("订单与对账：展示待认领流水与订单，关联必须填原因", async () => {
@@ -951,7 +1173,7 @@ describe("管理端会员运营分区", () => {
     expect(backend.adminOrders?.some((o) => o.order_no === "TBREOPEN0001" && o.status === "paid")).toBe(true);
   });
 
-  it("兑换码分区：生成后只展示一次原码，并列出历史兑换码可停用", async () => {
+  it("兑换码分区：生成后只展示一次原码，并列出历史兑换码与批次可停用", async () => {
     backend.adminCodes = {
       codes: [
         { id: "abcd1234efgh", batch: "launch", tier: "plus", days: 0, months: 1, expires_at: 0, status: "unused", note: "活动", created_at: 1_700_000_000, used_at: null, used_by: null },
@@ -966,16 +1188,43 @@ describe("管理端会员运营分区", () => {
     expect(text).toContain("未使用 1");
     const form = host.querySelector<HTMLFormElement>("#cloud-admin-codes form")!;
     const fields = [...form.querySelectorAll<HTMLInputElement>("input")];
-    // 数量字段
+    // 数量字段 + 批次限制字段
     const countField = fields.find((f) => f.type === "number" && f.getAttribute("max") === "500")!;
     await type(countField, "3");
+    const limitField = fields.find((f) => f.type === "number" && f.getAttribute("max") === "50")!;
+    await type(limitField, "1");
+    const capField = fields.find((f) => f.type === "number" && f.getAttribute("max") === "365")!;
+    await type(capField, "60");
+    const allowedField = fields.find((f) => f.placeholder === "仅该用户可兑换")!;
+    await type(allowedField, "lin@example.com");
     await clickIn(form, "生成");
-    expect(calls("admin_create_membership_codes")).toHaveLength(1);
-    expect(argsOf("admin_create_membership_codes").count).toBe(3);
-    expect(argsOf("admin_create_membership_codes").tier).toBe("plus");
+    expect(calls("admin_create_code_batch")).toHaveLength(1);
+    expect(argsOf("admin_create_code_batch")).toMatchObject({
+      count: 3,
+      tier: "plus",
+      allowedEmail: "lin@example.com",
+      perUserLimit: 1,
+      userDaysCap: 60,
+    });
     text = host.querySelector("#cloud-admin-codes")!.textContent ?? "";
     expect(text).toContain("刚生成的兑换码（只显示这一次）");
-    expect(text).toContain("CODE000001");
+    expect(text).toContain("BATCH00001");
+    expect(text).toContain("下载原码 CSV");
+    // 批次面板：列出刚生成的批次，查看详情并停用
+    expect(text).toContain("兑换码批次");
+    expect(text).toContain("CB000001");
+    expect(text).toContain("仅 lin@example.com");
+    await clickIn(host.querySelector("#cloud-admin-codes")!, "查看名单");
+    expect(calls("admin_code_batch_detail")).toHaveLength(1);
+    expect(host.querySelector('[aria-label="批次详情"]')!.textContent).toContain("该批次还没有兑换记录");
+    await clickIn(host.querySelector("#cloud-admin-codes")!, "停用批次");
+    const dialog = host.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain("未兑换的 3 个码将立即失效");
+    await clickIn(dialog, "确认停用");
+    expect(calls("admin_disable_code_batch")).toHaveLength(1);
+    expect(argsOf("admin_disable_code_batch")).toMatchObject({ id: 1, note: "" });
+    expect(host.querySelector(".cloud-msg-success")?.textContent ?? "").toContain("已停用");
+    // 单码停用仍可用
     await clickIn(host.querySelector("#cloud-admin-codes")!, "停用");
     expect(calls("admin_disable_membership_code")).toHaveLength(1);
     expect(argsOf("admin_disable_membership_code").id).toBe("abcd1234efgh");

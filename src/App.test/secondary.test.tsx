@@ -2,6 +2,7 @@ import { act } from "react";
 import { expect, it, vi } from "vitest";
 import type { RunRecord, ZeppStepTask } from "../api";
 import LogsView from "../App/views/LogsView";
+import { localDay } from "../App/views/AccountAssets";
 import {
   argsOf, backend, button, calls, checkin, click, cloudState, config, connection, host, input,
   mount, press, root, setupAppTest, signed, type, zepp,
@@ -301,4 +302,52 @@ it("异机同 ID 的异常只关联来源设备，旧记录不猜，普通账号
   await action("#view-cloud", "异机同名编号");
   expect(host.querySelector("#view-plan")?.hasAttribute("hidden")).toBe(false);
   expect(host.querySelector('.task-filter [aria-pressed="true"]')?.textContent).toContain("云端");
+});
+
+it("多账号用量：汇总 6 次、单账号筛选 3 次，缺失积分显示未知而不是 0", async () => {
+  const day = localDay();
+  const daily = { ...zepp, kind: "daily-checkin" as const, site: "workbuddy" as const };
+  const checkinOf = (account: string, signedIn = false) => ({
+    ...signed, site: "WorkBuddy", template_id: "workbuddy-checkin", account, business_day: day,
+    outcome: { code: "checked-in" as const, receipt: "签到成功" },
+    balance: signedIn ? { credits: { remaining: 300, at: day + " 09:00:00" } } : undefined,
+  });
+  backend.logs = ["甲", "乙"].flatMap((account, index) => [0, 1, 2].map(step => ({
+    ...pending, id: `usage-${index}-${step}`, task_id: "work", task_name: "工作账号", time: `${day} 1${step}:00:00`,
+    connection_id: "c1", checkin: checkinOf(account + "昵称", account === "甲" && step === 0),
+  })));
+  backend.config = config({
+    tasks: [{ ...daily, id: "work", name: "工作账号" }],
+    site_connections: [{ ...connection, id: "c1", auth_state: "ok", paused_tasks: [] }],
+  });
+  await mount();
+  await click("账号");
+  const summary = host.querySelector("#view-accounts .asset-summary")!;
+  expect(summary.textContent).toContain("账号 2 个");
+  expect(summary.textContent).toContain("今日执行合计 6 次");
+  expect(summary.textContent).toContain("累计执行合计 6 次");
+  const cards = [...host.querySelectorAll("#view-accounts .account-asset")];
+  expect(cards).toHaveLength(2);
+  expect(cards.every(card => card.textContent?.includes("今日执行3 次"))).toBe(true);
+  expect(cards.every(card => card.textContent?.includes("最近结果：签到成功"))).toBe(true);
+  expect(cards.every(card => card.textContent?.includes("授权状态：已授权"))).toBe(true);
+  expect(cards.every(card => card.textContent?.includes("相关任务：工作账号 ×3"))).toBe(true);
+  expect(cards.every(card => card.textContent?.includes("第三方总积分：未知"))).toBe(true);
+  // 甲账号第一条有真实积分，其余缺失时显示「未知」而不是 0
+  const withCredits = cards.find(card => card.textContent?.includes("300 积分"))!;
+  expect(withCredits.textContent).not.toContain("剩余积分未知");
+  const missing = cards.find(card => card !== withCredits)!;
+  expect(missing.textContent).toContain("剩余积分未知");
+  expect(missing.textContent).not.toContain("剩余积分0");
+  expect(missing.textContent).toContain("余额未知");
+
+  await click("执行日志");
+  await action("#view-logs", "筛选");
+  const accountSelect = host.querySelector<HTMLSelectElement>('select[aria-label="筛选账号"]')!;
+  const target = [...accountSelect.options].find(option => option.textContent?.includes("甲昵称"))!.value;
+  await select("筛选账号", target);
+  const filtered = host.querySelector("#view-logs .account-assets .asset-summary")!;
+  expect(filtered.textContent).toContain("账号 1 个");
+  expect(filtered.textContent).toContain("今日执行合计 3 次");
+  expect(filtered.textContent).toContain("累计执行合计 3 次");
 });

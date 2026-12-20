@@ -4,9 +4,12 @@ import {
   api,
   type AdminBillingAppeal,
   type AdminBillingOrder,
+  type AdminCodeBatchDetail,
   type AdminDailyClose,
   type AdminMembershipCode,
+  type AdminMembershipCodeBatch,
   type AdminReferralOverview,
+  type AdminShadowDiffSummary,
   type AdminUnmatchedTxn,
   type CloudAdminOverview,
   type CloudAdminTenant,
@@ -21,6 +24,18 @@ export type MembershipAdminSection = "membership" | "orders" | "codes" | "referr
 type Notice = { kind: "success" | "error"; text: string };
 
 const PAID_TIERS = ["starter", "plus", "pro", "max"];
+
+/** 观察模式差异表的配额项中文名；未知 scope 原样展示。 */
+const SHADOW_SCOPE_LABEL: Record<string, string> = {
+  cloud_tasks: "云端任务数",
+  cloud_accounts: "云端账号数",
+  daily_cloud_runs: "每日执行次数",
+  devices: "绑定设备数",
+  log_retention_days: "日志保留天数",
+  webhook: "Webhook 通知",
+  batch_create: "批量创建",
+  support_hours: "工单支持",
+};
 
 interface Props {
   section: MembershipAdminSection;
@@ -76,7 +91,12 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
   } | null>(null);
   const [confirmLaunch, setConfirmLaunch] = useState(false);
   const [confirmSwitch, setConfirmSwitch] = useState<boolean | null>(null);
+  // 暂停 / 恢复单个会员权益（方案 §5.1 / §10）：必须填原因并二次确认
+  const [suspendTarget, setSuspendTarget] = useState<{ tenant: CloudAdminTenant; suspend: boolean } | null>(null);
+  const [suspendNote, setSuspendNote] = useState("");
   const [usageTz, setUsageTz] = useState("");
+  const [shadowDays, setShadowDays] = useState(14);
+  const [shadow, setShadow] = useState<AdminShadowDiffSummary | null>(null);
 
   // 订单与对账
   const [orderQuery, setOrderQuery] = useState("");
@@ -107,9 +127,17 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
   const [codeCount, setCodeCount] = useState("5");
   const [codeExpires, setCodeExpires] = useState("");
   const [codeNote, setCodeNote] = useState("");
+  const [codeAllowedEmail, setCodeAllowedEmail] = useState("");
+  const [codePerUserLimit, setCodePerUserLimit] = useState("0");
+  const [codeDaysCap, setCodeDaysCap] = useState("365");
   const [generated, setGenerated] = useState<string[]>([]);
+  const [generatedBatch, setGeneratedBatch] = useState<{ id: number; key: string } | null>(null);
   const [copiedAll, setCopiedAll] = useState(false);
   const [codes, setCodes] = useState<{ codes: AdminMembershipCode[]; summary: { unused: number; used: number; disabled: number } } | null>(null);
+  const [codeBatches, setCodeBatches] = useState<AdminMembershipCodeBatch[]>([]);
+  const [batchDetail, setBatchDetail] = useState<AdminCodeBatchDetail | null>(null);
+  const [confirmDisableBatch, setConfirmDisableBatch] = useState<AdminMembershipCodeBatch | null>(null);
+  const [batchDisableNote, setBatchDisableNote] = useState("");
 
   const alive = useRef(true);
   useEffect(() => {
@@ -183,11 +211,49 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
 
   async function loadCodes() {
     try {
-      const data = await api.adminListMembershipCodes();
-      if (alive.current) setCodes(data);
+      const [data, batches] = await Promise.all([
+        api.adminListMembershipCodes(),
+        api.adminListCodeBatches().catch(() => ({ batches: [] as AdminMembershipCodeBatch[] })),
+      ]);
+      if (alive.current) {
+        setCodes(data);
+        setCodeBatches(batches.batches ?? []);
+      }
     } catch (e) {
       setNotice({ kind: "error", text: String(e) });
     }
+  }
+
+  async function viewBatch(b: AdminMembershipCodeBatch) {
+    await act("batch-" + b.id, async () => {
+      try {
+        const d = await api.adminCodeBatchDetail(b.id);
+        setBatchDetail(d);
+      } catch (e) {
+        setNotice({ kind: "error", text: String(e) });
+      }
+    });
+  }
+
+  async function disableBatch(b: AdminMembershipCodeBatch) {
+    const note = batchDisableNote.trim();
+    setConfirmDisableBatch(null);
+    await act("disable-batch-" + b.id, async () => {
+      try {
+        const r = await api.adminDisableCodeBatch(b.id, note);
+        setBatchDisableNote("");
+        setNotice({
+          kind: "success",
+          text: r.disabled > 0 ? `批次 ${b.batch_key} 已停用，${r.disabled} 个未兑换的码已失效。` : `批次 ${b.batch_key} 已停用。`,
+        });
+        await loadCodes();
+        if (batchDetail?.batch.id === b.id) {
+          setBatchDetail(await api.adminCodeBatchDetail(b.id).catch(() => null));
+        }
+      } catch (e) {
+        setNotice({ kind: "error", text: String(e) });
+      }
+    });
   }
 
   async function loadReferrals() {
@@ -269,8 +335,18 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
     });
   }
 
+  async function loadShadow(days = shadowDays) {
+    try {
+      const data = await api.adminListShadowDiffs(days);
+      if (alive.current) setShadow(data);
+    } catch {
+      if (alive.current) setShadow(null);
+    }
+  }
+
   // 首次进入分区或切换分区时加载列表
   useEffect(() => {
+    if (section === "membership") void loadShadow(shadowDays);
     if (section === "orders") void loadBilling(orderQuery);
     if (section === "codes") void loadCodes();
     if (section === "referrals") void loadReferrals();
@@ -317,6 +393,29 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
         text: next
           ? "会员开关已开启：Free 按 1 个云端任务 / 3 个账号 / 每日 30 次执行。"
           : "会员开关已关闭：Free 沿用旧额度（10 任务 / 5 凭据 / 30 次）。",
+      });
+      await onReload();
+    });
+  }
+
+  async function submitSuspend(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!suspendTarget) return;
+    const note = suspendNote.trim();
+    if (!note) {
+      setNotice({ kind: "error", text: suspendTarget.suspend ? "暂停会员权益必须填写原因" : "恢复会员权益必须填写原因" });
+      return;
+    }
+    const { tenant, suspend } = suspendTarget;
+    await act("suspend-" + tenant.id, async () => {
+      const r = await api.adminSetMembershipSuspend(tenant.id, suspend, note);
+      setSuspendTarget(null);
+      setSuspendNote("");
+      setNotice({
+        kind: "success",
+        text: suspend
+          ? `已暂停 ${tenant.email} 的会员权益（变更 ${r.changed} 个订阅，当前档位 ${tierName(r.tier)}${r.paused_tasks ? `，暂停 ${r.paused_tasks} 个超限云端任务` : ""}），用户已收到站内通知。`
+          : `已恢复 ${tenant.email} 的会员权益（变更 ${r.changed} 个订阅，当前档位 ${tierName(r.tier)}${r.resumed_tasks ? `，恢复 ${r.resumed_tasks} 个暂停的云端任务` : ""}），用户已收到站内通知。`,
       });
       await onReload();
     });
@@ -456,6 +555,16 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
       setNotice({ kind: "error", text: "时长至少 1 个月" });
       return;
     }
+    const perUserLimit = Math.round(Number(codePerUserLimit) || 0);
+    if (!Number.isFinite(perUserLimit) || perUserLimit < 0 || perUserLimit > 50) {
+      setNotice({ kind: "error", text: "每人最多兑换次数需在 0–50 之间（0 表示不限）" });
+      return;
+    }
+    const userDaysCap = Math.round(Number(codeDaysCap) || 0);
+    if (!Number.isFinite(userDaysCap) || userDaysCap < 1 || userDaysCap > 365) {
+      setNotice({ kind: "error", text: "每人累计天数上限需在 1–365 天之间" });
+      return;
+    }
     let expiresAt = 0;
     if (codeExpires.trim()) {
       const t = Math.floor(new Date(codeExpires + "T23:59:59").getTime() / 1000);
@@ -467,22 +576,45 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
     }
     await act("create-codes", async () => {
       try {
-        const r = await api.adminCreateMembershipCodes({
+        const r = await api.adminCreateCodeBatch({
           tier: codeTier,
           months,
           days: 0,
           count,
           expiresAt,
           note: codeNote.trim(),
+          allowedEmail: codeAllowedEmail.trim(),
+          perUserLimit,
+          userDaysCap,
         });
         setGenerated(r.codes ?? []);
+        setGeneratedBatch(r.batch_id ? { id: r.batch_id, key: r.batch_key ?? "" } : null);
         setCopiedAll(false);
-        setNotice({ kind: "success", text: `已生成 ${(r.codes ?? []).length} 个兑换码，原码只显示这一次。` });
+        setNotice({
+          kind: "success",
+          text: `已生成 ${(r.codes ?? []).length} 个兑换码${r.batch_key ? `（批次 ${r.batch_key}）` : ""}，原码只显示这一次。`,
+        });
         await loadCodes();
       } catch (e) {
         setNotice({ kind: "error", text: String(e) });
       }
     });
+  }
+
+  function downloadGenerated() {
+    if (generated.length === 0) return;
+    try {
+      // 原码只在生成时返回一次：下载的是当前内存里的这批原码，之后无法从服务端取回
+      const blob = new Blob([generated.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `timerbox-codes-${generatedBatch?.key || "batch"}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setNotice({ kind: "error", text: "当前环境不支持自动下载，请手动选中兑换码复制。" });
+    }
   }
 
   async function disableCode(code: AdminMembershipCode) {
@@ -566,6 +698,7 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
                     <strong>{tenant.email}</strong>
                     <small>
                       #{tenant.id} · {tenant.is_admin ? "管理员（不参与自动赠送）" : "用户"}
+                      {tenant.suspended ? " · 会员权益已暂停" : ""}
                       {tenant.current_period_end
                         ? ` · 到期 ${fmtDate(tenant.current_period_end)}`
                         : tier === "legacy_pro" || tier === "legacy_invite"
@@ -573,7 +706,23 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
                           : " · 无到期时间"}
                     </small>
                   </div>
-                  <TierBadge tier={tier} />
+                  <div className="membership-unmatched-actions">
+                    {tenant.suspended && <span className="tag tag-warn">已暂停</span>}
+                    <TierBadge tier={tier} />
+                    {!tenant.is_admin && (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        type="button"
+                        disabled={!!busy}
+                        onClick={() => {
+                          setSuspendNote("");
+                          setSuspendTarget({ tenant, suspend: !tenant.suspended });
+                        }}
+                      >
+                        {tenant.suspended ? "恢复权益" : "暂停权益"}
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -672,6 +821,68 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
             <p className="membership-admin-note">
               新注册用户注册赠 1 个月 Starter 仅在开关打开时生效；关闭时不会发放。
             </p>
+          </div>
+
+          <div className="panel cloud-list cloud-admin-panel" id="membership-shadow-panel">
+            <div className="cloud-admin-panel-head">
+              <div>
+                <p className="cloud-admin-eyebrow">观察模式</p>
+                <h2>权益计算观察</h2>
+                <p>会员开关关闭期间，按自然日把「按新档位计算」与旧额度的差异写入只追加表；只记录配额项与额度数字，不含凭据内容，不改变实际配额。灰度打开前可据此查看会收紧多少用户、收紧哪些项。</p>
+              </div>
+              <div className="membership-unmatched-actions">
+                <select
+                  aria-label="观察窗口"
+                  value={shadowDays}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setShadowDays(next);
+                    void loadShadow(next);
+                  }}
+                >
+                  <option value={7}>近 7 天</option>
+                  <option value={14}>近 14 天</option>
+                  <option value={30}>近 30 天</option>
+                </select>
+                <button className="btn btn-ghost btn-sm" type="button" disabled={!!busy} onClick={() => void loadShadow(shadowDays)}>
+                  <RefreshCw size={14} aria-hidden="true" />刷新差异
+                </button>
+              </div>
+            </div>
+            {!shadow && <p className="cloud-admin-hint">暂无观察数据（或当前服务端未提供该只读接口）。</p>}
+            {shadow && (
+              <>
+                <p className="cloud-admin-hint" role="status">
+                  近 {shadow.window_days} 天（自 {shadow.from_day}）：受影响账号 {shadow.summary.tenants} 个，会被收紧 {shadow.summary.tighten_tenants} 个，共 {shadow.summary.records} 条差异记录。
+                  {shadow.enabled
+                    ? " 会员开关当前已开启，观察记录已停止新增。"
+                    : " 会员开关当前关闭，实际配额保持旧口径。"}
+                </p>
+                {shadow.diffs.length === 0 && <p className="cloud-center-empty">窗口内没有记录到新旧额度差异。</p>}
+                {shadow.diffs.length > 0 && (
+                  <div className="membership-table-wrap">
+                    <table className="membership-table" aria-label="观察模式差异明细">
+                      <thead>
+                        <tr><th>日期</th><th>配额项</th><th>旧额度</th><th>新额度</th><th>受影响账号</th><th>收紧</th><th>放宽</th></tr>
+                      </thead>
+                      <tbody>
+                        {shadow.diffs.map((row, i) => (
+                          <tr key={row.day + row.scope + i}>
+                            <td>{row.day}</td>
+                            <td>{SHADOW_SCOPE_LABEL[row.scope] ?? row.scope}</td>
+                            <td>{row.old_limit}</td>
+                            <td>{row.new_limit}</td>
+                            <td>{row.tenants}</td>
+                            <td>{row.tightened}</td>
+                            <td>{row.loosened}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
           </div>
 
           <div className="panel cloud-list cloud-admin-panel">
@@ -1107,6 +1318,23 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
                 备注（可空）
                 <input value={codeNote} onChange={(e) => setCodeNote(e.target.value)} placeholder="如 双十二活动" />
               </label>
+              <label>
+                指定用户邮箱（可空）
+                <input
+                  value={codeAllowedEmail}
+                  onChange={(e) => setCodeAllowedEmail(e.target.value)}
+                  placeholder="仅该用户可兑换"
+                  spellCheck={false}
+                />
+              </label>
+              <label>
+                每人最多兑换次数（0 = 不限）
+                <input type="number" min={0} max={50} value={codePerUserLimit} onChange={(e) => setCodePerUserLimit(e.target.value)} />
+              </label>
+              <label>
+                每人累计上限（天，≤365）
+                <input type="number" min={1} max={365} value={codeDaysCap} onChange={(e) => setCodeDaysCap(e.target.value)} />
+              </label>
               <button className="btn btn-primary btn-sm" type="submit" disabled={!!busy}>
                 {busy === "create-codes" ? "生成中…" : "生成"}
               </button>
@@ -1117,14 +1345,19 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
                 <div className="membership-code-grid">
                   {generated.map((c) => <code key={c}>{c}</code>)}
                 </div>
-                <p className="hint">请现在复制分发给用户。刷新后无法再次查看原码。</p>
-                <button className="btn btn-ghost btn-sm" type="button" onClick={() => void copyGenerated()}>
-                  {copiedAll ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                  {copiedAll ? "已复制全部" : "复制全部"}
-                </button>
+                <p className="hint">请现在复制或下载分发给用户。刷新后无法再次查看原码。</p>
+                <div className="cloud-access-actions">
+                  <button className="btn btn-ghost btn-sm" type="button" onClick={() => void copyGenerated()}>
+                    {copiedAll ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                    {copiedAll ? "已复制全部" : "复制全部"}
+                  </button>
+                  <button className="btn btn-ghost btn-sm" type="button" onClick={downloadGenerated}>
+                    下载原码 CSV
+                  </button>
+                </div>
               </div>
             )}
-            <p className="membership-admin-note">用户侧入口在「云端中心 → 会员卡 → 兑换会员码」，先预览再确认；同一用户经兑换码累计获得时长不超过 365 天。</p>
+            <p className="membership-admin-note">用户侧入口在「云端中心 → 会员卡 → 兑换会员码」，先预览再确认；同一用户经兑换码累计获得时长不超过 365 天（批次可另设更小上限）。</p>
           </div>
 
           <div className="panel cloud-list cloud-admin-panel">
@@ -1181,9 +1414,128 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
               </div>
             )}
           </div>
+
+          <div className="panel cloud-list cloud-admin-panel">
+            <div className="cloud-admin-panel-head">
+              <div>
+                <p className="cloud-admin-eyebrow">批次</p>
+                <h2>兑换码批次</h2>
+                <p>按批次查看备注、限制与兑换情况；停用批次只影响未兑换的码。</p>
+              </div>
+              <button className="btn btn-ghost btn-sm" type="button" onClick={() => void loadCodes()}>
+                <RefreshCw size={14} aria-hidden="true" />刷新批次
+              </button>
+            </div>
+            {codeBatches.length === 0 && <p className="cloud-center-empty">还没有兑换码批次。</p>}
+            {codeBatches.length > 0 && (
+              <div className="membership-table-wrap">
+                <table className="membership-table">
+                  <thead>
+                    <tr><th>批次</th><th>套餐 / 时长</th><th>状态</th><th>已用 / 未用 / 停用</th><th>限制</th><th>备注</th><th /></tr>
+                  </thead>
+                  <tbody>
+                    {codeBatches.map((b) => (
+                      <tr key={b.id}>
+                        <td><code>{b.batch_key}</code></td>
+                        <td>{tierName(b.tier)} · {durationLabel(b.months, b.days)}</td>
+                        <td>
+                          <span className={"secondary-badge " + (b.status === "disabled" ? "" : "ok")}>
+                            {b.status === "disabled" ? "已停用" : "进行中"}
+                          </span>
+                        </td>
+                        <td>{b.used} / {b.unused} / {b.disabled_codes}</td>
+                        <td>
+                          {[
+                            b.allowed_email ? `仅 ${b.allowed_email}` : "",
+                            b.per_user_limit > 0 ? `每人 ${b.per_user_limit} 次` : "每人次数不限",
+                            `累计 ${b.user_days_cap} 天内`,
+                          ]
+                            .filter(Boolean)
+                            .join("；")}
+                        </td>
+                        <td>{b.note || "—"}</td>
+                        <td>
+                          <button className="btn btn-ghost btn-sm" type="button" onClick={() => void viewBatch(b)}>
+                            查看名单
+                          </button>
+                          {b.status !== "disabled" && (
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              type="button"
+                              disabled={!!busy}
+                              onClick={() => {
+                                setBatchDisableNote("");
+                                setConfirmDisableBatch(b);
+                              }}
+                            >
+                              停用批次
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {batchDetail && (
+              <div className="membership-batch-detail" role="region" aria-label="批次详情">
+                <h3>批次 {batchDetail.batch.batch_key} 兑换情况</h3>
+                <p>
+                  已使用 {batchDetail.batch.used} · 未使用 {batchDetail.batch.unused} · 已停用 {batchDetail.batch.disabled_codes}
+                  {batchDetail.batch.disabled_note ? `（停用说明：${batchDetail.batch.disabled_note}）` : ""}
+                </p>
+                {batchDetail.redemptions.length === 0 ? (
+                  <p className="cloud-center-empty">该批次还没有兑换记录。</p>
+                ) : (
+                  <div className="membership-table-wrap">
+                    <table className="membership-table">
+                      <thead>
+                        <tr><th>码摘要</th><th>用户</th><th>到账天数</th><th>兑换时间</th></tr>
+                      </thead>
+                      <tbody>
+                        {batchDetail.redemptions.map((r) => (
+                          <tr key={r.code_id + "-" + r.tenant_id}>
+                            <td><code>{r.code_id}</code></td>
+                            <td>{r.email}</td>
+                            <td>{r.natural_days > 0 ? `${r.natural_days} 天` : `${r.days} 天`}</td>
+                            <td>{fmtDateTime(r.redeemed_at)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <p className="hint">
+                  未使用的码 {batchDetail.codes.filter((c) => c.status === "unused").length} 个；服务端只保留摘要，原码无法再次查看。
+                </p>
+              </div>
+            )}
+          </div>
         </section>
       )}
 
+      {confirmDisableBatch && (
+        <ConfirmDialog
+          title="停用这个兑换码批次？"
+          confirmLabel="确认停用"
+          onCancel={() => setConfirmDisableBatch(null)}
+          onConfirm={() => void disableBatch(confirmDisableBatch)}
+        >
+          <p>
+            批次 {confirmDisableBatch.batch_key} 中未兑换的 {confirmDisableBatch.unused} 个码将立即失效；已兑换的会员不受影响。
+          </p>
+          <label className="cloud-login-field">
+            <span>停用说明（可空）</span>
+            <input
+              aria-label="批次停用说明"
+              value={batchDisableNote}
+              onChange={(e) => setBatchDisableNote(e.target.value)}
+              placeholder="如 活动结束"
+            />
+          </label>
+        </ConfirmDialog>
+      )}
       {confirmLaunch && (
         <ConfirmDialog
           title="发放老用户首发赠送？"
@@ -1210,6 +1562,51 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
               : "关闭后 Free 沿用旧额度（10 任务 / 5 凭据 / 30 次），新注册用户不再自动赠送 Starter；已有付费订阅不受影响。"}
           </p>
         </ConfirmDialog>
+      )}
+      {suspendTarget && (
+        <BaseDialog
+          className="location-dialog confirm-dialog"
+          aria-label={suspendTarget.suspend ? "暂停会员权益" : "恢复会员权益"}
+          onDismiss={() => setSuspendTarget(null)}
+          blocked={!!busy}
+        >
+          <div className="panel cloud-login-card">
+            <h2>{suspendTarget.suspend ? "暂停会员权益" : "恢复会员权益"}</h2>
+            <p>
+              {suspendTarget.tenant.email}（#{suspendTarget.tenant.id}，当前档位 {tierName(suspendTarget.tenant.tier ?? suspendTarget.tenant.plan ?? "free")}）。
+              {suspendTarget.suspend
+                ? "暂停后该用户所有有效订阅（含顺延段）挂起，立即回落到 Free 档位执行；超出的云端任务会暂停并释放排队预留，任务与凭据不删除。恢复后按原到期时间继续生效。"
+                : "恢复后该用户的订阅回到原档位与到期时间继续生效，额度覆盖的暂停任务自动解除暂停。"}
+            </p>
+            <form className="cloud-admin-form" onSubmit={(e) => void submitSuspend(e)}>
+              <label>
+                原因（必填，会写入站内通知与审计）
+                <input
+                  value={suspendNote}
+                  onChange={(e) => setSuspendNote(e.target.value)}
+                  placeholder={suspendTarget.suspend ? "如 客服工单 #1234：疑似违规使用" : "如 复核无误，恢复权益"}
+                  aria-label="暂停/恢复原因"
+                />
+              </label>
+              <div className="dialog-actions">
+                <button className="btn btn-ghost btn-sm" type="button" onClick={() => setSuspendTarget(null)} disabled={!!busy}>
+                  取消
+                </button>
+                <button
+                  className={"btn btn-sm " + (suspendTarget.suspend ? "btn-danger" : "btn-primary")}
+                  type="submit"
+                  disabled={!!busy}
+                >
+                  {busy === "suspend-" + suspendTarget.tenant.id
+                    ? "处理中…"
+                    : suspendTarget.suspend
+                      ? "确认暂停权益"
+                      : "确认恢复权益"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </BaseDialog>
       )}
       {reopen && (
         <BaseDialog className="location-dialog confirm-dialog" aria-label="补开已支付订单" onDismiss={() => setReopen(null)} blocked={!!busy}>

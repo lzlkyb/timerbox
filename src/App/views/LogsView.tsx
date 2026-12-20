@@ -1,7 +1,8 @@
 import "./secondary.css";
 import { memo, useLayoutEffect, useMemo, useState } from "react";
-import { Check, CircleAlert, History, Minus, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Check, CircleAlert, Download, History, Minus, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
 import type { LastRun, RunRecord, TaskConfig } from "../../api";
+import { exportRuns, type RunExportFormat } from "../../runExport";
 import { balanceText, runVerdict, skippedStep, stepText, uncertainStep } from "../../执行明细";
 import { checkinDetail, checkinTone, retryText } from "../../checkin";
 import { useTwoStep } from "../../useTwoStep";
@@ -88,29 +89,73 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
     if (step === "confirm") onClear();
   }
 
+  /** 导出当前筛选结果（CSV / JSON，只含脱敏展示字段） */
+  const [exportNote, setExportNote] = useState("");
+  function exportFiltered(format: RunExportFormat) {
+    if (matches.length === 0) return;
+    const content = exportRuns(matches.map((m) => m.record), format);
+    const blob = new Blob([format === "csv" ? "\ufeff" + content : content], {
+      type: format === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const stamp = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `timerbox-runs-${stamp}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setExportNote(`已导出 ${matches.length} 条记录（${format.toUpperCase()}）`);
+  }
+
   return (
     <section className="secondary" id="view-logs" hidden={!active} aria-labelledby="logs-heading">
       <div className="page-head">
-        <div className="secondary-line"><h1 id="logs-heading">执行日志</h1><small role="status">{matches.length} / {logs.length} 条</small></div>
-        {clearArmed ? (
-          <button
-            className="btn btn-danger"
-            onClick={requestClear}
-            disabled={clearDisabled}
-            title="再点一次以清空全部执行日志（不可恢复）"
-          >
-            <Trash2 size={16} aria-hidden="true" />确认清空
-          </button>
-        ) : (
+        <div className="secondary-line">
+          <h1 id="logs-heading">执行日志</h1>
+          <small role="status">{matches.length} / {logs.length} 条</small>
+          {exportNote && <small role="status" className="log-export-note">{exportNote}</small>}
+        </div>
+        <div className="page-actions">
           <button
             className="btn btn-ghost"
-            onClick={requestClear}
-            disabled={clearDisabled}
-            title="清空执行日志（会先要求确认）"
+            type="button"
+            onClick={() => exportFiltered("csv")}
+            disabled={matches.length === 0}
+            title="导出当前筛选结果为 CSV（不含凭据等敏感字段）"
           >
-            <Trash2 size={16} aria-hidden="true" />清空日志
+            <Download size={16} aria-hidden="true" />导出 CSV
           </button>
-        )}
+          <button
+            className="btn btn-ghost"
+            type="button"
+            onClick={() => exportFiltered("json")}
+            disabled={matches.length === 0}
+            title="导出当前筛选结果为 JSON（不含凭据等敏感字段）"
+          >
+            <Download size={16} aria-hidden="true" />导出 JSON
+          </button>
+          {clearArmed ? (
+            <button
+              className="btn btn-danger"
+              onClick={requestClear}
+              disabled={clearDisabled}
+              title="再点一次以清空全部执行日志（不可恢复）"
+            >
+              <Trash2 size={16} aria-hidden="true" />确认清空
+            </button>
+          ) : (
+            <button
+              className="btn btn-ghost"
+              onClick={requestClear}
+              disabled={clearDisabled}
+              title="清空执行日志（会先要求确认）"
+            >
+              <Trash2 size={16} aria-hidden="true" />清空日志
+            </button>
+          )}
+        </div>
       </div>
       {clearArmed && <p className="secondary-alert" role="alert">将永久清空全部执行日志，包括筛选外的记录。</p>}
       {(logs.length > 0 || hasFilters) && <div className="log-filters">

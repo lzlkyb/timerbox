@@ -128,3 +128,18 @@ it("重启后任务卡和首页从日志展示数字，点卡片进入对应日�
   expect(host.querySelector("#view-logs")?.hasAttribute("hidden")).toBe(false);
   expect(host.querySelector("#run-latest")?.textContent).toContain("执行前 8,400 步");
 });
+
+it("执行日志页提供 CSV 与 JSON 导出按钮", async () => {
+  backend.logs = [log];
+  await mount();
+  await click("执行日志");
+  const section = host.querySelector("#view-logs")!;
+  const labels = [...section.querySelectorAll<HTMLButtonElement>(".page-head button")].map((b) =>
+    b.textContent?.trim(),
+  );
+  expect(labels).toContain("导出 CSV");
+  expect(labels).toContain("导出 JSON");
+  const csv = section.querySelector<HTMLButtonElement>('.page-head button[title*="CSV"]')!;
+  expect(csv.disabled).toBe(false);
+  expect(csv.getAttribute("title")).toContain("不含凭据");
+});

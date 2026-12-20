@@ -8,7 +8,10 @@ import type {
   AgentSettingsView,
   AgentTestResult,
   AdminBillingOrder,
+  AdminCodeBatchDetail,
   AdminMembershipCode,
+  AdminMembershipCodeBatch,
+  AdminShadowDiffSummary,
   AdminUnmatchedTxn,
   AppConfig,
   AppCloudDashboard,
@@ -206,10 +209,15 @@ export interface Backend {
   membershipDowngrade?: MembershipDowngrade | null;
   membershipOrders?: BillingOrder[];
   membershipNotices?: MembershipNoticePage;
+  /** 兑换预览/兑换结果覆盖（如排队待生效区间） */
+  redeemPreview?: Partial<import("../api").RedeemPreview>;
   /** 轮询订单状态时覆盖返回的状态（模拟扫码后到账/订单过期） */
   membershipOrderStatus?: string;
   /** 管理员：兑换码列表 / 订单 / 待认领流水 */
   adminCodes?: { codes: AdminMembershipCode[]; summary: { unused: number; used: number; disabled: number } };
+  adminCodeBatches?: AdminMembershipCodeBatch[];
+  adminCodeBatchDetail?: Record<number, AdminCodeBatchDetail>;
+  adminShadowDiffs?: AdminShadowDiffSummary;
   adminOrders?: AdminBillingOrder[];
   adminDailyClose?: import("../api").AdminDailyClose[];
   referralSummary?: import("../api").ReferralSummary;
@@ -646,8 +654,11 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         days: 0,
         add_days: 30,
         current_period_end: null,
+        start_at: 0,
         new_period_end: 1_800_000_000,
+        pending_periods: [],
         already_redeemed: false,
+        ...(backend.redeemPreview ?? {}),
       };
     case "redeem_membership_code":
       backend.membershipNotices = {
@@ -672,8 +683,11 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         days: 0,
         add_days: 30,
         current_period_end: null,
+        start_at: 0,
         new_period_end: 1_800_000_000,
+        pending_periods: [],
         already_redeemed: false,
+        ...(backend.redeemPreview ?? {}),
       };
     case "get_membership_downgrade":
       if (backend.membershipDowngrade === undefined) throw "当前云端版本尚未提供会员接口";
@@ -729,6 +743,86 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       return JSON.parse(JSON.stringify(backend.adminCodes ?? { codes: [], summary: { unused: 0, used: 0, disabled: 0 } }));
     case "admin_disable_membership_code":
       return { ok: true, disabled: 1 };
+    case "admin_create_code_batch": {
+      const count = Number(args.count) || 1;
+      const codes = Array.from({ length: count }, (_, i) => "BATCH" + String(i + 1).padStart(5, "0"));
+      const batchId = (backend.adminCodeBatches?.length ?? 0) + 1;
+      const batch = {
+        id: batchId,
+        batch_key: "CB" + String(batchId).padStart(6, "0"),
+        tier: String(args.tier ?? "plus"),
+        tier_name: String(args.tier ?? "plus") === "max" ? "Max" : "Plus",
+        days: Number(args.days) || 0,
+        months: Number(args.months) || 1,
+        total_count: count,
+        expires_at: Number(args.expiresAt) || 0,
+        note: String(args.note ?? ""),
+        allowed_tenant_id: args.allowedEmail ? 7 : null,
+        allowed_email: String(args.allowedEmail ?? "").toLowerCase(),
+        per_user_limit: Number(args.perUserLimit) || 0,
+        user_days_cap: Number(args.userDaysCap) || 365,
+        status: "active",
+        disabled_at: 0,
+        disabled_by: "",
+        disabled_note: "",
+        created_by: "admin@example.com",
+        created_at: 1_700_000_000,
+        used: 0,
+        unused: count,
+        disabled_codes: 0,
+      };
+      backend.adminCodeBatches = [batch, ...(backend.adminCodeBatches ?? [])];
+      backend.adminCodeBatchDetail = {
+        ...(backend.adminCodeBatchDetail ?? {}),
+        [batchId]: {
+          batch,
+          codes: codes.map((c) => ({
+            id: c.slice(0, 12),
+            batch: batch.batch_key,
+            batch_id: batchId,
+            tier: batch.tier,
+            days: batch.days,
+            months: batch.months,
+            expires_at: batch.expires_at,
+            status: "unused",
+            note: batch.note,
+            created_at: batch.created_at,
+            used_at: null,
+            used_by: null,
+          })),
+          redemptions: [],
+        },
+      };
+      return { codes, count, batch_id: batchId, batch_key: batch.batch_key, batch };
+    }
+    case "admin_list_code_batches":
+      return { batches: JSON.parse(JSON.stringify(backend.adminCodeBatches ?? [])) };
+    case "admin_code_batch_detail": {
+      const id = Number(args.id);
+      const d = backend.adminCodeBatchDetail?.[id];
+      if (!d) throw "兑换码批次不存在";
+      return JSON.parse(JSON.stringify(d));
+    }
+    case "admin_disable_code_batch": {
+      const id = Number(args.id);
+      const cur = backend.adminCodeBatches?.find((b) => b.id === id);
+      if (cur) {
+        cur.status = "disabled";
+        cur.unused = 0;
+        cur.disabled_codes = (cur.disabled_codes ?? 0) + cur.total_count;
+        const d = backend.adminCodeBatchDetail?.[id];
+        if (d) d.batch = cur;
+      }
+      return { ok: true, disabled: cur ? cur.total_count : 0 };
+    }
+    case "admin_list_shadow_diffs":
+      return JSON.parse(JSON.stringify(backend.adminShadowDiffs ?? {
+        enabled: false,
+        window_days: Number(args.days ?? 14),
+        from_day: "2026-12-07",
+        summary: { tenants: 0, tighten_tenants: 0, records: 0 },
+        diffs: [],
+      }));
     case "admin_grant_membership_batch": {
       const ids = (args.tenantIds as number[]) ?? [];
       return { ok: true, granted: ids.length, skipped: 0 };
@@ -745,6 +839,25 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
     case "admin_set_membership_enabled":
       if (backend.cloudAdmin) backend.cloudAdmin = { ...backend.cloudAdmin, membership_enabled: Boolean(args.enabled) };
       return { ok: true, membership_enabled: Boolean(args.enabled) };
+    case "admin_set_membership_suspend": {
+      const tid = Number(args.tenantId);
+      const suspend = Boolean(args.suspended);
+      if (backend.cloudAdmin) {
+        backend.cloudAdmin = {
+          ...backend.cloudAdmin,
+          tenants: backend.cloudAdmin.tenants.map((t) => (t.id === tid ? { ...t, suspended: suspend } : t)),
+        };
+      }
+      return {
+        ok: true,
+        suspended: suspend,
+        changed: 1,
+        paused_tasks: suspend ? 2 : 0,
+        resumed_tasks: suspend ? 0 : 2,
+        tier: suspend ? "free" : "plus",
+        ends_at: suspend ? null : 1_800_000_000,
+      };
+    }
     case "admin_set_usage_timezone": {
       const tz = String(args.timezone ?? "");
       if (tz === "Beijing") throw new Error("时区名无效，请填写 IANA 时区名（如 Asia/Shanghai）");

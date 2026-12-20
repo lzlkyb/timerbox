@@ -292,6 +292,18 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
   const expiredWithoutSub = !active && status.current_period_end != null && status.current_period_end <= Date.now() / 1000;
   // 会员到期提示：旧服务端只靠 current_period_end；新服务端还会在降级状态里给出 expired_at / keep_until
   const expiredHint = !active && (expiredWithoutSub || downgrade?.expired_at != null);
+  const suspended = status.suspended === true;
+  // 到期后受影响的任务与账号（云端降级状态与到期通知同一口径）
+  const expiryWillPause = downgrade?.expiry_will_pause ?? 0;
+  const expiryAffectedAccounts = downgrade?.expiry_affected_accounts ?? 0;
+  const expiryAccounts = downgrade?.expiry_accounts ?? usage.cloud_accounts;
+  const expiryTierLabel = downgrade?.expiry_tier_name ?? "Free（免费版）";
+  const expiryLine =
+    downgrade?.expiry_limit_tasks != null
+      ? summaryLine(downgrade.expiry_limit_tasks, downgrade.expiry_limit_accounts ?? 3, downgrade.expiry_limit_runs ?? 30)
+      : summaryLine(1, 3, 30);
+  // 队列里的待生效区间（方案 §3.13）：与当前到期日分开展示
+  const pendingPeriods = (status.periods ?? []).filter((p) => p.pending);
 
   return (
     <>
@@ -334,6 +346,14 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
                   ? `到期时间 ${fmtDate(status.current_period_end)}${left !== null ? ` · 还剩 ${left} 天` : ""} · 到期不自动扣款`
                   : `Free 免费版 · ${summaryLine(ent.cloud_tasks, ent.cloud_accounts, ent.daily_cloud_runs)}`}
               </p>
+              {pendingPeriods.length > 0 && (
+                <p className="membership-source membership-pending-periods">
+                  待生效区间：
+                  {pendingPeriods
+                    .map((p) => `${p.tier_name}（${fmtDate(p.starts_at)} 至 ${fmtDate(p.ends_at)}）`)
+                    .join("；")}
+                </p>
+              )}
               {source !== "free" && (
                 <p className="membership-source">
                   来源：{sourceLabel(source)}{source === "purchase" || source === "code" ? "（不延长首购资格）" : ""}
@@ -359,11 +379,29 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
             </button>
           </div>
         </div>
+        {suspended && (
+          <div className="membership-expiring" role="status">
+            <CircleAlert size={15} aria-hidden="true" />
+            <span>
+              会员权益已被管理员暂停{status.suspended_note ? `：${status.suspended_note}` : ""}。
+              {status.suspended_until ? `剩余有效期保留至 ${fmtDate(status.suspended_until)}，恢复后继续生效；` : ""}
+              暂停期间按 Free 档位执行
+              {downgrade && downgrade.paused_now > 0 ? `，其中 ${downgrade.paused_now} 个超限的云端任务已暂停（不删除）` : ""}
+              ，如有疑问请联系管理员。
+            </span>
+          </div>
+        )}
         {expiring && status.current_period_end && (
           <div className="membership-expiring" role="status">
             <CircleAlert size={15} aria-hidden="true" />
             <span>
-              {left === 0 ? "会员今天到期" : `会员 ${left} 天后到期`}（{fmtDate(status.current_period_end)}）。到期后回落到 Free：{summaryLine(1, 3, 30)}；超出上限的任务会暂停，由你选择保留项，不静默删除。
+              {left === 0 ? "会员今天到期" : `会员 ${left} 天后到期`}（{fmtDate(status.current_period_end)}）。到期后回落到 {expiryTierLabel}：{expiryLine}；
+              {expiryWillPause > 0
+                ? `你当前 ${downgrade?.cloud_tasks ?? usage.cloud_tasks} 个云端任务，将有 ${expiryWillPause} 个超出上限、到期后暂停（由你选择保留项，不静默删除）`
+                : "当前云端任务在额度内，到期不受影响"}
+              {expiryAffectedAccounts > 0
+                ? `；${expiryAccounts} 个云端账号中有 ${expiryAffectedAccounts} 个超出上限（不会删除，但到期后不能再新增）`
+                : ""}。
             </span>
             <div className="membership-expiring-actions">
               <button className="btn btn-ghost btn-sm" type="button" onClick={() => setTab("plans")}>续费</button>
@@ -1372,8 +1410,25 @@ function RedeemDialog({
               <div><span>兑换的套餐</span><strong>{preview.name}（{preview.subtitle}）</strong></div>
               <div><span>增加时长</span><strong>{durationLabel(preview.months, preview.days)}</strong></div>
               <div><span>当前到期</span><strong>{preview.current_period_end ? fmtDateTime(preview.current_period_end) : "无（当前为 Free）"}</strong></div>
+              <div>
+                <span>开始生效</span>
+                <strong>
+                  {preview.start_at && preview.start_at * 1000 > Date.now()
+                    ? `${fmtDateTime(preview.start_at)}（排队待生效）`
+                    : "确认后立即生效"}
+                </strong>
+              </div>
               <div><span>新的到期</span><strong>{fmtDateTime(preview.new_period_end)}</strong></div>
             </div>
+            {preview.pending_periods && preview.pending_periods.length > 0 && (
+              <p className="membership-pending-periods">
+                待生效区间：
+                {preview.pending_periods
+                  .map((p) => `${p.tier_name} ${fmtDateTime(p.starts_at)} 至 ${fmtDateTime(p.ends_at)}`)
+                  .join("；")}
+                （当前套餐到期前保持现有权益不变）
+              </p>
+            )}
             <p className="hint">兑换码权益按自然月顺延；同一用户经兑换码累计不超过 365 天。</p>
             {error && <p className="cloud-error" role="alert">{error}</p>}
             <div className="cloud-access-actions">

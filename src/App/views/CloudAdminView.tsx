@@ -321,6 +321,28 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
                       {overview.launch_gift.last_at ? ` 最近 ${fmtDateTime(overview.launch_gift.last_at)}。` : ""}</>
                   )}
                 </p>
+                {overview.business.conversion && overview.business.renewal && (
+                  <p className="membership-admin-note" style={{ padding: 0 }}>
+                    转化与续费（近 {overview.business.window_days ?? 30} 天）：
+                    免费→付费 {overview.business.conversion.rate_pct == null ? "—" : `${overview.business.conversion.rate_pct}%`}
+                    （窗口内首次付费 {overview.business.conversion.paid_users} / 窗口初免费普通账号 {overview.business.conversion.free_base}）；
+                    到期续费 {overview.business.renewal.rate_pct == null ? "—" : `${overview.business.renewal.rate_pct}%`}
+                    （到期后再次付费 {overview.business.renewal.renewed_users} / 窗口内到期 {overview.business.renewal.expired_users}，流失 {overview.business.renewal.churned_users} 人）。
+                  </p>
+                )}
+                {overview.business.capacity && (
+                  <p className="membership-admin-note" style={{ padding: 0 }}>
+                    容量（近 7 天）：执行量 {overview.business.capacity.runs_today}（今日） / {overview.business.capacity.runs_7d}（7 天）；
+                    队列逾期 {overview.business.capacity.due_jobs} 个、最久 {overview.business.capacity.oldest_due_seconds} 秒；
+                    作业完成延迟均值 {overview.business.capacity.job_latency_avg_secs == null ? "未采集" : `${overview.business.capacity.job_latency_avg_secs} 秒`}；
+                    重试率 {overview.business.capacity.retry_rate_pct == null ? "—" : `${overview.business.capacity.retry_rate_pct}%`}；
+                    套餐使用率 {overview.business.capacity.plan_utilization_pct == null ? "—" : `${overview.business.capacity.plan_utilization_pct}%`}；
+                    站点饱和度 {overview.business.capacity.site_saturation_pct == null
+                      ? "—"
+                      : `${overview.business.capacity.busiest_site ?? ""} ${overview.business.capacity.site_saturation_pct}%`}。
+                    成本：存储成本 {overview.business.capacity.storage_cost}、执行成本 {overview.business.capacity.compute_cost}。
+                  </p>
+                )}
               </section>
             )}
           </section>}

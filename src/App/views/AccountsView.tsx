@@ -197,7 +197,7 @@ export default function AccountsView({
           正在等待 {binding.site} 授权
           {onCancelBind && <button className="btn btn-ghost btn-sm" onClick={onCancelBind}>取消授权</button>}
         </div>}
-        {!onlyExpired && <AccountAssets logs={logs} query={query} onViewLog={onViewLog} />}
+        {!onlyExpired && <AccountAssets logs={logs} query={query} tasks={tasks} connections={connections} onViewLog={onViewLog} />}
         {visibleDaily.length > 0 && <>
           <h2 className="secondary-heading">按任务绑定的账号 · {visibleDaily.length}</h2>
           <div className="panel">{visibleDaily.map(task => <article className="site-account" key={task.id}>
