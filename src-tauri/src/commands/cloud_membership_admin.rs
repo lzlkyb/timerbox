@@ -61,6 +61,78 @@ pub async fn admin_disable_membership_code(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
+pub async fn admin_create_code_batch(
+    state: State<'_, AppState>,
+    tier: String,
+    months: i64,
+    days: i64,
+    count: u32,
+    expires_at: i64,
+    note: String,
+    allowed_email: String,
+    per_user_limit: i64,
+    user_days_cap: i64,
+) -> Result<serde_json::Value, String> {
+    run(state, "生成兑换码批次", move |c| {
+        c.admin_create_code_batch(
+            &tier,
+            months,
+            days,
+            count,
+            expires_at,
+            &note,
+            &allowed_email,
+            per_user_limit,
+            user_days_cap,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn admin_list_code_batches(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    run(state, "读取兑换码批次", |c| c.admin_code_batches()).await
+}
+
+#[tauri::command]
+pub async fn admin_code_batch_detail(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<serde_json::Value, String> {
+    run(state, "读取批次详情", move |c| {
+        c.admin_code_batch_detail(id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn admin_disable_code_batch(
+    state: State<'_, AppState>,
+    id: i64,
+    note: String,
+) -> Result<serde_json::Value, String> {
+    run(state, "停用兑换码批次", move |c| {
+        c.admin_disable_code_batch(id, &note)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn admin_list_shadow_diffs(
+    state: State<'_, AppState>,
+    days: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    let days = days.unwrap_or(14);
+    run(state, "读取观察模式差异", move |c| {
+        c.admin_shadow_diffs(days)
+    })
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn admin_grant_membership_batch(
     state: State<'_, AppState>,
     batch_key: String,
@@ -91,6 +163,19 @@ pub async fn admin_set_membership_enabled(
 ) -> Result<serde_json::Value, String> {
     run(state, "修改会员开关", move |c| {
         c.admin_set_membership(enabled)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn admin_set_membership_suspend(
+    state: State<'_, AppState>,
+    tenant_id: i64,
+    suspended: bool,
+    note: String,
+) -> Result<serde_json::Value, String> {
+    run(state, "暂停/恢复会员权益", move |c| {
+        c.admin_set_membership_suspend(tenant_id, suspended, &note)
     })
     .await
 }

@@ -67,6 +67,15 @@ pub struct DowngradeState {
     pub paused_now: i64,
     pub over_limit: bool,
     pub current_period_end: Option<i64>,
+    /// 到期后回落档位与影响（旧服务端没有这些字段时为默认值）
+    pub expiry_tier: String,
+    pub expiry_tier_name: String,
+    pub expiry_limit_tasks: i64,
+    pub expiry_limit_accounts: i64,
+    pub expiry_limit_runs: i64,
+    pub expiry_will_pause: i64,
+    pub expiry_accounts: i64,
+    pub expiry_affected_accounts: i64,
     pub tasks: Vec<DowngradeTask>,
 }
 
@@ -82,12 +91,45 @@ pub struct KeepResult {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
+pub struct MembershipPeriod {
+    pub tier: String,
+    pub tier_name: String,
+    pub starts_at: i64,
+    pub ends_at: i64,
+    pub source: String,
+    /// 开始时间晚于当前时间（排队待生效）
+    pub pending: bool,
+}
+
+/// 待生效区间（兑换预览里的队列段，方案 §3.13）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PendingPeriod {
+    pub tier: String,
+    pub tier_name: String,
+    pub starts_at: i64,
+    pub ends_at: i64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MembershipStatus {
     pub tier: String,
     pub name: String,
     pub subtitle: String,
     pub status: String,
     pub current_period_end: Option<i64>,
+    /// 当前与待生效权益区间（旧服务端无此字段时为空）
+    pub periods: Vec<MembershipPeriod>,
+    /// 会员权益是否被管理员暂停（旧服务端无此字段时为 false）
+    pub suspended: bool,
+    /// 被暂停的原档位（如 `plus`）
+    pub suspended_tier: Option<String>,
+    /// 暂停中的订阅剩余到期时间（恢复后继续生效）
+    pub suspended_until: Option<i64>,
+    /// 管理员填写的暂停原因
+    pub suspended_note: Option<String>,
     pub subscription_tier: Option<String>,
     pub subscription_source: Option<String>,
     pub subscription_source_ref: Option<String>,
@@ -256,7 +298,11 @@ pub struct RedeemPreview {
     pub days: i64,
     pub add_days: i64,
     pub current_period_end: Option<i64>,
+    /// 本次兑换权益开始生效的时间（排队时为队列末端；旧服务端为 0）
+    pub start_at: i64,
     pub new_period_end: i64,
+    /// 兑换后待生效的区间列表（含本次段；旧服务端为空）
+    pub pending_periods: Vec<PendingPeriod>,
     pub already_redeemed: bool,
 }
 
@@ -465,6 +511,23 @@ impl CloudClient {
         expires_at: i64,
         note: &str,
     ) -> Result<Value, String> {
+        self.admin_create_code_batch(tier, months, days, count, expires_at, note, "", 0, 365)
+    }
+
+    /// 生成兑换码批次（方案 §3.13）：支持指定用户、每人次数与每人累计天数上限。
+    #[allow(clippy::too_many_arguments)]
+    pub fn admin_create_code_batch(
+        &self,
+        tier: &str,
+        months: i64,
+        days: i64,
+        count: u32,
+        expires_at: i64,
+        note: &str,
+        allowed_email: &str,
+        per_user_limit: i64,
+        user_days_cap: i64,
+    ) -> Result<Value, String> {
         self.post(
             "/api/app/admin/membership/codes",
             &json!({
@@ -474,6 +537,9 @@ impl CloudClient {
                 "count": count,
                 "expires_at": expires_at,
                 "note": note,
+                "allowed_email": allowed_email,
+                "per_user_limit": per_user_limit,
+                "user_days_cap": user_days_cap,
             }),
         )
     }
@@ -487,6 +553,28 @@ impl CloudClient {
             "/api/app/admin/membership/codes/disable",
             &json!({"id": id}),
         )
+    }
+
+    pub fn admin_code_batches(&self) -> Result<Value, String> {
+        self.get("/api/app/admin/membership/code-batches")
+    }
+
+    pub fn admin_code_batch_detail(&self, id: i64) -> Result<Value, String> {
+        self.get(&format!("/api/app/admin/membership/code-batches/{id}"))
+    }
+
+    pub fn admin_disable_code_batch(&self, id: i64, note: &str) -> Result<Value, String> {
+        self.post(
+            &format!("/api/app/admin/membership/code-batches/{id}/disable"),
+            &json!({"note": note}),
+        )
+    }
+
+    /// 权益计算观察模式只读汇总（方案 §11 第一阶段）
+    pub fn admin_shadow_diffs(&self, days: i64) -> Result<Value, String> {
+        self.get(&format!(
+            "/api/app/admin/membership/shadow-diffs?days={days}"
+        ))
     }
 
     pub fn admin_grant_batch(
@@ -522,6 +610,19 @@ impl CloudClient {
         self.post(
             "/api/app/admin/membership/settings",
             &json!({"enabled": enabled}),
+        )
+    }
+
+    /// 管理员暂停 / 恢复单个会员权益（方案 §5.1 / §10）：必须填原因。
+    pub fn admin_set_membership_suspend(
+        &self,
+        tenant_id: i64,
+        suspended: bool,
+        note: &str,
+    ) -> Result<Value, String> {
+        self.post(
+            "/api/app/admin/membership/suspend",
+            &json!({"tenant_id": tenant_id, "suspended": suspended, "note": note}),
         )
     }
 

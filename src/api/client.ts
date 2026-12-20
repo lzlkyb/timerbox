@@ -3,7 +3,7 @@ import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
 import type {
   AgentPage, AgentPlan, AgentSettingsPatch, AgentSettingsView, AgentTestResult, AgentTurn, TaskCreateArgs,
 } from "./agent";
-import type { AdminBillingAppeal, AdminBillingOrder, AdminDailyClose, AdminMembershipCode, AdminUnmatchedTxn, BillingAppeal, RefundEligibility, AppCloudDashboard, AppConfig, BillingOrder, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, CloudQuotaError, MembershipDowngrade, MembershipKeepResult, MembershipNoticePage, MembershipHistoryPage, MembershipPlan, MembershipStatus, ProbeReport, RedeemPreview, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
+import type { AdminBillingAppeal, AdminBillingOrder, AdminCodeBatchDetail, AdminDailyClose, AdminMembershipCode, AdminMembershipCodeBatch, AdminUnmatchedTxn, BillingAppeal, RefundEligibility, AppCloudDashboard, AppConfig, BillingOrder, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, CloudQuotaError, MembershipDowngrade, MembershipKeepResult, MembershipNoticePage, MembershipHistoryPage, MembershipPlan, MembershipStatus, ProbeReport, RedeemPreview, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
 
 export const api = {
   getConfig: async () => {
@@ -270,6 +270,44 @@ export const api = {
     ),
   adminDisableMembershipCode: (id: string) =>
     invoke<{ ok: boolean; disabled: number }>("admin_disable_membership_code", { id }),
+  adminCreateCodeBatch: (input: {
+    tier: string;
+    months: number;
+    days: number;
+    count: number;
+    expiresAt: number;
+    note: string;
+    allowedEmail?: string;
+    perUserLimit?: number;
+    userDaysCap?: number;
+  }) =>
+    invoke<{
+      codes: string[];
+      count: number;
+      batch_id?: number;
+      batch_key?: string;
+      allowed_tenant_id?: number | null;
+      batch?: AdminMembershipCodeBatch;
+    }>("admin_create_code_batch", {
+      tier: input.tier,
+      months: input.months,
+      days: input.days,
+      count: input.count,
+      expiresAt: input.expiresAt,
+      note: input.note,
+      allowedEmail: input.allowedEmail ?? "",
+      perUserLimit: input.perUserLimit ?? 0,
+      userDaysCap: input.userDaysCap ?? 365,
+    }),
+  adminListCodeBatches: () =>
+    invoke<{ batches: AdminMembershipCodeBatch[] }>("admin_list_code_batches"),
+  adminCodeBatchDetail: (id: number) =>
+    invoke<AdminCodeBatchDetail>("admin_code_batch_detail", { id }),
+  adminDisableCodeBatch: (id: number, note = "") =>
+    invoke<{ ok: boolean; disabled: number }>("admin_disable_code_batch", { id, note }),
+  /** 管理端：权益计算观察模式差异汇总（开关关闭期间记录） */
+  adminListShadowDiffs: (days = 14) =>
+    invoke<import("./types").AdminShadowDiffSummary>("admin_list_shadow_diffs", { days }),
   adminGrantMembershipBatch: (input: {
     batchKey: string;
     tier: string;
@@ -289,6 +327,17 @@ export const api = {
     }>("admin_run_launch_gift", { dryRun }),
   adminSetMembershipEnabled: (enabled: boolean) =>
     invoke<{ ok: boolean; membership_enabled: boolean }>("admin_set_membership_enabled", { enabled }),
+  /** 管理端：暂停/恢复单个会员权益（必须填原因） */
+  adminSetMembershipSuspend: (tenantId: number, suspended: boolean, note: string) =>
+    invoke<{
+      ok: boolean;
+      suspended: boolean;
+      changed: number;
+      paused_tasks?: number;
+      resumed_tasks?: number;
+      tier: string;
+      ends_at: number | null;
+    }>("admin_set_membership_suspend", { tenantId, suspended, note }),
   adminSetUsageTimezone: (timezone: string) =>
     invoke<{ ok: boolean; timezone: string }>("admin_set_usage_timezone", { timezone }),
   adminListDailyClose: () => invoke<{ closes: AdminDailyClose[] }>("admin_list_daily_close"),

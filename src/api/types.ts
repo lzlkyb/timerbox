@@ -557,6 +557,8 @@ export interface CloudAdminTenant {
   tier?: string;
   /** 有效订阅到期时间（Unix 秒）；没有有效订阅为 null。 */
   current_period_end?: number | null;
+  /** 会员权益是否被管理员暂停；旧服务端不返回。 */
+  suspended?: boolean;
 }
 
 export interface CloudAdminSite {
@@ -607,6 +609,47 @@ export interface CloudAdminPlanCount {
   count: number;
 }
 
+export interface CloudAdminConversion {
+  free_base: number;
+  paid_users: number;
+  rate_pct: number | null;
+}
+
+export interface CloudAdminRenewalDay {
+  day: string;
+  expired: number;
+  renewed: number;
+  churned: number;
+}
+
+export interface CloudAdminRenewal {
+  expired_users: number;
+  renewed_users: number;
+  churned_users: number;
+  rate_pct: number | null;
+  trend: CloudAdminRenewalDay[];
+}
+
+export interface CloudAdminCapacity {
+  runs_today: number;
+  runs_7d: number;
+  queued_jobs: number;
+  due_jobs: number;
+  oldest_due_seconds: number;
+  job_latency_avg_secs: number | null;
+  job_latency_max_secs: number | null;
+  finished_jobs_7d: number;
+  retry_jobs_7d: number;
+  retry_rate_pct: number | null;
+  plan_utilization_pct: number | null;
+  paid_tenants_with_limit: number;
+  site_saturation_pct: number | null;
+  busiest_site: string | null;
+  storage_cost: string;
+  compute_cost: string;
+  uncollected: string[];
+}
+
 export interface CloudAdminBusiness {
   active_paid: number;
   legacy: number;
@@ -619,6 +662,10 @@ export interface CloudAdminBusiness {
   paid_subs: number;
   plan_counts: CloudAdminPlanCount[];
   window_days: number;
+  /** 旧服务端不返回转化/续费/容量字段 */
+  conversion?: CloudAdminConversion;
+  renewal?: CloudAdminRenewal;
+  capacity?: CloudAdminCapacity;
 }
 
 export interface CloudAdminLaunchGift {
@@ -661,6 +708,16 @@ export interface MembershipStatus {
   subtitle: string;
   status: string;
   current_period_end: number | null;
+  /** 当前与待生效权益区间（旧服务端不返回）；pending=true 表示还未开始生效 */
+  periods?: MembershipPeriod[];
+  /** 会员权益是否被管理员暂停（旧服务端不返回） */
+  suspended?: boolean;
+  /** 被暂停的原档位（如 plus） */
+  suspended_tier?: string | null;
+  /** 暂停中的订阅剩余到期时间（恢复后继续生效） */
+  suspended_until?: number | null;
+  /** 管理员填写的暂停原因 */
+  suspended_note?: string | null;
   subscription_tier?: string | null;
   subscription_source?: string | null;
   subscription_source_ref?: string | null;
@@ -796,6 +853,17 @@ export interface MembershipDowngrade {
   expired_at?: number | null;
   keep_until?: number | null;
   within_keep_window?: boolean;
+  /** 到期后回落的档位与影响（旧服务端不返回） */
+  expiry_tier?: string;
+  expiry_tier_name?: string;
+  expiry_limit_tasks?: number;
+  expiry_limit_accounts?: number;
+  expiry_limit_runs?: number;
+  /** 按当前任务与保留顺序，到期后会被暂停的任务数 */
+  expiry_will_pause?: number;
+  expiry_accounts?: number;
+  /** 到期后超出上限的账号数（超额账号不删除，只是不能再新增） */
+  expiry_affected_accounts?: number;
   tasks: DowngradeTask[];
 }
 
@@ -850,6 +918,24 @@ export interface RefundEligibility {
   reason: string;
 }
 
+export interface MembershipPeriod {
+  tier: string;
+  tier_name: string;
+  starts_at: number;
+  ends_at: number;
+  source: string;
+  pending: boolean;
+}
+
+/** 兑换码确认页里的待生效区间（方案 §3.13）。 */
+export interface PendingPeriod {
+  tier: string;
+  tier_name: string;
+  starts_at: number;
+  ends_at: number;
+  source: string;
+}
+
 export interface RedeemPreview {
   tier: string;
   name: string;
@@ -858,7 +944,11 @@ export interface RedeemPreview {
   days: number;
   add_days: number;
   current_period_end: number | null;
+  /** 本次权益开始生效时间（排队时为队列末端；旧服务端无此字段） */
+  start_at?: number;
   new_period_end: number;
+  /** 兑换后待生效区间（含本次段；旧服务端无此字段） */
+  pending_periods?: PendingPeriod[];
   already_redeemed: boolean;
 }
 
@@ -1121,6 +1211,8 @@ export interface AdminUnmatchedTxn {
 export interface AdminMembershipCode {
   id: string;
   batch: string;
+  batch_id?: number;
+  allowed_tenant_id?: number | null;
   tier: string;
   days: number;
   months: number;
@@ -1130,6 +1222,66 @@ export interface AdminMembershipCode {
   created_at: number;
   used_at: number | null;
   used_by: number | null;
+}
+
+/** 兑换码批次（方案 §3.13）：备注、指定用户、每人次数与累计天数上限。 */
+export interface AdminMembershipCodeBatch {
+  id: number;
+  batch_key: string;
+  tier: string;
+  tier_name: string;
+  days: number;
+  months: number;
+  total_count: number;
+  expires_at: number;
+  note: string;
+  allowed_tenant_id: number | null;
+  allowed_email: string;
+  per_user_limit: number;
+  user_days_cap: number;
+  status: string;
+  disabled_at: number;
+  disabled_by: string;
+  disabled_note: string;
+  created_by: string;
+  created_at: number;
+  used: number;
+  unused: number;
+  disabled_codes: number;
+}
+
+export interface AdminCodeBatchRedemption {
+  code_id: string;
+  tenant_id: number;
+  email: string;
+  days: number;
+  natural_days: number;
+  redeemed_at: number;
+}
+
+export interface AdminCodeBatchDetail {
+  batch: AdminMembershipCodeBatch;
+  codes: AdminMembershipCode[];
+  redemptions: AdminCodeBatchRedemption[];
+}
+
+/** 权益计算观察模式（方案 §11 第一阶段）：按天与配额项汇总的新旧额度差异。 */
+export interface AdminShadowDiffRow {
+  day: string;
+  scope: string;
+  old_limit: number;
+  new_limit: number;
+  tenants: number;
+  tightened: number;
+  loosened: number;
+}
+
+export interface AdminShadowDiffSummary {
+  enabled: boolean;
+  window_days: number;
+  from_day: string;
+  summary: { tenants: number; tighten_tenants: number; records: number };
+  diffs: AdminShadowDiffRow[];
 }
 
 export interface CloudAdminStats {
