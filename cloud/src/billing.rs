@@ -20,6 +20,8 @@ use crate::membership::Tier;
 use crate::models::TenantId;
 
 pub const CHANNEL_ALIPAY: &str = "alipay_bill";
+/// 当前价格表版本（方案 §3.3）：调价时递增并在新订单上锁定，历史订单保留购买时版本。
+pub const PRICE_VERSION: &str = "v1";
 pub const ORDER_TTL_SECS: i64 = 15 * 60;
 /// 已打开待匹配订单的查询起点向前多看的秒数（下单与到账可能有几秒差）。
 pub const MATCH_LOOKBACK_SECS: i64 = 120;
@@ -400,6 +402,9 @@ pub struct Order {
     pub list_price_cents: i64,
     pub pay_cents: i64,
     pub price_kind: String,
+    /// 下单时的价格表版本（方案 §3.3）；历史数据为空串
+    #[serde(default)]
+    pub price_version: String,
     pub status: String,
     pub pay_trade_no: String,
     pub created_at: i64,
@@ -409,6 +414,11 @@ pub struct Order {
 
 fn order_no() -> String {
     format!("TB{}", crate::auth::random_token(12).to_uppercase())
+}
+
+/// 管理员补开订单用的订单号（与普通订单同格式，便于用户侧识别与查询）。
+pub fn reopen_order_no() -> String {
+    order_no()
 }
 
 /// 创建订单：服务端算价 + 在未关闭订单窗口里挑一个不撞车的唯一应付金额（含几分钱偏移）。
@@ -432,7 +442,7 @@ pub async fn create_order(
     // 幂等：同一租户同 key 直接返回旧单
     if let Some(old) = sqlx::query_as::<_, Order>(
         "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                status, pay_trade_no, created_at, expires_at, paid_at \
+                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
          FROM billing_orders WHERE tenant_id = ? AND idem_key = ?",
     )
     .bind(tenant.0)
@@ -482,8 +492,8 @@ pub async fn create_order(
     let no = order_no();
     sqlx::query(
         "INSERT INTO billing_orders (order_no, tenant_id, tier, months, channel, list_price_cents, \
-         pay_cents, price_kind, first_purchase, status, idem_key, created_at, expires_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+         pay_cents, price_kind, first_purchase, status, idem_key, created_at, expires_at, price_version) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
     )
     .bind(&no)
     .bind(tenant.0)
@@ -497,6 +507,7 @@ pub async fn create_order(
     .bind(idem_key)
     .bind(now)
     .bind(now + ORDER_TTL_SECS)
+    .bind(PRICE_VERSION)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -509,6 +520,7 @@ pub async fn create_order(
         list_price_cents: list,
         pay_cents: pay,
         price_kind: price_kind.into(),
+        price_version: PRICE_VERSION.into(),
         status: "pending".into(),
         pay_trade_no: String::new(),
         created_at: now,
@@ -581,7 +593,7 @@ pub async fn process_transaction(
     // 候选：同金额、未关闭、下单时间在流水之前（容差前看 2 分钟），且流水不超过过期+30分钟宽限
     let candidates: Vec<Order> = sqlx::query_as(
         "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                status, pay_trade_no, created_at, expires_at, paid_at \
+                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
          FROM billing_orders \
          WHERE status = 'pending' AND pay_cents = ? AND created_at <= ? + ? \
            AND ? <= expires_at + 1800 \
@@ -633,6 +645,17 @@ pub async fn process_transaction(
         // 站内通知：开通成功。写入失败不影响已完成的结算（通知有 dedup，可安全重试）。
         if let Err(e) = crate::membership_notify::order_paid(pool, order_no).await {
             tracing::warn!("写入订单到账通知失败 {order_no}: {e:#}");
+        }
+        // 续费/购买恢复后解除到期降级暂停（幂等）
+        if let Some(tenant_id) = order_tenant(pool, order_no).await
+            && let Err(e) = crate::membership_downgrade::resume_if_covered(
+                pool,
+                crate::models::TenantId(tenant_id),
+                now,
+            )
+            .await
+        {
+            tracing::warn!("订单到账后恢复暂停任务失败 {order_no}: {e:#}");
         }
     }
     Ok(outcome)
@@ -722,27 +745,23 @@ async fn settle_paid_order(
     if changed != 1 {
         bail!("订单 {} 状态已变更，无法结算", order.order_no);
     }
-    let tier = Tier::from_plan(&order.tier).unwrap_or(Tier::Free);
-    // 购买订阅从到账时刻起算（不是处理时刻）；`now` 只用于判断已有订阅是否仍有效
+    // 购买订阅从到账时刻起算（不是处理时刻）；`now` 只用于判断已有订阅是否仍有效。
+    // 到期前 7 天内续费在这里一并发放 15 天回馈（见 `grant_order_purchase`）。
     let _ = now;
-    grant_subscription(
-        tx,
-        GrantSpec {
-            tenant_id: order.tenant_id,
-            tier,
-            source: "purchase",
-            source_ref: &order.order_no,
-            base: paid_at,
-            days: 0,
-            months: order.months,
-            now: paid_at,
-        },
-    )
-    .await?;
+    grant_order_purchase(tx, order, paid_at, paid_at).await?;
     Ok(())
 }
 
 /// 发放订阅的参数。
+async fn order_tenant(pool: &SqlitePool, order_no: &str) -> Option<i64> {
+    sqlx::query_scalar("SELECT tenant_id FROM billing_orders WHERE order_no = ?")
+        .bind(order_no)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+}
+
 pub struct GrantSpec<'a> {
     pub tenant_id: i64,
     pub tier: Tier,
@@ -771,8 +790,12 @@ pub fn extend_window(
     now: i64,
 ) -> (i64, i64) {
     let start = match existing_end {
-        Some(end) if base >= end || base == 0 => end,
-        _ => base.max(now),
+        // base = 0：同套餐从当前有效期末顺延
+        Some(end) if base == 0 => end,
+        // base > 0：续费从当前有效期末顺延；base 晚于期末（如过期后到账）时从 base 起算
+        Some(end) => base.max(end),
+        // 没有有效订阅：从 base 与 now 的较大者开始
+        None => base.max(now),
     };
     let end = if months > 0 {
         add_months(start, months)
@@ -844,6 +867,70 @@ pub async fn grant_subscription(
     Ok((start, end))
 }
 
+/// 续费回馈（方案 §3.4）：到期前 7 天内完成续费（任意周期）赠送 15 天同档会员时长。
+pub const RENEWAL_BONUS_DAYS: i64 = 15;
+/// 续费回馈窗口：当前有效期只剩这么多天以内时续费才算「到期前续费」。
+pub const RENEWAL_WINDOW_SECS: i64 = 7 * 86_400;
+
+/// 购买订单结算后的统一发放：主权益（`purchase`）+ 到期前 7 天内续费的回馈 15 天。
+/// 幂等：主权益按 `(tenant_id, 'purchase', order_no)`、回馈按 `(tenant_id, 'renewal', order_no)`
+/// 唯一；同一订单重复调用会被 `grant_subscription` 的唯一约束挡住。
+/// 返回（主权益结束时间，回馈结束时间）——没有回馈时第二项为 `None`。
+pub async fn grant_order_purchase(
+    tx: &mut SqliteConnection,
+    order: &Order,
+    base: i64,
+    now: i64,
+) -> Result<(i64, Option<i64>)> {
+    let tier = Tier::from_plan(&order.tier).unwrap_or(Tier::Free);
+    // 购买前是否处于「到期前 7 天内」：看已有有效订阅（不含本次）的最晚到期时间
+    let existing_end: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
+    )
+    .bind(order.tenant_id)
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await?;
+    let (_, end) = grant_subscription(
+        tx,
+        GrantSpec {
+            tenant_id: order.tenant_id,
+            tier,
+            source: "purchase",
+            source_ref: &order.order_no,
+            base,
+            days: 0,
+            months: order.months,
+            now,
+        },
+    )
+    .await?;
+    let renewing_soon = existing_end
+        .map(|e| e > now && e - now <= RENEWAL_WINDOW_SECS)
+        .unwrap_or(false);
+    let bonus_end = if renewing_soon && tier != Tier::Free {
+        let source_ref = format!("renewal:{}", order.order_no);
+        let (_, bonus_end) = grant_subscription(
+            tx,
+            GrantSpec {
+                tenant_id: order.tenant_id,
+                tier,
+                source: "renewal",
+                source_ref: &source_ref,
+                base: 0,
+                days: RENEWAL_BONUS_DAYS,
+                months: 0,
+                now,
+            },
+        )
+        .await?;
+        Some(bonus_end)
+    } else {
+        None
+    };
+    Ok((end, bonus_end))
+}
+
 /// 后台查账一次：只在存在 pending 订单时调用支付宝；查询窗口覆盖最早待核对订单。
 /// 返回（查询到的流水条数，匹配到订单数，进待认领数）。
 pub async fn reconcile_once(
@@ -885,7 +972,8 @@ pub async fn reconcile_once(
     Ok((txns.len(), paid, unmatched))
 }
 
-fn format_dt(start_ts: i64, end_ts: i64) -> (String, String) {
+/// 把时间戳区间格式化为北京时间 `YYYY-MM-DD HH:MM:SS`（查账请求参数用）。
+pub fn format_dt(start_ts: i64, end_ts: i64) -> (String, String) {
     let tz = chrono_tz::Asia::Shanghai;
     let s = DateTime::from_timestamp(start_ts, 0)
         .map(|d| d.with_timezone(&tz).format("%Y-%m-%d %H:%M:%S").to_string())

@@ -7,12 +7,14 @@ import CloudField from "./TaskCard/CloudField";
 import ZeppFields from "./TaskCard/ZeppFields";
 import IntervalFill from "./TaskCard/IntervalFill";
 import LocationDialog, { type LocationAction } from "./TaskCard/LocationDialog";
+import QuotaDialog from "./TaskCard/QuotaDialog";
 import type { CloudCtl } from "./App/useCloud";
 import {
   api,
   KIND_LABEL,
   maskUser,
   type Account,
+  type CloudQuotaError,
   type Schedule,
   type RunRecord,
   type SiteCheckinTask,
@@ -88,6 +90,8 @@ interface Props {
    */
   onSetCloud?: (task: TaskConfig, enabled: boolean) => Promise<void>;
   cloud?: CloudCtl;
+  /** 超额引导里跳云端中心（管理名额 / 升级会员） */
+  onViewCloud?: (task: TaskConfig) => void;
   handingOff?: boolean;
   /** 删除已进入待确认态：按钮要显式变成「确认删除」，否则用户会重复误点 */
   removeArmed?: boolean;
@@ -118,6 +122,7 @@ export default function TaskCard({
   onUnbind,
   onSetCloud,
   cloud,
+  onViewCloud,
   handingOff = false,
   removeArmed = false,
   onNotify,
@@ -260,6 +265,8 @@ export default function TaskCard({
   /** 上一次开关没成时后端给的原因。留在卡片上，不像 toast 那样一闪而过 */
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [locationAction, setLocationAction] = useState<LocationAction | null>(null);
+  /** 切换云端时套餐名额不足：展示当前占用与可选处理（管理名额 / 升级会员 / 继续本地执行） */
+  const [quota, setQuota] = useState<CloudQuotaError | null>(null);
   const manual = task.kind === "manual-checkin" ? task : null;
   const target = manual && candidates.find((s) => s.id === manual.site);
   const day = useLocalDay(task.kind === "daily-checkin" ? "Asia/Shanghai" : undefined);
@@ -332,7 +339,13 @@ export default function TaskCard({
     try {
       await onSetCloud(task, enabled);
     } catch (e) {
-      setCloudError(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+      const q = typeof e === "object" && e !== null && "quota" in e ? (e as { quota?: CloudQuotaError }).quota : undefined;
+      if (q) {
+        setQuota(q);
+        setCloudError(null);
+      } else {
+        setCloudError(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setCloudBusy(null);
     }
@@ -764,11 +777,25 @@ export default function TaskCard({
           action={locationAction}
           task={task}
           cloud={cloud}
+          onNotice={(text) => onNotify(text)}
           onCancel={() => setLocationAction(null)}
           onContinue={() => {
+            const action = locationAction;
             setLocationAction(null);
-            if (locationAction === "run") void submitRun();
-            else void setCloud(locationAction === "enable");
+            // 返回 Promise：注册赠礼提示要等切换云端（及其提示）完成后再出现
+            return action === "run" ? submitRun() : setCloud(action === "enable");
+          }}
+        />
+      )}
+      {quota && (
+        <QuotaDialog
+          task={task}
+          quota={quota}
+          onClose={() => setQuota(null)}
+          onManage={() => {
+            setQuota(null);
+            setLocationAction(null);
+            onViewCloud?.(task);
           }}
         />
       )}

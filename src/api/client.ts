@@ -3,7 +3,7 @@ import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
 import type {
   AgentPage, AgentPlan, AgentSettingsPatch, AgentSettingsView, AgentTestResult, AgentTurn, TaskCreateArgs,
 } from "./agent";
-import type { AdminBillingOrder, AdminMembershipCode, AdminUnmatchedTxn, AppCloudDashboard, AppConfig, BillingOrder, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, MembershipNoticePage, MembershipPlan, MembershipStatus, ProbeReport, RedeemPreview, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
+import type { AdminBillingAppeal, AdminBillingOrder, AdminDailyClose, AdminMembershipCode, AdminUnmatchedTxn, BillingAppeal, RefundEligibility, AppCloudDashboard, AppConfig, BillingOrder, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, CloudQuotaError, MembershipDowngrade, MembershipKeepResult, MembershipNoticePage, MembershipHistoryPage, MembershipPlan, MembershipStatus, ProbeReport, RedeemPreview, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
 
 export const api = {
   getConfig: async () => {
@@ -190,12 +190,14 @@ export const api = {
     code: string;
     password: string;
     terms: boolean;
+    referralCode?: string;
   }) =>
     invoke<CloudState>("cloud_register", {
       email: payload.email,
       code: payload.code,
       password: payload.password,
       terms: payload.terms,
+      ...(payload.referralCode?.trim() ? { referralCode: payload.referralCode.trim() } : {}),
     }),
   /** 请求发送找回密码验证码；返回服务器的提示语（不泄露邮箱是否已注册） */
   cloudPasswordResetCode: (email: string) =>
@@ -218,7 +220,29 @@ export const api = {
     invoke<void>("cancel_membership_order", { orderNo }),
   previewRedeemCode: (code: string) => invoke<RedeemPreview>("preview_redeem_code", { code }),
   redeemMembershipCode: (code: string) => invoke<RedeemPreview>("redeem_membership_code", { code }),
+  checkCloudQuota: () => invoke<CloudQuotaError | null>("check_cloud_quota"),
+  getMembershipDowngrade: () => invoke<MembershipDowngrade>("get_membership_downgrade"),
+  setMembershipKeep: (localIds: string[]) =>
+    invoke<MembershipKeepResult>("set_membership_keep", { localIds }),
+  listBillingAppeals: () => invoke<BillingAppeal[]>("list_billing_appeals"),
+  submitBillingAppeal: (input: {
+    kind: string;
+    orderNo?: string;
+    tradeNo?: string;
+    paidAt?: string;
+    reason?: string;
+  }) =>
+    invoke<BillingAppeal>("submit_billing_appeal", {
+      kind: input.kind,
+      orderNo: input.orderNo ?? null,
+      tradeNo: input.tradeNo ?? null,
+      paidAt: input.paidAt ?? null,
+      reason: input.reason ?? null,
+    }),
+  checkRefundEligibility: (orderNo: string) =>
+    invoke<RefundEligibility>("check_refund_eligibility", { orderNo }),
   listMembershipNotices: () => invoke<MembershipNoticePage>("list_membership_notices"),
+  getMembershipHistory: () => invoke<MembershipHistoryPage>("get_membership_history"),
   markMembershipNoticeRead: (id: number) =>
     invoke<{ ok: boolean; changed: boolean; unread: number }>("mark_membership_notice_read", { id }),
   markAllMembershipNoticesRead: () =>
@@ -265,11 +289,166 @@ export const api = {
     }>("admin_run_launch_gift", { dryRun }),
   adminSetMembershipEnabled: (enabled: boolean) =>
     invoke<{ ok: boolean; membership_enabled: boolean }>("admin_set_membership_enabled", { enabled }),
+  adminSetUsageTimezone: (timezone: string) =>
+    invoke<{ ok: boolean; timezone: string }>("admin_set_usage_timezone", { timezone }),
+  adminListDailyClose: () => invoke<{ closes: AdminDailyClose[] }>("admin_list_daily_close"),
+  /** 我的推荐页：推荐码/链接、进度统计、规则与关系记录 */
+  getReferralSummary: () => invoke<import("./types").ReferralSummary>("get_referral_summary"),
+  /** 生成（或读取）自己的推荐码 */
+  createReferralCode: () => invoke<import("./types").ReferralSummary>("create_referral_code"),
+  /** 被限制参与推荐活动时提交申诉 */
+  appealReferral: (note: string) => invoke<{ ok: boolean }>("appeal_referral", { note }),
+  /** 管理端：推荐运营视图 */
+  adminListReferrals: () => invoke<import("./types").AdminReferralOverview>("admin_list_referrals"),
+  /** 管理端：调整推荐规则（每月上限与奖励天数） */
+  adminSetReferralRule: (monthlyLimit: number, rewardDays: number) =>
+    invoke<{ ok: boolean; rule: import("./types").ReferralRule }>("admin_set_referral_rule", {
+      monthlyLimit,
+      rewardDays,
+    }),
+  /** 管理端：撤销推荐奖励并限制邀请人参与 */
+  adminRevokeReferral: (id: number, note: string) =>
+    invoke<{ ok: boolean; id: number; revoked_days: number }>("admin_revoke_referral", { id, note }),
+  /** 管理端：限制/解除某账号参与推荐活动 */
+  adminFlagReferral: (tenantId: number, flagged: boolean, reason: string) =>
+    invoke<{ ok: boolean }>("admin_flag_referral", { tenantId, flagged, reason }),
+  /** 管理端：故障事件与补偿批次概览（方案 §3.12） */
+  adminListIncidents: () => invoke<import("./types").ServiceIncidentOverview>("admin_list_incidents"),
+  /** 管理端：创建故障事件 */
+  adminCreateIncident: (input: {
+    title: string;
+    scope: string;
+    startedAt: number;
+    endedAt?: number;
+    rootCause?: string;
+    recoveryNote?: string;
+    owner?: string;
+    publicNote?: string;
+    internalNote?: string;
+  }) =>
+    invoke<{ ok: boolean; id: number }>("admin_create_incident", {
+      title: input.title,
+      scope: input.scope,
+      startedAt: input.startedAt,
+      endedAt: input.endedAt ?? 0,
+      rootCause: input.rootCause ?? "",
+      recoveryNote: input.recoveryNote ?? "",
+      owner: input.owner ?? "",
+      publicNote: input.publicNote ?? "",
+      internalNote: input.internalNote ?? "",
+    }),
+  /** 管理端：更新/恢复/关闭故障事件 */
+  adminUpdateIncident: (
+    id: number,
+    input: {
+      endedAt?: number | null;
+      status?: string | null;
+      rootCause?: string | null;
+      recoveryNote?: string | null;
+      owner?: string | null;
+      publicNote?: string | null;
+      internalNote?: string | null;
+      close?: boolean;
+    },
+  ) =>
+    invoke<{ ok: boolean; id: number; status: string; ended_at: number }>("admin_update_incident", {
+      id,
+      endedAt: input.endedAt ?? null,
+      status: input.status ?? null,
+      rootCause: input.rootCause ?? null,
+      recoveryNote: input.recoveryNote ?? null,
+      owner: input.owner ?? null,
+      publicNote: input.publicNote ?? null,
+      internalNote: input.internalNote ?? null,
+      close: input.close ?? false,
+    }),
+  /** 管理端：受影响用户候选名单预览（不落库） */
+  adminIncidentCandidates: (input: { startedAt: number; endedAt?: number; include?: string[]; tenantIds?: number[] }) =>
+    invoke<import("./types").ServiceIncidentCandidates>("admin_incident_candidates", {
+      startedAt: input.startedAt,
+      endedAt: input.endedAt ?? 0,
+      include: input.include ?? [],
+      tenantIds: input.tenantIds ?? [],
+    }),
+  /** 管理端：创建补偿批次（不发放） */
+  adminCreateIncidentBatch: (input: {
+    incidentId: number;
+    tier: string;
+    days: number;
+    months: number;
+    scope: string;
+    publicNote: string;
+    reason: string;
+    tenantIds: number[];
+  }) =>
+    invoke<{ ok: boolean; batch: import("./types").ServiceIncidentBatch }>("admin_create_incident_batch", {
+      incidentId: input.incidentId,
+      tier: input.tier,
+      days: input.days,
+      months: input.months,
+      scope: input.scope,
+      publicNote: input.publicNote,
+      reason: input.reason,
+      tenantIds: input.tenantIds,
+    }),
+  /** 管理端：批次明细 */
+  adminIncidentBatch: (id: number) =>
+    invoke<import("./types").ServiceIncidentBatchDetail>("admin_incident_batch", { id }),
+  /** 管理端：发放批次（大范围/高金额需 confirm） */
+  adminRunIncidentBatch: (id: number, confirm: boolean) =>
+    invoke<{ ok: boolean; status: string; granted: number; failed: number; skipped: number }>(
+      "admin_run_incident_batch",
+      { id, confirm },
+    ),
+  /** 管理端：只重试失败项 */
+  adminRetryIncidentBatch: (id: number) =>
+    invoke<{ ok: boolean; status: string; granted: number; failed: number; skipped: number }>(
+      "admin_retry_incident_batch",
+      { id },
+    ),
+  /** 管理端：导出批次结果 CSV */
+  adminExportIncidentBatch: (id: number) =>
+    invoke<{ ok: boolean; batch_id: number; csv: string }>("admin_export_incident_batch", { id }),
+  /** 管理端：单用户手工补偿 */
+  adminCompensateUser: (input: {
+    tenantId: number;
+    tier: string;
+    days: number;
+    months: number;
+    reason: string;
+    incidentId?: number | null;
+    ticket?: string;
+    publicNote?: string;
+  }) =>
+    invoke<{ ok: boolean; already: boolean; batch_key: string; ends_at: number; days: number; months: number }>(
+      "admin_compensate_user",
+      {
+        tenantId: input.tenantId,
+        tier: input.tier,
+        days: input.days,
+        months: input.months,
+        reason: input.reason,
+        incidentId: input.incidentId ?? null,
+        ticket: input.ticket ?? "",
+        publicNote: input.publicNote ?? "",
+      },
+    ),
+  /** 我收到的故障补偿记录 */
+  listMyCompensations: () =>
+    invoke<{ items: import("./types").MyCompensation[]; now: number }>("list_my_compensations"),
   adminListBillingOrders: (query?: string) =>
     invoke<{ orders: AdminBillingOrder[] }>("admin_list_billing_orders", { query: query ?? null }),
   adminListUnmatched: () => invoke<{ unmatched: AdminUnmatchedTxn[] }>("admin_list_unmatched"),
   adminLinkUnmatched: (id: number, orderNo: string, note: string) =>
     invoke<{ ok: boolean }>("admin_link_unmatched", { id, orderNo, note }),
+  adminReopenUnmatched: (id: number, input: { email: string; tier: string; months: number; note: string }) =>
+    invoke<{ ok: boolean; order_no: string; tier: string; months: number }>("admin_reopen_unmatched", {
+      id,
+      email: input.email,
+      tier: input.tier,
+      months: input.months,
+      note: input.note,
+    }),
   adminIgnoreUnmatched: (id: number, note: string) =>
     invoke<{ ok: boolean }>("admin_ignore_unmatched", { id, note }),
   adminRecordRefund: (orderNo: string, amountCents: number, channelRefundNo: string, note: string) =>
@@ -279,6 +458,21 @@ export const api = {
       channelRefundNo,
       note,
     }),
+  adminListBillingAppeals: (status?: string) =>
+    invoke<{ appeals: AdminBillingAppeal[] }>("admin_list_billing_appeals", { status: status ?? null }),
+  adminApproveBillingAppeal: (
+    id: number,
+    input: { orderNo?: string; amountCents?: number; channelRefundNo?: string; note: string },
+  ) =>
+    invoke<{ ok: boolean; appeal: AdminBillingAppeal }>("admin_approve_billing_appeal", {
+      id,
+      orderNo: input.orderNo ?? null,
+      amountCents: input.amountCents ?? null,
+      channelRefundNo: input.channelRefundNo ?? null,
+      note: input.note,
+    }),
+  adminRejectBillingAppeal: (id: number, note: string) =>
+    invoke<{ ok: boolean; appeal: AdminBillingAppeal }>("admin_reject_billing_appeal", { id, note }),
   getCloudAdminOverview: () => invoke<CloudAdminOverview>("get_cloud_admin_overview"),
   createCloudInvite: () => invoke<CloudAdminInvite>("create_cloud_invite"),
   setCloudTenantStatus: (tenantId: number, status: "active" | "disabled") =>

@@ -6,8 +6,9 @@ use tauri::State;
 
 use crate::app_state::AppState;
 use crate::cloud::client::{
-    BillingOrder, CloudClient, MembershipPlan, MembershipStatus, NoticeMark, NoticePage,
-    RedeemPreview,
+    Appeal, AppealInput, BillingOrder, CloudClient, DowngradeState, KeepResult,
+    MembershipHistoryPage, MembershipPlan, MembershipStatus, MyCompensationPage, NoticeMark,
+    NoticePage, QuotaError, RedeemPreview, RefundEligibility,
 };
 use crate::cloud::store;
 
@@ -38,6 +39,17 @@ pub async fn get_membership_plans(
 #[tauri::command]
 pub async fn get_membership_status(state: State<'_, AppState>) -> Result<MembershipStatus, String> {
     run(state, "读取会员状态", |c| c.app_membership()).await
+}
+
+/// 会员有效期变化明细（方案 §9.3）：购买、兑换、赠送、补偿、调整等权益流水，供通知记录查看。
+#[tauri::command]
+pub async fn get_membership_history(
+    state: State<'_, AppState>,
+) -> Result<MembershipHistoryPage, String> {
+    run(state, "读取有效期明细", |c| {
+        c.app_membership_history()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -98,6 +110,88 @@ pub async fn redeem_membership_code(
     run(state, "兑换会员码", move |c| c.app_redeem(&code)).await
 }
 
+/// 试推一次当前快照：返回结构化配额错误（`code/used/limit/required_tier`），
+/// 没超限或不是配额错误返回 None。
+///
+/// 用于桌面端把任务切到云端前预检套餐名额（方案 §9.2）：超额时给出
+/// 「管理名额 / 升级会员 / 继续本地执行」的引导，而不是只弹一句报错。
+#[tauri::command]
+pub async fn check_cloud_quota(state: State<'_, AppState>) -> Result<Option<QuotaError>, String> {
+    let data_dir = state.data_dir.clone();
+    let cfg = {
+        let guard = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let st = store::load(&data_dir);
+        if !st.paired() {
+            return Ok(None);
+        }
+        let client = CloudClient::new(&st.server_origin(), &st.token)?;
+        let snapshot = crate::cloud::sync::snapshot_with_capability(
+            &cfg,
+            st.cloud_tasks_only,
+            st.supports_zepp_accounts(),
+        );
+        Ok(client.snapshot_quota_error(&snapshot))
+    })
+    .await
+    .map_err(|e| format!("检查云端套餐名额失败: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_membership_downgrade(
+    state: State<'_, AppState>,
+) -> Result<DowngradeState, String> {
+    run(state, "读取到期降级状态", |c| c.app_downgrade()).await
+}
+
+#[tauri::command]
+pub async fn set_membership_keep(
+    state: State<'_, AppState>,
+    local_ids: Vec<String>,
+) -> Result<KeepResult, String> {
+    run(state, "选择保留任务", move |c| {
+        c.app_membership_keep(&local_ids)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_billing_appeals(state: State<'_, AppState>) -> Result<Vec<Appeal>, String> {
+    run(state, "读取申诉记录", |c| c.app_appeals()).await
+}
+
+#[tauri::command]
+pub async fn submit_billing_appeal(
+    state: State<'_, AppState>,
+    kind: String,
+    order_no: Option<String>,
+    trade_no: Option<String>,
+    paid_at: Option<String>,
+    reason: Option<String>,
+) -> Result<Appeal, String> {
+    let input = AppealInput {
+        kind,
+        order_no: order_no.unwrap_or_default(),
+        trade_no: trade_no.unwrap_or_default(),
+        paid_at: paid_at.unwrap_or_default(),
+        reason: reason.unwrap_or_default(),
+    };
+    run(state, "提交申诉", move |c| c.app_submit_appeal(&input)).await
+}
+
+#[tauri::command]
+pub async fn check_refund_eligibility(
+    state: State<'_, AppState>,
+    order_no: String,
+) -> Result<RefundEligibility, String> {
+    run(state, "检查退款资格", move |c| {
+        c.app_refund_eligibility(&order_no)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn list_membership_notices(state: State<'_, AppState>) -> Result<NoticePage, String> {
     run(state, "读取通知", |c| c.app_notices()).await
@@ -119,4 +213,36 @@ pub async fn mark_all_membership_notices_read(
     state: State<'_, AppState>,
 ) -> Result<NoticeMark, String> {
     run(state, "标记通知已读", |c| c.app_read_all_notices()).await
+}
+
+/// 我的推荐页：推荐码/链接、进度统计、规则与关系记录（方案 §3.11）。
+#[tauri::command]
+pub async fn get_referral_summary(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    run(state, "读取推荐信息", |c| c.app_referrals()).await
+}
+
+/// 生成（或读取）自己的推荐码。
+#[tauri::command]
+pub async fn create_referral_code(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    run(state, "生成推荐码", |c| c.app_referral_code()).await
+}
+
+/// 被限制参与推荐活动时提交申诉。
+#[tauri::command]
+pub async fn appeal_referral(
+    state: State<'_, AppState>,
+    note: String,
+) -> Result<serde_json::Value, String> {
+    run(state, "提交推荐申诉", move |c| {
+        c.app_referral_appeal(&note)
+    })
+    .await
+}
+
+/// 我收到的故障补偿记录（方案 §3.12）。
+#[tauri::command]
+pub async fn list_my_compensations(
+    state: State<'_, AppState>,
+) -> Result<MyCompensationPage, String> {
+    run(state, "读取补偿记录", |c| c.my_compensations()).await
 }

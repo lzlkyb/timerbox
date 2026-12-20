@@ -36,6 +36,20 @@ pub(super) fn routes() -> axum::Router<AppState> {
         // 会员兑换码（方案 §8）：预览不占用代码，确认在事务内消费
         .route("/api/app/membership/redeem/preview", post(redeem_preview))
         .route("/api/app/membership/redeem", post(redeem))
+        // 会员到期降级（方案 §5.3）：查看受影响任务与选择保留项
+        .route("/api/app/membership/downgrade", get(downgrade_state))
+        .route("/api/app/membership/keep", post(set_keep))
+        // 用户申诉与退款申请（方案 §6.3 / §6.5）
+        .route(
+            "/api/app/billing/appeals",
+            get(list_appeals).post(create_appeal),
+        )
+        .route(
+            "/api/app/billing/refund-eligibility",
+            get(refund_eligibility),
+        )
+        // 会员有效期变化明细（方案 §9.3）
+        .route("/api/app/membership/history", get(membership_history))
         // 站内通知（方案 §8）
         .route("/api/app/notices", get(list_notices))
         .route("/api/app/notices/read-all", post(read_all_notices))
@@ -189,11 +203,16 @@ pub(crate) async fn status_value(
         .fetch_one(&state.pool)
         .await
         .unwrap_or(0);
-    let zone = "Asia/Shanghai";
-    let runs_used = crate::quota::cloud_runs_used(&state.pool, tenant, zone, now)
+    // 每日执行按租户统一计量时区结算（方案 §4.2），返回下一窗口起点 reset_at
+    let win = crate::usage::window(&state.pool, now).await.ok();
+    let zone = win
+        .as_ref()
+        .map(|w| w.timezone.clone())
+        .unwrap_or_else(|| crate::usage::DEFAULT_TIMEZONE.to_string());
+    let runs_used = crate::quota::cloud_runs_used(&state.pool, tenant, now)
         .await
         .unwrap_or(0);
-    let (_, day_end) = crate::quota::day_window(zone, now);
+    let day_end = win.as_ref().map(|w| w.end).unwrap_or(now);
     let expires = sub.as_ref().map(|s| s.2);
     let source = sub.as_ref().map(|s| s.3.clone());
     let source_ref = sub.as_ref().map(|s| s.4.clone());
@@ -204,6 +223,13 @@ pub(crate) async fn status_value(
     .fetch_one(&state.pool)
     .await
     .unwrap_or(0);
+    // 累计成果（方案 §9.3）：今日云端完成数、累计成功数、托管任务数、连续正常运行天数
+    let achievements = crate::membership_achievements::for_tenant(&state.pool, tenant, now)
+        .await
+        .ok();
+    // 注册赠礼（方案 §3.8）：是否拿到过来自注册批次的赠送，以及对应有效期
+    let register_gift =
+        crate::membership_gifts::register_gift_value(&state.pool, tenant, now).await;
     Ok(json!({
         "tier": tier.as_str(),
         "name": tier.display_name(),
@@ -237,8 +263,18 @@ pub(crate) async fn status_value(
                 "timezone": zone,
                 "reset_at": day_end,
             }
-        }
+        },
+        "achievements": achievements,
+        "register_gift": register_gift,
     }))
+}
+
+/// 会员有效期变化明细（`GET /api/app/membership/history`）。
+async fn membership_history(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+    match crate::membership_history::events_for_tenant(&state.pool, auth.tenant, 50).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取有效期明细失败"),
+    }
 }
 
 #[derive(Deserialize)]
@@ -317,6 +353,7 @@ fn order_json(o: &Order) -> Value {
         "list_price_cents": o.list_price_cents,
         "pay_cents": o.pay_cents,
         "price_kind": o.price_kind,
+        "price_version": o.price_version,
         "status": o.status,
         "created_at": o.created_at,
         "expires_at": o.expires_at,
@@ -328,7 +365,7 @@ fn order_json(o: &Order) -> Value {
 async fn list_orders(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
     let rows = match sqlx::query_as::<_, Order>(
         "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                status, pay_trade_no, created_at, expires_at, paid_at \
+                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
          FROM billing_orders WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 50",
     )
     .bind(auth.tenant.0)
@@ -349,7 +386,7 @@ async fn get_order(
 ) -> Response {
     let row = match sqlx::query_as::<_, Order>(
         "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                status, pay_trade_no, created_at, expires_at, paid_at \
+                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
          FROM billing_orders WHERE tenant_id = ? AND order_no = ?",
     )
     .bind(auth.tenant.0)
@@ -393,6 +430,125 @@ async fn cancel_order(
     )
     .await;
     axum::Json(json!({"ok": true})).into_response()
+}
+
+async fn list_appeals(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+    match crate::billing_appeals::list_for_tenant(&state.pool, auth.tenant, 50).await {
+        Ok(list) => axum::Json(json!({"appeals": list})).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取申诉记录失败"),
+    }
+}
+
+#[derive(Deserialize)]
+struct AppealRequest {
+    kind: String,
+    #[serde(default)]
+    order_no: String,
+    #[serde(default)]
+    trade_no: String,
+    #[serde(default)]
+    paid_at: String,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn create_appeal(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<AppealRequest>,
+) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    match crate::billing_appeals::submit(
+        &state.pool,
+        auth.tenant,
+        crate::billing_appeals::NewAppeal {
+            kind: &req.kind,
+            order_no: &req.order_no,
+            trade_no: &req.trade_no,
+            paid_at: &req.paid_at,
+            reason: &req.reason,
+        },
+        now,
+    )
+    .await
+    {
+        Ok(a) => axum::Json(json!({"ok": true, "appeal": a})).into_response(),
+        Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct EligibilityQuery {
+    order_no: String,
+}
+
+/// 订单退款资格预检（不创建申诉）：前端据此提示是否符合 7 天未使用条件。
+async fn refund_eligibility(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::extract::Query(q): axum::extract::Query<EligibilityQuery>,
+) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    match crate::billing_appeals::refund_eligibility(
+        &state.pool,
+        auth.tenant,
+        q.order_no.trim(),
+        now,
+    )
+    .await
+    {
+        Ok((eligible, reason)) => {
+            axum::Json(json!({"eligible": eligible, "reason": reason})).into_response()
+        }
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "检查退款资格失败"),
+    }
+}
+
+/// 当前会员到期降级状态：受影响任务、保留项与额度（方案 §5.3）。
+async fn downgrade_state(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+    match crate::membership_downgrade::state(
+        &state.pool,
+        auth.tenant,
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    {
+        Ok(st) => axum::Json(st).into_response(),
+        Err(e) => {
+            tracing::warn!("读取降级状态失败: {e:#}");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取到期降级状态失败")
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct KeepRequest {
+    local_ids: Vec<String>,
+}
+
+/// 到期前选择保留的云端任务（额度内继续执行；其余到期后暂停）。
+async fn set_keep(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<KeepRequest>,
+) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    match crate::membership_downgrade::set_keep(&state.pool, auth.tenant, &req.local_ids, now).await
+    {
+        Ok((kept, paused)) => {
+            let st = crate::membership_downgrade::state(&state.pool, auth.tenant, now)
+                .await
+                .ok();
+            axum::Json(json!({
+                "ok": true,
+                "kept": kept,
+                "paused": paused,
+                "state": st,
+            }))
+            .into_response()
+        }
+        Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -462,6 +618,15 @@ async fn redeem(
     match crate::membership_ops::redeem_code(&state.pool, auth.tenant, &code).await {
         Ok(p) => {
             if !p.already_redeemed {
+                if let Err(e) = crate::membership_downgrade::resume_if_covered(
+                    &state.pool,
+                    auth.tenant,
+                    chrono::Utc::now().timestamp(),
+                )
+                .await
+                {
+                    tracing::warn!("兑换后恢复暂停任务失败: {e:#}");
+                }
                 let _ = crate::membership_notify::code_redeemed(
                     &state.pool,
                     auth.tenant.0,
@@ -554,8 +719,17 @@ pub async fn run_forever(state: std::sync::Arc<AppState>) {
 async fn run_once(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     let now = chrono::Utc::now().timestamp();
     billing::expire_orders(pool, now).await?;
+    // 到期/降级后超限的云端任务暂停（保留项优先；幂等，每轮可安全重跑）
+    if let Err(e) = crate::membership_downgrade::sync_downgrades(pool, now).await {
+        tracing::warn!("会员到期降级核对失败: {e:#}");
+    }
     // 到期前 7/3/1 天提醒与到期回落通知（dedup 幂等，每轮可安全重跑）
     crate::membership_notify::sync_expiry(pool, now).await?;
+    let cfg = alipay_cfg();
+    // 独立日终对账（方案 §6.4）：过零点宽限期后核对前一日一次，与是否存在待支付订单无关
+    if let Err(e) = crate::billing_daily_close::run_if_due(pool, cfg, now).await {
+        tracing::warn!("日终对账失败: {e:#}");
+    }
     let pending: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM billing_orders WHERE status = 'pending' AND expires_at > ?",
     )
@@ -565,7 +739,7 @@ async fn run_once(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     if pending == 0 {
         return Ok(());
     }
-    let Some(cfg) = alipay_cfg() else {
+    let Some(cfg) = cfg else {
         tracing::warn!(pending, "有待核对订单但未配置支付宝查账参数，跳过本次查账");
         return Ok(());
     };

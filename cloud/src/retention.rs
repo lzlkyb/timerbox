@@ -15,6 +15,7 @@ const DAY: i64 = 86_400;
 const RULES: &[(&str, &str, i64)] = &[
     ("runs", "created_at", 90 * DAY),
     ("cloud_jobs", "created_at", 90 * DAY),
+    ("cloud_usage_reservations", "reserved_at", 90 * DAY),
     ("notifications", "created_at", 30 * DAY),
     ("audit", "at", 180 * DAY),
     ("claims", "updated_at", 180 * DAY),
@@ -83,11 +84,80 @@ async fn prune_all(
 ) -> Result<u64> {
     let mut removed = 0;
     for (table, column, keep_secs) in RULES {
+        if *table == "runs" {
+            // 云端明细日志保留期按套餐档位（方案 §3.2）：Free 7 天 … Max 90 天；
+            // 会员开关关闭时沿用旧的 90 天，不误删存量用户的历史记录。
+            removed += prune_runs_by_tier(pool, now, workers).await?;
+            continue;
+        }
         removed += prune_table(pool, table, column, now - keep_secs, workers).await?;
     }
     // 大量删除后让 SQLite 重新统计索引，查询计划不至于变差
     let _ = sqlx::query("PRAGMA optimize").execute(pool).await;
     Ok(removed)
+}
+
+/// 按租户的套餐保留期清理 `runs`（`cloud_retention_days` 来自有效档位）。
+/// 批处理仍按 rowid 游标推进，避免长事务占住写锁。
+async fn prune_runs_by_tier(
+    pool: &SqlitePool,
+    now: i64,
+    workers: Option<&crate::workers::Workers>,
+) -> Result<u64> {
+    let enabled = crate::membership::enabled(pool).await.unwrap_or(false);
+    let mut total = 0;
+    if !enabled {
+        // 灰度前 Free 也是 90 天
+        return prune_table(pool, "runs", "created_at", now - 90 * DAY, workers).await;
+    }
+    // 需要清理的最早 cut off：取所有有效档位里最短的那一个，再按租户细分
+    let tenants: Vec<i64> = sqlx::query_scalar("SELECT id FROM tenants ORDER BY id")
+        .fetch_all(pool)
+        .await?;
+    for tid in tenants {
+        let days = crate::membership::log_retention_days(pool, crate::models::TenantId(tid), now)
+            .await
+            .unwrap_or(90);
+        total += prune_runs_for_tenant(pool, tid, now - days * DAY, workers).await?;
+    }
+    Ok(total)
+}
+
+async fn prune_runs_for_tenant(
+    pool: &SqlitePool,
+    tenant_id: i64,
+    cutoff: i64,
+    workers: Option<&crate::workers::Workers>,
+) -> Result<u64> {
+    let mut total = 0_u64;
+    let mut last_rowid: i64 = 0;
+    loop {
+        let deleted: Vec<i64> = sqlx::query_scalar(
+            "DELETE FROM runs WHERE rowid IN \
+             (SELECT rowid FROM runs WHERE rowid > ? AND tenant_id = ? AND created_at < ? \
+              ORDER BY rowid LIMIT ?) RETURNING rowid",
+        )
+        .bind(last_rowid)
+        .bind(tenant_id)
+        .bind(cutoff)
+        .bind(PRUNE_BATCH)
+        .fetch_all(pool)
+        .await?;
+        let n = deleted.len() as u64;
+        if let Some(workers) = workers {
+            workers.progress(crate::workers::Worker::Retention);
+        }
+        total += n;
+        let Some(next) = deleted.into_iter().max() else {
+            break;
+        };
+        last_rowid = next;
+        if n < PRUNE_BATCH as u64 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    Ok(total)
 }
 
 /// 后台循环：启动先跑一轮，之后每 6 小时一次。

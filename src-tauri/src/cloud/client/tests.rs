@@ -120,6 +120,8 @@ fn settings_read_public_build_info_and_accept_older_responses() {
         assert_eq!(result["minimax"], false);
         assert_eq!(result["modelscope"], false);
         assert_eq!(result["membership"], false);
+        // 旧服务端不返回 membership_enabled 时按关闭处理（沿用旧免费额度）
+        assert_eq!(result["membership_enabled"], false);
         // 旧服务端不返回 register_open 时按未开放处理，不能丢掉字段变成 null
         assert_eq!(result["register_open"], false);
         if with_build {
@@ -146,6 +148,23 @@ fn registration_open_flag_survives_meta_deserialization() {
     let result = serde_json::to_value(meta).unwrap();
     assert_eq!(result["registration"], "open");
     assert_eq!(result["register_open"], true);
+}
+
+/// 会员开关状态露给前端（决定免费额度口径与注册福利说明）；旧服务端没有该字段时按关闭处理。
+#[test]
+fn membership_enabled_flag_survives_meta_deserialization() {
+    let (client, _) = fake_cloud(|_| {
+        let body = json!({
+            "service": "timerbox-cloud", "version": "0.9.0", "api_version": 1,
+            "registration": "open", "register_open": true, "membership": true,
+            "membership_enabled": true, "snapshot_schema": 3
+        });
+        (200, body.to_string())
+    });
+    let meta = tauri::async_runtime::block_on(crate::commands::test_cloud(client.base)).unwrap();
+    let result = serde_json::to_value(meta).unwrap();
+    assert_eq!(result["membership"], true);
+    assert_eq!(result["membership_enabled"], true);
 }
 
 #[test]
@@ -379,10 +398,76 @@ fn membership_for_user_and_admin_paths_expose_expected_routes_and_bodies() {
     assert_eq!(status.tier, "plus");
     assert_eq!(status.entitlements.cloud_tasks, 15);
     assert_eq!(status.usage.cloud_tasks, 2);
+    // 旧服务端没有 achievements / register_gift：解析为 None，不影响其余字段
+    assert!(status.achievements.is_none());
+    assert!(status.register_gift.is_none());
     let req = got.recv().unwrap();
     assert_eq!(req.method, "GET");
     assert_eq!(req.target, "/api/app/membership");
     assert_eq!(req.authorization, "Bearer device-token");
+
+    // 新服务端：累计成果、注册赠礼、有效期明细与补偿记录都能解析
+    let (client, _got) = fake_cloud(|_| {
+        (
+            200,
+            json!({
+                "tier": "starter", "name": "Starter", "subtitle": "轻享版", "status": "active",
+                "membership_enabled": true,
+                "achievements": {"today_done": 3, "total_success": 25, "hosted_tasks": 2, "streak_days": 5, "timezone": "Asia/Shanghai"},
+                "register_gift": {"granted": true, "tier": "starter", "tier_name": "Starter", "tier_subtitle": "轻享版", "months": 1, "end_at": 1800000000, "active": true},
+            })
+            .to_string(),
+        )
+    });
+    let status = client.app_membership().unwrap();
+    let ach = status.achievements.as_ref().expect("应解析出累计成果");
+    assert_eq!(
+        (
+            ach.today_done,
+            ach.total_success,
+            ach.hosted_tasks,
+            ach.streak_days
+        ),
+        (3, 25, 2, 5)
+    );
+    assert_eq!(ach.timezone, "Asia/Shanghai");
+    let gift = status.register_gift.as_ref().expect("应解析出注册赠礼");
+    assert!(gift.granted && gift.active);
+    assert_eq!(
+        (gift.tier.as_str(), gift.months, gift.end_at),
+        ("starter", 1, 1800000000)
+    );
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"items": [{"id": 7, "kind": "grant", "label": "新用户注册赠送", "tier": "starter", "tier_name": "Starter", "days": 30, "old_end_at": null, "new_end_at": 1800000000, "created_at": 1700000000}]})
+                .to_string(),
+        )
+    });
+    let history = client.app_membership_history().unwrap();
+    assert_eq!(got.recv().unwrap().target, "/api/app/membership/history");
+    assert_eq!(history.items.len(), 1);
+    assert_eq!(history.items[0].label, "新用户注册赠送");
+    assert_eq!(history.items[0].new_end_at, Some(1800000000));
+    assert_eq!(history.items[0].days, 30);
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"items": [{"batch_id": 4, "batch_key": "incident:1:global:1", "incident_title": "同步故障", "tier": "plus", "tier_name": "Plus", "days": 0, "months": 1, "ends_at": 1800000000, "notified_at": 1700000000, "unread": true}], "now": 1700000100})
+                .to_string(),
+        )
+    });
+    let mine = client.my_compensations().unwrap();
+    assert_eq!(got.recv().unwrap().target, "/api/app/compensations");
+    assert_eq!(mine.now, 1700000100);
+    assert_eq!(mine.items[0].incident_title, "同步故障");
+    assert_eq!(
+        (mine.items[0].tier_name.as_str(), mine.items[0].months),
+        ("Plus", 1)
+    );
+    assert!(mine.items[0].unread);
 
     let (client, got) = fake_cloud(|_| {
         (
@@ -883,6 +968,56 @@ fn app_register_posts_the_form_and_surfaces_server_errors() {
         })
     );
 
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"token": "t-2", "email": "new@example.com", "is_admin": false}).to_string(),
+        )
+    });
+    client
+        .app_register_with_referral(
+            "new@example.com",
+            "112233",
+            "password-123",
+            "password-123",
+            true,
+            " abcd2345 ",
+        )
+        .unwrap();
+    let req = got.recv().unwrap();
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "email": "new@example.com",
+            "code": "112233",
+            "password": "password-123",
+            "password_confirm": "password-123",
+            "terms": true,
+            "referral_code": "abcd2345",
+        })
+    );
+
+    let (client, got) = fake_cloud(|_| {
+        (
+            200,
+            json!({"token": "t-3", "email": "new@example.com", "is_admin": false}).to_string(),
+        )
+    });
+    client
+        .app_register_with_referral(
+            "new@example.com",
+            "112233",
+            "password-123",
+            "password-123",
+            true,
+            "   ",
+        )
+        .unwrap();
+    let req = got.recv().unwrap();
+    let body: Value = serde_json::from_str(&req.body).unwrap();
+    assert!(body.get("referral_code").is_none());
+
     let (client, _) = fake_cloud(|_| (400, json!({"error": "两次输入的密码不一致"}).to_string()));
     assert_eq!(
         client.app_register("e", "c", "p", "q", true).unwrap_err(),
@@ -943,4 +1078,32 @@ fn app_password_reset_posts_the_form_and_surfaces_server_errors() {
             .unwrap_err(),
         "验证码不对（还可以再试 4 次）"
     );
+}
+
+#[test]
+fn quota_error_parses_structured_snapshot_rejection() {
+    let v = json!({
+        "code": "cloud_task_limit_reached",
+        "error": "云端任务已达当前套餐上限（1 个），可切换回本地、删除任务或升级会员",
+        "used": 2,
+        "limit": 1,
+        "required_tier": "starter"
+    });
+    let q = QuotaError::from_value(&v).expect("应识别为配额超限");
+    assert_eq!(q.code, "cloud_task_limit_reached");
+    assert_eq!(q.used, 2);
+    assert_eq!(q.limit, 1);
+    assert_eq!(q.required_tier, "starter");
+    // 普通错误（只有 error 文案）不当作结构化配额错误
+    assert!(QuotaError::from_value(&json!({"error": "任务标识重复"})).is_none());
+    // 账号上限同样是配额超限
+    let acc = QuotaError::from_value(&json!({
+        "code": "cloud_account_limit_reached",
+        "error": "已达上限",
+        "used": 3,
+        "limit": 3,
+        "required_tier": "plus"
+    }))
+    .unwrap();
+    assert_eq!(acc.code, "cloud_account_limit_reached");
 }

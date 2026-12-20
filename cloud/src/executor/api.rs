@@ -10,13 +10,17 @@ pub async fn trigger(
     task_local_id: &str,
 ) -> Result<Trigger> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let task: Option<(String, String, i64)> = sqlx::query_as(
-        "SELECT kind, timezone, schedule_version FROM tasks JOIN tenants ON tenants.id=tasks.tenant_id
+    let task: Option<(String, String, i64, bool)> = sqlx::query_as(
+        "SELECT kind, timezone, schedule_version, paused FROM tasks JOIN tenants ON tenants.id=tasks.tenant_id
          WHERE tenant_id=? AND device_id=? AND local_id=? AND executor='cloud' AND enabled=1 AND tenants.status='active'",
     ).bind(tenant.0).bind(device).bind(task_local_id).fetch_optional(&mut *tx).await?;
-    let Some((kind, timezone, version)) = task else {
+    let Some((kind, timezone, version, paused)) = task else {
         return Ok(Trigger::NotCloud);
     };
+    if paused {
+        // 到期降级暂停中：不排作业、不占额度；续费或选择保留项后解除
+        return Ok(Trigger::Paused);
+    }
     let now = Utc::now().timestamp();
     let day = today_in(&timezone);
     let existing: Option<(String,String)>=sqlx::query_as(
@@ -39,20 +43,22 @@ pub async fn trigger(
             }
         }
     } else {
-        let (start, end) = crate::quota::day_window(&timezone, now);
-        let used = crate::quota::cloud_runs_used_in(&mut tx, tenant, start, end).await?;
+        // 额度按租户统一计量时区核算（方案 §4.2），与任务自己的调度时区无关
+        let win = crate::usage::window_in(&mut tx, now).await?;
+        let used = crate::usage::used_in(&mut tx, tenant, &win).await?;
         let limit = crate::quota::effective_limits_in(&mut tx, tenant, now)
             .await?
             .cloud_runs;
         if used >= limit {
             return Ok(Trigger::QuotaFull);
         }
+        let job_id = new_id();
         sqlx::query(
             "INSERT INTO cloud_jobs (id,tenant_id,device_id,task_local_id,kind,business_day,slot,
             run_at,trigger,updated_at,created_at,schedule_version,scheduled_at)
             VALUES (?,?,?,?,?,?,-1,?,'web',?,?,?,?)",
         )
-        .bind(new_id())
+        .bind(&job_id)
         .bind(tenant.0)
         .bind(device)
         .bind(task_local_id)
@@ -65,6 +71,8 @@ pub async fn trigger(
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        // 预留与作业创建在同一事务里完成，唯一约束防重复预留
+        crate::usage::reserve(&mut tx, tenant, &job_id, &win, now).await?;
     }
     tx.commit().await?;
     Ok(Trigger::Queued)

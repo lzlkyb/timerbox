@@ -141,6 +141,12 @@
 .confirm-dialog .cloud-login-card { text-align: start; }
 .confirm-dialog .cloud-login-card > p { margin: 6px 0 12px; }
 .confirm-list { display: grid; gap: 6px; margin: 6px 0 20px; padding-inline-start: 18px; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.55; }
+.quota-dialog .cloud-login-card > p { margin-bottom: 12px; }
+.quota-usage { display: grid; gap: 6px; margin: 0 0 14px; }
+.quota-usage span { color: var(--text-2); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.quota-usage strong { color: var(--text); }
+.quota-bar { height: 8px; overflow: hidden; border-radius: 999px; background: var(--surface-2); }
+.quota-bar i { display: block; height: 100%; border-radius: inherit; background: var(--warn, #d97706); }
 @media (prefers-reduced-motion: no-preference) {
   .location-dialog[open] { animation: location-in 160ms var(--ease-out); }
   @keyframes location-in { from { opacity: 0; transform: translateY(6px); } }

@@ -206,6 +206,39 @@ pub fn limits_for(tier: Tier, enabled: bool) -> Limits {
     tier.limits()
 }
 
+/// 通知渠道权限：Webhook 只对付费档（Starter 及以上）与历史档开放（方案 §3.2）。
+/// 开关关闭时 Free 视为允许旧行为（沿用存量配置），打开后 Free 不再新增 Webhook。
+pub async fn webhook_allowed(pool: &SqlitePool, tenant: TenantId) -> Result<bool> {
+    let on = enabled(pool).await?;
+    if !on {
+        return Ok(true);
+    }
+    let now = chrono::Utc::now().timestamp();
+    let mut conn = pool.acquire().await?;
+    let limit = effective_limits_in(&mut conn, tenant, now).await?;
+    Ok(limit.webhook)
+}
+
+/// 多账号批量创建与错峰权限：Plus 及以上（方案 §3.2）。
+/// 开关关闭时不拦截（灰度前保持旧行为）。
+pub async fn batch_create_allowed(pool: &SqlitePool, tenant: TenantId) -> Result<bool> {
+    let on = enabled(pool).await?;
+    if !on {
+        return Ok(true);
+    }
+    let now = chrono::Utc::now().timestamp();
+    let mut conn = pool.acquire().await?;
+    let limit = effective_limits_in(&mut conn, tenant, now).await?;
+    Ok(limit.batch_create)
+}
+
+/// 明细日志保留天数（按有效档位；开关关闭时 Free 按 7 天）。
+pub async fn log_retention_days(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<i64> {
+    let mut conn = pool.acquire().await?;
+    let limit = effective_limits_in(&mut conn, tenant, now).await?;
+    Ok(limit.log_retention_days.max(1))
+}
+
 /// 会员开关是否打开。
 pub async fn enabled_in(conn: &mut SqliteConnection) -> Result<bool> {
     let v: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")

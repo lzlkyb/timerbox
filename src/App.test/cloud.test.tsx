@@ -260,6 +260,48 @@ describe("云端控制面", () => {
     expect(host.textContent).toContain("改由云端执行");
   });
 
+  it("会员开关打开时注册页展示新免费额度与注册赠送，注册成功后明确提示已赠送 1 个月 Starter", async () => {
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
+    backend.cloud = cloudState({ default_is_placeholder: false });
+    backend.cloudMeta = { membership_enabled: true };
+    backend.registerGift = {
+      granted: true,
+      tier: "starter",
+      tier_name: "Starter",
+      tier_subtitle: "轻享版",
+      months: 1,
+      end_at: 1_800_604_800,
+      active: true,
+    };
+    mocks.invoke.mockImplementation((name, args) => {
+      if (name === "test_cloud") return Promise.resolve({ ...meta, register_open: true, membership_enabled: true });
+      return answer(name, args);
+    });
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>(".expand-task"), "展开设置");
+    await act(async () => { input('input[aria-label="由云端执行"]').click(); });
+    await settle();
+
+    await click("注册新账号");
+    const card = host.querySelector(".cloud-login-card")!;
+    expect(card.textContent).toContain("免费套餐：1 个云端任务 · 3 个云端账号 · 每天 30 次云端执行");
+    expect(card.textContent).toContain("新用户注册赠送 1 个月 Starter 会员（轻享版）");
+    expect(card.textContent).not.toContain("10 个任务");
+
+    await type(card.querySelector<HTMLInputElement>('input[type="email"]')!, "gift@example.com");
+    await click("发送验证码");
+    await type(card.querySelector<HTMLInputElement>('input[placeholder="6 位数字"]')!, "112233");
+    await type(card.querySelector<HTMLInputElement>('input[type="password"]')!, "password-123");
+    await act(async () => { card.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
+    await click("注册并继续");
+
+    expect(argsOf("cloud_register")).toMatchObject({ email: "gift@example.com", terms: true });
+    // 注册成功提示：既在云端状态消息里，也通过全局 toast 在切换任务后继续可见
+    expect(toast()).toContain("注册成功，已赠送 1 个月 Starter 会员（轻享版）");
+    // 任务照常完成云端切换（赠礼提示覆盖了切云端的提示，但切换本身没有被打断）
+    expect(host.textContent).toContain("云端执行");
+  });
+
   it("云端未开放注册时不显示注册入口", async () => {
     backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
     await mount();
@@ -749,5 +791,63 @@ describe("由云端执行", () => {
     await click("连接");
     expect(host.textContent).not.toContain("设备已被吊销过");
     expect(host.textContent).toContain("已连接");
+  });
+
+  it("套餐名额已满：切云端前拦下，弹窗展示当前占用并可去管理名额，任务留在本地", async () => {
+    backend.config = config({ accounts: [account] });
+    backend.cloud = cloudState({ paired: true, logged_in: true });
+    backend.cloudQuota = {
+      code: "cloud_task_limit_reached",
+      error: "云端任务已达当前套餐上限（1 个），可切换回本地、删除任务或升级会员",
+      used: 2,
+      limit: 1,
+      required_tier: "starter",
+    };
+    await mount();
+    await expandZepp();
+
+    await flip();
+    await click("确认切换到云端");
+
+    const dialog = host.querySelector('.location-dialog[open], [role="dialog"][aria-label="云端名额已满"]') ?? host.querySelector('[aria-label="云端名额已满"]');
+    expect(host.textContent).toContain("云端任务名额已满");
+    expect(host.textContent).toContain("当前占用 2 / 1");
+    expect(host.textContent).toContain("Starter（轻享版）");
+    expect(button("继续本地执行")).toBeDefined();
+    expect(button("管理名额")).toBeDefined();
+    expect(button("升级会员")).toBeDefined();
+    // 预检拦下了，没有发切换请求，开关也没动
+    expect(calls("check_cloud_quota")).toHaveLength(1);
+    expect(calls("set_task_cloud")).toHaveLength(0);
+    expect(cloudSwitch().checked).toBe(false);
+    expect(alerts()).toEqual([]);
+    expect(dialog).not.toBeNull();
+
+    // 继续本地执行：关掉弹窗，任务仍按本地执行
+    await click("继续本地执行");
+    expect(host.textContent).not.toContain("云端任务名额已满");
+    expect(cloudSwitch().checked).toBe(false);
+    expect(button("执行")?.disabled).toBe(false);
+
+    // 再切一次，点「管理名额」跳到云端中心
+    await flip();
+    await click("确认切换到云端");
+    await click("管理名额");
+    expect(host.querySelector("#view-cloud")).not.toBeNull();
+    expect(host.textContent).not.toContain("云端任务名额已满");
+  });
+
+  it("平台预检没有超限：照常切到云端", async () => {
+    backend.config = config({ accounts: [account] });
+    backend.cloud = cloudState({ paired: true, logged_in: true });
+    await mount();
+    await expandZepp();
+
+    await flip();
+    await click("确认切换到云端");
+
+    expect(calls("check_cloud_quota")).toHaveLength(1);
+    expect(argsOf("set_task_cloud")).toEqual({ id: "zepp-step", enabled: true });
+    expect(host.textContent).not.toContain("云端任务名额已满");
   });
 });

@@ -35,6 +35,7 @@ export interface CloudCtl {
     code: string,
     password: string,
     terms: boolean,
+    referralCode?: string,
   ) => Promise<CloudState>;
   /** 请求发送找回密码验证码，返回服务器提示语 */
   sendResetCode: (email: string) => Promise<string>;
@@ -293,13 +294,20 @@ export function useCloud(): CloudCtl {
     code: string,
     password: string,
     terms: boolean,
+    referralCode?: string,
   ): Promise<CloudState> {
     setBusy(true);
     setMsg(null);
     try {
-      const s = await api.cloudRegister({ email, code, password, terms });
+      const s = await api.cloudRegister({ email, code, password, terms, referralCode });
       setCloud(s);
-      setMsg({ kind: "success", text: s.paired ? "已注册并连接这台设备" : "已注册并登录云端账号" });
+      // 注册成功后明确告知赠送的会员（方案 §9.3）；旧服务端没有 register_gift 字段时只报注册成功
+      const base = s.paired ? "已注册并连接这台设备" : "已注册并登录云端账号";
+      const gift = s.register_gift;
+      setMsg({
+        kind: "success",
+        text: gift?.granted ? `${base}，已赠送 ${gift.months} 个月 ${gift.tier_name} 会员` : base,
+      });
       return s;
     } catch (e) {
       setMsg({ kind: "error", text: String(e) });

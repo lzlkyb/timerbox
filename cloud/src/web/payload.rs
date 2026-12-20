@@ -19,6 +19,7 @@ pub(super) struct TaskJson {
     pub(super) name: String,
     pub(super) executor: String,
     pub(super) enabled: bool,
+    pub(super) paused: bool,
     pub(super) updated_at: i64,
 }
 

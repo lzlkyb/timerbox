@@ -19,6 +19,11 @@ struct Candidate {
 pub(super) async fn claim_due(pool: &SqlitePool, limit: usize) -> Result<Vec<Job>> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = Utc::now().timestamp();
+    // 排队作业真正开始前重新核对会员资格（方案 §4.2）：到期降级后超出新额度的排队作业
+    // 不启动并幂等释放预留；已经开始的作业不在此列。
+    if let Err(e) = crate::usage::trim_queue_to_limit(&mut tx, now).await {
+        tracing::warn!("排队作业资格核对失败: {e:#}");
+    }
     let mut busy: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT tenant_id, coalesce(worker_site,''), coalesce(worker_account,'')
          FROM cloud_jobs WHERE status='running' LIMIT 4",
@@ -30,7 +35,7 @@ pub(super) async fn claim_due(pool: &SqlitePool, limit: usize) -> Result<Vec<Job
     while jobs.len() < limit && busy.len() < MAX_CONCURRENCY {
         let page: Vec<Candidate> = sqlx::query_as(
             "SELECT j.*, j.rowid as row_key,t.timezone, c.origin, coalesce(c.account_key,c.fingerprint) AS account_key,
-                    coalesce(t.enabled AND t.executor='cloud' AND j.kind=t.kind
+                    coalesce(t.enabled AND t.paused=0 AND t.executor='cloud' AND j.kind=t.kind
                     AND j.schedule_version=t.schedule_version,0) AS valid
              FROM cloud_jobs j JOIN tenants u ON u.id=j.tenant_id AND u.status='active'
              LEFT JOIN tasks t ON t.tenant_id=j.tenant_id AND t.device_id=j.device_id AND t.local_id=j.task_local_id
@@ -50,8 +55,18 @@ pub(super) async fn claim_due(pool: &SqlitePool, limit: usize) -> Result<Vec<Job
             cursor = (j.run_at, row.row_key);
             if !row.valid || row.timezone.as_deref().map(today_in).as_ref() != Some(&j.business_day)
             {
-                sqlx::query("UPDATE cloud_jobs SET status='failed', detail='计划已变更、暂停或过期，已跳过', updated_at=? WHERE id=? AND status='queued'")
-                    .bind(now).bind(&j.id).execute(&mut *tx).await?;
+                let changed = sqlx::query("UPDATE cloud_jobs SET status='failed', detail='计划已变更、暂停或过期，已跳过', updated_at=? WHERE id=? AND status='queued'")
+                    .bind(now).bind(&j.id).execute(&mut *tx).await?.rows_affected();
+                if changed == 1 {
+                    // 从未启动的排队作业被跳过：对应额度预留幂等释放（方案 §4.1）
+                    crate::usage::release(
+                        &mut tx,
+                        crate::models::TenantId(j.tenant_id),
+                        &j.id,
+                        now,
+                    )
+                    .await?;
+                }
                 tracing::warn!(
                     "作业 {} 跳过：计划已变更、暂停或过期（tenant={} task={} day={} slot={} run_at={}）",
                     j.id,
@@ -130,7 +145,7 @@ pub(super) async fn claim_due(pool: &SqlitePool, limit: usize) -> Result<Vec<Job
 async fn deadline(pool: &SqlitePool, now: i64) -> Result<Duration> {
     let next: Option<i64> = sqlx::query_scalar(
         "SELECT min(due) FROM (
-            SELECT min(next_run_at) AS due FROM tasks WHERE executor='cloud' AND enabled=1
+            SELECT min(next_run_at) AS due FROM tasks WHERE executor='cloud' AND enabled=1 AND paused=0
               AND device_id IS NOT NULL AND next_run_at IS NOT NULL
             UNION ALL SELECT min(run_at) FROM cloud_jobs WHERE status='queued' AND run_at>?
         )",
@@ -158,7 +173,7 @@ pub async fn run_forever(state: Arc<crate::state::AppState>) {
             }
             let due: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM tasks WHERE executor='cloud'
-                 AND enabled=1 AND device_id IS NOT NULL AND next_run_at<=?)",
+                 AND enabled=1 AND paused=0 AND device_id IS NOT NULL AND next_run_at<=?)",
             )
             .bind(now)
             .fetch_one(&state.pool)

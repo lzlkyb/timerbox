@@ -31,6 +31,9 @@ pub struct Task {
     pub connection_local_id: Option<String>,
     pub cloud_capable: bool,
     pub updated_at: i64,
+    /// 会员到期降级后被服务端暂停（只影响云端执行，配置与凭据保留）
+    #[serde(default)]
+    pub paused: bool,
     /// 任务属于哪台设备（网页触发时要按设备排队）
     pub device_id: Option<i64>,
     /// 来自 tasks 与 devices 的 join，看板上区分是哪台电脑的任务

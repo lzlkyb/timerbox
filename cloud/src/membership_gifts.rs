@@ -9,6 +9,7 @@
 //! - 赠送不创建订单、不扣款、不占首购资格；入账后写站内通知（由 `grant_batch` 完成）。
 
 use anyhow::Result;
+use serde_json::{Value, json};
 use sqlx::SqlitePool;
 
 use crate::membership::{self, Tier};
@@ -206,6 +207,34 @@ pub async fn grant_register_gift(pool: &SqlitePool, tenant: TenantId, _now: i64)
     } else {
         Ok(false)
     }
+}
+
+/// 某租户是否拿到过注册赠礼（`register_gift_2026` 批次），以及对应档位、时长与到期时间。
+/// 没有发放记录返回 `None`。供 `/api/app/membership` 与注册响应共用。
+pub async fn register_gift_value(pool: &SqlitePool, tenant: TenantId, now: i64) -> Option<Value> {
+    let row: Option<(String, i64, i64)> = sqlx::query_as(
+        "SELECT tier, months, ends_at FROM membership_grants \
+         WHERE tenant_id = ? AND batch_key = ? AND status = 'granted' \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(tenant.0)
+    .bind(REGISTER_BATCH)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    row.map(|(tier_raw, months, end_at)| {
+        let t = Tier::from_plan(&tier_raw).unwrap_or(REGISTER_TIER);
+        json!({
+            "granted": true,
+            "tier": t.as_str(),
+            "tier_name": t.display_name(),
+            "tier_subtitle": t.subtitle(),
+            "months": months,
+            "end_at": end_at,
+            "active": end_at > now,
+        })
+    })
 }
 
 /// 首发赠送批次进度（管理端概览用）。

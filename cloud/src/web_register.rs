@@ -36,16 +36,20 @@ struct RegisterView {
     csrf: String,
     email: String,
     code: String,
+    /// 老用户推荐码（方案 §3.11，来自推荐链接的 `?ref=` 或手动填写）
+    referral: String,
     error: String,
     message: String,
     /// 明文连接时为 true，页面上提醒「密码会明文传输」。
     insecure: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn view(
     csrf: String,
     email: String,
     code: String,
+    referral: String,
     error: String,
     message: String,
     insecure: bool,
@@ -54,6 +58,7 @@ fn view(
         csrf,
         email,
         code,
+        referral,
         error,
         message,
         insecure,
@@ -78,6 +83,7 @@ async fn register_form(
         csrf,
         String::new(),
         q.code.unwrap_or_default(),
+        q.referral.unwrap_or_default(),
         String::new(),
         String::new(),
         insecure,
@@ -88,6 +94,9 @@ async fn register_form(
 struct CodeQuery {
     #[serde(default)]
     code: Option<String>,
+    /// 老用户推荐码：推荐链接 `/register?ref=CODE` 带入（方案 §3.11）
+    #[serde(default, alias = "ref")]
+    referral: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +104,8 @@ struct SendCodeForm {
     #[serde(rename = "_csrf")]
     csrf: String,
     email: String,
+    #[serde(default)]
+    referral: String,
 }
 
 async fn send_code(
@@ -112,6 +123,7 @@ async fn send_code(
             csrf,
             form.email,
             String::new(),
+            form.referral,
             String::new(),
             "验证码已发送，10 分钟内有效。没收到请检查垃圾邮件；如果这个邮箱已经注册过，不会收到验证码，请直接登录或找回密码。".into(),
             insecure,
@@ -124,6 +136,7 @@ async fn send_code(
                     csrf,
                     email: form.email,
                     code: String::new(),
+                    referral: form.referral,
                     error: e.message(),
                     message: String::new(),
                     insecure,
@@ -146,12 +159,16 @@ struct RegisterForm {
     #[serde(default)]
     password_confirm: String,
     code: String,
+    /// 老用户推荐码（可选；无效或不符合条件时不阻止注册）
+    #[serde(default)]
+    referral: String,
     #[serde(default)]
     terms: Option<String>,
 }
 
 async fn register(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     IsInsecure(insecure): IsInsecure,
     Csrf(csrf): Csrf,
     Form(form): Form<RegisterForm>,
@@ -160,13 +177,16 @@ async fn register(
         return Ok((StatusCode::BAD_REQUEST, "页面已过期，请刷新后重试").into_response());
     }
     let email = auth::normalize_email(&form.email);
-    let tenant = match registration::register_account(
+    let signup_ip = ip.map(|a| a.to_string());
+    let tenant = match registration::register_account_with(
         &state,
         &form.email,
         &form.code,
         &form.password,
         &form.password_confirm,
         form.terms.as_deref() == Some("on"),
+        Some(form.referral.as_str()),
+        signup_ip.as_deref(),
     )
     .await
     {
@@ -179,6 +199,7 @@ async fn register(
                 csrf,
                 email,
                 String::new(),
+                form.referral,
                 e.message(),
                 String::new(),
                 insecure,

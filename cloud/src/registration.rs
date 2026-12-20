@@ -334,6 +334,32 @@ pub async fn register_account(
     password_confirm: &str,
     terms_accepted: bool,
 ) -> Result<crate::models::TenantId, RegisterError> {
+    register_account_with(
+        state,
+        raw_email,
+        code,
+        password,
+        password_confirm,
+        terms_accepted,
+        None,
+        None,
+    )
+    .await
+}
+
+/// 带推荐码（与注册来源 IP）的注册（方案 §3.11 / §8）：
+/// 推荐码可选，无效或不符合条件时照常建号、只是不建立推荐关系，绝不阻止普通注册。
+#[allow(clippy::too_many_arguments)]
+pub async fn register_account_with(
+    state: &AppState,
+    raw_email: &str,
+    code: &str,
+    password: &str,
+    password_confirm: &str,
+    terms_accepted: bool,
+    referral_code: Option<&str>,
+    signup_ip: Option<&str>,
+) -> Result<crate::models::TenantId, RegisterError> {
     if !is_open(state).await {
         return Err(RegisterError::Closed);
     }
@@ -381,12 +407,26 @@ pub async fn register_account(
     {
         tracing::warn!("注册审计记录失败: {e:#}");
     }
+    let now = Utc::now().timestamp();
     // 新用户注册福利：会员开关打开时自动赠 1 个月 Starter（幂等；失败只记日志，不影响注册结果）。
-    if let Err(e) =
-        crate::membership_gifts::grant_register_gift(&state.pool, tenant, Utc::now().timestamp())
-            .await
-    {
+    if let Err(e) = crate::membership_gifts::grant_register_gift(&state.pool, tenant, now).await {
         tracing::warn!("注册赠送失败 {email}: {e:#}");
+    }
+    // 老用户推荐关系（方案 §3.11）：推荐码可选，失败只记日志、不影响注册结果。
+    if let Some(ref_code) = referral_code.map(str::trim).filter(|c| !c.is_empty()) {
+        match crate::membership_referral::bind_on_register(
+            &state.pool,
+            tenant,
+            ref_code,
+            signup_ip,
+            now,
+        )
+        .await
+        {
+            Ok(true) => tracing::info!("推荐关系已绑定: invitee={email}"),
+            Ok(false) => tracing::info!("注册携带的推荐码未建立关系（无效或不符合条件）: {email}"),
+            Err(e) => tracing::warn!("绑定推荐关系失败 {email}: {e:#}"),
+        }
     }
     tracing::info!("自助注册成功: {email}");
     Ok(tenant)

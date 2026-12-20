@@ -40,11 +40,14 @@ interface Props {
   active: boolean;
   cloud: CloudCtl;
   onViewCloudTasks?: () => void;
+  /** 从任务卡超额引导跳来的原任务：付款/兑换到账后回到它继续操作 */
+  returnTask?: { id: string; name: string } | null;
+  onReturnTask?: () => void;
   /** 会员中心操作结果的全局提示（成功/失败） */
   onNotify?: (msg: string, tone?: "info" | "error") => void;
 }
 
-export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNotify }: Props) {
+export default function CloudCenterView({ active, cloud, onViewCloudTasks, returnTask, onReturnTask, onNotify }: Props) {
   const state = cloud.cloud;
   const dashboard = state?.account_email && cloud.dashboard?.email !== state.account_email ? null : cloud.dashboard;
   const adminReady = dashboard?.is_admin === true && dashboard.admin_api === true;
@@ -163,7 +166,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
       {!state ? <div className="panel cloud-center-empty" role="status">
         {cloud.msg?.text || "正在读取云端连接状态…"} <button className="btn btn-ghost btn-sm" onClick={cloud.reload}>重新读取</button>
       </div> : showLogin || !state.paired ? (
-        active && <CloudAccess cloud={cloud} expired={needsLogin} onConnected={() => {
+        active && <CloudAccess cloud={cloud} expired={needsLogin} onNotice={(text) => onNotify?.(text)} onConnected={() => {
           setError("");
           if (needsLogin) void refresh();
         }} />
@@ -215,6 +218,8 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
                   onChanged={async () => {
                     await cloud.refreshDashboard();
                   }}
+                  returnTaskName={returnTask?.name ?? null}
+                  onReturnTask={onReturnTask}
                   notify={(text) => onNotify?.(text)}
                 />
               )}
@@ -224,7 +229,9 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
                 <button className="panel cloud-stat" onClick={() => selectSection("jobs")}>
                   <span>{quota ? "今日云端用量" : "近期云端作业"}</span>
                   <strong>{quota ? quota.used + " / " + quota.limit : jobs.length}</strong>
-                  <small>{quota ? (quota.timezone === "Asia/Shanghai" ? "按北京时间统计" : quota.timezone) : "查看作业与重试"}</small>
+                  <small>{quota
+                    ? `${quota.timezone === "Asia/Shanghai" ? "按北京时间统计" : "按 " + quota.timezone + " 统计"}${quota.reset_at ? ` · ${time(quota.reset_at)} 重置` : ""}`
+                    : "查看作业与重试"}</small>
                 </button>
               </div>
               <div className="panel cloud-list cloud-issues">

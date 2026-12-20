@@ -15,6 +15,8 @@ import {
   setupAppTest,
   settle,
   type,
+  zepp,
+  config,
 } from "./harness";
 
 setupAppTest();
@@ -181,6 +183,91 @@ describe("会员中心（云端中心概览）", () => {
     expect(page.textContent).not.toContain("首购特价 · 首单月付");
   });
 
+  it("会员卡展示注册赠礼来源与累计成果，通知记录里可查看补偿记录与有效期变化明细", async () => {
+    const giftEnd = Math.floor(Date.now() / 1000) + 25 * 86_400;
+    const withExtras = status({
+      tier: "starter",
+      name: "Starter",
+      subtitle: "轻享版",
+      status: "active",
+      current_period_end: giftEnd,
+      subscription_tier: "starter",
+      subscription_source: "grant",
+      subscription_source_ref: "register_gift_2026:2",
+      achievements: { today_done: 3, total_success: 128, hosted_tasks: 2, streak_days: 9, timezone: "Asia/Shanghai" },
+      register_gift: {
+        granted: true,
+        tier: "starter",
+        tier_name: "Starter",
+        tier_subtitle: "轻享版",
+        months: 1,
+        end_at: giftEnd,
+        active: true,
+      },
+    });
+    loggedIn({ membership: withExtras });
+    backend.membershipPlans = plans();
+    backend.membershipStatus = withExtras;
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    backend.membershipHistory = [
+      { id: 7, kind: "grant", label: "新用户注册赠送", tier: "starter", tier_name: "Starter", days: 30, old_end_at: null, new_end_at: giftEnd, created_at: 1_700_000_000 },
+      { id: 8, kind: "compensation", label: "故障补偿", tier: "plus", tier_name: "Plus", days: 30, old_end_at: giftEnd, new_end_at: giftEnd + 30 * 86_400, created_at: 1_700_001_000 },
+    ];
+    backend.myCompensations = [
+      {
+        batch_id: 4,
+        batch_key: "incident:2:global:1",
+        incident_title: "Step 同步服务中断",
+        tier: "plus",
+        tier_name: "Plus",
+        days: 0,
+        months: 1,
+        ends_at: giftEnd + 30 * 86_400,
+        notified_at: 1_700_001_000,
+        unread: false,
+      },
+    ];
+    await openCloud();
+    const page = host.querySelector("#view-cloud")!;
+    const card = page.querySelector('[aria-label="当前会员"]')!;
+    // 注册赠礼来源与到期日
+    expect(card.textContent).toContain("来源：新用户注册赠送");
+    expect(card.textContent).toContain("注册赠送：已赠送 1 个月 Starter 会员（轻享版）");
+    expect(card.textContent).toContain("不自动扣款");
+    // 累计成果四项
+    const ach = card.querySelector('[aria-label="累计成果"]')!;
+    expect(ach.textContent).toContain("今日云端完成");
+    expect(ach.textContent).toContain("累计成功");
+    expect(ach.textContent).toContain("托管任务");
+    expect(ach.textContent).toContain("连续正常运行");
+    expect(ach.textContent).toContain("9 天");
+    expect(ach.textContent).toContain("128");
+    // 通知记录弹窗：补偿记录 + 有效期变化明细
+    await clickIn(page, "通知记录");
+    const dialog = host.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain("补偿记录");
+    expect(dialog.textContent).toContain("Step 同步服务中断");
+    expect(dialog.textContent).toContain("1 个月 Plus");
+    expect(dialog.textContent).toContain("有效期变化明细");
+    expect(dialog.textContent).toContain("新用户注册赠送");
+    expect(dialog.textContent).toContain("增加 30 天");
+    expect(calls("get_membership_history")).toHaveLength(1);
+    expect(calls("list_my_compensations")).toHaveLength(1);
+  });
+
+  it("旧服务端没有累计成果字段时不渲染累计成果区", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await openCloud();
+    const page = host.querySelector("#view-cloud")!;
+    expect(page.querySelector('[aria-label="累计成果"]')).toBeNull();
+    expect(page.textContent).not.toContain("注册赠送：");
+  });
+
   it("下单后展示支付弹窗，查询到账后刷新会员状态", async () => {
     loggedIn();
     backend.membershipPlans = plans();
@@ -303,6 +390,127 @@ describe("会员中心（云端中心概览）", () => {
     expect(page).toContain("生效中");
   });
 
+  it("会员到期降级后展示受影响任务并允许选择保留项", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    backend.membershipDowngrade = {
+      tier: "free",
+      tier_name: "Free（免费版）",
+      limit_tasks: 1,
+      cloud_tasks: 3,
+      will_pause: 2,
+      paused_now: 2,
+      over_limit: true,
+      current_period_end: null,
+      tasks: [
+        { local_id: "t0", name: "午后步数同步", kind: "zepp-step", device_id: 1, device_name: "桌面电脑", enabled: true, keep: false, paused: false, kept: true },
+        { local_id: "t1", name: "早安打卡", kind: "site-checkin", device_id: 1, device_name: "桌面电脑", enabled: true, keep: false, paused: true, kept: false },
+        { local_id: "t2", name: "晚间签到", kind: "site-checkin", device_id: 1, device_name: "桌面电脑", enabled: true, keep: false, paused: true, kept: false },
+      ],
+    };
+    await openCloud();
+    const page = host.querySelector("#view-cloud")!;
+    expect(page.textContent).toContain("到期后保留哪些云端任务？");
+    expect(page.textContent).toContain("已暂停 2");
+    expect(page.textContent).toContain("午后步数同步");
+    // 勾选另一个任务：上限 1 个，需先取消已选中的
+    const boxes = [...page.querySelectorAll<HTMLInputElement>(".membership-keep-list input[type=checkbox]")];
+    expect(boxes).toHaveLength(3);
+    expect(boxes[0].checked).toBe(true);
+    expect(boxes[1].disabled).toBe(true);
+    await act(async () => {
+      boxes[0].click();
+    });
+    await settle();
+    expect(boxes[0].checked).toBe(false);
+    expect(boxes[1].disabled).toBe(false);
+    await act(async () => {
+      boxes[1].click();
+    });
+    await settle();
+    await clickIn(page, "保存保留项（已选 1 / 1）");
+    expect(calls("set_membership_keep")).toHaveLength(1);
+    expect(argsOf("set_membership_keep").localIds).toEqual(["t1"]);
+    expect(page.textContent).toContain("已保存保留项");
+  });
+
+  it("未超出上限时不展示降级保留项卡片", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    backend.membershipDowngrade = {
+      tier: "free",
+      tier_name: "Free（免费版）",
+      limit_tasks: 1,
+      cloud_tasks: 1,
+      will_pause: 0,
+      paused_now: 0,
+      over_limit: false,
+      current_period_end: null,
+      tasks: [
+        { local_id: "t0", name: "午后步数同步", kind: "zepp-step", device_id: 1, device_name: "桌面电脑", enabled: true, keep: false, paused: false, kept: true },
+      ],
+    };
+    await openCloud();
+    expect(host.querySelector("#view-cloud")!.textContent).not.toContain("到期后保留哪些云端任务？");
+  });
+
+  it("会员到期后展示配置与凭据保留截止时间，超过 30 天提示保留期结束", async () => {
+    const expired = Math.floor(Date.now() / 1000) - 3600;
+    const keepUntil = expired + 30 * 86_400;
+    const expiredStatus = status({
+      tier: "free", name: "Free", subtitle: "免费版",
+      current_period_end: expired, subscription_tier: null, subscription_source: null,
+    });
+    loggedIn({ membership: expiredStatus });
+    backend.membershipPlans = plans();
+    backend.membershipStatus = expiredStatus;
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    backend.membershipDowngrade = {
+      tier: "free", tier_name: "Free（免费版）", limit_tasks: 1, cloud_tasks: 1,
+      will_pause: 0, paused_now: 0, over_limit: false,
+      current_period_end: null, expired_at: expired, keep_until: keepUntil, within_keep_window: true,
+      tasks: [],
+    };
+    await openCloud();
+    let text = host.querySelector("#view-cloud")!.textContent ?? "";
+    expect(text).toContain("会员已到期");
+    expect(text).toContain("配置与凭据保留至");
+    expect(text).toContain("还剩 30 天");
+    expect(text).toContain("续费即可恢复");
+  });
+
+  it("会员到期超过 30 天后提示保留期已结束", async () => {
+    const expired = Math.floor(Date.now() / 1000) - 31 * 86_400;
+    const keepUntil = expired + 30 * 86_400;
+    const expiredStatus = status({
+      tier: "free", name: "Free", subtitle: "免费版",
+      current_period_end: expired, subscription_tier: null, subscription_source: null,
+    });
+    loggedIn({ membership: expiredStatus });
+    backend.membershipPlans = plans();
+    backend.membershipStatus = expiredStatus;
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    backend.membershipDowngrade = {
+      tier: "free", tier_name: "Free（免费版）", limit_tasks: 1, cloud_tasks: 1,
+      will_pause: 0, paused_now: 0, over_limit: false,
+      current_period_end: null, expired_at: expired, keep_until: keepUntil, within_keep_window: false,
+      tasks: [],
+    };
+    await openCloud();
+    const text = host.querySelector("#view-cloud")!.textContent ?? "";
+    expect(text).toContain("会员已到期超过 30 天");
+    expect(text).toContain("保留期已于");
+    expect(text).toContain("超出 Free 上限的配置不再保留");
+  });
+
   it("旧服务端没有 membership 字段时不渲染会员中心，也不发会员请求", async () => {
     loggedIn({ membership: null });
     await openCloud();
@@ -311,6 +519,143 @@ describe("会员中心（云端中心概览）", () => {
     expect(page.textContent).toContain("近期异常");
     expect(calls("get_membership_plans")).toHaveLength(0);
     expect(calls("get_membership_status")).toHaveLength(0);
+  });
+
+  it("Plus 会员卡展示工作日 48 小时内响应，Free 不展示", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status({
+      tier: "plus", name: "Plus", subtitle: "个人版", status: "active",
+      current_period_end: Math.floor(Date.now() / 1000) + 20 * 86_400,
+      entitlements: {
+        cloud_tasks: 15, cloud_accounts: 20, devices: 3, daily_cloud_runs: 200,
+        log_retention_days: 30, webhook: true, batch_create: true, support_hours: 48,
+      },
+    });
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await openCloud();
+    expect(host.querySelector("#view-cloud")!.textContent).toContain("人工支持：工作日 48 小时内响应");
+  });
+
+  it("额度达到上限：展示恢复时间与处理方式，并可去升级会员", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status({
+      usage: {
+        cloud_tasks: 1,
+        cloud_accounts: 3,
+        devices: 1,
+        daily_cloud_runs: { used: 30, limit: 30, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 },
+      },
+    });
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await openCloud();
+    const page = host.querySelector("#view-cloud")!;
+    const warn = page.querySelector(".membership-usage-warn.is-full")?.textContent ?? "";
+    expect(warn).toContain("已达上限");
+    expect(warn).toContain("今日执行额度已用完");
+    expect(warn).toContain("重置");
+    expect(warn).toContain("云端任务已达上限（1/1）");
+    expect(warn).toContain("可切回本地或删除不用的任务，或升级会员");
+    // 已达到上限的项不再重复计入「80% 以上」温和提示
+    expect(page.querySelectorAll(".membership-usage-warn")).toHaveLength(1);
+    // 点「升级会员」直接切到套餐比较
+    await clickIn(page.querySelector(".membership-usage-warn.is-full")!, "升级会员");
+    expect(page.textContent).toContain("选择套餐");
+  });
+
+  it("从任务卡超额引导跳到云端中心：付款到账后回到原任务并提示", async () => {
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }], tasks: [{ ...zepp }] });
+    backend.cloud = cloudState({ paired: true, logged_in: true, account_email: "lin@example.com", device_id: 1 });
+    backend.cloudQuota = {
+      code: "cloud_task_limit_reached",
+      error: "云端任务已达当前套餐上限（1 个）",
+      used: 1,
+      limit: 1,
+      required_tier: "starter",
+    };
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>(".expand-task"), "展开设置");
+    await act(async () => { input('input[aria-label="由云端执行"]').click(); });
+    await settle();
+    await clickIn(host, "确认切换到云端");
+    expect(host.textContent).toContain("云端任务名额已满");
+    await clickIn(host, "升级会员");
+    expect(host.querySelector("#view-cloud")).not.toBeNull();
+    // 在云端中心下单并在付款后点「我已完成付款」→ 到账后自动回到原任务
+    await clickIn(host.querySelector("#view-cloud")!, "升级会员");
+    await clickIn(host.querySelector("#view-cloud")!, "订阅 Plus");
+    backend.membershipOrderStatus = "paid";
+    const dialog = [...host.querySelectorAll("dialog[open]")].find((d) => d.textContent?.includes("我已完成付款"))!;
+    await clickIn(dialog, "我已完成付款");
+    await settle();
+    const toast = host.querySelector(".toast")?.textContent ?? "";
+    expect(toast).toContain("已回到「刷步」继续操作");
+  });
+
+  it("订单记录可申请退款：显示 7 天未使用资格，提交后显示处理中与申诉记录", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    backend.membershipOrders = [order({ order_no: "TB000901", status: "paid", paid_at: Math.floor(Date.now() / 1000) - 3600 })];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await openCloud();
+    const page = host.querySelector("#view-cloud")!;
+    await clickIn(page, "订单记录");
+    const orders = host.querySelector(".membership-orders")!;
+    expect(orders.textContent).toContain("申请退款");
+    await clickIn(orders, "申请退款");
+    const dialog = host.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain("退款申请");
+    expect(dialog.textContent).toContain("TB000901");
+    // 资格预检结果展示
+    expect(dialog.textContent).toContain("7 天内未使用，符合全额退款条件");
+    await clickIn(dialog, "提交退款申请");
+    expect(calls("submit_billing_appeal")).toHaveLength(1);
+    expect(argsOf("submit_billing_appeal")).toMatchObject({ kind: "refund_request", orderNo: "TB000901" });
+    expect(host.querySelector("dialog[open]")).toBeNull();
+    expect(host.textContent).toContain("退款申请已提交");
+    // 申诉记录列表与订单上的处理中标记
+    const appeals = host.querySelector(".membership-appeals")!;
+    expect(appeals.textContent).toContain("我的申诉与退款申请");
+    expect(appeals.textContent).toContain("待处理");
+    expect(host.querySelector(".membership-orders")!.textContent).toContain("退款申请处理中");
+  });
+
+  it("已付款但未到账：至少填一项联系方式，提交后进入申诉记录", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await openCloud();
+    await clickIn(host.querySelector("#view-cloud")!, "订单记录");
+    await clickIn(host.querySelector(".membership-orders")!, "已付款但未到账？");
+    let dialog = host.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain("已付款但未到账");
+    // 什么都不填 → 本地拦截
+    await clickIn(dialog, "提交申诉");
+    expect(calls("submit_billing_appeal")).toHaveLength(0);
+    expect(dialog.textContent).toContain("请填写支付宝交易号或付款时间");
+    const fields = [...dialog.querySelectorAll<HTMLInputElement>("input")];
+    await type(fields[0], "2026122022001456151613130888");
+    await type(fields[1], "2026-12-20 10:05");
+    await clickIn(dialog, "提交申诉");
+    expect(calls("submit_billing_appeal")).toHaveLength(1);
+    expect(argsOf("submit_billing_appeal")).toMatchObject({
+      kind: "not_credited",
+      tradeNo: "2026122022001456151613130888",
+      paidAt: "2026-12-20 10:05",
+    });
+    expect(host.textContent).toContain("已提交付款申诉");
+    expect(host.querySelector(".membership-appeals")!.textContent).toContain("2026122022001456151613130888");
   });
 });
 
@@ -392,6 +737,26 @@ describe("管理端会员运营分区", () => {
     expect(argsOf("admin_run_launch_gift", 1).dryRun).toBe(false);
   });
 
+  it("会员管理可设置每日执行计量时区，无效时区被拒", async () => {
+    await openAdmin({ usage_timezone: "Asia/Shanghai" });
+    await section("会员管理");
+    const panel = host.querySelector("#cloud-admin-membership")!;
+    expect(panel.textContent).toContain("计量时区");
+    expect(panel.textContent).toContain("Asia/Shanghai");
+    const input = panel.querySelector<HTMLInputElement>('input[placeholder="Asia/Shanghai"]')!;
+    await type(input, "Beijing");
+    await clickIn(panel, "保存计量时区");
+    expect(host.querySelector(".cloud-msg-error")?.textContent ?? "").toContain("时区名无效");
+    expect(calls("admin_set_usage_timezone")).toHaveLength(1);
+    expect(backend.cloudAdmin?.usage_timezone).toBe("Asia/Shanghai");
+    await type(input, "America/New_York");
+    await clickIn(panel, "保存计量时区");
+    expect(calls("admin_set_usage_timezone")).toHaveLength(2);
+    expect(argsOf("admin_set_usage_timezone", 1).timezone).toBe("America/New_York");
+    expect(backend.cloudAdmin?.usage_timezone).toBe("America/New_York");
+    expect(host.querySelector("#cloud-admin-membership")!.textContent).toContain("America/New_York");
+  });
+
   it("平台设置里可以打开会员开关", async () => {
     await openAdmin();
     await section("平台设置");
@@ -456,6 +821,134 @@ describe("管理端会员运营分区", () => {
     expect(argsOf("admin_record_refund").amountCents).toBe(1997);
     expect(argsOf("admin_record_refund").channelRefundNo).toBe("ALI123");
     expect(host.querySelector('dialog[open]')).toBeNull();
+  });
+
+  it("申诉处理：通过退款申请调用退款接口，驳回必须填说明", async () => {
+    backend.adminOrders = [];
+    backend.adminUnmatched = [];
+    backend.adminAppeals = [
+      {
+        id: 11, tenant_id: 2, email: "lin@example.com", kind: "refund_request", order_no: "TB000901",
+        trade_no: "", paid_at: "", reason: "拍错了", eligible: true, status: "pending",
+        admin_note: "", refund_no: "", created_at: 1_800_000_000, updated_at: 1_800_000_000, resolved_at: 0,
+      },
+      {
+        id: 12, tenant_id: 2, email: "lin@example.com", kind: "not_credited", order_no: "",
+        trade_no: "2026122022001456151613130888", paid_at: "2026-12-20 10:05", reason: "没到账", eligible: false,
+        status: "pending", admin_note: "", refund_no: "", created_at: 1_800_000_100, updated_at: 1_800_000_100, resolved_at: 0,
+      },
+    ];
+    await openAdmin();
+    await section("订单与对账");
+    const box = host.querySelector("#cloud-admin-orders")!;
+    expect(box.textContent).toContain("申诉处理");
+    expect(box.textContent).toContain("退款申请");
+    expect(box.textContent).toContain("2026122022001456151613130888");
+    // 不填说明 → 本地拦截
+    await clickIn(host.querySelector(".membership-appeal-row")!, "驳回");
+    expect(calls("admin_reject_billing_appeal")).toHaveLength(0);
+    expect(host.textContent).toContain("驳回申诉必须填写说明");
+    // 驳回 #12
+    const row12 = [...host.querySelectorAll(".membership-appeal-row")].find((r) => r.textContent?.includes("2026122022001456151613130888"))!;
+    const note12 = row12.querySelector<HTMLInputElement>('input[aria-label="申诉 12 处理说明"]')!;
+    await type(note12, "流水查无此笔");
+    await clickIn(row12, "驳回");
+    expect(calls("admin_reject_billing_appeal")).toHaveLength(1);
+    expect(argsOf("admin_reject_billing_appeal")).toMatchObject({ id: 12, note: "流水查无此笔" });
+    // 通过 #11 并退款
+    const row11 = [...host.querySelectorAll(".membership-appeal-row")].find((r) => r.textContent?.includes("TB000901"))!;
+    const note11 = row11.querySelector<HTMLInputElement>('input[aria-label="申诉 11 处理说明"]')!;
+    await type(note11, "核对未使用，全额退");
+    await clickIn(row11, "通过并退款");
+    expect(calls("admin_approve_billing_appeal")).toHaveLength(1);
+    expect(argsOf("admin_approve_billing_appeal")).toMatchObject({ id: 11, note: "核对未使用，全额退" });
+    expect(host.textContent).toContain("已通过并登记退款");
+  });
+
+  it("订单与对账：日终对账记录展示异常与各项计数", async () => {
+    backend.adminOrders = [];
+    backend.adminUnmatched = [];
+    backend.adminAppeals = [];
+    backend.adminDailyClose = [
+      {
+        day: "2026-12-19", checked_at: 1_800_000_000, fetched: 3, paid: 2, unmatched: 1,
+        pending_orders: 1, unsettled_paid: 1, open_unmatched: 1, alipay_checked: false,
+        alerts: "1 笔 2026-12-19 及以前的待认领流水尚未处理",
+        created_at: 1_800_000_000,
+      },
+      {
+        day: "2026-12-18", checked_at: 1_799_913_600, fetched: 2, paid: 2, unmatched: 0,
+        pending_orders: 0, unsettled_paid: 0, open_unmatched: 0, alipay_checked: true,
+        alerts: "", created_at: 1_799_913_600,
+      },
+    ];
+    await openAdmin();
+    await section("订单与对账");
+    const box = host.querySelector("#cloud-admin-orders")!;
+    expect(box.textContent).toContain("独立日终对账");
+    const rows = [...box.querySelectorAll(".membership-daily-close")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain("2026-12-19");
+    expect(rows[0].textContent).toContain("有异常");
+    expect(rows[0].textContent).toContain("查到流水 3 条");
+    expect(rows[0].textContent).toContain("未关闭订单 1");
+    expect(rows[0].textContent).toContain("已支付未结算 1");
+    expect(rows[0].textContent).toContain("待认领未处理 1");
+    expect(rows[0].textContent).toContain("未调用支付宝查账");
+    expect(rows[0].querySelector(".membership-daily-close-alert")!.textContent).toContain("待认领流水尚未处理");
+    expect(rows[1].textContent).toContain("正常");
+    expect(rows[1].querySelector(".membership-daily-close-alert")).toBeNull();
+    expect(rows[1].textContent).not.toContain("未调用支付宝查账");
+  });
+
+  it("待认领流水可补开已支付订单：必须填邮箱与原因，补开后流水关联", async () => {
+    backend.adminOrders = [];
+    backend.adminAppeals = [];
+    backend.adminDailyClose = [];
+    backend.adminUnmatched = [
+      {
+        id: 9, trade_no: "2026121922001456151613130999", amount_cents: 1997, trans_dt: "2026-12-19 21:48:12",
+        other_account: "**辰", type_tag: "收入", reason: "金额不符", status: "pending",
+        linked_order_no: null, note: "", created_at: 1_700_000_600,
+      },
+    ];
+    await openAdmin();
+    await section("订单与对账");
+    const box = host.querySelector("#cloud-admin-orders")!;
+    await clickIn(box, "补开已支付订单");
+    const dialog = host.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain("补开已支付订单");
+    expect(dialog.textContent).toContain("¥19.97");
+    // 什么都不填 → 本地拦截，不发请求
+    await clickIn(dialog, "确认补开");
+    expect(calls("admin_reopen_unmatched")).toHaveLength(0);
+    expect(host.textContent).toContain("请填写要补开的用户邮箱");
+    const email = dialog.querySelector<HTMLInputElement>('input[aria-label="补开订单用户邮箱"]')!;
+    await type(email, "Lin@Example.com");
+    // 不填原因 → 本地拦截
+    await clickIn(dialog, "确认补开");
+    expect(calls("admin_reopen_unmatched")).toHaveLength(0);
+    expect(host.textContent).toContain("补开订单必须填写原因");
+    const tier = dialog.querySelector<HTMLSelectElement>('select[aria-label="补开订单套餐"]')!;
+    expect(tier.value).toBe("plus");
+    const period = dialog.querySelector<HTMLSelectElement>('select[aria-label="补开订单周期"]')!;
+    expect(period.value).toBe("1");
+    const note = dialog.querySelector<HTMLInputElement>('input[aria-label="补开订单原因"]')!;
+    await type(note, "用户付款时订单已过期，金额一致");
+    await clickIn(dialog, "确认补开");
+    expect(calls("admin_reopen_unmatched")).toHaveLength(1);
+    expect(argsOf("admin_reopen_unmatched")).toMatchObject({
+      id: 9, email: "lin@example.com", tier: "plus", months: 1, note: "用户付款时订单已过期，金额一致",
+    });
+    expect(host.querySelector('dialog[open]')).toBeNull();
+    const msg = host.querySelector(".cloud-msg-success")?.textContent ?? "";
+    expect(msg).toContain("已为 lin@example.com 补开已支付订单 TBREOPEN0001");
+    expect(msg).toContain("流水分录已关联");
+    const text = host.querySelector("#cloud-admin-orders")!.textContent ?? "";
+    expect(text).toContain("已处理（linked → TBREOPEN0001）");
+    expect(text).toContain("TBREOPEN0001");
+    expect(backend.adminUnmatched[0].status).toBe("linked");
+    expect(backend.adminOrders?.some((o) => o.order_no === "TBREOPEN0001" && o.status === "paid")).toBe(true);
   });
 
   it("兑换码分区：生成后只展示一次原码，并列出历史兑换码可停用", async () => {

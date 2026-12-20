@@ -4,8 +4,10 @@ import {
   answer,
   argsOf,
   backend,
+  button,
   calls,
   click,
+  cloudState,
   config,
   host,
   input,
@@ -162,6 +164,70 @@ describe("带步数设置新建刷步任务", () => {
     expect(times[0]).toEqual(["08:30", "12:39", "22:49"]);
     // 第二个账号整体 +15 分钟；22:49 不跨日逻辑由后端负责，这里仅断言传给后端的 stagger 值
     expect(plan.zepp).toMatchObject({ stagger_mins: 15 });
+  });
+
+  it("批量创建门控：免费/Starter 档一次只能选一个账号，并提示升级", async () => {
+    backend.config = config({
+      accounts: [
+        { id: "acc-1", user: "13800001111", password: "pw", enabled: true },
+        { id: "acc-2", user: "13900002222", password: "pw", enabled: true },
+      ],
+      tasks: [],
+    });
+    backend.cloud = cloudState({ paired: true, logged_in: true, account_email: "lin@example.com", device_id: 1 });
+    backend.cloudDashboard = {
+      email: "lin@example.com", is_admin: false, admin_api: true, tasks: [], devices: [], runs: [], jobs: [],
+      membership: {
+        tier: "free", name: "Free", subtitle: "免费版", status: "free", current_period_end: null,
+        membership_enabled: true, alipay_qr: null,
+        entitlements: { cloud_tasks: 1, cloud_accounts: 3, devices: 1, daily_cloud_runs: 30, log_retention_days: 7, webhook: false, batch_create: false, support_hours: 0 },
+        usage: { cloud_tasks: 0, cloud_accounts: 0, devices: 1, daily_cloud_runs: { used: 0, limit: 30, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 } },
+      },
+    };
+    await mount();
+    await click("新建任务");
+    const picks = [...host.querySelectorAll<HTMLInputElement>(".account-pick input")];
+    await act(async () => { picks[0].click(); });
+    // 已选一个后，另一个账号不可再勾；提示升级
+    expect(picks[1].disabled).toBe(true);
+    expect(host.querySelector(".create-batch-gate")?.textContent).toContain("多账号批量创建与错峰需要 Plus 或更高档位");
+    // 换选账号：仍是单选，不会累加
+    await act(async () => { picks[0].click(); });
+    expect(picks[1].disabled).toBe(false);
+    await act(async () => { picks[1].click(); });
+    expect(host.querySelectorAll(".account-pick input:checked")).toHaveLength(1);
+    expect(button("创建任务")?.disabled).toBe(false);
+    expect(button("创建 2 条任务")).toBeUndefined();
+    expect(host.querySelector('input[aria-label="多账号错峰分钟数"]')).toBeNull();
+  });
+
+  it("批量创建门控：Plus 档可以多选并显示错峰设置", async () => {
+    backend.config = config({
+      accounts: [
+        { id: "acc-1", user: "13800001111", password: "pw", enabled: true },
+        { id: "acc-2", user: "13900002222", password: "pw", enabled: true },
+      ],
+      tasks: [],
+    });
+    backend.cloud = cloudState({ paired: true, logged_in: true, account_email: "lin@example.com", device_id: 1 });
+    backend.cloudDashboard = {
+      email: "lin@example.com", is_admin: false, admin_api: true, tasks: [], devices: [], runs: [], jobs: [],
+      membership: {
+        tier: "plus", name: "Plus", subtitle: "个人版", status: "active", current_period_end: 1_800_000_000,
+        membership_enabled: true, alipay_qr: null,
+        entitlements: { cloud_tasks: 15, cloud_accounts: 20, devices: 3, daily_cloud_runs: 200, log_retention_days: 30, webhook: true, batch_create: true, support_hours: 48 },
+        usage: { cloud_tasks: 0, cloud_accounts: 0, devices: 1, daily_cloud_runs: { used: 0, limit: 200, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 } },
+      },
+    };
+    await mount();
+    await click("新建任务");
+    const picks = [...host.querySelectorAll<HTMLInputElement>(".account-pick input")];
+    await act(async () => { picks[0].click(); });
+    expect(picks[1].disabled).toBe(false);
+    expect(host.querySelector(".create-batch-gate")).toBeNull();
+    await act(async () => { picks[1].click(); });
+    expect(host.querySelectorAll(".account-pick input:checked")).toHaveLength(2);
+    expect(button("创建 2 条任务")?.disabled).toBe(false);
   });
 
   it("步数设置有误时禁用创建并说明原因", async () => {

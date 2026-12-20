@@ -37,7 +37,7 @@ async fn tenant(pool: &SqlitePool, email: &str) -> TenantId {
 async fn order_of(pool: &SqlitePool, no: &str) -> Order {
     sqlx::query_as::<_, Order>(
         "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                status, pay_trade_no, created_at, expires_at, paid_at \
+                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
          FROM billing_orders WHERE order_no = ?",
     )
     .bind(no)

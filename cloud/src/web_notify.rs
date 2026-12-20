@@ -173,6 +173,21 @@ async fn save(
     if form.csrf != csrf {
         return Ok((StatusCode::BAD_REQUEST, "页面已过期，请刷新后重试").into_response());
     }
+    // 通知渠道门控（方案 §3.2）：Webhook 只对 Starter 及以上开放；Free 档的旧配置保留但不再新增/修改
+    if kind == KIND_WEBHOOK
+        && !crate::membership::webhook_allowed(&state.pool, auth.tenant)
+            .await
+            .unwrap_or(true)
+    {
+        return render(
+            &state,
+            &auth,
+            csrf,
+            "Webhook 通知需要 Starter 或更高档位，请升级会员后再配置".into(),
+            true,
+        )
+        .await;
+    }
     let old = existing(&state, auth.tenant, &kind).await;
     let mut cfg = ChannelConfig {
         url: form.url.trim().to_string(),
@@ -243,6 +258,21 @@ async fn toggle(
         .iter()
         .find(|c| c.kind == kind)
         .is_some_and(|c| c.enabled);
+    if kind == KIND_WEBHOOK
+        && !was_enabled
+        && !crate::membership::webhook_allowed(&state.pool, auth.tenant)
+            .await
+            .unwrap_or(true)
+    {
+        return render(
+            &state,
+            &auth,
+            csrf,
+            "Webhook 通知需要 Starter 或更高档位，请升级会员后再启用".into(),
+            true,
+        )
+        .await;
+    }
     notify::set_enabled(&state.pool, auth.tenant, &kind, !was_enabled).await?;
     Ok(Redirect::to("/notify").into_response())
 }
@@ -270,6 +300,20 @@ async fn test(
 ) -> Result<Response, AppError> {
     if form.csrf != csrf {
         return Ok((StatusCode::BAD_REQUEST, "页面已过期，请刷新后重试").into_response());
+    }
+    if kind == KIND_WEBHOOK
+        && !crate::membership::webhook_allowed(&state.pool, auth.tenant)
+            .await
+            .unwrap_or(true)
+    {
+        return render(
+            &state,
+            &auth,
+            csrf,
+            "Webhook 通知需要 Starter 或更高档位，请升级会员后再测试".into(),
+            true,
+        )
+        .await;
     }
     match notify::send_test(&state.pool, &state.keys, &state.config, auth.tenant, &kind).await {
         Ok(()) => {

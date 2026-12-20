@@ -33,6 +33,8 @@ export default function App() {
   useEvents(notify, data, cloud.reload);
 
   const [focusTask, setFocusTask] = useState<{ id?: string; cloud?: boolean } | null>(null);
+  // 从任务卡超额引导跳到云端中心时记下原任务：付款/兑换到账后回到它继续操作
+  const [returnTask, setReturnTask] = useState<{ id: string; name: string } | null>(null);
   const [focusRun, setFocusRun] = useState<{ id: string } | null>(null);
   function viewTask(id: string) { navigate("plan"); setFocusTask({ id }); }
   const [view, setView] = useState<View | "cloud">("plan");
@@ -86,6 +88,7 @@ export default function App() {
 
   function navigate(next: View | "cloud") {
     if (view === next) return;
+    if (next !== "cloud") setReturnTask(null);
     if (main.current) main.current.scrollTop = 0;
     setView(next);
     // 有没看过的说明时直接把它摆到眼前，比弹一个会被忽略的 toast 有用
@@ -311,6 +314,15 @@ export default function App() {
             onBind={site.bindFromTask}
             onUnbind={(task) => void site.unbindSite(task)}
             onSetCloud={async (task, enabled) => {
+              if (enabled && cloud.cloud?.paired) {
+                // 切云端前预检套餐名额：超限时不弹一句报错，而是抛出结构化错误让卡片给出引导
+                const quota = await api.checkCloudQuota().catch(() => null);
+                if (quota) {
+                  const err = new Error(quota.error) as Error & { quota?: typeof quota };
+                  err.quota = quota;
+                  throw err;
+                }
+              }
               try {
                 await tasks.setTaskCloud(task, enabled);
               } finally {
@@ -318,6 +330,10 @@ export default function App() {
                 // 面板与任务卡上那两行提示要跟着变
                 cloud.reload();
               }
+            }}
+            onViewCloud={(task) => {
+              setReturnTask({ id: task.id, name: task.name });
+              navigate("cloud");
             }}
             cloud={cloud}
             confirmRemove={tasks.confirmRemove}
@@ -410,6 +426,15 @@ export default function App() {
           <CloudCenterView onViewCloudTasks={() => { navigate("plan"); setFocusTask({ cloud: true }); }}
             active={view === "cloud"}
             cloud={cloud}
+            returnTask={returnTask}
+            onReturnTask={() => {
+              if (!returnTask) return;
+              const back = returnTask;
+              setReturnTask(null);
+              navigate("plan");
+              setFocusTask({ id: back.id });
+              notify(`会员权益已到账，已回到「${back.name}」继续操作`);
+            }}
             onNotify={notify}
           />
             </>

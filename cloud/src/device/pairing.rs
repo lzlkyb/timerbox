@@ -10,6 +10,10 @@ pub struct Paired {
 /// 用 App 的有效个人会话直接登记当前设备，省去网页生成一次性配对码的来回切换。
 pub async fn register(pool: &SqlitePool, tenant: TenantId, device_name: &str) -> Result<Paired> {
     let name = clean_device_name(device_name)?;
+    // 套餐设备上限（方案 §3.2）：超限时返回结构化错误，由 HTTP 层转成 403 JSON
+    if let Err(e) = crate::quota::check_devices(pool, tenant, 1).await {
+        return Err(anyhow::Error::new(e));
+    }
     let now = Utc::now().timestamp();
     let token = random_token(32);
     let inserted = sqlx::query(

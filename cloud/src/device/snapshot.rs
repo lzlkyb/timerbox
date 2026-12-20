@@ -100,9 +100,12 @@ pub async fn snapshot_with_handoffs(
     // 与执行器领取使用同一个写事务边界，先停止新领取再检查在途作业。
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     // 两台设备同时上传时，后取得写锁的一方必须看见前一份快照占用的名额。
-    crate::quota::check_tasks(&mut tx, auth.tenant, auth.device_id, tasks.len() as i64)
-        .await
-        .map_err(|e| anyhow::anyhow!("{}", e.error))?;
+    if let Err(e) =
+        crate::quota::check_tasks(&mut tx, auth.tenant, auth.device_id, tasks.len() as i64).await
+    {
+        // 结构化配额错误：调用方（HTTP 层）按 code 返回 JSON；内部调用按文案处理。
+        return Err(anyhow::Error::new(e));
+    }
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT local_id, receipt FROM device_handoffs WHERE tenant_id=? AND device_id=?",
     )
@@ -216,6 +219,8 @@ pub async fn snapshot_with_handoffs(
                 .await?;
         }
     }
+    // 会员到期/降级后额度不足：超出的云端任务由服务端暂停（保留项优先，不删除配置）
+    crate::membership_downgrade::reconcile_after_snapshot(&mut tx, auth.tenant, now).await?;
     tx.commit().await?;
     Ok(handoffs)
 }
@@ -257,8 +262,20 @@ async fn settle(
         }
     }
     // 未发出的排队作业不占时点，已尝试过的重试保留为待核实。
+    // 被删掉的排队作业尚未开始执行，对应额度预留幂等释放（方案 §4.1）。
+    let dropped: Vec<(String,)> = sqlx::query_as(
+        "SELECT id FROM cloud_jobs WHERE tenant_id=? AND device_id=? AND task_local_id=? AND status='queued' AND attempts=0 AND started_at IS NULL",
+    )
+    .bind(auth.tenant.0)
+    .bind(auth.device_id)
+    .bind(&t.local_id)
+    .fetch_all(&mut *db)
+    .await?;
     sqlx::query("DELETE FROM cloud_jobs WHERE tenant_id=? AND device_id=? AND task_local_id=? AND status='queued' AND attempts=0 AND started_at IS NULL")
         .bind(auth.tenant.0).bind(auth.device_id).bind(&t.local_id).execute(&mut *db).await?;
+    for (job_id,) in dropped {
+        crate::usage::release(db, auth.tenant, &job_id, now).await?;
+    }
     sqlx::query("UPDATE cloud_jobs SET status='uncertain', updated_at=? WHERE tenant_id=? AND device_id=? AND task_local_id=? AND status='queued'")
         .bind(now).bind(auth.tenant.0).bind(auth.device_id).bind(&t.local_id).execute(&mut *db).await?;
     if h.cloud && !h.last.date.is_empty() {
@@ -367,13 +384,7 @@ mod tests {
             .await?;
         assert_eq!(slot, 480);
         assert_eq!(
-            crate::quota::cloud_runs_used(
-                &pool,
-                auth.tenant,
-                "Asia/Shanghai",
-                Utc::now().timestamp()
-            )
-            .await?,
+            crate::quota::cloud_runs_used(&pool, auth.tenant, Utc::now().timestamp()).await?,
             0
         );
         sqlx::query("INSERT INTO cloud_jobs(id,tenant_id,device_id,task_local_id,kind,business_day,slot,status,run_at,updated_at) VALUES('job',1,1,'a','zepp-step','2026-12-15',600,'running',1,1)").execute(&pool).await?;

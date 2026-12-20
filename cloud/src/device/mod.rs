@@ -38,6 +38,40 @@ pub async fn pair(pool: &SqlitePool, code: &str, device_name: &str) -> Result<Op
     let token = random_token(32);
 
     let mut tx = pool.begin().await?;
+    let row: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT c.tenant_id, c.expires_at, (SELECT COUNT(*) FROM devices d WHERE d.tenant_id = c.tenant_id) \
+         FROM pairing_codes c WHERE c.code_hash = ? AND c.used_at IS NULL",
+    )
+    .bind(token_hash(&code))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((tenant_id, expires_at, current_devices)) = row else {
+        return Ok(None);
+    };
+    if expires_at < now {
+        return Ok(None);
+    }
+    // 套餐设备上限（方案 §3.2）：已经达到上限时拒绝新设备配对；灰度开关关闭时不拦截
+    let lim = crate::membership::effective_limits_in(&mut tx, TenantId(tenant_id), now).await?;
+    let device_gate = crate::membership::enabled_in(&mut tx)
+        .await
+        .unwrap_or(false);
+    if device_gate && current_devices + 1 > lim.devices {
+        let err = crate::quota::QuotaExceeded {
+            code: "cloud_device_limit_reached",
+            error: format!(
+                "绑定设备已达当前套餐上限（{} 台），可移除不用的设备或升级会员",
+                lim.devices
+            ),
+            used: current_devices,
+            limit: lim.devices,
+            required_tier: crate::membership::effective_tier_in(&mut tx, TenantId(tenant_id), now)
+                .await
+                .map(crate::quota::next_paid_tier)
+                .unwrap_or("starter"),
+        };
+        return Err(anyhow::Error::new(err));
+    }
     let row: Option<(i64, i64)> = sqlx::query_as(
         "SELECT tenant_id, expires_at FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL",
     )

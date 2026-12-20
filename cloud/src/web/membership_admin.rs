@@ -25,6 +25,10 @@ pub(super) fn routes() -> axum::Router<AppState> {
         .route("/api/app/admin/membership/grants", post(grant_batch))
         .route("/api/app/admin/membership/launch-gift", post(launch_gift))
         .route("/api/app/admin/membership/settings", post(set_membership))
+        .route(
+            "/api/app/admin/membership/usage-timezone",
+            post(set_usage_timezone),
+        )
         .route("/api/app/admin/billing/orders", get(list_orders))
         .route("/api/app/admin/billing/unmatched", get(list_unmatched))
         .route(
@@ -36,8 +40,22 @@ pub(super) fn routes() -> axum::Router<AppState> {
             post(ignore_unmatched),
         )
         .route(
+            "/api/app/admin/billing/unmatched/{id}/reopen",
+            post(reopen_unmatched),
+        )
+        .route(
             "/api/app/admin/billing/orders/{no}/refund",
             post(record_refund),
+        )
+        .route("/api/app/admin/billing/daily-close", get(list_daily_close))
+        .route("/api/app/admin/billing/appeals", get(list_appeals))
+        .route(
+            "/api/app/admin/billing/appeals/{id}/approve",
+            post(approve_appeal),
+        )
+        .route(
+            "/api/app/admin/billing/appeals/{id}/reject",
+            post(reject_appeal),
         )
 }
 
@@ -82,6 +100,16 @@ async fn list_orders(
     {
         Ok(rows) => axum::Json(json!({"orders": rows})).into_response(),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取订单失败"),
+    }
+}
+
+async fn list_daily_close(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::billing_daily_close::recent(&state.pool, 30).await {
+        Ok(rows) => axum::Json(json!({"closes": rows})).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取日终对账记录失败"),
     }
 }
 
@@ -318,6 +346,25 @@ async fn set_membership(
 }
 
 #[derive(Deserialize)]
+struct UsageTimezoneRequest {
+    timezone: String,
+}
+
+async fn set_usage_timezone(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<UsageTimezoneRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::admin::set_usage_timezone(&state, &auth.email, &req.timezone).await {
+        Ok(tz) => axum::Json(json!({"ok": true, "timezone": tz})).into_response(),
+        Err(e) => super::app_admin::op_error(e),
+    }
+}
+
+#[derive(Deserialize)]
 struct LinkRequest {
     order_no: String,
     note: String,
@@ -372,6 +419,60 @@ struct RefundRequest {
     note: String,
 }
 
+#[derive(Deserialize)]
+struct ReopenRequest {
+    email: String,
+    tier: String,
+    months: i64,
+    note: String,
+}
+
+async fn reopen_unmatched(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(id): Path<i64>,
+    axum::Json(req): axum::Json<ReopenRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let email = req.email.trim().to_lowercase();
+    if email.is_empty() {
+        return bad_request("请填写要补开的用户邮箱");
+    }
+    let Some(tier) = crate::membership::Tier::from_plan(req.tier.trim()) else {
+        return bad_request("套餐不存在");
+    };
+    let tenant: Option<i64> = sqlx::query_scalar("SELECT id FROM tenants WHERE email = ?")
+        .bind(&email)
+        .fetch_optional(&state.pool)
+        .await
+        .unwrap_or(None);
+    let Some(tenant) = tenant else {
+        return bad_request("没有这个邮箱的账号");
+    };
+    match crate::membership_ops::reopen_unmatched_order(
+        &state.pool,
+        &auth.email,
+        id,
+        tenant,
+        tier,
+        req.months,
+        &req.note,
+    )
+    .await
+    {
+        Ok(order_no) => axum::Json(json!({
+            "ok": true,
+            "order_no": order_no,
+            "tier": tier.as_str(),
+            "months": req.months,
+        }))
+        .into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
 async fn record_refund(
     State(state): State<AppState>,
     AppAuth(auth): AppAuth,
@@ -392,6 +493,95 @@ async fn record_refund(
     .await
     {
         Ok(refund_no) => axum::Json(json!({"ok": true, "refund_no": refund_no})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct AppealListQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn list_appeals(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Query(q): Query<AppealListQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::billing_appeals::admin_list(
+        &state.pool,
+        q.status.as_deref().unwrap_or(""),
+        q.limit.unwrap_or(100),
+    )
+    .await
+    {
+        Ok(rows) => axum::Json(json!({"appeals": rows})).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取申诉列表失败"),
+    }
+}
+
+#[derive(Deserialize)]
+struct ApproveAppealRequest {
+    #[serde(default)]
+    order_no: String,
+    #[serde(default)]
+    amount_cents: i64,
+    #[serde(default)]
+    channel_refund_no: String,
+    note: String,
+}
+
+async fn approve_appeal(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(id): Path<i64>,
+    axum::Json(req): axum::Json<ApproveAppealRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let now = chrono::Utc::now().timestamp();
+    match crate::billing_appeals::resolve_approve(
+        &state.pool,
+        &auth.email,
+        id,
+        req.order_no.trim(),
+        req.amount_cents,
+        req.channel_refund_no.trim(),
+        req.note.trim(),
+        now,
+    )
+    .await
+    {
+        Ok(a) => axum::Json(json!({"ok": true, "appeal": a})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RejectAppealRequest {
+    note: String,
+}
+
+async fn reject_appeal(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(id): Path<i64>,
+    axum::Json(req): axum::Json<RejectAppealRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let now = chrono::Utc::now().timestamp();
+    match crate::billing_appeals::resolve_reject(&state.pool, &auth.email, id, req.note.trim(), now)
+        .await
+    {
+        Ok(a) => axum::Json(json!({"ok": true, "appeal": a})).into_response(),
         Err(e) => bad_request(e.to_string()),
     }
 }

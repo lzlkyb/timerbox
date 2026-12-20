@@ -11,10 +11,12 @@ interface Props {
   task: TaskConfig;
   cloud?: CloudCtl;
   onCancel: () => void;
-  onContinue: () => void;
+  onContinue: () => void | Promise<void>;
+  /** 注册成功且获得注册赠礼时的全局提示 */
+  onNotice?: (text: string) => void;
 }
 
-export default function LocationDialog({ action, task, cloud, onCancel, onContinue }: Props) {
+export default function LocationDialog({ action, task, cloud, onCancel, onContinue, onNotice }: Props) {
   const local = action === "local";
   const claiming = task.kind === "daily-checkin" && task.site === "agentrouter-claim";
   const loginInfo = claiming ? "AgentRouter 用户 ID、站内密码和个人令牌" : task.kind === "daily-checkin" ? (task.site === "agentrouter" ? "仅用于查询余额与流水的用户 ID 和访问令牌" : "该账号的签到访问令牌") : task.kind === "site-checkin" ? "站点登录会话" : "Zepp 账号和密码";
@@ -55,6 +57,7 @@ export default function LocationDialog({ action, task, cloud, onCancel, onContin
             : `连接成功后，将加密上传${loginInfo}，由云端按原计划执行「${task.name}」。`}
           onConnected={onContinue}
           onCancel={onCancel}
+          onNotice={onNotice}
         />
       )}
     </BaseDialog>

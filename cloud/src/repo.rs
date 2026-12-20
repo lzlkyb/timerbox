@@ -38,6 +38,7 @@ impl<'a> TenantRepo<'a> {
         let rows = sqlx::query_as::<_, Task>(
             "SELECT t.local_id, t.kind, t.name, t.executor, t.enabled, t.schedule_json, \
                     t.template_id, t.connection_local_id, t.cloud_capable, t.updated_at, \
+                    t.paused, \
                     t.next_run_at, t.timezone, t.device_id, d.name AS device_name \
              FROM tasks t LEFT JOIN devices d ON d.id = t.device_id AND d.tenant_id = t.tenant_id \
              WHERE t.tenant_id = ? ORDER BY d.name, t.name, t.local_id",

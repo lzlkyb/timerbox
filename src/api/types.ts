@@ -403,6 +403,8 @@ export interface CloudMeta {
   register_open?: boolean;
   /** 云端是否支持会员中心（旧服务端没有这个字段，按不支持处理）。 */
   membership?: boolean;
+  /** 会员开关当前状态（决定免费额度口径与注册赠送说明）；旧服务端没有这个字段，按关闭处理。 */
+  membership_enabled?: boolean;
   revision?: string | null;
   built_at?: string | null;
 }
@@ -458,10 +460,12 @@ export interface CloudState {
   cred_error: string;
   /** 「由云端执行」的任务在云端那边各自拿着谁的账号 */
   creds: CloudCred[];
+  /** 本次注册操作附带的注册赠礼（方案 §3.8）；重新读取云端状态时不存在 */
+  register_gift?: RegisterGift | null;
 }
 
 export interface AppCloudDashboard {
-  cloud_run_quota?: { used: number; limit: number; timezone: string } | null;
+  cloud_run_quota?: { used: number; limit: number; timezone: string; reset_at?: number } | null;
   email: string;
   is_admin: boolean;
   /** 会员状态、额度与用量（方案 §8 可选字段；旧服务端没有，按未提供处理）。 */
@@ -590,6 +594,8 @@ export interface CloudAdminOverview {
   workers?: CloudAdminWorker[];
   /** 会员开关（`settings.membership_enabled`）；旧服务端不返回。 */
   membership_enabled?: boolean;
+  /** 每日执行额度的统一计量时区（`settings.usage_timezone`，默认 Asia/Shanghai） */
+  usage_timezone?: string;
   /** 商业概览；旧服务端不返回。 */
   business?: CloudAdminBusiness;
   /** 首发赠送批次进度；旧服务端不返回。 */
@@ -665,6 +671,53 @@ export interface MembershipStatus {
   alipay_qr?: string | null;
   entitlements: MembershipEntitlements;
   usage: MembershipUsage;
+  /** 累计成果（方案 §9.3）；旧服务端没有该字段时为 null。 */
+  achievements?: MembershipAchievements | null;
+  /** 注册赠礼（方案 §3.8）：注册时获得的 Starter 及其到期时间；没有时为 null。 */
+  register_gift?: RegisterGift | null;
+}
+
+/** 会员中心「累计成果」：只统计真实云端运行记录，不换算虚构时长。 */
+export interface MembershipAchievements {
+  /** 今日计量窗口内的云端成功完成数 */
+  today_done: number;
+  /** 累计成功完成数 */
+  total_success: number;
+  /** 托管任务数（由云端执行的任务） */
+  hosted_tasks: number;
+  /** 连续正常运行天数（今天还没跑时从昨天起数） */
+  streak_days: number;
+  /** 计量时区（决定「今日」与自然日切分） */
+  timezone: string;
+}
+
+/** 新用户注册赠送（方案 §3.8）：1 个月 Starter。 */
+export interface RegisterGift {
+  granted: boolean;
+  tier: string;
+  tier_name: string;
+  tier_subtitle: string;
+  months: number;
+  end_at: number;
+  /** 有效期是否尚未结束 */
+  active: boolean;
+}
+
+/** 会员有效期变化明细的一条记录（购买、兑换、赠送、补偿、调整等）。 */
+export interface MembershipEvent {
+  id: number;
+  kind: string;
+  label: string;
+  tier: string;
+  tier_name: string;
+  days: number;
+  old_end_at: number | null;
+  new_end_at: number | null;
+  created_at: number;
+}
+
+export interface MembershipHistoryPage {
+  items: MembershipEvent[];
 }
 
 export interface MembershipPlanPeriod {
@@ -700,11 +753,57 @@ export interface BillingOrder {
   list_price_cents: number;
   pay_cents: number;
   price_kind: "first" | "regular" | string;
+  /** 下单时的价格表版本（旧服务端没有该字段） */
+  price_version?: string;
   status: "pending" | "paid" | "expired" | "cancelled" | "refunded" | string;
   created_at: number;
   expires_at: number;
   paid_at: number | null;
   remaining_seconds: number;
+}
+
+/** 套餐配额超限（服务端结构化错误，`cloud_task_limit_reached` 等）。 */
+export interface CloudQuotaError {
+  code: string;
+  error: string;
+  used: number;
+  limit: number;
+  required_tier: string;
+}
+
+/** 到期降级后受影响的一条云端任务（`/api/app/membership/downgrade`）。 */
+export interface DowngradeTask {
+  local_id: string;
+  name: string;
+  kind: string;
+  device_id: number | null;
+  device_name: string;
+  enabled: boolean;
+  keep: boolean;
+  paused: boolean;
+  kept: boolean;
+}
+
+export interface MembershipDowngrade {
+  tier: string;
+  tier_name: string;
+  limit_tasks: number;
+  cloud_tasks: number;
+  will_pause: number;
+  paused_now: number;
+  over_limit: boolean;
+  current_period_end: number | null;
+  expired_at?: number | null;
+  keep_until?: number | null;
+  within_keep_window?: boolean;
+  tasks: DowngradeTask[];
+}
+
+export interface MembershipKeepResult {
+  ok: boolean;
+  kept: number;
+  paused: number;
+  state: MembershipDowngrade | null;
 }
 
 export interface MembershipNotice {
@@ -721,6 +820,36 @@ export interface MembershipNoticePage {
   unread: number;
 }
 
+/** 用户申诉 / 退款申请（`/api/app/billing/appeals`）。 */
+export interface BillingAppeal {
+  id: number;
+  /** not_credited（已付款未到账）| refund_request（退款申请） */
+  kind: string;
+  order_no: string;
+  trade_no: string;
+  paid_at: string;
+  reason: string;
+  /** 退款申请是否在 7 天未使用窗口内 */
+  eligible: boolean;
+  /** pending | resolved | rejected */
+  status: string;
+  admin_note: string;
+  refund_no: string;
+  created_at: number;
+  updated_at: number;
+  resolved_at: number;
+}
+
+export interface AdminBillingAppeal extends BillingAppeal {
+  tenant_id: number;
+  email: string;
+}
+
+export interface RefundEligibility {
+  eligible: boolean;
+  reason: string;
+}
+
 export interface RedeemPreview {
   tier: string;
   name: string;
@@ -731,6 +860,230 @@ export interface RedeemPreview {
   current_period_end: number | null;
   new_period_end: number;
   already_redeemed: boolean;
+}
+
+/** 一条日终对账记录（`/api/app/admin/billing/daily-close`）。 */
+export interface AdminDailyClose {
+  day: string;
+  checked_at: number;
+  fetched: number;
+  paid: number;
+  unmatched: number;
+  pending_orders: number;
+  unsettled_paid: number;
+  open_unmatched: number;
+  alipay_checked: boolean;
+  alerts: string;
+  created_at: number;
+}
+
+
+/** 推荐关系记录（`GET /api/app/referrals`）。 */
+export interface ReferralRelation {
+  id: number;
+  invitee: string;
+  status: string;
+  achievement_by: string;
+  achieved_at: number | null;
+  reward_tier: string;
+  reward_days: number;
+  monthly_limit: number;
+  reward_status: string;
+  reward_start_at: number | null;
+  reward_end_at: number | null;
+  risk_status: string;
+  risk_reason: string;
+  rule_version: string;
+  created_at: number;
+}
+
+/** 推荐规则（绑定时锁定到每条关系上）。 */
+export interface ReferralRule {
+  version: string;
+  tier: string;
+  tier_name: string;
+  days: number;
+  monthly_limit: number;
+  month_timezone?: string;
+  condition?: string;
+  valid_for?: string;
+  same_ip_hint_count?: number;
+}
+
+/** 我的推荐页数据（`GET /api/app/referrals`）。 */
+export interface ReferralSummary {
+  enabled: boolean;
+  eligible: boolean;
+  reason: string;
+  flagged: boolean;
+  flag_reason: string;
+  appealed_at: number;
+  appeal_note: string;
+  code: string | null;
+  link: string | null;
+  rule: ReferralRule;
+  stats: {
+    invited: number;
+    pending: number;
+    achieved: number;
+    rewarded: number;
+    rewarded_this_month: number;
+    remaining_this_month: number;
+    total_reward_days: number;
+  };
+  relations: ReferralRelation[];
+  month_start: number;
+  month_end: number;
+}
+
+/** 管理端推荐运营视图（`GET /api/app/admin/referrals`）。 */
+export interface AdminReferralRelation extends ReferralRelation {
+  inviter_id: number;
+  inviter: string;
+  invitee_id: number;
+  invitee: string;
+  signup_ip_hint: boolean;
+  same_ip_count: number;
+}
+
+export interface AdminReferralFlag {
+  tenant_id: number;
+  email: string;
+  reason: string;
+  updated_at: number;
+  appealed_at: number;
+  appeal_note: string;
+  operator: string;
+}
+
+export interface AdminReferralOverview {
+  rule: ReferralRule;
+  stats: {
+    total: number;
+    pending: number;
+    achieved: number;
+    granted: number;
+    limit_reached: number;
+    blocked: number;
+    revoked: number;
+    total_reward_days: number;
+  };
+  relations: AdminReferralRelation[];
+  flags: AdminReferralFlag[];
+}
+
+/** 系统故障事件（方案 §3.12）。 */
+export interface ServiceIncident {
+  id: number;
+  title: string;
+  scope: string;
+  started_at: number;
+  ended_at: number;
+  root_cause: string;
+  recovery_note: string;
+  owner: string;
+  public_note: string;
+  internal_note: string;
+  status: string;
+  policy: string;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+  hint?: string;
+  batch_count?: number;
+}
+
+export interface ServiceIncidentBatchStats {
+  total: number;
+  granted: number;
+  failed: number;
+  pending: number;
+  notified: number;
+  unread: number;
+}
+
+export interface ServiceIncidentBatch {
+  id: number;
+  incident_id: number;
+  batch_key: string;
+  tier: string;
+  days: number;
+  months: number;
+  scope: string;
+  public_note: string;
+  reason: string;
+  summary: string;
+  policy_version: string;
+  status: string;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+  stats: ServiceIncidentBatchStats;
+}
+
+export interface ServiceIncidentRecipient {
+  id: number;
+  tenant_id: number;
+  email: string;
+  affected_tier: string;
+  status: "pending" | "granted" | "failed";
+  error: string;
+  attempts: number;
+  starts_at: number;
+  ends_at: number;
+  notified_at: number;
+  read_at: number | null;
+  unread: boolean;
+}
+
+export interface ServiceIncidentBatchDetail extends Omit<ServiceIncidentBatch, "stats"> {
+  stats: ServiceIncidentBatchStats;
+  needs_confirm: boolean;
+  incident: ServiceIncident | null;
+  recipients: ServiceIncidentRecipient[];
+}
+
+export interface ServiceIncidentScopeOption {
+  id: string;
+  label: string;
+  hint: string;
+}
+
+export interface ServiceIncidentOverview {
+  incidents: ServiceIncident[];
+  batches: ServiceIncidentBatch[];
+  scopes: ServiceIncidentScopeOption[];
+}
+
+export interface ServiceIncidentCandidate {
+  tenant_id: number;
+  email: string;
+  tier: string;
+  suggested_tier: string;
+  basis: string;
+  evidence: number;
+}
+
+export interface ServiceIncidentCandidates {
+  window: { started_at: number; ended_at: number; device_pad_secs: number };
+  basis: string[];
+  total: number;
+  groups: { tier: string; tier_name: string; count: number }[];
+  candidates: ServiceIncidentCandidate[];
+  summary: string;
+}
+
+export interface MyCompensation {
+  batch_id: number;
+  batch_key: string;
+  incident_title: string;
+  tier: string;
+  tier_name: string;
+  days: number;
+  months: number;
+  ends_at: number;
+  notified_at: number;
+  unread: boolean;
 }
 
 export interface AdminBillingOrder {
@@ -744,6 +1097,7 @@ export interface AdminBillingOrder {
   list_price_cents: number;
   pay_cents: number;
   price_kind: string;
+  price_version?: string;
   status: string;
   pay_trade_no: string;
   created_at: number;

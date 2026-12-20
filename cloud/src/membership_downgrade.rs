@@ -1,0 +1,649 @@
+//! 会员到期降级（方案 §5.3）：到期提醒受影响任务、保留项选择、超限暂停与续费恢复。
+//!
+//! 规则：
+//! - 到期（或档位下调）后按当前有效档位的 `tasks` 上限核对租户的云端任务；
+//! - 未超出上限：不暂停，照常执行；
+//! - 超出上限：用户显式标记保留的任务（`tasks.keep = 1`）优先保留：先按保留项，
+//!   再按 `enabled` 优先补齐；超出部分暂停（`tasks.paused = 1`），
+//!   不静默删任务、不随机保留；
+//! - 一个都没选且任务数超出：按上述顺序截断并暂停超出项，并写站内通知提示用户选择；
+//! - 用户提交保留项后：按选择重算暂停状态；
+//! - 会员恢复（有效档位额度 ≥ 当前云端任务数）时自动解除全部暂停，不集中补跑
+//!   （调度器只从当前时间往后排期，不会补跑错过的时点）。
+
+use anyhow::Result;
+use sqlx::{SqliteConnection, SqlitePool};
+
+use crate::audit;
+use crate::bjtime;
+use crate::membership::{self, Tier};
+use crate::models::TenantId;
+use crate::notices;
+
+/// 每个租户保留项最多选择多少条（防止提交超大列表）。
+pub const MAX_KEEP: usize = 500;
+
+/// 一条云端任务（降级核对与 UI 共用）。
+#[derive(Debug, Clone)]
+struct CloudTask {
+    id: i64,
+    local_id: String,
+    name: String,
+    kind: String,
+    device_id: Option<i64>,
+    device_name: String,
+    enabled: bool,
+    keep: bool,
+    paused: bool,
+}
+
+/// 受降级影响的一条云端任务（API 展示用）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DowngradeTask {
+    pub local_id: String,
+    pub name: String,
+    pub kind: String,
+    pub device_id: Option<i64>,
+    pub device_name: String,
+    pub enabled: bool,
+    /// 用户显式选择保留
+    pub keep: bool,
+    pub paused: bool,
+    /// 按当前额度与保留顺序，这条任务是否在保留名单内（不被暂停）
+    pub kept: bool,
+}
+
+/// 当前租户的降级状态：会员中心展示「到期后受影响的任务」与保留项选择。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DowngradeState {
+    pub tier: String,
+    pub tier_name: String,
+    /// 当前有效档位的云端任务上限
+    pub limit_tasks: i64,
+    /// 当前云端任务总数
+    pub cloud_tasks: i64,
+    /// 若现在降级到当前额度，会被暂停的任务数
+    pub will_pause: i64,
+    /// 当前已暂停的任务数
+    pub paused_now: i64,
+    /// 当前是否存在超限（任务数 > 上限）
+    pub over_limit: bool,
+    /// 当前有效到期时间（无订阅为 None）
+    pub current_period_end: Option<i64>,
+    /// 最近一次到期时间（`tenants.expired_at`，未过期过为 None）
+    pub expired_at: Option<i64>,
+    /// 到期后配置与凭据的保留截止时间（到期 + 30 天，方案 §5.3）
+    pub keep_until: Option<i64>,
+    /// 当前是否仍在保留窗口内（过期 30 天内续费可保留原配置与凭据）
+    pub within_keep_window: bool,
+    pub tasks: Vec<DowngradeTask>,
+}
+
+/// 到期后配置与凭据至少保留的天数（方案 §5.3 / §3.4：过期 30 天内续费保留原配置与凭据）。
+pub const KEEP_DAYS: i64 = 30;
+
+fn tier_name(tier: Tier) -> String {
+    format!("{}（{}）", tier.display_name(), tier.subtitle())
+}
+
+/// `(id, local_id, name, kind, device_id, device_name, enabled, keep, paused)`
+type CloudTaskRow = (
+    i64,
+    String,
+    String,
+    String,
+    Option<i64>,
+    String,
+    bool,
+    bool,
+    bool,
+);
+
+async fn cloud_tasks(db: &mut SqliteConnection, tenant: TenantId) -> Result<Vec<CloudTask>> {
+    let rows: Vec<CloudTaskRow> = sqlx::query_as(
+        "SELECT t.id, t.local_id, t.name, t.kind, t.device_id, COALESCE(d.name, ''), \
+                    t.enabled, t.keep, t.paused \
+             FROM tasks t LEFT JOIN devices d ON d.id = t.device_id AND d.tenant_id = t.tenant_id \
+             WHERE t.tenant_id = ? AND t.executor = 'cloud' \
+             ORDER BY t.keep DESC, t.enabled DESC, COALESCE(d.name, ''), t.name, t.local_id",
+    )
+    .bind(tenant.0)
+    .fetch_all(&mut *db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, local_id, name, kind, device_id, device_name, enabled, keep, paused)| CloudTask {
+                id,
+                local_id,
+                name,
+                kind,
+                device_id,
+                device_name,
+                enabled,
+                keep,
+                paused,
+            },
+        )
+        .collect())
+}
+
+/// 当前有效档位的任务上限（按会员开关换算，和 `quota` 同口径）。
+async fn task_limit(db: &mut SqliteConnection, tenant: TenantId, now: i64) -> Result<i64> {
+    let limits = membership::effective_limits_in(db, tenant, now).await?;
+    Ok(limits.tasks)
+}
+
+async fn current_end(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<Option<i64>> {
+    let end: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
+    )
+    .bind(tenant.0)
+    .bind(now)
+    .fetch_one(pool)
+    .await?;
+    Ok(end)
+}
+
+/// 保留名单：按排序（keep 优先、启用优先）取前 `limit` 个；返回它们的 local_id。
+fn kept_set(tasks: &[CloudTask], limit: i64) -> std::collections::HashSet<String> {
+    if limit < 0 {
+        return Default::default();
+    }
+    tasks
+        .iter()
+        .take(limit as usize)
+        .map(|t| t.local_id.clone())
+        .collect()
+}
+
+/// 当前降级状态（只读，给会员中心与 API）。
+pub async fn state(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<DowngradeState> {
+    let tier = membership::effective_tier(pool, tenant, now).await?;
+    let mut conn = pool.acquire().await?;
+    let limit = task_limit(&mut conn, tenant, now).await?;
+    let tasks = cloud_tasks(&mut conn, tenant).await?;
+    drop(conn);
+    let total = tasks.len() as i64;
+    let kept = kept_set(&tasks, limit);
+    let will_pause = tasks.iter().filter(|t| !kept.contains(&t.local_id)).count() as i64;
+    let paused_now = tasks.iter().filter(|t| t.paused).count() as i64;
+    let list: Vec<DowngradeTask> = tasks
+        .into_iter()
+        .map(|t| {
+            let kept_now = kept.contains(&t.local_id);
+            DowngradeTask {
+                local_id: t.local_id,
+                name: t.name,
+                kind: t.kind,
+                device_id: t.device_id,
+                device_name: t.device_name,
+                enabled: t.enabled,
+                keep: t.keep,
+                paused: t.paused,
+                kept: kept_now,
+            }
+        })
+        .collect();
+    // 最近一次到期记录：仍处于到期后保留窗口（无有效付费订阅、到期 30 天内）
+    let expired_at: Option<i64> =
+        sqlx::query_scalar("SELECT NULLIF(expired_at, 0) FROM tenants WHERE id = ?")
+            .bind(tenant.0)
+            .fetch_optional(pool)
+            .await?
+            .flatten();
+    let period_end = current_end(pool, tenant, now).await?;
+    let keep_until = if period_end.is_none() {
+        expired_at.map(|e| e + KEEP_DAYS * 86_400)
+    } else {
+        None
+    };
+    Ok(DowngradeState {
+        tier: tier.as_str().to_string(),
+        tier_name: tier_name(tier),
+        limit_tasks: limit,
+        cloud_tasks: total,
+        will_pause,
+        paused_now,
+        over_limit: total > limit,
+        current_period_end: period_end,
+        expired_at,
+        keep_until,
+        within_keep_window: keep_until.map(|k| now < k).unwrap_or(false),
+        tasks: list,
+    })
+}
+
+/// 对单个租户执行一次降级核对（幂等）：
+/// - 额度足够（任务数 ≤ 上限）：解除全部暂停；
+/// - 额度不足：保留名单（keep 优先、启用优先）之外的任务暂停，名单内的恢复；
+///
+/// 不删除任务、不改任务配置；返回本次新暂停的任务数。
+struct ReconcileOutcome {
+    limit: i64,
+    total: i64,
+    paused: Vec<String>,
+    resumed: Vec<String>,
+}
+
+/// 事务内核对并落库暂停状态（快照写入与到期检查共用；调用方负责提交）。
+async fn reconcile_in_tx(
+    db: &mut SqliteConnection,
+    tenant: TenantId,
+    now: i64,
+) -> Result<ReconcileOutcome> {
+    let limit = task_limit(db, tenant, now).await?;
+    let tasks = cloud_tasks(db, tenant).await?;
+    let total = tasks.len() as i64;
+    let kept = kept_set(&tasks, limit);
+    let mut paused = Vec::new();
+    let mut resumed = Vec::new();
+    for t in &tasks {
+        let should_pause = !kept.contains(&t.local_id);
+        if should_pause && !t.paused {
+            sqlx::query("UPDATE tasks SET paused = 1, paused_at = ? WHERE id = ?")
+                .bind(now)
+                .bind(t.id)
+                .execute(&mut *db)
+                .await?;
+            paused.push(t.local_id.clone());
+        } else if !should_pause && t.paused {
+            sqlx::query("UPDATE tasks SET paused = 0, paused_at = 0 WHERE id = ?")
+                .bind(t.id)
+                .execute(&mut *db)
+                .await?;
+            resumed.push(t.local_id.clone());
+        }
+    }
+    // 被暂停任务的排队作业不再启动，并释放已占的额度预留（方案 §4.2）
+    if !paused.is_empty() || !tasks.is_empty() {
+        crate::usage::trim_paused_tasks(db, tenant, now).await?;
+    }
+    // 用户曾显式选择过保留项但额度变化后不在名单内：清掉 keep，避免下次恢复时误解
+    for t in &tasks {
+        if t.keep && !kept.contains(&t.local_id) {
+            sqlx::query("UPDATE tasks SET keep = 0 WHERE id = ?")
+                .bind(t.id)
+                .execute(&mut *db)
+                .await?;
+        }
+    }
+    Ok(ReconcileOutcome {
+        limit,
+        total,
+        paused,
+        resumed,
+    })
+}
+
+/// 事务内降级核对（`device::snapshot` 写完任务镜像后调用，暂停新超限的任务）。
+pub async fn reconcile_after_snapshot(
+    db: &mut SqliteConnection,
+    tenant: TenantId,
+    now: i64,
+) -> Result<()> {
+    let out = reconcile_in_tx(db, tenant, now).await?;
+    if !out.paused.is_empty() {
+        tracing::info!(
+            "快照后降级核对：tenant={} 上限 {} / 共 {}，暂停 {} 个",
+            tenant.0,
+            out.limit,
+            out.total,
+            out.paused.len()
+        );
+    }
+    Ok(())
+}
+
+async fn apply_one(
+    pool: &SqlitePool,
+    tenant: TenantId,
+    tier: Tier,
+    now: i64,
+    notify: bool,
+) -> Result<u64> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let out = reconcile_in_tx(&mut tx, tenant, now).await?;
+    let ends_at: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(ends_at), 0) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
+    )
+    .bind(tenant.0)
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await?;
+    let action = if !out.paused.is_empty() || out.total > out.limit {
+        "paused"
+    } else if !out.resumed.is_empty() {
+        "kept"
+    } else {
+        "none"
+    };
+    let paused_summary: String = out
+        .paused
+        .iter()
+        .take(20)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(",");
+    sqlx::query(
+        "INSERT INTO membership_downgrades (tenant_id, tier, ends_at, action, paused_ids, checked_at) \
+         VALUES (?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(tenant_id, ends_at) DO UPDATE SET action = excluded.action, \
+           paused_ids = excluded.paused_ids, checked_at = excluded.checked_at",
+    )
+    .bind(tenant.0)
+    .bind(tier.as_str())
+    .bind(ends_at)
+    .bind(action)
+    .bind(&paused_summary)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if notify && out.total > out.limit {
+        let over = out.total - out.limit;
+        let title = format!("会员已到期，{over} 个云端任务已暂停");
+        let body = format!(
+            "当前 {} 的云端任务上限为 {} 个，你有 {} 个云端任务：超出的 {over} 个已暂停，\
+             不会静默删除。可前往「云端中心 → 会员」选择要保留的任务，或续费恢复全部额度；\
+             配置与凭据保留 30 天。",
+            tier_name(tier),
+            out.limit,
+            out.total,
+        );
+        let _ = notices::create(
+            pool,
+            tenant.0,
+            "expiry",
+            &format!("downgrade:{}:{ends_at}:{}", tier.as_str(), out.total),
+            &title,
+            &body,
+            now,
+        )
+        .await;
+    }
+    if !out.paused.is_empty() || !out.resumed.is_empty() {
+        let _ = audit::record(
+            pool,
+            Some(tenant),
+            "system:downgrade",
+            "membership.downgrade",
+            &format!(
+                "上限 {}，暂停 {} 个，恢复 {} 个",
+                out.limit,
+                out.paused.len(),
+                out.resumed.len()
+            ),
+        )
+        .await;
+    }
+    Ok(out.paused.len() as u64)
+}
+
+/// 后台循环调用：刚过期（没有任何有效订阅、且 48 小时内有过期订阅）的租户执行降级核对。
+/// 每轮幂等；到期时间与套餐写回 `tenants.expired_at/expired_tier` 供续费恢复判断。
+pub async fn sync_downgrades(pool: &SqlitePool, now: i64) -> Result<u64> {
+    let rows: Vec<(i64,)> = sqlx::query_as(
+        // 刚过期（48 小时内）的租户每轮核对；另外补上历史上还没记录到期时间的
+        // 租户（`tenants.expired_at = 0`），保证保留窗口（到期后 30 天）有起点。
+        "SELECT DISTINCT t.id FROM tenants t \
+         WHERE t.status = 'active' \
+           AND (EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id = t.id AND s.ends_at > ? AND s.ends_at <= ?) \
+                OR (t.expired_at = 0 AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id = t.id AND s.ends_at <= ?))) \
+           AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id = t.id AND s.ends_at > ? AND s.status = 'active')",
+    )
+    .bind(now - 86_400 * 2)
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .fetch_all(pool)
+    .await?;
+    let mut changed = 0_u64;
+    for (tenant_id,) in rows {
+        let tenant = TenantId(tenant_id);
+        let tier = membership::effective_tier(pool, tenant, now).await?;
+        let last: Option<(i64, String)> = sqlx::query_as(
+            "SELECT ends_at, tier FROM subscriptions WHERE tenant_id = ? AND ends_at <= ? \
+             ORDER BY ends_at DESC LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(now)
+        .fetch_optional(pool)
+        .await?;
+        if let Some((end, last_tier)) = last {
+            sqlx::query("UPDATE tenants SET expired_at = ?, expired_tier = ? WHERE id = ?")
+                .bind(end)
+                .bind(last_tier)
+                .bind(tenant_id)
+                .execute(pool)
+                .await?;
+        }
+        changed += apply_one(pool, tenant, tier, now, true).await?;
+    }
+    Ok(changed)
+}
+
+/// 用户提交保留项：`keep_ids` 为要保留的云端任务 `local_id`。
+/// 先写 keep 标记，再按「keep 优先、启用优先」重算暂停状态。
+/// 返回（保留名单大小，本次新暂停数）。
+pub async fn set_keep(
+    pool: &SqlitePool,
+    tenant: TenantId,
+    keep_ids: &[String],
+    now: i64,
+) -> Result<(usize, usize)> {
+    if keep_ids.len() > MAX_KEEP {
+        anyhow::bail!("保留项最多 {MAX_KEEP} 个");
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let tasks = cloud_tasks(&mut tx, tenant).await?;
+    let known: std::collections::HashSet<&str> =
+        tasks.iter().map(|t| t.local_id.as_str()).collect();
+    for id in keep_ids {
+        if !known.contains(id.as_str()) {
+            anyhow::bail!("保留项里有不存在的任务");
+        }
+    }
+    for t in &tasks {
+        let keep = keep_ids.iter().any(|k| k == &t.local_id);
+        if keep != t.keep {
+            sqlx::query("UPDATE tasks SET keep = ? WHERE id = ?")
+                .bind(keep)
+                .bind(t.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    let tier = membership::effective_tier(pool, tenant, now).await?;
+    let paused = apply_one(pool, tenant, tier, now, false).await?;
+    // 重算保留名单大小
+    let mut conn = pool.acquire().await?;
+    let limit = task_limit(&mut conn, tenant, now).await?;
+    let after = cloud_tasks(&mut conn, tenant).await?;
+    drop(conn);
+    let kept = kept_set(&after, limit).len();
+    let _ = audit::record(
+        pool,
+        Some(tenant),
+        "user",
+        "membership.downgrade.keep",
+        &format!("选择保留 {} 个云端任务", keep_ids.len()),
+    )
+    .await;
+    Ok((kept, paused as usize))
+}
+
+/// 租户续费/获赠恢复后调用：有效额度覆盖当前云端任务数时解除全部暂停（幂等）；
+/// 仍不足时按保留顺序重新截断，返回本次解除暂停的数量。
+pub async fn resume_if_covered(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<u64> {
+    // 与到期降级核对共用同一事务内逻辑：额度足够时解除暂停，仍不足时按保留顺序重新截断
+    // （新暂停任务的排队作业同步释放额度预留，保证与 `apply_one` 口径一致）
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let out = reconcile_in_tx(&mut tx, tenant, now).await?;
+    tx.commit().await?;
+    let resumed = out.resumed.len() as u64;
+    if resumed > 0 {
+        let _ = audit::record(
+            pool,
+            Some(tenant),
+            "system:downgrade",
+            "membership.downgrade.resume",
+            &format!("续费/额度恢复，解除 {resumed} 个任务暂停"),
+        )
+        .await;
+    }
+    Ok(resumed)
+}
+
+/// 到期提醒用：到期后将受影响（超出上限）的任务数。
+pub async fn affected_count(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<i64> {
+    let mut conn = pool.acquire().await?;
+    let limit = task_limit(&mut conn, tenant, now).await?;
+    let total: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE tenant_id = ? AND executor = 'cloud'")
+            .bind(tenant.0)
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok((total - limit).max(0))
+}
+
+/// 到期时间文案（通知用）。
+pub fn fmt_end(ts: i64) -> String {
+    bjtime::fmt_short(ts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+
+    async fn setup() -> (tempfile::TempDir, SqlitePool, TenantId) {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = db::connect(&dir.path().join("d.db")).await.unwrap();
+        let id = crate::auth::create_tenant(&pool, "d@example.com", "password-123", false)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO devices (id, tenant_id, name, token_hash, created_at) VALUES (1, ?, 'pc', 'x', 0)")
+            .bind(id.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+        crate::settings::set(&pool, membership::ENABLED, "1")
+            .await
+            .unwrap();
+        (dir, pool, id)
+    }
+
+    async fn add_task(pool: &SqlitePool, tenant: TenantId, n: i64, enabled: bool) {
+        for i in 0..n {
+            sqlx::query(
+                "INSERT INTO tasks (tenant_id, device_id, local_id, kind, name, executor, enabled, schedule_json, created_at, updated_at) \
+                 VALUES (?, 1, ?, 'zepp-step', ?, 'cloud', ?, '{}', 0, 0)",
+            )
+            .bind(tenant.0)
+            .bind(format!("t{i}"))
+            .bind(format!("任务{i}"))
+            .bind(enabled)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn over_limit_tasks_are_paused_and_notified() {
+        let (_d, pool, tenant) = setup().await;
+        add_task(&pool, tenant, 3, true).await;
+        let now = chrono::Utc::now().timestamp();
+        let st = state(&pool, tenant, now).await.unwrap();
+        assert_eq!(st.limit_tasks, 1);
+        assert_eq!(st.cloud_tasks, 3);
+        assert_eq!(st.will_pause, 2);
+        assert!(st.over_limit);
+        apply_one(&pool, tenant, Tier::Free, now, true)
+            .await
+            .unwrap();
+        let paused: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE tenant_id=? AND paused=1")
+                .bind(tenant.0)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(paused, 2);
+        let st = state(&pool, tenant, now).await.unwrap();
+        assert_eq!(st.paused_now, 2);
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM user_notices WHERE tenant_id=? AND kind='expiry' AND title LIKE '%已暂停%'",
+        )
+        .bind(tenant.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[tokio::test]
+    async fn keep_selection_restores_chosen_and_pauses_rest() {
+        let (_d, pool, tenant) = setup().await;
+        add_task(&pool, tenant, 3, true).await;
+        let now = chrono::Utc::now().timestamp();
+        apply_one(&pool, tenant, Tier::Free, now, false)
+            .await
+            .unwrap();
+        set_keep(&pool, tenant, &["t2".to_string()], now)
+            .await
+            .unwrap();
+        let rows: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT local_id, keep, paused FROM tasks WHERE tenant_id=? ORDER BY local_id",
+        )
+        .bind(tenant.0)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("t0".into(), 0, 1),
+                ("t1".into(), 0, 1),
+                ("t2".into(), 1, 0)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn resume_if_covered_clears_pauses_after_upgrade() {
+        let (_d, pool, tenant) = setup().await;
+        add_task(&pool, tenant, 3, true).await;
+        let now = chrono::Utc::now().timestamp();
+        apply_one(&pool, tenant, Tier::Free, now, false)
+            .await
+            .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        crate::billing::grant_subscription(
+            &mut tx,
+            crate::billing::GrantSpec {
+                tenant_id: tenant.0,
+                tier: Tier::Plus,
+                source: "grant",
+                source_ref: "test-plus",
+                base: 0,
+                days: 30,
+                months: 0,
+                now,
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let n = resume_if_covered(&pool, tenant, now).await.unwrap();
+        assert_eq!(n, 2);
+        let paused: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE tenant_id=? AND paused=1")
+                .bind(tenant.0)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(paused, 0);
+    }
+}

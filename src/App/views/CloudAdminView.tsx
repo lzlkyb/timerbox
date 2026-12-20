@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Check, Copy, Crown, Gauge, ReceiptText, RefreshCw, ServerCog, Ticket, Users } from "lucide-react";
+import { Activity, Check, CloudOff, Copy, Crown, Gauge, ReceiptText, RefreshCw, ServerCog, Ticket, Users } from "lucide-react";
 import { api, type CloudAdminInvite, type CloudAdminOverview, type CloudAdminTenant } from "../../api";
 import { actionLabel, auditDetailLabel, sourceLabel, workerLabel } from "../../api/labels";
 import ConfirmDialog from "../../ConfirmDialog";
@@ -25,13 +25,15 @@ interface Notice {
   text: string;
 }
 
-type AdminSection = "overview" | "users" | "membership" | "orders" | "codes" | "platform" | "audit";
+type AdminSection = "overview" | "users" | "membership" | "orders" | "codes" | "referrals" | "incidents" | "platform" | "audit";
 const ADMIN_SECTIONS: { id: AdminSection; label: string; icon: typeof Users }[] = [
   { id: "overview", label: "运营概览", icon: Gauge },
   { id: "users", label: "用户与邀请", icon: Users },
   { id: "membership", label: "会员管理", icon: Crown },
   { id: "orders", label: "订单与对账", icon: ReceiptText },
   { id: "codes", label: "兑换码与赠送", icon: Ticket },
+  { id: "referrals", label: "推荐运营", icon: Users },
+  { id: "incidents", label: "补偿管理", icon: CloudOff },
   { id: "platform", label: "平台设置", icon: ServerCog },
   { id: "audit", label: "安全审计", icon: Activity },
 ];
@@ -258,7 +260,7 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
       {error && !overview && !loading && <button className="btn btn-primary btn-sm" type="button" onClick={() => void load()}>重试读取管理信息</button>}
       {overview && (
         <>
-          {(section === "membership" || section === "orders" || section === "codes") && (
+          {(section === "membership" || section === "orders" || section === "codes" || section === "referrals" || section === "incidents") && (
             <MembershipAdmin section={section} overview={overview} onReload={load} />
           )}
           {section === "overview" && <section className="cloud-admin-overview" id="cloud-admin-overview" role="tabpanel" aria-label="云端运营概览">

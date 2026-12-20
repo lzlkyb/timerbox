@@ -69,6 +69,8 @@ interface Props {
   onNotify: Notify;
   checkinForm: React.RefObject<HTMLFormElement | null>;
   preset?: TaskCreatePreset | null;
+  /** 多账号批量创建与错峰权限（方案 §3.2）：当前档位不允许时为 false；未提供按允许处理 */
+  batchCreate?: boolean;
 }
 
 /** 模板健康度提示：只有 `pending` 以上才说话，已验证的站点不需要解释 */
@@ -120,6 +122,7 @@ function Preview({ schedule }: { schedule: Schedule }) {
 export default function TaskCreateModal({
   tasks, accounts = [], templates, onTemplates, newCheckin, onNewCheckin,
   onAddTask, onReload, onCreateCheckin, onClose, onNotify, checkinForm, preset,
+  batchCreate = true,
 }: Props) {
   const [kind, setKind] = useState<TaskKind>(newCheckin ? "site-checkin" : preset?.kind ?? "zepp-step");
   const [drafts, setDrafts] = useState<Partial<Record<TaskKind, ReturnType<typeof initialDraft>>>>({});
@@ -156,8 +159,17 @@ export default function TaskCreateModal({
   // 刷步三步引导：只在首次创建时自动展开，确认过之后收成一行入口
   const [zeppGuide, setZeppGuide] = useState(() => !zeppStepsAcked());
   const [zeppChecks, setZeppChecks] = useState<ZeppChecks>([false, false]);
+  // 多账号批量创建与错峰是 Plus 及以上权益（方案 §3.2）：不允许时同时只能勾一个账号
+  const batchBlocked = !batchCreate && picked.length >= 1;
   function togglePicked(id: string) {
-    setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    setPicked((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (!batchCreate) {
+        // 单账号权益：换选而不是累加，避免误以为能一次建多条
+        return [id];
+      }
+      return [...prev, id];
+    });
   }
   // 新建刷步任务的步数设置：一次带参，保存时写进每个账号拆出的任务
   const [step, setStep] = useState<StepSettings>(() => defaultStepSettings());
@@ -350,12 +362,18 @@ export default function TaskCreateModal({
                         <input
                           type="checkbox"
                           checked={picked.includes(account.id)}
+                          disabled={batchBlocked && !picked.includes(account.id)}
                           onChange={() => togglePicked(account.id)}
                         />
                         <span>{maskUser(account.user)}</span>
                       </label>
                     ))}
                   </div>
+                  {!batchCreate && enabledZepp.length > 1 && (
+                    <p className="hint create-batch-gate" role="note">
+                      多账号批量创建与错峰需要 Plus 或更高档位；当前一次只能为一个账号创建任务，可到「云端中心 → 会员」升级。
+                    </p>
+                  )}
                   {picked.length > 1 && (
                     <p className="hint">将按所选账号分别创建任务，名称自动带上脱敏账号；之后可以单独调整每条任务的时间和步数。</p>
                   )}

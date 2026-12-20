@@ -12,7 +12,7 @@ import {
   Ticket,
   X,
 } from "lucide-react";
-import { api, type BillingOrder, type MembershipNotice, type MembershipPlan, type MembershipStatus, type RedeemPreview } from "../../api";
+import { api, type BillingAppeal, type BillingOrder, type MembershipDowngrade, type MembershipEvent, type MembershipNotice, type MembershipPlan, type MembershipStatus, type MyCompensation, type RedeemPreview } from "../../api";
 import BaseDialog from "../../BaseDialog";
 import {
   clock,
@@ -35,6 +35,7 @@ import {
   tierSub,
   yuan,
 } from "./membershipModel";
+import MembershipReferral from "./MembershipReferral";
 import "./secondary.css";
 import "./membership.css";
 
@@ -42,11 +43,14 @@ interface Props {
   accountEmail: string;
   /** 账号变化或操作完成后刷新云端中心（顶部账号条、未读角标） */
   onChanged?: () => void | Promise<void>;
+  /** 从任务卡超额引导跳来的任务名；付款/兑换到账后据此回到原任务 */
+  returnTaskName?: string | null;
+  onReturnTask?: () => void;
   notify: (text: string) => void;
 }
 
-type Tab = "overview" | "plans" | "orders";
-type Dialog = null | { kind: "pay"; order: BillingOrder } | { kind: "redeem" } | { kind: "notices" };
+type Tab = "overview" | "plans" | "orders" | "referral";
+type Dialog = null | { kind: "pay"; order: BillingOrder } | { kind: "redeem" } | { kind: "notices" } | { kind: "appeal"; appeal: { kind: "refund_request" | "not_credited"; order?: BillingOrder } };
 
 function idemKey(): string {
   const buf = new Uint8Array(12);
@@ -55,12 +59,19 @@ function idemKey(): string {
 }
 
 /** 会员中心：通知横幅、会员卡、套餐比较、订单记录、额度用量与支付/兑换/通知弹窗。 */
-export default function MembershipPart({ accountEmail, onChanged, notify }: Props) {
+export default function MembershipPart({ accountEmail, onChanged, returnTaskName, onReturnTask, notify }: Props) {
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [status, setStatus] = useState<MembershipStatus | null>(null);
+  const [downgrade, setDowngrade] = useState<MembershipDowngrade | null>(null);
+  const [appeals, setAppeals] = useState<BillingAppeal[]>([]);
+  const [keepIds, setKeepIds] = useState<string[]>([]);
   const [orders, setOrders] = useState<BillingOrder[]>([]);
   const [notices, setNotices] = useState<MembershipNotice[]>([]);
   const [unread, setUnread] = useState(0);
+  /** 会员有效期变化明细（购买、兑换、赠送、补偿、调整等），在通知记录里查看（方案 §9.3） */
+  const [history, setHistory] = useState<MembershipEvent[]>([]);
+  /** 我收到的故障补偿记录（方案 §3.12），在通知记录里查看 */
+  const [compensations, setCompensations] = useState<MyCompensation[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<Tab>("overview");
@@ -90,11 +101,15 @@ export default function MembershipPart({ accountEmail, onChanged, notify }: Prop
     const id = ++seq.current;
     if (showLoading) setLoading(true);
     try {
-      const [p, s, o, n] = await Promise.all([
+      const [p, s, o, n, d, ap, hist, comp] = await Promise.all([
         api.getMembershipPlans(),
         api.getMembershipStatus(),
         api.listMembershipOrders(),
         api.listMembershipNotices(),
+        api.getMembershipDowngrade().catch(() => null),
+        api.listBillingAppeals().catch(() => []),
+        api.getMembershipHistory().catch(() => ({ items: [] })),
+        api.listMyCompensations().catch(() => ({ items: [], now: 0 })),
       ]);
       if (id !== seq.current || !alive.current) return;
       setPlans(p);
@@ -102,6 +117,12 @@ export default function MembershipPart({ accountEmail, onChanged, notify }: Prop
       setOrders(o);
       setNotices(n.notices);
       setUnread(n.unread);
+      setDowngrade(d);
+      setAppeals(ap);
+      setHistory(hist.items);
+      setCompensations(comp.items);
+      // 默认把当前保留名单带出来
+      setKeepIds(d ? d.tasks.filter((t) => t.kept).map((t) => t.local_id) : []);
       setError("");
     } catch (e) {
       if (id !== seq.current || !alive.current) return;
@@ -209,11 +230,46 @@ export default function MembershipPart({ accountEmail, onChanged, notify }: Prop
     }
   }
 
+  function toggleKeep(localId: string) {
+    setKeepIds((cur) => {
+      const has = cur.includes(localId);
+      if (has) return cur.filter((x) => x !== localId);
+      const limit = downgrade?.limit_tasks ?? 0;
+      if (cur.length >= limit) {
+        show(`当前档位可保留 ${limit} 个云端任务，请先取消一个再选`);
+        return cur;
+      }
+      return [...cur, localId];
+    });
+  }
+
+  async function saveKeep() {
+    if (busyKey) return;
+    setBusyKey("keep");
+    try {
+      const r = await api.setMembershipKeep(keepIds);
+      if (r.state) {
+        setDowngrade(r.state);
+        setKeepIds(r.state.tasks.filter((t) => t.kept).map((t) => t.local_id));
+      }
+      show(`已保存保留项：保留 ${r.kept} 个云端任务，${r.paused} 个超出上限的任务暂停`);
+      await onChanged?.();
+    } catch (e) {
+      show(String(e));
+    } finally {
+      setBusyKey("");
+    }
+  }
+
   async function orderPaid(order: BillingOrder) {
     setDialog(null);
     await afterChange();
     show(`${order.tier_name}（${order.tier_subtitle}）已到账`);
     notify("支付成功，会员权益已到账");
+    if (returnTaskName) {
+      // 从任务卡超额引导来的：款项到账后直接回到那张卡，不用用户再找一遍
+      onReturnTask?.();
+    }
   }
 
   if (loading && !status) {
@@ -231,7 +287,11 @@ export default function MembershipPart({ accountEmail, onChanged, notify }: Prop
   const ent = status.entitlements;
   const usage = status.usage;
   const source = membershipSource(status);
+  const gift = status.register_gift ?? null;
+  const achievements = status.achievements ?? null;
   const expiredWithoutSub = !active && status.current_period_end != null && status.current_period_end <= Date.now() / 1000;
+  // 会员到期提示：旧服务端只靠 current_period_end；新服务端还会在降级状态里给出 expired_at / keep_until
+  const expiredHint = !active && (expiredWithoutSub || downgrade?.expired_at != null);
 
   return (
     <>
@@ -279,6 +339,12 @@ export default function MembershipPart({ accountEmail, onChanged, notify }: Prop
                   来源：{sourceLabel(source)}{source === "purchase" || source === "code" ? "（不延长首购资格）" : ""}
                 </p>
               )}
+              {gift && gift.granted && (
+                <p className="membership-source membership-gift-source">
+                  注册赠送：已赠送 {gift.months} 个月 {gift.tier_name} 会员（{gift.tier_subtitle}），有效期至 {fmtDate(gift.end_at)}
+                  {gift.active ? "" : "（已结束）"}；到期后按 Free 执行，不自动扣款。
+                </p>
+              )}
               {!status.membership_enabled && (
                 <p className="membership-source">会员功能灰度准备中；开关打开前，Free 仍按现有免费版额度执行。</p>
               )}
@@ -304,10 +370,19 @@ export default function MembershipPart({ accountEmail, onChanged, notify }: Prop
             </div>
           </div>
         )}
-        {expiredWithoutSub && (
+        {expiredHint && (
           <div className="membership-expiring" role="status">
             <CircleAlert size={15} aria-hidden="true" />
-            <span>会员已到期。配置与凭据保留 30 天，续费即可恢复；正在按 Free 规则执行。</span>
+            <span>
+              {downgrade?.keep_until != null && downgrade.within_keep_window !== false
+                ? `会员已到期。配置与凭据保留至 ${fmtDateTime(downgrade.keep_until)}（还剩 ${daysLeft(downgrade.keep_until)} 天），续费即可恢复；正在按 Free 规则执行。`
+                : downgrade?.keep_until != null && downgrade.within_keep_window === false
+                  ? `会员已到期超过 30 天（保留期已于 ${fmtDateTime(downgrade.keep_until)} 结束）。超出 Free 上限的配置不再保留，续费后需重新启用；正在按 Free 规则执行。`
+                  : "会员已到期。配置与凭据保留 30 天，续费即可恢复；正在按 Free 规则执行。"}
+            </span>
+            <div className="membership-expiring-actions">
+              <button className="btn btn-ghost btn-sm" type="button" onClick={() => setTab("plans")}>续费</button>
+            </div>
           </div>
         )}
         <div className="membership-metrics">
@@ -316,10 +391,28 @@ export default function MembershipPart({ accountEmail, onChanged, notify }: Prop
           <Metric label="绑定设备" value={`${usage.devices} / ${ent.devices}`} />
           <Metric label="今日执行" value={`${usage.daily_cloud_runs.used} / ${ent.daily_cloud_runs}`} />
         </div>
+        {achievements && (
+          <div className="membership-achievements" aria-label="累计成果">
+            <div className="membership-achievements-head">
+              <strong>累计成果</strong>
+              <span>只统计真实的云端执行记录，不换算虚构时长</span>
+            </div>
+            <div className="membership-metrics">
+              <Metric label="今日云端完成" value={`${achievements.today_done}`} />
+              <Metric label="累计成功" value={`${achievements.total_success}`} />
+              <Metric label="托管任务" value={`${achievements.hosted_tasks}`} />
+              <Metric label="连续正常运行" value={`${achievements.streak_days} 天`} />
+            </div>
+          </div>
+        )}
         <div className="membership-card-foot">
           <span><BadgeCheck size={14} aria-hidden="true" />本地功能始终免费，不受会员影响</span>
+          {ent.support_hours > 0 && (
+            <span className="membership-support">人工支持：工作日 {ent.support_hours} 小时内响应</span>
+          )}
           <div className="membership-card-links">
             <button className="secondary-link" type="button" onClick={() => setTab("orders")}>订单记录</button>
+            <button className="secondary-link" type="button" onClick={() => setTab("referral")}>推荐有礼</button>
             <button className="secondary-link" type="button" onClick={() => void openNotices()}>
               通知记录{unread > 0 ? `（${unread} 未读）` : ""}
             </button>
@@ -329,6 +422,17 @@ export default function MembershipPart({ accountEmail, onChanged, notify }: Prop
           </div>
         </div>
       </section>
+
+      {downgrade && (downgrade.over_limit || downgrade.paused_now > 0) && (
+        <DowngradeCard
+          state={downgrade}
+          keepIds={keepIds}
+          busy={busyKey === "keep"}
+          onToggle={toggleKeep}
+          onSave={() => void saveKeep()}
+          onPlans={() => setTab("plans")}
+        />
+      )}
 
       {tab === "plans" && (
         <PlanCompare
@@ -343,16 +447,24 @@ export default function MembershipPart({ accountEmail, onChanged, notify }: Prop
         />
       )}
       {tab === "orders" && (
-        <OrdersTable
-          orders={orders}
-          busyKey={busyKey}
-          onReopen={(order) => setDialog({ kind: "pay", order })}
-          onCancel={(orderNo) => void cancelOrder(orderNo)}
-          onClose={() => setTab("overview")}
-        />
+        <>
+          <OrdersTable
+            orders={orders}
+            appeals={appeals}
+            busyKey={busyKey}
+            onReopen={(order) => setDialog({ kind: "pay", order })}
+            onCancel={(orderNo) => void cancelOrder(orderNo)}
+            onAppeal={(appeal) => setDialog({ kind: "appeal", appeal })}
+            onClose={() => setTab("overview")}
+          />
+          <AppealsList appeals={appeals} onAppeal={(appeal) => setDialog({ kind: "appeal", appeal })} />
+        </>
+      )}
+      {tab === "referral" && (
+        <MembershipReferral onClose={() => setTab("overview")} notify={notify} />
       )}
 
-      <UsageCard status={status} />
+      <UsageCard status={status} onUpgrade={() => setTab("plans")} />
 
       {effTier === "free" && tab === "overview" && (
         <div className="panel membership-upgrade-hint">
@@ -379,6 +491,7 @@ export default function MembershipPart({ accountEmail, onChanged, notify }: Prop
             setOrders((list) => list.map((o) => (o.order_no === fresh.order_no ? fresh : o)));
             show("订单已过期，请重新下单");
           }}
+          onAppeal={() => setDialog({ kind: "appeal", appeal: { kind: "not_credited", order: dialog.order } })}
         />
       )}
       {dialog?.kind === "redeem" && (
@@ -389,18 +502,102 @@ export default function MembershipPart({ accountEmail, onChanged, notify }: Prop
             show("兑换成功，会员权益已到账");
             void afterChange();
             void preview;
+            if (returnTaskName) onReturnTask?.();
+          }}
+        />
+      )}
+      {dialog?.kind === "appeal" && (
+        <AppealDialog
+          kind={dialog.appeal.kind}
+          order={dialog.appeal.order}
+          onClose={() => setDialog(null)}
+          onSubmitted={async () => {
+            setDialog(null);
+            show(dialog.appeal.kind === "refund_request" ? "退款申请已提交，管理员核对后会通知你" : "已提交付款申诉，管理员会核对流水并通知你");
+            await afterChange();
           }}
         />
       )}
       {dialog?.kind === "notices" && (
         <NoticesDialog
           notices={notices}
+          compensations={compensations}
+          history={history}
           onClose={() => setDialog(null)}
           onRead={markOneRead}
           onReadAll={() => void markAllRead()}
         />
       )}
     </>
+  );
+}
+
+function DowngradeCard({
+  state,
+  keepIds,
+  busy,
+  onToggle,
+  onSave,
+  onPlans,
+}: {
+  state: MembershipDowngrade;
+  keepIds: string[];
+  busy: boolean;
+  onToggle: (localId: string) => void;
+  onSave: () => void;
+  onPlans: () => void;
+}) {
+  const paused = state.tasks.filter((t) => t.paused);
+  return (
+    <section className="panel membership-downgrade" aria-label="到期降级与保留项">
+      <div className="membership-usage-head">
+        <div>
+          <h2>到期后保留哪些云端任务？</h2>
+          <p>
+            当前 {state.tier_name} 的云端任务上限为 {state.limit_tasks} 个，你有 {state.cloud_tasks} 个云端任务。
+            {state.paused_now > 0
+              ? `其中 ${state.paused_now} 个已按规则暂停，不会静默删除；`
+              : `超出上限的 ${state.will_pause} 个在到期后会暂停。`}
+            勾选要保留的任务，其余保持暂停；续费后全部恢复，配置与凭据保留 30 天。
+          </p>
+        </div>
+        <span className="tag tag-warn">已暂停 {state.paused_now} / 超出 {state.will_pause}</span>
+      </div>
+      <div className="membership-keep-list" role="group" aria-label="选择保留的云端任务">
+        {state.tasks.map((t) => {
+          const checked = keepIds.includes(t.local_id);
+          return (
+            <label key={t.local_id} data-paused={t.paused ? "1" : "0"}>
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={!checked && keepIds.length >= state.limit_tasks}
+                onChange={() => onToggle(t.local_id)}
+              />
+              <span>
+                {t.name}
+                {t.device_name ? ` · ${t.device_name}` : ""}
+                {t.paused ? " · 已暂停" : ""}
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      <div className="cloud-access-actions">
+        <button className="btn btn-ghost btn-sm" type="button" onClick={onPlans}>
+          去续费 / 升级
+        </button>
+        <button className="btn btn-primary btn-sm" type="button" onClick={onSave} disabled={busy || keepIds.length > state.limit_tasks}>
+          {busy ? "保存中…" : `保存保留项（已选 ${keepIds.length} / ${state.limit_tasks}）`}
+        </button>
+      </div>
+      {paused.length > 0 && (
+        <p className="membership-usage-warn" role="status">
+          <Info size={14} aria-hidden="true" />
+          超出的任务已暂停：暂停的云端任务仍占云端任务名额，切回本地或删除后释放；续费后全部自动恢复。
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -565,7 +762,7 @@ function PlanCompare({
   );
 }
 
-function UsageCard({ status }: { status: MembershipStatus }) {
+function UsageCard({ status, onUpgrade }: { status: MembershipStatus; onUpgrade: () => void }) {
   const ent = status.entitlements;
   const u = status.usage;
   const rows = [
@@ -574,13 +771,34 @@ function UsageCard({ status }: { status: MembershipStatus }) {
     { label: "绑定设备", used: u.devices, limit: ent.devices },
     { label: "今日执行", used: u.daily_cloud_runs.used, limit: ent.daily_cloud_runs },
   ];
-  const anyWarn = rows.some((r) => r.limit > 0 && r.used / r.limit >= 0.8);
+  const tzText = u.daily_cloud_runs.timezone === "Asia/Shanghai" ? "北京时间" : u.daily_cloud_runs.timezone;
+  const resetText = fmtDateTime(u.daily_cloud_runs.reset_at);
+  const full = rows.filter((r) => r.limit > 0 && r.used >= r.limit);
+  const near = rows.filter((r) => r.limit > 0 && r.used < r.limit && r.used / r.limit >= 0.8);
+  const fullText = full.map((r) => {
+    if (r.label === "今日执行") {
+      return `今日执行额度已用完，${tzText} ${resetText} 重置，重置前不再新建云端作业（已排队的不受影响）`;
+    }
+    if (r.label === "云端任务") {
+      return `云端任务已达上限（${r.used}/${r.limit}），新任务无法改由云端执行；可切回本地或删除不用的任务，或升级会员`;
+    }
+    if (r.label === "绑定设备") {
+      return `绑定设备已达上限（${r.used}/${r.limit}），新设备无法连接；可移除不用的设备，或升级会员`;
+    }
+    return `云端账号已达上限（${r.used}/${r.limit}），新凭据无法上传；可删除不用的账号，或升级会员`;
+  });
+  const nearText = near.map((r) => {
+    if (r.label === "今日执行") {
+      return `今日执行额度已用 80% 以上，${tzText}次日 00:00 重置；超出后今日不再新建云端作业，已排队的不受影响。`;
+    }
+    return `${r.label.replace(/（.*）/, "")}已用 80% 以上（${r.used}/${r.limit}），接近上限。`;
+  });
   return (
     <section className="panel membership-usage" aria-label="额度用量">
       <div className="membership-usage-head">
         <div>
           <h2>当前额度用量</h2>
-          <p>账号按凭据条数计（一条凭据 = 一个账号名额）；每日执行按北京时间业务日重置。</p>
+          <p>账号按凭据条数计（一条凭据 = 一个账号名额）；每日执行按{tzText}计量日重置，下次重置 {resetText}。</p>
         </div>
       </div>
       <div className="membership-usage-grid">
@@ -598,10 +816,19 @@ function UsageCard({ status }: { status: MembershipStatus }) {
           );
         })}
       </div>
-      {anyWarn && (
+      {full.length > 0 && (
+        <p className="membership-usage-warn is-full" role="status">
+          <Info size={14} aria-hidden="true" />
+          <span>
+            已达上限：{fullText.join("；")}。
+            <button className="secondary-link" type="button" onClick={onUpgrade}>升级会员</button>
+          </span>
+        </p>
+      )}
+      {near.length > 0 && (
         <p className="membership-usage-warn" role="status">
           <Info size={14} aria-hidden="true" />
-          今日执行额度已用 80% 以上，北京时间次日 00:00 重置；超出后今日不再新建云端作业，已排队的不受影响。
+          <span>{nearText.join(" ")}</span>
         </p>
       )}
     </section>
@@ -610,18 +837,26 @@ function UsageCard({ status }: { status: MembershipStatus }) {
 
 function OrdersTable({
   orders,
+  appeals,
   busyKey,
   onReopen,
   onCancel,
+  onAppeal,
   onClose,
 }: {
   orders: BillingOrder[];
+  appeals: BillingAppeal[];
   busyKey: string;
   onReopen: (order: BillingOrder) => void;
   onCancel: (orderNo: string) => void;
+  onAppeal: (appeal: { kind: "refund_request" | "not_credited"; order?: BillingOrder }) => void;
   onClose: () => void;
 }) {
   const now = Date.now() / 1000;
+  const pendingByOrder = new Map<string, BillingAppeal>();
+  for (const a of appeals) {
+    if (a.status === "pending" && a.order_no) pendingByOrder.set(a.order_no, a);
+  }
   return (
     <section className="panel cloud-list membership-orders" aria-label="订单记录">
       <h2>订单记录 <button className="secondary-link" type="button" onClick={onClose}>收起</button></h2>
@@ -653,7 +888,22 @@ function OrdersTable({
                           <button className="btn btn-ghost btn-sm" type="button" disabled={busyKey === "cancel-" + o.order_no} onClick={() => onCancel(o.order_no)}>关闭</button>
                         </span>
                       )}
-                      {o.status === "paid" && <span className="muted">实付 {yuan(o.pay_cents)}</span>}
+                      {o.status === "paid" && (
+                        <span className="membership-row-actions">
+                          <span className="muted">实付 {yuan(o.pay_cents)}</span>
+                          {pendingByOrder.has(o.order_no) ? (
+                            <span className="tag tag-warn">退款申请处理中</span>
+                          ) : (
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              type="button"
+                              onClick={() => onAppeal({ kind: "refund_request", order: o })}
+                            >
+                              申请退款
+                            </button>
+                          )}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 );
@@ -662,8 +912,174 @@ function OrdersTable({
           </table>
         </div>
       )}
-      <p className="membership-orders-note">7 天内未产生云端执行的已支付订单可申请人工退款；没有「取消自动续费」入口，因为首版不自动扣款。</p>
+      <p className="membership-orders-note">
+        7 天内未产生云端执行的已支付订单可申请人工退款；没有「取消自动续费」入口，因为首版不自动扣款。
+        <button className="secondary-link" type="button" onClick={() => onAppeal({ kind: "not_credited" })}>
+          已付款但未到账？
+        </button>
+      </p>
     </section>
+  );
+}
+
+const APPEAL_KIND: Record<string, string> = { not_credited: "已付款但未到账", refund_request: "退款申请" };
+const APPEAL_STATUS: Record<string, string> = { pending: "待处理", resolved: "已处理", rejected: "未通过" };
+
+/** 我的申诉与退款申请记录（方案 §6.3 / §6.5）。 */
+function AppealsList({
+  appeals,
+  onAppeal,
+}: {
+  appeals: BillingAppeal[];
+  onAppeal: (appeal: { kind: "refund_request" | "not_credited"; order?: BillingOrder }) => void;
+}) {
+  if (appeals.length === 0) return null;
+  return (
+    <section className="panel cloud-list membership-appeals" aria-label="我的申诉">
+      <div className="membership-usage-head">
+        <div>
+          <h2>我的申诉与退款申请</h2>
+          <p>管理员核对流水或登记退款后会发站内通知；处理结果保留在这里。</p>
+        </div>
+        <button className="btn btn-ghost btn-sm" type="button" onClick={() => onAppeal({ kind: "not_credited" })}>
+          已付款但未到账？
+        </button>
+      </div>
+      <div className="membership-table-wrap">
+        <table className="membership-table">
+          <thead>
+            <tr><th>类型</th><th>订单</th><th>说明</th><th>状态</th><th>提交时间</th><th>处理说明</th></tr>
+          </thead>
+          <tbody>
+            {appeals.map((a) => (
+              <tr key={a.id}>
+                <td>{APPEAL_KIND[a.kind] ?? a.kind}{a.kind === "refund_request" && !a.eligible ? <span className="tag tag-warn">特批</span> : null}</td>
+                <td><code>{a.order_no || "—"}</code></td>
+                <td>{a.reason || "—"}{a.trade_no ? <small className="muted"> 交易号 {a.trade_no}</small> : null}</td>
+                <td>
+                  <span className={"secondary-badge " + (a.status === "resolved" ? "ok" : a.status === "pending" ? "warn" : "")}>
+                    {APPEAL_STATUS[a.status] ?? a.status}
+                  </span>
+                </td>
+                <td>{fmtDateTime(a.created_at)}</td>
+                <td>{a.admin_note || "—"}{a.refund_no ? <small className="muted"> 退款单 {a.refund_no}</small> : null}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+/** 提交申诉：退款申请带订单与资格预检；未到账申诉可填交易号/付款时间。 */
+function AppealDialog({
+  kind,
+  order,
+  onClose,
+  onSubmitted,
+}: {
+  kind: "refund_request" | "not_credited";
+  order?: BillingOrder;
+  onClose: () => void;
+  onSubmitted: () => void | Promise<void>;
+}) {
+  const [tradeNo, setTradeNo] = useState("");
+  const [paidAt, setPaidAt] = useState("");
+  const [reason, setReason] = useState("");
+  const [eligibility, setEligibility] = useState<{ eligible: boolean; reason: string } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (kind !== "refund_request" || !order) return;
+    let alive = true;
+    api
+      .checkRefundEligibility(order.order_no)
+      .then((r) => { if (alive) setEligibility(r); })
+      .catch(() => { if (alive) setEligibility(null); });
+    return () => { alive = false; };
+  }, [kind, order]);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    setError("");
+    if (kind === "not_credited" && !tradeNo.trim() && !paidAt.trim() && !order) {
+      setError("请填写支付宝交易号或付款时间，方便管理员核对流水");
+      return;
+    }
+    if (kind === "refund_request" && !order) {
+      setError("请从订单记录里选择要申请退款的订单");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api.submitBillingAppeal({
+        kind,
+        orderNo: order?.order_no ?? "",
+        tradeNo: tradeNo.trim(),
+        paidAt: paidAt.trim(),
+        reason: reason.trim(),
+      });
+      await onSubmitted();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <BaseDialog className="location-dialog confirm-dialog membership-appeal-dialog" aria-label={APPEAL_KIND[kind]} onDismiss={onClose} blocked={busy}>
+      <div className="panel cloud-login-card">
+        <h2>{APPEAL_KIND[kind]}</h2>
+        {kind === "refund_request" && order ? (
+          <p>
+            订单 <code>{order.order_no}</code>（{order.tier_name} · {monthsLabel(order.months)}，实付 {yuan(order.pay_cents)}）。
+            购买后 7 天内且未产生云端执行可全额退款；不符合条件的申请会转人工特批。
+          </p>
+        ) : (
+          <p>如果已用支付宝付款但会员还没到账，请填写交易号或付款时间，管理员核对流水后会补单或通知你。</p>
+        )}
+        {kind === "refund_request" && eligibility && (
+          <p className={"membership-appeal-eligibility" + (eligibility.eligible ? " is-ok" : " is-warn")} role="status">
+            {eligibility.reason}
+          </p>
+        )}
+        <form onSubmit={(e) => void submit(e)}>
+          {order && (
+            <label className="cloud-login-field">
+              <span>订单号</span>
+              <input value={order.order_no} readOnly />
+            </label>
+          )}
+          {kind === "not_credited" && (
+            <>
+              <label className="cloud-login-field">
+                <span>支付宝交易号</span>
+                <input value={tradeNo} onChange={(e) => setTradeNo(e.target.value)} placeholder="账单详情里的交易号" maxLength={64} />
+              </label>
+              <label className="cloud-login-field">
+                <span>付款时间</span>
+                <input value={paidAt} onChange={(e) => setPaidAt(e.target.value)} placeholder="如 2026-12-20 10:05" maxLength={32} />
+              </label>
+            </>
+          )}
+          <label className="cloud-login-field">
+            <span>说明（可空）</span>
+            <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500} placeholder="补充情况，方便管理员核对" />
+          </label>
+          {error && <p className="secondary-alert" role="alert">{error}</p>}
+          <div className="cloud-access-actions">
+            <button className="btn btn-ghost" type="button" onClick={onClose} disabled={busy}>取消</button>
+            <button className="btn btn-primary" type="submit" disabled={busy}>
+              {busy ? "提交中…" : kind === "refund_request" ? "提交退款申请" : "提交申诉"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </BaseDialog>
   );
 }
 
@@ -676,6 +1092,7 @@ function PayDialog({
   onPaid,
   onPaidChange,
   onExpired,
+  onAppeal,
 }: {
   order: BillingOrder;
   status: MembershipStatus;
@@ -685,6 +1102,7 @@ function PayDialog({
   onPaid: () => void;
   onPaidChange: () => void;
   onExpired: (fresh: BillingOrder) => void;
+  onAppeal: () => void;
 }) {
   const [now, setNow] = useState(() => Date.now() / 1000);
   const [copied, setCopied] = useState(false);
@@ -863,6 +1281,9 @@ function PayDialog({
             <button className="btn btn-primary" type="button" onClick={() => void checkNow()} disabled={checking || expired}>
               {checking ? "查询中…" : "我已完成付款"}
             </button>
+            <button className="btn btn-ghost" type="button" onClick={onAppeal}>
+              已付款未到账
+            </button>
           </div>
         </footer>
       </div>
@@ -972,11 +1393,15 @@ function RedeemDialog({
 
 function NoticesDialog({
   notices,
+  compensations,
+  history,
   onClose,
   onRead,
   onReadAll,
 }: {
   notices: MembershipNotice[];
+  compensations: MyCompensation[];
+  history: MembershipEvent[];
   onClose: () => void;
   onRead: (id: number) => void;
   onReadAll: () => void;
@@ -1001,6 +1426,44 @@ function NoticesDialog({
                 {n.read_at == null && (
                   <button className="secondary-link" type="button" onClick={() => onRead(n.id)}>标为已读</button>
                 )}
+              </li>
+            ))}
+          </ul>
+        )}
+        <h3>补偿记录</h3>
+        {compensations.length === 0 ? (
+          <p className="cloud-center-empty">还没有收到故障补偿。</p>
+        ) : (
+          <ul className="membership-notice-list membership-compensation-list">
+            {compensations.map((c) => (
+              <li key={c.batch_key}>
+                <div>
+                  <strong>{c.incident_title || "服务故障补偿"} · {durationLabel(c.months, c.days)} {c.tier_name}</strong>
+                  <span>{c.notified_at > 0 ? fmtDateTime(c.notified_at) : ""}</span>
+                </div>
+                <p>
+                  补偿时长已接续到当前会员有效期，到期时间 {fmtDate(c.ends_at)}；到期后按 Free 执行，不自动续费。
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+        <h3>有效期变化明细</h3>
+        {history.length === 0 ? (
+          <p className="cloud-center-empty">还没有有效期变化记录。</p>
+        ) : (
+          <ul className="membership-notice-list membership-history-list">
+            {history.map((h) => (
+              <li key={h.id}>
+                <div>
+                  <strong>{h.label}{h.tier_name ? ` · ${h.tier_name}` : ""}</strong>
+                  <span>{fmtDateTime(h.created_at)}</span>
+                </div>
+                <p>
+                  {h.days > 0 ? `增加 ${h.days} 天` : "权益调整"}
+                  {h.old_end_at != null ? `；原到期 ${fmtDate(h.old_end_at)}` : ""}
+                  {h.new_end_at != null ? `；新到期 ${fmtDate(h.new_end_at)}` : ""}
+                </p>
               </li>
             ))}
           </ul>

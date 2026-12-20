@@ -142,11 +142,17 @@ pub(super) async fn run_task(
     }
 
     if job.business_day != today_in(&timezone) {
+        if let Err(e) = crate::usage::release_now(pool, TenantId(job.tenant_id), &job.id).await {
+            tracing::warn!("释放过期作业 {} 的额度预留失败: {e:#}", job.id);
+        }
         return Ok(Verdict::Skipped {
             detail: "执行日已过，跳过旧作业".into(),
         });
     }
     if !enabled {
+        if let Err(e) = crate::usage::release_now(pool, TenantId(job.tenant_id), &job.id).await {
+            tracing::warn!("释放已暂停作业 {} 的额度预留失败: {e:#}", job.id);
+        }
         return Ok(Verdict::Skipped {
             detail: "任务已暂停，本次不执行".into(),
         });

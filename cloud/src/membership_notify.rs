@@ -64,6 +64,31 @@ pub async fn order_paid(pool: &SqlitePool, order_no: &str) -> Result<()> {
         chrono::Utc::now().timestamp(),
     )
     .await?;
+    // 到期前 7 天内续费的回馈 15 天（方案 §3.4）：单独一条通知，dedup 按订单幂等
+    let bonus_end: Option<i64> = sqlx::query_scalar(
+        "SELECT ends_at FROM subscriptions WHERE tenant_id = ? AND source = 'renewal' AND source_ref = ?",
+    )
+    .bind(tenant_id)
+    .bind(format!("renewal:{order_no}"))
+    .fetch_optional(pool)
+    .await?;
+    if let Some(bonus_end) = bonus_end {
+        notices::create(
+            pool,
+            tenant_id,
+            "membership",
+            &format!("renewal:{order_no}"),
+            "续费回馈：已赠送 15 天",
+            &format!(
+                "到期前 7 天内续费，额外赠送 {} 天 {}，有效期顺延至 {}。",
+                billing::RENEWAL_BONUS_DAYS,
+                tier_label(tier),
+                bjtime::fmt_short(bonus_end)
+            ),
+            chrono::Utc::now().timestamp(),
+        )
+        .await?;
+    }
     Ok(())
 }
 

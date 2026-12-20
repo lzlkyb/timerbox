@@ -135,6 +135,8 @@ pub enum Trigger {
     /// 套餐里今天的云端执行次数用完了
     QuotaFull,
     NotCloud,
+    /// 会员到期降级后被服务端暂停，需续费或选择保留项
+    Paused,
 }
 
 fn new_id() -> String {

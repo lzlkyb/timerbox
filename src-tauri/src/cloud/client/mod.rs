@@ -45,12 +45,47 @@ pub struct Meta {
     /// 云端是否支持会员中心（旧服务端没有这个字段，按不支持处理）。
     #[serde(default)]
     pub membership: bool,
+    /// 会员开关当前状态（方案 §3.1）：决定免费额度口径与注册赠礼说明；
+    /// 旧服务端没有此字段，按关闭处理（沿用旧免费额度 10 个任务）。
+    #[serde(default)]
+    pub membership_enabled: bool,
     /// 云端自带的模型服务：AI 管家的模型请求可以交给它转发，用户不必自己配密钥。
     /// 旧服务端或没配上游密钥的云端没有这个字段，按不支持处理。
     #[serde(default)]
     pub ai: Option<CloudAi>,
     pub revision: Option<String>,
     pub built_at: Option<String>,
+}
+
+/// 套餐配额超限（方案 §8/§9.2）：服务端返回的结构化错误，桌面端据此给出
+/// 「管理名额 / 升级会员 / 继续本地执行」的引导，而不是只弹一句报错。
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct QuotaError {
+    pub code: String,
+    pub error: String,
+    pub used: i64,
+    pub limit: i64,
+    pub required_tier: String,
+}
+
+impl QuotaError {
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let code = v["code"].as_str().unwrap_or("");
+        if !matches!(
+            code,
+            "cloud_task_limit_reached" | "cloud_account_limit_reached" | "quota_check_failed"
+        ) {
+            return None;
+        }
+        Some(QuotaError {
+            code: code.to_string(),
+            error: v["error"].as_str().unwrap_or("").to_string(),
+            used: v["used"].as_i64().unwrap_or(0),
+            limit: v["limit"].as_i64().unwrap_or(0),
+            required_tier: v["required_tier"].as_str().unwrap_or("").to_string(),
+        })
+    }
 }
 
 /// `/api/meta` 里的 `ai`：云端愿意转发模型请求，以及它用的是哪个模型、每天限多少次。
@@ -86,6 +121,9 @@ pub struct AppSession {
     pub token: String,
     pub email: String,
     pub is_admin: bool,
+    /// 注册时云端附带的注册赠礼信息（方案 §3.8）；登录 / 重置密码与旧服务端没有此字段。
+    #[serde(default)]
+    pub register_gift: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -198,16 +236,32 @@ impl CloudClient {
         password_confirm: &str,
         terms: bool,
     ) -> Result<AppSession, String> {
-        let v = self.post(
-            "/api/app/register",
-            &json!({
-                "email": email,
-                "code": code,
-                "password": password,
-                "password_confirm": password_confirm,
-                "terms": terms,
-            }),
-        )?;
+        self.app_register_with_referral(email, code, password, password_confirm, terms, "")
+    }
+
+    /// 带推荐码的注册（方案 §3.11）：`referral_code` 为空时不发送该字段，
+    /// 旧服务端按普通注册处理；无效推荐码由服务端忽略，不阻止注册。
+    pub fn app_register_with_referral(
+        &self,
+        email: &str,
+        code: &str,
+        password: &str,
+        password_confirm: &str,
+        terms: bool,
+        referral_code: &str,
+    ) -> Result<AppSession, String> {
+        let mut body = json!({
+            "email": email,
+            "code": code,
+            "password": password,
+            "password_confirm": password_confirm,
+            "terms": terms,
+        });
+        let referral = referral_code.trim();
+        if !referral.is_empty() {
+            body["referral_code"] = json!(referral);
+        }
+        let v = self.post("/api/app/register", &body)?;
         serde_json::from_value(v).map_err(|e| format!("注册响应不正确: {e}"))
     }
 
@@ -273,6 +327,32 @@ impl CloudClient {
 
     pub fn snapshot(&self, snapshot: &Value) -> Result<Value, String> {
         self.post("/api/device/snapshot", snapshot)
+    }
+
+    /// 快照被拒且是套餐配额超限（`cloud_task_limit_reached` / `cloud_account_limit_reached`）时，
+    /// 返回结构化配额信息；其他错误返回 None。服务端在 4xx JSON 里带 `code/used/limit/required_tier`。
+    pub fn snapshot_quota_error(&self, snapshot: &Value) -> Option<QuotaError> {
+        let url = format!("{}{}", self.base, "/api/device/snapshot");
+        let resp = self
+            .http
+            .send(|client| {
+                let mut req = client.post(&url).json(snapshot);
+                if !self.token.is_empty() {
+                    req = req.bearer_auth(&self.token);
+                }
+                req
+            })
+            .ok()?;
+        let status = resp.status();
+        if status.is_success() {
+            return None;
+        }
+        let text = resp.text().ok()?;
+        let value: Value = serde_json::from_str(&text).ok()?;
+        if status.as_u16() == 401 {
+            self.revoked.store(true, Ordering::Relaxed);
+        }
+        QuotaError::from_value(&value)
     }
 
     pub fn heartbeat(&self) -> Result<Vec<Command>, String> {

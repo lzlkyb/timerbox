@@ -136,6 +136,7 @@ pub(super) async fn apply(
     .await?
     .rows_affected();
     anyhow::ensure!(updated == 1, "作业 {} 的认领已失效", job.id);
+    let run_recorded = run.is_some();
     if let Some((outcome, detail, balance, retry_after)) = run {
         write_run(
             &mut tx,
@@ -160,6 +161,22 @@ pub(super) async fn apply(
         crate::events::after_run_on(&mut tx, keys, job, outcome, notification).await?;
     }
     tx.commit().await?;
+    // 推荐奖励有效条件：被邀请人首次完成一次云端任务即达成（方案 §3.11）。
+    // 只在作业首次完成（本次有运行记录、状态 done）时尝试；失败只记日志，不影响作业结果。
+    if status == "done" && run_recorded {
+        if let Err(e) = crate::membership_referral::on_cloud_task_done(
+            pool,
+            crate::models::TenantId(job.tenant_id),
+            now,
+        )
+        .await
+        {
+            tracing::warn!(
+                "推荐关系达成（云端任务完成）处理失败 tenant={}: {e:#}",
+                job.tenant_id
+            );
+        }
+    }
     // 日志在提交之后写：落库失败时只留上面的 error，不出现「已完成」的假记录。
     if status == "done" {
         tracing::info!(

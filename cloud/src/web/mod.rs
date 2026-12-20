@@ -87,6 +87,8 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::web_notify::routes())
         .merge(crate::web_account::routes())
         .merge(crate::web_admin::routes())
+        .merge(crate::web_referral::routes())
+        .merge(crate::web_incident::routes())
         .merge(crate::web_register::routes())
         // 请求体上限 64 KiB。这个服务收的全是表单和小 JSON（任务快照、
         // 心跳），几十 KB 都算大的；不设上限时 axum 默认 2 MiB，

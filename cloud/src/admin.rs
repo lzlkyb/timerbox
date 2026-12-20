@@ -41,6 +41,9 @@ pub struct AdminOverview {
     /// 会员功能开关（`settings.membership_enabled`）：关闭时 Free 沿用旧额度
     #[serde(default)]
     pub membership_enabled: bool,
+    /// 每日执行额度的租户统一计量时区（`settings.usage_timezone`，默认 Asia/Shanghai）
+    #[serde(default)]
+    pub usage_timezone: String,
     /// 商业概览（方案 §10）：只读聚合，旧客户端忽略未知字段
     #[serde(default)]
     pub business: crate::membership_report::BusinessStats,
@@ -223,6 +226,9 @@ pub async fn overview(state: &AppState) -> anyhow::Result<AdminOverview> {
         workers: state.workers.snapshot(),
         zepp_egresses: zepp_egresses(state).await?,
         membership_enabled,
+        usage_timezone: crate::usage::timezone(&state.pool)
+            .await
+            .unwrap_or_else(|_| crate::usage::DEFAULT_TIMEZONE.to_string()),
         business,
         launch_gift,
     })
@@ -468,6 +474,31 @@ pub async fn set_membership_enabled(
     )
     .await?;
     Ok(())
+}
+
+/// 会员每日执行额度使用的租户统一计量时区（方案 §4.2，`settings.usage_timezone`）。
+/// 只校验 IANA 名；变更只影响下一个计量窗口，不重置当前窗口已用额度。
+pub async fn set_usage_timezone(
+    state: &AppState,
+    actor: &str,
+    timezone: &str,
+) -> Result<String, OpError> {
+    let tz = timezone.trim();
+    if !crate::usage::valid_timezone(tz) {
+        return Err(OpError::Invalid(
+            "时区名无效，请填写 IANA 时区名（如 Asia/Shanghai）".into(),
+        ));
+    }
+    crate::settings::set(&state.pool, crate::usage::TIMEZONE_KEY, tz).await?;
+    audit::record(
+        &state.pool,
+        None,
+        actor,
+        "membership.settings",
+        &format!("计量时区 → {tz}"),
+    )
+    .await?;
+    Ok(tz.to_string())
 }
 
 /// 密钥轮换。失败信息可以直接给管理员看，并记录一条失败审计。

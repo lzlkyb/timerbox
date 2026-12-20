@@ -14,6 +14,9 @@
     <label>邮箱
       <input type="email" name="email" value="{{ email }}" autocomplete="username" required>
     </label>
+    <label>推荐码（选填，来自好友分享的推荐链接会自动填入）
+      <input name="referral" value="{{ referral }}" maxlength="8" autocomplete="off" placeholder="8 位推荐码">
+    </label>
     <button type="submit">发送验证码</button>
   </form>
   <form method="post" action="/register">
@@ -26,6 +29,9 @@
     </label>
     <label>确认密码
       <input type="password" name="password_confirm" autocomplete="new-password" required>
+    </label>
+    <label>推荐码（选填）
+      <input name="referral" value="{{ referral }}" maxlength="8" autocomplete="off" placeholder="8 位推荐码">
     </label>
     <label class="check">
       <input type="checkbox" name="terms" required> 我已阅读并同意<a href="/terms">服务条款</a>与<a href="/privacy">隐私说明</a>

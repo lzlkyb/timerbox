@@ -160,6 +160,8 @@ export function sourceLabel(source: string | null | undefined): string {
       return "邀请奖励";
     case "compensation":
       return "故障补偿";
+    case "renewal":
+      return "续费回馈";
     default:
       return "免费版";
   }

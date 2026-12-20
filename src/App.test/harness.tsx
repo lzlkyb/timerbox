@@ -15,10 +15,10 @@ import type {
   BillingOrder,
   CheckinResult,
   CloudAdminOverview,
-  CloudState,
+  CloudQuotaError, CloudState,
   DailySite,
   MembershipNotice,
-  MembershipNoticePage,
+  MembershipDowngrade, MembershipNoticePage,
   MembershipPlan,
   MembershipStatus,
   ProbeReport,
@@ -28,6 +28,8 @@ import type {
   SiteTemplate,
   Status,
   TaskConfig,
+  AdminBillingAppeal,
+  BillingAppeal,
 } from "../api";
 import App from "../App";
 import { defaultStepSettings } from "../zeppPlan";
@@ -160,6 +162,25 @@ export function cloudState(over: Partial<CloudState> = {}): CloudState {
   };
 }
 
+function referralDefault(): import("../api").ReferralSummary {
+  return {
+    enabled: true,
+    eligible: true,
+    reason: "",
+    flagged: false,
+    flag_reason: "",
+    appealed_at: 0,
+    appeal_note: "",
+    code: null,
+    link: null,
+    rule: { version: "v1", tier: "starter", tier_name: "Starter", days: 7, monthly_limit: 5, month_timezone: "Asia/Shanghai" },
+    stats: { invited: 0, pending: 0, achieved: 0, rewarded: 0, rewarded_this_month: 0, remaining_this_month: 5, total_reward_days: 0 },
+    relations: [],
+    month_start: 1_799_000_000,
+    month_end: 1_801_000_000,
+  };
+}
+
 export interface Backend {
   config: AppConfig;
   status: Status;
@@ -172,6 +193,8 @@ export interface Backend {
   cloudError?: string;
   /** 开关「由云端执行」时后端给的原因：有值就拒绝 */
   cloudToggleError?: string;
+  /** 切云端前预检套餐名额：非空表示超额，返回结构化配额错误 */
+  cloudQuota?: CloudQuotaError | null;
   /** 「重新上传凭据」时后端给的原因：有值就拒绝 */
   cloudRetryError?: string;
   cloudDashboard?: AppCloudDashboard;
@@ -180,6 +203,7 @@ export interface Backend {
   /** 会员中心数据：不给就按「旧服务端、没有会员能力」返回空 */
   membershipPlans?: MembershipPlan[];
   membershipStatus?: MembershipStatus;
+  membershipDowngrade?: MembershipDowngrade | null;
   membershipOrders?: BillingOrder[];
   membershipNotices?: MembershipNoticePage;
   /** 轮询订单状态时覆盖返回的状态（模拟扫码后到账/订单过期） */
@@ -187,6 +211,20 @@ export interface Backend {
   /** 管理员：兑换码列表 / 订单 / 待认领流水 */
   adminCodes?: { codes: AdminMembershipCode[]; summary: { unused: number; used: number; disabled: number } };
   adminOrders?: AdminBillingOrder[];
+  adminDailyClose?: import("../api").AdminDailyClose[];
+  referralSummary?: import("../api").ReferralSummary;
+  adminReferrals?: import("../api").AdminReferralOverview;
+  incidents?: import("../api").ServiceIncidentOverview;
+  incidentDetail?: Record<number, import("../api").ServiceIncidentBatchDetail>;
+  incidentCandidates?: import("../api").ServiceIncidentCandidates;
+  myCompensations?: import("../api").MyCompensation[];
+  membershipHistory?: import("../api").MembershipEvent[];
+  /** 注册时云端附带的注册赠礼（方案 §3.8）；不给按未赠送处理 */
+  registerGift?: import("../api").RegisterGift | null;
+  /** `/api/meta` 的覆盖字段（如 membership_enabled） */
+  cloudMeta?: Partial<import("../api").CloudMeta>;
+  adminAppeals?: AdminBillingAppeal[];
+  appeals?: BillingAppeal[];
   adminUnmatched?: AdminUnmatchedTxn[];
   /** AI 管家的设置视图；没给的部分按「没填密钥、没连接云端，只用本地规则」 */
   ai?: Partial<AgentSettingsView>;
@@ -450,7 +488,7 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         device_name: "测试机",
         device_id: 1,
       });
-      return JSON.parse(JSON.stringify(backend.cloud));
+      return JSON.parse(JSON.stringify({ ...backend.cloud, register_gift: backend.registerGift ?? undefined }));
     case "cloud_login":
       backend.cloud = cloudState({
         logged_in: true,
@@ -637,6 +675,24 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         new_period_end: 1_800_000_000,
         already_redeemed: false,
       };
+    case "get_membership_downgrade":
+      if (backend.membershipDowngrade === undefined) throw "当前云端版本尚未提供会员接口";
+      return JSON.parse(JSON.stringify(backend.membershipDowngrade));
+    case "set_membership_keep": {
+      const ids = Array.isArray(args.localIds) ? (args.localIds as string[]) : [];
+      const cur = backend.membershipDowngrade;
+      if (!cur) throw "当前云端版本尚未提供会员接口";
+      const limit = cur.limit_tasks;
+      const tasks = cur.tasks.map((t) => ({ ...t, keep: ids.includes(t.local_id), paused: !ids.includes(t.local_id) }));
+      const keptSet = new Set(ids.slice(0, Math.max(0, limit)));
+      const next = {
+        ...cur,
+        tasks: tasks.map((t) => ({ ...t, paused: !keptSet.has(t.local_id), kept: keptSet.has(t.local_id) })),
+        paused_now: tasks.filter((t) => !keptSet.has(t.local_id)).length,
+      };
+      backend.membershipDowngrade = next;
+      return { ok: true, kept: keptSet.size, paused: next.paused_now, state: JSON.parse(JSON.stringify(next)) };
+    }
     case "list_membership_notices":
       return JSON.parse(JSON.stringify(backend.membershipNotices ?? { notices: [], unread: 0 }));
     case "mark_membership_notice_read": {
@@ -653,6 +709,8 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       backend.membershipNotices = { notices, unread };
       return { ok: true, changed, unread };
     }
+    case "get_membership_history":
+      return { items: JSON.parse(JSON.stringify(backend.membershipHistory ?? [])) };
     case "mark_all_membership_notices_read": {
       const page = backend.membershipNotices ?? { notices: [], unread: 0 };
       const changed = page.notices.some((n) => n.read_at == null);
@@ -687,6 +745,324 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
     case "admin_set_membership_enabled":
       if (backend.cloudAdmin) backend.cloudAdmin = { ...backend.cloudAdmin, membership_enabled: Boolean(args.enabled) };
       return { ok: true, membership_enabled: Boolean(args.enabled) };
+    case "admin_set_usage_timezone": {
+      const tz = String(args.timezone ?? "");
+      if (tz === "Beijing") throw new Error("时区名无效，请填写 IANA 时区名（如 Asia/Shanghai）");
+      if (backend.cloudAdmin) backend.cloudAdmin = { ...backend.cloudAdmin, usage_timezone: tz };
+      return { ok: true, timezone: tz };
+    }
+    case "admin_list_daily_close":
+      return { closes: JSON.parse(JSON.stringify(backend.adminDailyClose ?? [])) };
+    case "get_referral_summary":
+      return JSON.parse(JSON.stringify(backend.referralSummary ?? referralDefault()));
+    case "create_referral_code": {
+      const cur = backend.referralSummary ?? referralDefault();
+      cur.code = cur.code ?? "REFCODE1";
+      cur.link = cur.link ?? ("https://cloud.example.test/register?ref=" + cur.code);
+      cur.stats.remaining_this_month = Math.max(0, cur.rule.monthly_limit - cur.stats.rewarded_this_month);
+      backend.referralSummary = cur;
+      return JSON.parse(JSON.stringify(cur));
+    }
+    case "appeal_referral": {
+      const cur = backend.referralSummary ?? referralDefault();
+      cur.appeal_note = String(args.note ?? "");
+      cur.appealed_at = 1_800_000_000;
+      backend.referralSummary = cur;
+      return { ok: true };
+    }
+    case "admin_list_referrals": {
+      const cur = backend.adminReferrals ?? {
+        rule: { version: "v1", tier: "starter", tier_name: "Starter", days: 7, monthly_limit: 5, same_ip_hint_count: 3 },
+        stats: { total: 0, pending: 0, achieved: 0, granted: 0, limit_reached: 0, blocked: 0, revoked: 0, total_reward_days: 0 },
+        relations: [], flags: [],
+      };
+      return JSON.parse(JSON.stringify(cur));
+    }
+    case "admin_set_referral_rule": {
+      const cur = backend.adminReferrals;
+      const rule = { version: "v1", tier: "starter", tier_name: "Starter", days: Number(args.rewardDays ?? 7), monthly_limit: Number(args.monthlyLimit ?? 5), same_ip_hint_count: 3 };
+      if (cur) cur.rule = rule;
+      return { ok: true, rule };
+    }
+    case "admin_revoke_referral": {
+      const cur = backend.adminReferrals;
+      const rel = cur?.relations.find((r) => r.id === Number(args.id ?? 0));
+      if (rel) {
+        rel.reward_status = "revoked";
+        rel.risk_status = "revoked";
+        rel.risk_reason = String(args.note ?? "");
+      }
+      return { ok: true, id: Number(args.id ?? 0), revoked_days: 7 };
+    }
+    case "admin_flag_referral": {
+      const cur = backend.adminReferrals;
+      const flagged = Boolean(args.flagged);
+      const tenantId = Number(args.tenantId ?? 0);
+      const rel = cur?.relations.find((r) => r.inviter_id === tenantId);
+      if (cur) {
+        if (flagged) {
+          if (!cur.flags.some((f) => f.tenant_id === tenantId)) {
+            cur.flags.push({ tenant_id: tenantId, email: rel?.inviter ?? "old@mail.test", reason: String(args.reason ?? ""), updated_at: 1_800_000_000, appealed_at: 0, appeal_note: "", operator: "admin@example.com" });
+          }
+        } else {
+          cur.flags = cur.flags.filter((f) => f.tenant_id !== tenantId);
+        }
+      }
+      return { ok: true };
+    }
+    case "admin_reopen_unmatched": {
+      const id = Number(args.id ?? 0);
+      const row = (backend.adminUnmatched ?? []).find((x) => x.id === id);
+      if (!row) throw new Error("待认领流水不存在");
+      if (!String(args.note ?? "").trim()) throw new Error("补开订单必须填写原因");
+      if (!String(args.email ?? "").trim()) throw new Error("请填写要补开的用户邮箱");
+      const orderNo = "TBREOPEN0001";
+      if (row) {
+        row.status = "linked";
+        row.linked_order_no = orderNo;
+      }
+      backend.adminOrders = [
+        ...(backend.adminOrders ?? []),
+        {
+          order_no: orderNo,
+          tenant_id: 2,
+          email: String(args.email ?? ""),
+          tier: String(args.tier ?? "plus"),
+          tier_name: String(args.tier ?? "plus"),
+          tier_subtitle: "",
+          months: Number(args.months ?? 1),
+          pay_cents: row.amount_cents,
+          list_price_cents: row.amount_cents,
+          price_kind: "regular",
+          price_version: "v1",
+          status: "paid",
+          pay_trade_no: row.trade_no,
+          created_at: 1_700_002_000,
+          paid_at: 1_700_002_000,
+        },
+      ];
+      return { ok: true, order_no: orderNo, tier: String(args.tier ?? "plus"), months: Number(args.months ?? 1) };
+    }
+    case "admin_list_incidents": {
+      const cur = backend.incidents ?? {
+        incidents: [],
+        batches: [],
+        scopes: [
+          { id: "single", label: "单用户异常", hint: "单个用户凭据/设备/任务异常：修复后按实际影响赠送 1～3 天" },
+          { id: "regional", label: "区域性 / 部分用户不可用", hint: "区域性/部分用户云端不可用：批量赠送 3～7 天 Starter" },
+          { id: "global", label: "大面积不可用 / 核心任务中断", hint: "大面积不可用或核心任务长期中断：批量赠送 7～30 天原套餐等值会员" },
+          { id: "severe", label: "严重事件（单独方案）", hint: "数据丢失、重复执行造成明显损失：单独建立补偿方案" },
+        ],
+      };
+      return JSON.parse(JSON.stringify(cur));
+    }
+    case "admin_create_incident": {
+      const cur = backend.incidents ?? { incidents: [], batches: [], scopes: [] };
+      const id = (cur.incidents.reduce((m, i) => Math.max(m, i.id), 0) || 0) + 1;
+      cur.incidents.push({
+        id,
+        title: String(args.title ?? ""),
+        scope: String(args.scope ?? "regional"),
+        started_at: Number(args.startedAt ?? 0),
+        ended_at: Number(args.endedAt ?? 0),
+        root_cause: String(args.rootCause ?? ""),
+        recovery_note: String(args.recoveryNote ?? ""),
+        owner: String(args.owner ?? ""),
+        public_note: String(args.publicNote ?? ""),
+        internal_note: String(args.internalNote ?? ""),
+        status: Number(args.endedAt ?? 0) > 0 ? "resolved" : "open",
+        policy: "",
+        created_by: "admin@example.com",
+        created_at: 1_800_000_000,
+        updated_at: 1_800_000_000,
+        hint: "区域性/部分用户云端不可用：批量赠送 3～7 天 Starter",
+        batch_count: 0,
+      });
+      backend.incidents = cur;
+      return { ok: true, id };
+    }
+    case "admin_update_incident": {
+      const cur = backend.incidents;
+      const inc = cur?.incidents.find((i) => i.id === Number(args.id ?? 0));
+      if (!inc) throw new Error("故障事件不存在");
+      if (args.close) {
+        inc.status = "closed";
+      } else {
+        if (args.endedAt != null) inc.ended_at = Number(args.endedAt);
+        if (args.recoveryNote != null) inc.recovery_note = String(args.recoveryNote);
+        if (args.rootCause != null) inc.root_cause = String(args.rootCause);
+        if (args.owner != null) inc.owner = String(args.owner);
+        if (args.ended_at != null || inc.ended_at > 0) inc.status = "resolved";
+      }
+      return { ok: true, id: inc.id, status: inc.status, ended_at: inc.ended_at };
+    }
+    case "admin_incident_candidates": {
+      const cand = backend.incidentCandidates ?? {
+        window: { started_at: Number(args.startedAt ?? 0), ended_at: Number(args.endedAt ?? 0), device_pad_secs: 86400 },
+        basis: (args.include as string[]) ?? [],
+        total: 0,
+        groups: [],
+        candidates: [],
+        summary: "0 人 · 名单摘要 0000000000000000",
+      };
+      return JSON.parse(JSON.stringify(cand));
+    }
+    case "admin_create_incident_batch": {
+      const cur = backend.incidents ?? { incidents: [], batches: [], scopes: [] };
+      const id = (cur.batches.reduce((m, b) => Math.max(m, b.id), 0) || 0) + 1;
+      const incidentId = Number(args.incidentId ?? 0);
+      const tier = String(args.tier ?? "starter");
+      const days = Number(args.days ?? 0);
+      const months = Number(args.months ?? 0);
+      const ids = (args.tenantIds as number[]) ?? [];
+      const batch = {
+        id,
+        incident_id: incidentId,
+        batch_key: `incident:${incidentId}:${String(args.scope ?? "all")}:${id}`,
+        tier,
+        days,
+        months,
+        scope: String(args.scope ?? "all"),
+        public_note: String(args.publicNote ?? ""),
+        reason: String(args.reason ?? ""),
+        summary: `${ids.length} 人 · 名单摘要 abcdef0123456789`,
+        policy_version: "v1",
+        status: "open",
+        created_by: "admin@example.com",
+        created_at: 1_800_000_000,
+        updated_at: 1_800_000_000,
+        stats: { total: ids.length, granted: 0, failed: 0, pending: ids.length, notified: 0, unread: 0 },
+      };
+      cur.batches.push(batch);
+      const inc = cur.incidents.find((i) => i.id === incidentId);
+      if (inc) inc.batch_count = (inc.batch_count ?? 0) + 1;
+      backend.incidents = cur;
+      backend.incidentDetail = backend.incidentDetail ?? {};
+      backend.incidentDetail[id] = {
+        ...batch,
+        needs_confirm: ids.length > 50,
+        incident: inc ?? null,
+        recipients: ids.map((tid, i) => ({
+          id: i + 1,
+          tenant_id: tid,
+          email: `user${tid}@corp.example`,
+          affected_tier: "free",
+          status: "pending",
+          error: "",
+          attempts: 0,
+          starts_at: 0,
+          ends_at: 0,
+          notified_at: 0,
+          read_at: null,
+          unread: false,
+        })),
+      };
+      return { ok: true, batch };
+    }
+    case "admin_incident_batch": {
+      const id = Number(args.id ?? 0);
+      const d = backend.incidentDetail?.[id];
+      if (!d) throw new Error("补偿批次不存在");
+      return JSON.parse(JSON.stringify(d));
+    }
+    case "admin_run_incident_batch": {
+      const id = Number(args.id ?? 0);
+      const d = backend.incidentDetail?.[id];
+      if (!d) throw new Error("补偿批次不存在");
+      if (!args.confirm && d.needs_confirm) {
+        throw new Error("该批次为高金额/大范围补偿，需二次确认后才会发放（带 confirm=true 重新提交）");
+      }
+      let granted = 0;
+      let skipped = 0;
+      for (const r of d.recipients) {
+        if (r.status === "granted") {
+          skipped += 1;
+          continue;
+        }
+        r.status = "granted";
+        r.ends_at = 1_800_604_800;
+        r.notified_at = 1_800_000_000;
+        r.unread = true;
+        granted += 1;
+      }
+      d.stats.granted += granted;
+      d.stats.pending = 0;
+      d.stats.notified += granted;
+      d.stats.unread += granted;
+      d.status = "done";
+      const b = backend.incidents?.batches.find((x) => x.id === id);
+      if (b) {
+        b.status = "done";
+        b.stats = { ...d.stats };
+      }
+      return { ok: true, status: d.status, granted, failed: 0, skipped };
+    }
+    case "admin_retry_incident_batch": {
+      const id = Number(args.id ?? 0);
+      const d = backend.incidentDetail?.[id];
+      if (!d) throw new Error("补偿批次不存在");
+      if (!d.recipients.some((r) => r.status === "failed")) throw new Error("该批次没有失败项需要重试");
+      let granted = 0;
+      for (const r of d.recipients) {
+        if (r.status === "failed") {
+          r.status = "granted";
+          r.error = "";
+          r.attempts += 1;
+          r.ends_at = 1_800_604_800;
+          r.notified_at = 1_800_000_000;
+          r.unread = true;
+          granted += 1;
+        }
+      }
+      d.stats.granted += granted;
+      d.stats.failed = 0;
+      d.stats.notified += granted;
+      d.stats.unread += granted;
+      d.status = "done";
+      const b = backend.incidents?.batches.find((x) => x.id === id);
+      if (b) {
+        b.status = "done";
+        b.stats = { ...d.stats };
+      }
+      return { ok: true, status: d.status, granted, failed: 0, skipped: 0 };
+    }
+    case "admin_export_incident_batch": {
+      const id = Number(args.id ?? 0);
+      const d = backend.incidentDetail?.[id];
+      if (!d) throw new Error("补偿批次不存在");
+      const lines = ["batch_key,incident_id,tenant_id,email,affected_tier,status,error,attempts,starts_at,ends_at,notified,read"];
+      for (const r of d.recipients) {
+        lines.push(`${d.batch_key},${d.incident_id},${r.tenant_id},${r.email},${r.affected_tier},${r.status},"${r.error}",${r.attempts},,${r.ends_at},${r.notified_at > 0 ? "yes" : "no"},${r.read_at ? "yes" : "no"}`);
+      }
+      return { ok: true, batch_id: id, csv: lines.join("\n") + "\n" };
+    }
+    case "admin_compensate_user": {
+      const tenantId = Number(args.tenantId ?? 0);
+      if (!String(args.reason ?? "").trim()) throw new Error("单用户补偿必须填写原因");
+      if (!args.incidentId && !String(args.ticket ?? "").trim()) throw new Error("单用户补偿必须关联故障事件或客服工单号");
+      const key = `manual:${Number(args.incidentId ?? 0)}:${String(args.ticket ?? "")}:u${tenantId}`;
+      const already = (backend.myCompensations ?? []).some((c) => c.batch_key === key);
+      if (!already) {
+        backend.myCompensations = [
+          ...(backend.myCompensations ?? []),
+          {
+            batch_id: 0,
+            batch_key: key,
+            incident_title: "",
+            tier: String(args.tier ?? "plus"),
+            tier_name: String(args.tier ?? "plus") === "plus" ? "Plus" : String(args.tier ?? "plus"),
+            days: Number(args.days ?? 0),
+            months: Number(args.months ?? 0),
+            ends_at: 1_800_604_800,
+            notified_at: 1_800_000_000,
+            unread: true,
+          },
+        ];
+      }
+      return { ok: true, already, batch_key: key, ends_at: 1_800_604_800, days: Number(args.days ?? 0), months: Number(args.months ?? 0) };
+    }
+    case "list_my_compensations":
+      return { items: JSON.parse(JSON.stringify(backend.myCompensations ?? [])), now: 1_800_000_000 };
     case "admin_list_billing_orders":
       return { orders: JSON.parse(JSON.stringify(backend.adminOrders ?? [])) };
     case "admin_list_unmatched":
@@ -697,6 +1073,48 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       return { ok: true };
     case "admin_record_refund":
       return { ok: true, refund_no: "RFTEST0001" };
+    case "admin_list_billing_appeals":
+      return { appeals: JSON.parse(JSON.stringify(backend.adminAppeals ?? [])) };
+    case "admin_approve_billing_appeal": {
+      const list = (backend.adminAppeals ?? []).map((a) =>
+        a.id === args.id
+          ? { ...a, status: "resolved", admin_note: String(args.note ?? ""), refund_no: a.kind === "refund_request" ? "RFTEST0001" : "" }
+          : a,
+      );
+      backend.adminAppeals = list;
+      return { ok: true, appeal: list.find((a) => a.id === args.id) ?? null };
+    }
+    case "admin_reject_billing_appeal": {
+      const list = (backend.adminAppeals ?? []).map((a) =>
+        a.id === args.id ? { ...a, status: "rejected", admin_note: String(args.note ?? "") } : a,
+      );
+      backend.adminAppeals = list;
+      return { ok: true, appeal: list.find((a) => a.id === args.id) ?? null };
+    }
+    case "list_billing_appeals":
+      return JSON.parse(JSON.stringify(backend.appeals ?? []));
+    case "submit_billing_appeal": {
+      const list = backend.appeals ?? [];
+      const appeal: BillingAppeal = {
+        id: list.length + 1,
+        kind: String(args.kind),
+        order_no: String(args.orderNo ?? ""),
+        trade_no: String(args.tradeNo ?? ""),
+        paid_at: String(args.paidAt ?? ""),
+        reason: String(args.reason ?? ""),
+        eligible: args.kind === "refund_request",
+        status: "pending",
+        admin_note: "",
+        refund_no: "",
+        created_at: 1_800_000_000,
+        updated_at: 1_800_000_000,
+        resolved_at: 0,
+      };
+      backend.appeals = [appeal, ...list];
+      return JSON.parse(JSON.stringify(appeal));
+    }
+    case "check_refund_eligibility":
+      return { eligible: true, reason: "7 天内未使用，符合全额退款条件" };
     case "trigger_cloud_task":
       return { status: "queued" };
     case "trigger_remote_cloud_task":
@@ -712,6 +1130,7 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         api_version: 1,
         snapshot_schema: 2,
         registration: "invite",
+        ...(backend.cloudMeta ?? {}),
       };
     case "pair_device":
       backend.cloud = cloudState({
@@ -768,6 +1187,8 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       backend.logs = [];
       backend.status = { ...backend.status, last: null };
       return null;
+    case "check_cloud_quota":
+      return backend.cloudQuota ? JSON.parse(JSON.stringify(backend.cloudQuota)) : null;
     case "set_task_cloud":
       if (backend.cloudToggleError) throw backend.cloudToggleError;
       backend.config = {

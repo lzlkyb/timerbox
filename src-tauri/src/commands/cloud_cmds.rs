@@ -43,6 +43,10 @@ pub struct CloudView {
     pub cred_error: String,
     /// 「由云端执行」的任务各自在云端那边拿着谁的账号
     pub creds: Vec<CloudCred>,
+    /// 本次注册操作附带的注册赠礼信息（方案 §3.8）：只有刚注册成功的那一次响应带，
+    /// 之后重新读取云端状态时为 None（赠礼来源与到期日以会员状态里的 register_gift 为准）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub register_gift: Option<serde_json::Value>,
 }
 
 /// 云端手里一份凭据的「是谁」：任务卡据此显示「云端使用 138****0000」。
@@ -78,6 +82,7 @@ pub(crate) fn view(st: &CloudState, cfg: &AppConfig) -> CloudView {
             .collect::<Vec<_>>()
             .join("；"),
         creds: creds_view(cfg, st),
+        register_gift: None,
     }
 }
 
@@ -231,6 +236,7 @@ pub async fn cloud_register_code(
 /// 邮箱验证码自助注册（云端给 free 套餐），成功后与登录一样保存会话并连接本设备。
 /// `password_confirm` 旧客户端会传；新客户端界面只留一个密码框不再传，缺省按空串处理。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn cloud_register(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -239,23 +245,29 @@ pub async fn cloud_register(
     password: String,
     password_confirm: Option<String>,
     terms: bool,
+    referral_code: Option<String>,
 ) -> Result<CloudView, String> {
     let data_dir = state.data_dir.clone();
     let password_confirm = password_confirm.unwrap_or_default();
+    let referral_code = referral_code.unwrap_or_default();
     tauri::async_runtime::spawn_blocking(move || {
         let st = store::load(&data_dir);
         let base = effective_origin(&st.server_origin())?;
-        let session = CloudClient::new(&base, "")?.app_register(
+        let session = CloudClient::new(&base, "")?.app_register_with_referral(
             &email,
             &code,
             &password,
             &password_confirm,
             terms,
+            &referral_code,
         )?;
+        let gift = session.register_gift.clone();
         apply_app_session(&app, &data_dir, &base, session)?;
         let state = app.state::<AppState>();
         let st = store::load(&data_dir);
-        Ok(view(&st, &cfg_of(&state)))
+        let mut out = view(&st, &cfg_of(&state));
+        out.register_gift = gift;
+        Ok(out)
     })
     .await
     .map_err(|e| format!("注册云端账号失败: {e}"))?
@@ -328,6 +340,7 @@ fn connect_device_if_needed(app: &AppHandle, data_dir: &std::path::Path) -> Resu
     let base = effective_origin(&origin)?;
     let name = sync::default_device_name();
     let client = CloudClient::new(&base, &st.account_token)?;
+    // 设备数超出套餐上限：服务端 403 的结构化原因（`error` 字段）已由客户端原样带回，直接交给界面
     let device = client.app_register_device(&name)?;
     st.token = device.token;
     st.device_id = device.device_id;

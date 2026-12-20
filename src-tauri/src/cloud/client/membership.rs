@@ -40,6 +40,46 @@ pub struct Usage {
 }
 
 /// `GET /api/app/membership` 与 `/api/app/dashboard.membership` 同形。
+/// 到期降级后受影响的一条云端任务。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DowngradeTask {
+    pub local_id: String,
+    pub name: String,
+    pub kind: String,
+    pub device_id: Option<i64>,
+    pub device_name: String,
+    pub enabled: bool,
+    pub keep: bool,
+    pub paused: bool,
+    pub kept: bool,
+}
+
+/// 当前会员到期降级状态（`GET /api/app/membership/downgrade`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DowngradeState {
+    pub tier: String,
+    pub tier_name: String,
+    pub limit_tasks: i64,
+    pub cloud_tasks: i64,
+    pub will_pause: i64,
+    pub paused_now: i64,
+    pub over_limit: bool,
+    pub current_period_end: Option<i64>,
+    pub tasks: Vec<DowngradeTask>,
+}
+
+/// 提交保留项后的结果（`POST /api/app/membership/keep`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeepResult {
+    pub ok: bool,
+    pub kept: usize,
+    pub paused: usize,
+    pub state: Option<DowngradeState>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MembershipStatus {
@@ -58,6 +98,86 @@ pub struct MembershipStatus {
     pub alipay_qr: Option<String>,
     pub entitlements: Entitlements,
     pub usage: Usage,
+    /// 累计成果（方案 §9.3）：今日云端完成数、累计成功数、托管任务数、连续正常运行天数；
+    /// 旧服务端没有此字段时为 None。
+    pub achievements: Option<Achievements>,
+    /// 注册赠礼（方案 §3.8）：注册时获得的 1 个月 Starter 及其到期时间；没有时为 None。
+    pub register_gift: Option<RegisterGift>,
+}
+
+/// 会员中心的累计成果（`GET /api/app/membership` 的 `achievements`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Achievements {
+    /// 今日计量窗口内的成功运行数
+    pub today_done: i64,
+    /// 累计成功运行数
+    pub total_success: i64,
+    /// 托管任务数（`tasks.executor = 'cloud'`）
+    pub hosted_tasks: i64,
+    /// 连续正常运行天数（今日未跑时从昨天起数）
+    pub streak_days: i64,
+    /// 计量时区（决定「今日」与自然日切分）
+    pub timezone: String,
+}
+
+/// 注册赠礼（`GET /api/app/membership` 的 `register_gift`，以及注册响应的同名字段）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RegisterGift {
+    pub granted: bool,
+    pub tier: String,
+    pub tier_name: String,
+    pub tier_subtitle: String,
+    pub months: i64,
+    pub end_at: i64,
+    /// 有效期是否尚未结束
+    pub active: bool,
+}
+
+/// 会员有效期变化明细的一条记录（`GET /api/app/membership/history`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MembershipEvent {
+    pub id: i64,
+    pub kind: String,
+    /// 用户可读的变动说明（购买会员 / 兑换会员码 / 新用户注册赠送 / 故障补偿 …）
+    pub label: String,
+    pub tier: String,
+    pub tier_name: String,
+    pub days: i64,
+    pub old_end_at: Option<i64>,
+    pub new_end_at: Option<i64>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MembershipHistoryPage {
+    pub items: Vec<MembershipEvent>,
+}
+
+/// 用户收到的故障补偿记录（`GET /api/app/compensations`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MyCompensation {
+    pub batch_id: i64,
+    pub batch_key: String,
+    pub incident_title: String,
+    pub tier: String,
+    pub tier_name: String,
+    pub days: i64,
+    pub months: i64,
+    pub ends_at: i64,
+    pub notified_at: i64,
+    pub unread: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MyCompensationPage {
+    pub items: Vec<MyCompensation>,
+    pub now: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -148,8 +268,47 @@ pub struct NoticeMark {
     pub unread: i64,
 }
 
+/// 用户申诉 / 退款申请（`/api/app/billing/appeals`）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appeal {
+    pub id: i64,
+    /// not_credited | refund_request
+    pub kind: String,
+    pub order_no: String,
+    pub trade_no: String,
+    pub paid_at: String,
+    pub reason: String,
+    /// 退款申请是否在 7 天未使用窗口内
+    pub eligible: bool,
+    /// pending | resolved | rejected
+    pub status: String,
+    pub admin_note: String,
+    pub refund_no: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub resolved_at: i64,
+}
+
+/// 订单退款资格预检结果。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RefundEligibility {
+    pub eligible: bool,
+    pub reason: String,
+}
+
 fn parse<T: serde::de::DeserializeOwned>(v: Value, what: &str) -> Result<T, String> {
     serde_json::from_value(v).map_err(|e| format!("{what}响应不正确: {e}"))
+}
+
+/// 提交申诉的入参（空字段由服务端按类型校验）。
+pub struct AppealInput {
+    pub kind: String,
+    pub order_no: String,
+    pub trade_no: String,
+    pub paid_at: String,
+    pub reason: String,
 }
 
 impl CloudClient {
@@ -167,6 +326,11 @@ impl CloudClient {
     pub fn app_membership(&self) -> Result<MembershipStatus, String> {
         let v = self.get("/api/app/membership")?;
         parse(v, "会员状态")
+    }
+
+    pub fn app_membership_history(&self) -> Result<MembershipHistoryPage, String> {
+        let v = self.get("/api/app/membership/history")?;
+        parse(v, "有效期明细")
     }
 
     pub fn app_create_order(
@@ -219,6 +383,48 @@ impl CloudClient {
         parse(v, "兑换结果")
     }
 
+    pub fn app_downgrade(&self) -> Result<DowngradeState, String> {
+        let v = self.get("/api/app/membership/downgrade")?;
+        parse(v, "到期降级状态")
+    }
+
+    pub fn app_membership_keep(&self, local_ids: &[String]) -> Result<KeepResult, String> {
+        let v = self.post("/api/app/membership/keep", &json!({"local_ids": local_ids}))?;
+        parse(v, "提交保留项")
+    }
+
+    pub fn app_appeals(&self) -> Result<Vec<Appeal>, String> {
+        let v = self.get("/api/app/billing/appeals")?;
+        parse(
+            v.get("appeals").cloned().unwrap_or(Value::Array(vec![])),
+            "申诉列表",
+        )
+    }
+
+    pub fn app_submit_appeal(&self, input: &AppealInput) -> Result<Appeal, String> {
+        let v = self.post(
+            "/api/app/billing/appeals",
+            &json!({
+                "kind": input.kind,
+                "order_no": input.order_no,
+                "trade_no": input.trade_no,
+                "paid_at": input.paid_at,
+                "reason": input.reason,
+            }),
+        )?;
+        parse(v.get("appeal").cloned().unwrap_or(Value::Null), "提交申诉")
+    }
+
+    pub fn app_refund_eligibility(&self, order_no: &str) -> Result<RefundEligibility, String> {
+        let encoded =
+            percent_encoding::utf8_percent_encode(order_no, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
+        let v = self.get(&format!(
+            "/api/app/billing/refund-eligibility?order_no={encoded}"
+        ))?;
+        parse(v, "退款资格")
+    }
+
     pub fn app_notices(&self) -> Result<NoticePage, String> {
         let v = self.get("/api/app/notices")?;
         parse(v, "通知列表")
@@ -232,6 +438,20 @@ impl CloudClient {
     pub fn app_read_all_notices(&self) -> Result<NoticeMark, String> {
         let v = self.post("/api/app/notices/read-all", &json!({}))?;
         parse(v, "标记全部已读")
+    }
+
+    // ---------- 推荐奖励（方案 §3.11） ----------
+
+    pub fn app_referrals(&self) -> Result<Value, String> {
+        self.get("/api/app/referrals")
+    }
+
+    pub fn app_referral_code(&self) -> Result<Value, String> {
+        self.post("/api/app/referrals/code", &json!({}))
+    }
+
+    pub fn app_referral_appeal(&self, note: &str) -> Result<Value, String> {
+        self.post("/api/app/referrals/appeal", &json!({"note": note}))
     }
 
     // ---------- 管理端 ----------
@@ -305,6 +525,17 @@ impl CloudClient {
         )
     }
 
+    pub fn admin_set_usage_timezone(&self, timezone: &str) -> Result<Value, String> {
+        self.post(
+            "/api/app/admin/membership/usage-timezone",
+            &json!({"timezone": timezone}),
+        )
+    }
+
+    pub fn admin_daily_close(&self) -> Result<Value, String> {
+        self.get("/api/app/admin/billing/daily-close")
+    }
+
     pub fn admin_billing_orders(&self, query: &str) -> Result<Value, String> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -333,6 +564,20 @@ impl CloudClient {
         )
     }
 
+    pub fn admin_reopen_unmatched(
+        &self,
+        id: i64,
+        email: &str,
+        tier: &str,
+        months: i64,
+        note: &str,
+    ) -> Result<Value, String> {
+        self.post(
+            &format!("/api/app/admin/billing/unmatched/{id}/reopen"),
+            &json!({"email": email, "tier": tier, "months": months, "note": note}),
+        )
+    }
+
     pub fn admin_ignore_unmatched(&self, id: i64, note: &str) -> Result<Value, String> {
         self.post(
             &format!("/api/app/admin/billing/unmatched/{id}/ignore"),
@@ -358,5 +603,135 @@ impl CloudClient {
                 "note": note,
             }),
         )
+    }
+
+    pub fn admin_appeals(&self, status: &str) -> Result<Value, String> {
+        let trimmed = status.trim();
+        if trimmed.is_empty() {
+            return self.get("/api/app/admin/billing/appeals");
+        }
+        let encoded =
+            percent_encoding::utf8_percent_encode(trimmed, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
+        self.get(&format!("/api/app/admin/billing/appeals?status={encoded}"))
+    }
+
+    pub fn admin_approve_appeal(
+        &self,
+        id: i64,
+        order_no: &str,
+        amount_cents: i64,
+        channel_refund_no: &str,
+        note: &str,
+    ) -> Result<Value, String> {
+        self.post(
+            &format!("/api/app/admin/billing/appeals/{id}/approve"),
+            &json!({
+                "order_no": order_no,
+                "amount_cents": amount_cents,
+                "channel_refund_no": channel_refund_no,
+                "note": note,
+            }),
+        )
+    }
+
+    pub fn admin_reject_appeal(&self, id: i64, note: &str) -> Result<Value, String> {
+        self.post(
+            &format!("/api/app/admin/billing/appeals/{id}/reject"),
+            &json!({"note": note}),
+        )
+    }
+    pub fn admin_referrals(&self) -> Result<Value, String> {
+        self.get("/api/app/admin/referrals")
+    }
+
+    pub fn admin_set_referral_rule(
+        &self,
+        monthly_limit: i64,
+        reward_days: i64,
+    ) -> Result<Value, String> {
+        self.post(
+            "/api/app/admin/referrals/rule",
+            &json!({"monthly_limit": monthly_limit, "reward_days": reward_days}),
+        )
+    }
+
+    pub fn admin_revoke_referral(&self, id: i64, note: &str) -> Result<Value, String> {
+        self.post(
+            &format!("/api/app/admin/referrals/{id}/revoke"),
+            &json!({"note": note}),
+        )
+    }
+
+    pub fn admin_flag_referral(
+        &self,
+        tenant_id: i64,
+        flagged: bool,
+        reason: &str,
+    ) -> Result<Value, String> {
+        let path = if flagged {
+            "/api/app/admin/referrals/flag"
+        } else {
+            "/api/app/admin/referrals/unflag"
+        };
+        self.post(path, &json!({"tenant_id": tenant_id, "reason": reason}))
+    }
+
+    // ---------- 系统故障补偿（方案 §3.12） ----------
+
+    pub fn admin_incidents(&self) -> Result<Value, String> {
+        self.get("/api/app/admin/service-incidents")
+    }
+
+    pub fn admin_create_incident(&self, body: &Value) -> Result<Value, String> {
+        self.post("/api/app/admin/service-incidents", body)
+    }
+
+    pub fn admin_update_incident(&self, id: i64, body: &Value) -> Result<Value, String> {
+        self.post(
+            &format!("/api/app/admin/service-incidents/{id}/update"),
+            body,
+        )
+    }
+
+    pub fn admin_incident_candidates(&self, body: &Value) -> Result<Value, String> {
+        self.post("/api/app/admin/service-incidents/candidates", body)
+    }
+
+    pub fn admin_create_incident_batch(&self, body: &Value) -> Result<Value, String> {
+        self.post("/api/app/admin/service-incidents/batches", body)
+    }
+
+    pub fn admin_incident_batch(&self, id: i64) -> Result<Value, String> {
+        self.get(&format!("/api/app/admin/service-incidents/batches/{id}"))
+    }
+
+    pub fn admin_run_incident_batch(&self, id: i64, confirm: bool) -> Result<Value, String> {
+        self.post(
+            &format!("/api/app/admin/service-incidents/batches/{id}/run"),
+            &json!({"confirm": confirm}),
+        )
+    }
+
+    pub fn admin_retry_incident_batch(&self, id: i64) -> Result<Value, String> {
+        self.post(
+            &format!("/api/app/admin/service-incidents/batches/{id}/retry"),
+            &json!({}),
+        )
+    }
+
+    pub fn admin_export_incident_batch(&self, id: i64) -> Result<Value, String> {
+        self.get(&format!(
+            "/api/app/admin/service-incidents/batches/{id}/export"
+        ))
+    }
+
+    pub fn admin_compensate_user(&self, body: &Value) -> Result<Value, String> {
+        self.post("/api/app/admin/service-incidents/compensate", body)
+    }
+
+    pub fn my_compensations(&self) -> Result<MyCompensationPage, String> {
+        let v = self.get("/api/app/compensations")?;
+        parse(v, "补偿记录")
     }
 }

@@ -214,7 +214,7 @@ async fn redeem_preview_does_not_consume_and_redeem_credits_once() {
     assert_eq!(done["already_redeemed"], false);
     assert_eq!(done["new_period_end"].as_i64().unwrap(), new_end);
     assert_eq!(
-        membership::effective_tier(&t.pool, TenantId(id), now + 10)
+        membership::effective_tier(&t.pool, TenantId(id), chrono::Utc::now().timestamp() + 10)
             .await
             .unwrap(),
         Tier::Plus
@@ -523,7 +523,7 @@ async fn launch_gift_grants_old_users_once_and_registration_gift_needs_switch() 
     assert_eq!(done.granted, preview.eligible.len());
     assert_eq!(done.skipped, 0);
     assert_eq!(
-        membership::effective_tier(&t.pool, normal, now + 10)
+        membership::effective_tier(&t.pool, normal, chrono::Utc::now().timestamp() + 10)
             .await
             .unwrap(),
         Tier::Plus
@@ -603,9 +603,13 @@ async fn launch_gift_grants_old_users_once_and_registration_gift_needs_switch() 
         .await
         .unwrap();
     assert_eq!(
-        membership::effective_tier(&t.pool, TenantId(fresh.0), now + 10)
-            .await
-            .unwrap(),
+        membership::effective_tier(
+            &t.pool,
+            TenantId(fresh.0),
+            chrono::Utc::now().timestamp() + 10
+        )
+        .await
+        .unwrap(),
         Tier::Starter,
         "新注册用户获赠 1 个月 Starter"
     );

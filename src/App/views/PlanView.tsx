@@ -68,6 +68,8 @@ interface Props {
   onBind: (task: SiteCheckinTask, mode: "bind" | "reauth") => void;
   onUnbind: (task: SiteCheckinTask) => void;
   onSetCloud: (task: TaskConfig, enabled: boolean) => Promise<void>;
+  /** 超额引导里的「管理名额 / 升级会员」跳到云端中心（带上原任务，付款后回到它） */
+  onViewCloud?: (task: TaskConfig) => void;
   cloud: CloudCtl;
   confirmRemove: string | null;
   confirmOrphan: string | null;
@@ -112,6 +114,7 @@ export default function PlanView({
   onBind,
   onUnbind,
   onSetCloud,
+  onViewCloud,
   cloud,
   confirmRemove,
   confirmOrphan,
@@ -315,6 +318,7 @@ export default function PlanView({
                 return onSetCloud(item, enabled);
               }}
               cloud={cloud}
+              onViewCloud={onViewCloud}
               removeArmed={confirmRemove === task.id}
               onNotify={onNotify}
             />
@@ -392,6 +396,7 @@ export default function PlanView({
           onNotify={onNotify}
           checkinForm={checkinForm}
           preset={taskPreset}
+          batchCreate={cloud.dashboard?.membership?.entitlements.batch_create ?? true}
         />
       )}
     </section>

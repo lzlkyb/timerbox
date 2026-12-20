@@ -193,6 +193,7 @@ pub async fn recent_orders(pool: &SqlitePool, query: &str, limit: i64) -> Result
         list_price_cents: i64,
         pay_cents: i64,
         price_kind: String,
+        price_version: String,
         status: String,
         pay_trade_no: String,
         created_at: i64,
@@ -202,7 +203,7 @@ pub async fn recent_orders(pool: &SqlitePool, query: &str, limit: i64) -> Result
     let q = format!("%{trimmed}%");
     let rows = sqlx::query_as::<_, Row>(
         "SELECT o.order_no, o.tenant_id, t.email, o.tier, o.months, o.list_price_cents, o.pay_cents, \
-                o.price_kind, o.status, o.pay_trade_no, o.created_at, o.paid_at \
+                o.price_kind, o.price_version, o.status, o.pay_trade_no, o.created_at, o.paid_at \
          FROM billing_orders o JOIN tenants t ON t.id = o.tenant_id \
          WHERE ? = '' OR lower(o.order_no) LIKE ? OR lower(t.email) LIKE ? OR o.status LIKE ? \
          ORDER BY o.created_at DESC LIMIT ?",
@@ -229,6 +230,7 @@ pub async fn recent_orders(pool: &SqlitePool, query: &str, limit: i64) -> Result
                 "list_price_cents": o.list_price_cents,
                 "pay_cents": o.pay_cents,
                 "price_kind": o.price_kind,
+                "price_version": o.price_version,
                 "status": o.status,
                 "pay_trade_no": o.pay_trade_no,
                 "created_at": o.created_at,

@@ -39,7 +39,7 @@ async fn seed_at(pool: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
         "SELECT t.id, t.tenant_id, t.device_id, t.local_id, t.kind, t.schedule_json, \
                 t.timezone, t.schedule_version, t.next_run_at, a.status = 'active' AS active \
          FROM tasks AS t JOIN tenants AS a ON a.id = t.tenant_id \
-         WHERE t.executor = 'cloud' AND t.enabled = 1 AND t.device_id IS NOT NULL \
+         WHERE t.executor = 'cloud' AND t.enabled = 1 AND t.paused = 0 AND t.device_id IS NOT NULL \
            AND t.next_run_at <= ? ORDER BY t.next_run_at, t.id LIMIT ?",
     )
     .bind(now.timestamp())
@@ -155,14 +155,13 @@ async fn advance(
             if fire > now {
                 return Ok(Some(fire));
             }
-            let (start, end) = quota::day_window(&task.timezone, now);
-            let used =
-                quota::cloud_runs_used_in(db, crate::models::TenantId(task.tenant_id), start, end)
-                    .await?;
-            let limit =
-                quota::effective_limits_in(db, crate::models::TenantId(task.tenant_id), now)
-                    .await?
-                    .cloud_runs;
+            // 额度按租户统一计量时区核算（方案 §4.2），与任务的调度时区无关
+            let tenant = crate::models::TenantId(task.tenant_id);
+            let win = quota::usage_window_in(db, now).await?;
+            let used = quota::usage_used_in(db, tenant, &win).await?;
+            let limit = quota::effective_limits_in(db, tenant, now)
+                .await?
+                .cloud_runs;
             if used >= limit {
                 tracing::warn!(
                     "今日云端执行次数已用完（{used}/{limit}），跳过 tenant={} task={} day={} slot={}",
@@ -173,6 +172,7 @@ async fn advance(
                 );
                 continue;
             }
+            let job_id = new_id();
             // 手动只覆盖当时已到点的计划。旧作业可能没有 created_at，也没有原始 slot。
             let inserted = sqlx::query(
                 "INSERT INTO cloud_jobs (id, tenant_id, device_id, task_local_id, kind, business_day, \
@@ -183,11 +183,12 @@ async fn advance(
                      AND (created_at >= ?11 OR (created_at = 0 AND ?12))) \
                  ON CONFLICT(tenant_id, device_id, task_local_id, business_day, slot) DO NOTHING",
             )
-            .bind(new_id()).bind(task.tenant_id).bind(task.device_id).bind(&task.local_id)
+            .bind(&job_id).bind(task.tenant_id).bind(task.device_id).bind(&task.local_id)
             .bind(&task.kind).bind(day.to_string()).bind(slot.minute as i64)
             .bind(task.schedule_version).bind(fire).bind(now).bind(slot.at).bind(passed == 1)
             .execute(&mut *db).await?.rows_affected();
             if inserted == 1 {
+                quota::usage_reserve(db, tenant, &job_id, &win, now).await?;
                 tracing::info!(
                     "创建云端作业 tenant={} device={} task={} day={} slot={} scheduled_at={} now={} catch_up={}",
                     task.tenant_id,
@@ -200,6 +201,8 @@ async fn advance(
                     catch_up
                 );
             } else {
+                // 时点已被占用（并发/手动覆盖/历史 handoff）：当前行若是本时点的实际作业，
+                // 补一次幂等预留（唯一约束保证已预留过的不重复占用）；handoff 不计额度。
                 let occupied: Option<String> = sqlx::query_scalar(
                     "SELECT trigger FROM cloud_jobs WHERE tenant_id = ? AND device_id = ? \
                      AND task_local_id = ? AND business_day = ? AND slot = ?",
@@ -211,6 +214,22 @@ async fn advance(
                 .bind(slot.minute as i64)
                 .fetch_optional(&mut *db)
                 .await?;
+                if !matches!(occupied.as_deref(), None | Some("handoff")) {
+                    let existing_id: Option<String> = sqlx::query_scalar(
+                        "SELECT id FROM cloud_jobs WHERE tenant_id = ? AND device_id = ? \
+                         AND task_local_id = ? AND business_day = ? AND slot = ?",
+                    )
+                    .bind(task.tenant_id)
+                    .bind(task.device_id)
+                    .bind(&task.local_id)
+                    .bind(day.to_string())
+                    .bind(slot.minute as i64)
+                    .fetch_optional(&mut *db)
+                    .await?;
+                    if let Some(existing_id) = existing_id {
+                        quota::usage_reserve(db, tenant, &existing_id, &win, now).await?;
+                    }
+                }
                 match occupied.as_deref() {
                     Some("handoff") => tracing::info!(
                         "不补跑：客户端已本地执行 tenant={} task={} day={} slot={}",

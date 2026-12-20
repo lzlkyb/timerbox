@@ -23,6 +23,7 @@ pub(super) async fn api_tasks(
                 name: t.name,
                 executor: t.executor,
                 enabled: t.enabled,
+                paused: t.paused,
                 updated_at: t.updated_at,
             })
             .collect(),
@@ -71,6 +72,13 @@ pub(super) async fn api_meta(State(state): State<AppState>) -> impl IntoResponse
     meta["register_open"] = json!(mode == "open");
     // 桌面端据此决定是否展示会员中心（旧服务端没有这个字段，按不支持处理）。
     meta["membership"] = json!(true);
+    // 会员开关当前状态（方案 §3.1）：桌面端据此展示对应口径的免费额度与注册福利说明；
+    // 旧服务端没有此字段，按关闭处理（沿用旧免费额度 10 个任务）。
+    meta["membership_enabled"] = json!(
+        crate::membership::enabled(&state.pool)
+            .await
+            .unwrap_or(false)
+    );
     // 桌面端据此决定能否把 AI 管家的模型请求交给云端转发；没配上游密钥的云端没有这个字段。
     if let Some(upstream) = state.config.ai.as_ref() {
         meta["ai"] = json!({ "model": upstream.model(), "dailyLimit": upstream.daily_limit() });

@@ -118,6 +118,16 @@ async fn login(
 
 /// 建个人会话并返回与登录同形的响应体。登录与自助注册共用。
 async fn start_session(state: &AppState, tenant: TenantId) -> Result<Response, &'static str> {
+    start_session_with(state, tenant, json!({})).await
+}
+
+/// 同 [`start_session`]，并允许调用方在响应体里追加字段（例如注册赠礼信息）。
+/// 旧客户端只读已知字段，多余字段会被忽略。
+async fn start_session_with(
+    state: &AppState,
+    tenant: TenantId,
+    extra: Value,
+) -> Result<Response, &'static str> {
     let token = auth::create_session(&state.pool, tenant, &auth::random_token(16))
         .await
         .map_err(|_| "创建登录会话失败")?;
@@ -125,13 +135,18 @@ async fn start_session(state: &AppState, tenant: TenantId) -> Result<Response, &
         .await
         .map_err(|_| "读取登录会话失败")?
         .ok_or("读取登录会话失败")?;
-    Ok(axum::Json(json!({
+    let mut body = json!({
         "token": token,
         "email": row.email,
         "is_admin": row.is_admin,
         "expires_at": Utc::now().timestamp() + auth::SESSION_SECS,
-    }))
-    .into_response())
+    });
+    if let Value::Object(extra) = extra {
+        for (k, v) in extra {
+            body[k] = v;
+        }
+    }
+    Ok(axum::Json(body).into_response())
 }
 
 #[derive(Deserialize)]
@@ -204,26 +219,39 @@ struct RegisterRequest {
     password_confirm: String,
     #[serde(default)]
     terms: bool,
+    /// 老用户推荐码（方案 §3.11 / §8 可选字段）：旧客户端不传按普通注册处理，
+    /// 无效或不符合条件时也不阻止注册，只是不建立推荐关系。
+    #[serde(default)]
+    referral_code: String,
 }
 
 async fn register(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     axum::Json(req): axum::Json<RegisterRequest>,
 ) -> Response {
-    let tenant = match crate::registration::register_account(
+    let signup_ip = ip.map(|a| a.to_string());
+    let tenant = match crate::registration::register_account_with(
         &state,
         &req.email,
         &req.code,
         &req.password,
         &req.password_confirm,
         req.terms,
+        Some(req.referral_code.as_str()),
+        signup_ip.as_deref(),
     )
     .await
     {
         Ok(tenant) => tenant,
         Err(e) => return json_error(e.status(), &e.message()),
     };
-    match start_session(&state, tenant).await {
+    // 注册赠礼（方案 §3.8）：开关打开时新账号自动获赠 1 个月 Starter；把结果随注册响应带回，
+    // 桌面端据此明确展示「已赠送 1 个月 Starter 会员」。旧服务端没有该字段，按未赠送处理。
+    let gift =
+        crate::membership_gifts::register_gift_value(&state.pool, tenant, Utc::now().timestamp())
+            .await;
+    match start_session_with(&state, tenant, json!({"register_gift": gift})).await {
         Ok(response) => response,
         Err(message) => json_error(StatusCode::INTERNAL_SERVER_ERROR, message),
     }
@@ -278,6 +306,7 @@ fn app_task(task: crate::models::Task) -> Value {
         "updated_at": task.updated_at,
         "next_run_at": task.next_run_at,
         "timezone": task.timezone,
+        "paused": task.paused,
     })
 }
 
@@ -308,22 +337,23 @@ async fn dashboard(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Res
     // 编码值保持原样（旧客户端仍按它判断），额外附中文 label 供桌面端直接展示。
     let runs: Vec<Value> = runs.into_iter().map(run_with_labels).collect();
     let jobs: Vec<Value> = jobs.into_iter().map(job_with_labels).collect();
-    // 任务跨时区时统一展示北京时间的用量。配额仍由调度器按各任务业务日核算。
-    let mut zones = tasks
-        .iter()
-        .filter(|t| t["executor"] == "cloud")
-        .filter_map(|t| t["timezone"].as_str());
-    let zone = zones
-        .next()
-        .filter(|z| zones.all(|other| other == *z))
-        .unwrap_or("Asia/Shanghai");
+    // 每日执行按租户统一计量时区核算（方案 §4.2），reset_at 是下一次额度重置时间
+    let now = Utc::now().timestamp();
     let quota = match crate::quota::for_tenant(&state.pool, auth.tenant).await {
-        Ok(limits) => {
-            crate::quota::cloud_runs_used(&state.pool, auth.tenant, zone, Utc::now().timestamp())
+        Ok(limits) => match crate::usage::window(&state.pool, now).await {
+            Ok(win) => crate::quota::cloud_runs_used(&state.pool, auth.tenant, now)
                 .await
                 .ok()
-                .map(|used| json!({"used": used, "limit": limits.cloud_runs, "timezone": zone}))
-        }
+                .map(|used| {
+                    json!({
+                        "used": used,
+                        "limit": limits.cloud_runs,
+                        "timezone": win.timezone,
+                        "reset_at": win.end,
+                    })
+                }),
+            Err(_) => None,
+        },
         Err(_) => None,
     };
     // 会员信息（方案 §8 的可选字段）：旧客户端不认识这些键会忽略，读失败时整项为 null，
@@ -362,14 +392,31 @@ async fn register_device(
     axum::Json(req): axum::Json<DeviceRequest>,
 ) -> Response {
     match device::register(&state.pool, auth.tenant, &req.name).await {
-        Ok(device) => axum::Json(json!({
-            "token": device.token,
-            "device_id": device.auth.device_id,
-            "email": auth.email,
-            "name": device.auth.name,
-        }))
-        .into_response(),
-        Err(_) => json_error(StatusCode::BAD_REQUEST, "创建设备连接失败"),
+        Ok(device) => {
+            // 推荐奖励有效条件：新用户首次成功绑定设备即达成（方案 §3.11）
+            if let Err(e) = crate::membership_referral::on_device_bound(
+                &state.pool,
+                auth.tenant,
+                Utc::now().timestamp(),
+            )
+            .await
+            {
+                tracing::warn!("推荐关系达成（绑定设备）处理失败: {e:#}");
+            }
+            axum::Json(json!({
+                "token": device.token,
+                "device_id": device.auth.device_id,
+                "email": auth.email,
+                "name": device.auth.name,
+            }))
+            .into_response()
+        }
+        Err(e) => {
+            if let Some(q) = e.downcast_ref::<crate::quota::QuotaExceeded>() {
+                return (StatusCode::FORBIDDEN, axum::Json(q.to_json())).into_response();
+            }
+            json_error(StatusCode::BAD_REQUEST, "创建设备连接失败")
+        }
     }
 }
 
@@ -486,5 +533,6 @@ fn trigger_status(status: crate::executor::Trigger) -> &'static str {
         crate::executor::Trigger::AlreadyDone => "already_done",
         crate::executor::Trigger::QuotaFull => "quota_full",
         crate::executor::Trigger::NotCloud => "not_cloud",
+        crate::executor::Trigger::Paused => "paused",
     }
 }

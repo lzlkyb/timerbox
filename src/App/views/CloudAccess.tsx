@@ -12,17 +12,26 @@ interface Props {
   purpose?: string;
   onConnected: () => void | Promise<void>;
   onCancel?: () => void;
+  /** 注册成功且获得注册赠礼时的全局提示（弹窗关闭后仍能看到） */
+  onNotice?: (text: string) => void;
 }
 
 /** 注册与找回密码的最短密码长度（与云端 `auth::valid_password` 一致）。 */
 const MIN_PASSWORD = 10;
-/** 免费套餐额度说明（与云端 `quota.rs` 的 free 档一致）。 */
-const FREE_PLAN_HINT = "免费套餐：10 个任务 · 5 条凭据 · 每天 30 次云端执行";
+/**
+ * 免费套餐额度说明（与云端 `membership.rs` 的 Free 档一致）：
+ * 会员开关打开前沿用旧额度（10 任务 / 5 凭据 / 30 次），打开后按新方案（1 任务 / 3 账号 / 30 次）。
+ * 旧服务端没有 `membership_enabled` 字段，按关闭处理。
+ */
+const FREE_PLAN_HINT_LEGACY = "免费套餐：10 个任务 · 5 条凭据 · 每天 30 次云端执行";
+const FREE_PLAN_HINT = "免费套餐：1 个云端任务 · 3 个云端账号 · 每天 30 次云端执行";
+/** 新用户注册赠送（方案 §3.8）：会员开关打开时注册即赠 1 个月 Starter。 */
+const REGISTER_GIFT_HINT = "新用户注册赠送 1 个月 Starter 会员（轻享版）";
 
 type Mode = "login" | "register" | "reset";
 
 /** 任务卡与云端中心共用表单，关闭时卸载，避免下次打开还带着上一次的输入。 */
-export default function CloudAccess({ cloud, expired, purpose, onConnected, onCancel }: Props) {
+export default function CloudAccess({ cloud, expired, purpose, onConnected, onCancel, onNotice }: Props) {
   const submitting = useRef(false);
   const passwordField = useRef<HTMLInputElement>(null);
   const [email, setEmail] = useState(cloud.cloud?.account_email || cloud.cloud?.email || "");
@@ -33,7 +42,18 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
   // null = 尚未探测成功（探测中或探测失败）。只有云端明确说没开放注册才是 false，
   // 网络抖动不把注册入口藏起来。
   const [registerOpen, setRegisterOpen] = useState<boolean | null>(null);
+  // 会员开关是否打开（决定免费额度口径与注册赠送说明）；旧服务端没有该字段，按关闭处理。
+  const [membershipOn, setMembershipOn] = useState(false);
   const [code, setCode] = useState("");
+  const [referral, setReferral] = useState(() => {
+    // 推荐链接 `?ref=CODE` 带入的推荐码（方案 §3.11），用户可改或留空
+    if (typeof window === "undefined") return "";
+    try {
+      return (new URLSearchParams(window.location.search).get("ref") ?? "").trim().toUpperCase();
+    } catch {
+      return "";
+    }
+  });
   const [terms, setTerms] = useState(false);
   const [notice, setNotice] = useState("");
   // 冷却按邮箱记：发错邮箱后改对可以立刻重发，不用干等 60 秒。
@@ -69,7 +89,11 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
     }
     let alive = true;
     api.testCloud(probeOrigin)
-      .then((meta) => { if (alive) setRegisterOpen(Boolean(meta.register_open)); })
+      .then((meta) => {
+        if (!alive) return;
+        setRegisterOpen(Boolean(meta.register_open));
+        setMembershipOn(Boolean(meta.membership_enabled));
+      })
       .catch(() => { if (alive) setRegisterOpen(null); });
     return () => { alive = false; };
   }, [login, expired, probeOrigin]);
@@ -142,13 +166,18 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
     setError("");
     try {
       let state = registering
-        ? await cloud.register(email.trim(), code.trim(), password, terms)
+        ? await cloud.register(email.trim(), code.trim(), password, terms, referral.trim())
         : resetting
           ? await cloud.resetPassword(email.trim(), code.trim(), password)
           : await cloud.login(email.trim(), password);
       if (!state.paired) state = await cloud.connectDevice();
       if (!state.paired) throw new Error("设备未连接，请重试");
+      const gift = registering ? state.register_gift : null;
       await onConnected();
+      // 放在 onConnected 之后：切云端的提示先出，注册赠礼的提示最后出现、不被覆盖
+      if (gift?.granted) {
+        onNotice?.(`注册成功，已赠送 ${gift.months} 个月 ${gift.tier_name} 会员（${gift.tier_subtitle}）`);
+      }
     } catch (e) {
       setError(String(e));
       requestAnimationFrame(() => passwordField.current?.focus());
@@ -231,7 +260,19 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
               : `密码至少 ${MIN_PASSWORD} 位（已输入 ${passwordChars} 位）`}
           </p>}
           {registering && <>
-            <p className="cloud-register-hint">{FREE_PLAN_HINT}</p>
+            <p className="cloud-register-hint">{membershipOn ? `${FREE_PLAN_HINT}；${REGISTER_GIFT_HINT}` : FREE_PLAN_HINT_LEGACY}</p>
+            <label className="cloud-login-field">
+              <span>推荐码（选填）</span>
+              <input
+                value={referral}
+                onChange={(event) => setReferral(event.target.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 8))}
+                placeholder="好友分享的 8 位推荐码"
+                maxLength={8}
+                autoComplete="off"
+                disabled={cloud.busy}
+              />
+            </label>
+            <p className="cloud-register-hint">填写有效推荐码后，好友在你首次绑定设备或完成一次云端任务后可获得奖励；不影响你的注册福利。</p>
             <label className="cloud-terms">
               <input type="checkbox" checked={terms} onChange={(event) => setTerms(event.target.checked)} disabled={cloud.busy} />
               <span>我已阅读并同意 TimerBox 的《服务条款》与《隐私说明》</span>

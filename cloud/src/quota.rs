@@ -100,7 +100,7 @@ impl std::fmt::Display for QuotaExceeded {
 impl std::error::Error for QuotaExceeded {}
 
 /// 当前档位之上、能解决这次超限的最近付费档。
-fn next_paid_tier(tier: Tier) -> &'static str {
+pub(crate) fn next_paid_tier(tier: Tier) -> &'static str {
     match tier {
         Tier::Free => "starter",
         Tier::Starter => "plus",
@@ -171,6 +171,17 @@ pub async fn check_tasks(
             .await
             .map_err(|e| quota_failure("quota_check_failed", format!("读取任务用量失败：{e}")))?;
     if others + incoming > lim.tasks {
+        // 已超限（如会员到期降级后）时允许提交「不增加现有任务数」的快照：
+        // 桌面端要能继续同步启用/停用、改名、保留项等变更，超出的云端任务由
+        // 降级逻辑（`membership_downgrade`）暂停；只有想让任务数继续超过上限时才拒绝。
+        let (existing,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE tenant_id = ?")
+            .bind(tenant.0)
+            .fetch_one(&mut *db)
+            .await
+            .map_err(|e| quota_failure("quota_check_failed", format!("读取任务用量失败：{e}")))?;
+        if others + incoming <= existing {
+            return Ok(());
+        }
         let tier = membership::effective_tier_in(db, tenant, now)
             .await
             .unwrap_or(Tier::Free);
@@ -182,6 +193,44 @@ pub async fn check_tasks(
             ),
             used: others + incoming,
             limit: lim.tasks,
+            required_tier: next_paid_tier(tier),
+        });
+    }
+    Ok(())
+}
+
+/// 新登记一台设备会不会超过套餐设备数上限（方案 §3.2 / §3.9）。
+/// 已吊销的设备释放名额；登录开关由调用方判定（只对 `membership_enabled` 打开时生效）。
+pub async fn check_devices(
+    pool: &SqlitePool,
+    tenant: TenantId,
+    adding: i64,
+) -> std::result::Result<(), QuotaExceeded> {
+    // 会员开关关闭（灰度前）不限制设备数，保持存量行为；开关打开后按有效档位拦截
+    if !membership::enabled(pool).await.unwrap_or(false) {
+        return Ok(());
+    }
+    let now = chrono::Utc::now().timestamp();
+    let lim = for_tenant(pool, tenant)
+        .await
+        .map_err(|e| quota_failure("quota_check_failed", format!("读取套餐额度失败：{e}")))?;
+    let (used,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM devices WHERE tenant_id = ?")
+        .bind(tenant.0)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| quota_failure("quota_check_failed", format!("读取设备用量失败：{e}")))?;
+    if used + adding > lim.devices {
+        let tier = membership::effective_tier(pool, tenant, now)
+            .await
+            .unwrap_or(Tier::Free);
+        return Err(QuotaExceeded {
+            code: "cloud_device_limit_reached",
+            error: format!(
+                "绑定设备已达当前套餐上限（{} 台），可移除不用的设备或升级会员",
+                lim.devices
+            ),
+            used,
+            limit: lim.devices,
             required_tier: next_paid_tier(tier),
         });
     }
@@ -213,49 +262,53 @@ fn local_midnight(day: NaiveDate, tz: Tz) -> Option<i64> {
         .map(|dt| dt.timestamp())
 }
 
-/// 租户在设备业务日里**新建**的云端作业数。
+/// 租户当前计量窗口里**新建**的云端作业数（方案 §4.2 统一计量时区，见 [`crate::usage`]）。
 ///
-/// 只数 `created_at` 落在这个业务日内的作业：原来按 `updated_at` 计数，
-/// 跨天被重试的旧作业会被算进新一天的名额。
-pub async fn cloud_runs_used(
-    pool: &SqlitePool,
-    tenant: TenantId,
-    timezone: &str,
-    now: i64,
-) -> Result<i64> {
-    let (day_start, day_end) = day_window(timezone, now);
-    let mut conn = pool.acquire().await?;
-    cloud_runs_used_in(&mut conn, tenant, day_start, day_end).await
+/// 只数 `created_at` 落在当前窗口内、非 `handoff` 且未被释放预留的作业：
+/// 原来按 `updated_at` 计数，跨天被重试的旧作业会被算进新一天的名额。
+pub async fn cloud_runs_used(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<i64> {
+    crate::usage::used(pool, tenant, now).await
 }
 
-/// 事务内查询某业务日时段已用额度（`day_window` 给出的半开区间）。
-pub async fn cloud_runs_used_in(
+/// 事务内读取当前计量窗口并统计已用额度（窗口固定在事务连接里算，改时区不重置）。
+pub async fn usage_window_in(db: &mut SqliteConnection, now: i64) -> Result<crate::usage::Window> {
+    crate::usage::window_in(db, now).await
+}
+
+/// 事务内统计某计量窗口已用额度。
+pub async fn usage_used_in(
     db: &mut SqliteConnection,
     tenant: TenantId,
-    day_start: i64,
-    day_end: i64,
+    win: &crate::usage::Window,
 ) -> Result<i64> {
-    let (used,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM cloud_jobs \
-         WHERE tenant_id = ? AND created_at >= ? AND created_at < ? AND trigger <> 'handoff'",
-    )
-    .bind(tenant.0)
-    .bind(day_start)
-    .bind(day_end)
-    .fetch_one(&mut *db)
-    .await?;
-    Ok(used)
+    crate::usage::used_in(db, tenant, win).await
 }
 
-/// 今天新建的云端作业还没到上限才允许再建。`timezone` 见 [`day_window`]。
-pub async fn cloud_runs_available(
-    pool: &SqlitePool,
+/// 事务内为新建作业预留一次额度（与作业插入同事务，唯一约束防重复）。
+pub async fn usage_reserve(
+    db: &mut SqliteConnection,
     tenant: TenantId,
-    timezone: &str,
+    job_id: &str,
+    win: &crate::usage::Window,
     now: i64,
 ) -> Result<bool> {
+    crate::usage::reserve(db, tenant, job_id, win, now).await
+}
+
+/// 事务内幂等释放一次预留。
+pub async fn usage_release(
+    db: &mut SqliteConnection,
+    tenant: TenantId,
+    job_id: &str,
+    now: i64,
+) -> Result<bool> {
+    crate::usage::release(db, tenant, job_id, now).await
+}
+
+/// 当前计量窗口还没到上限才允许再建。
+pub async fn cloud_runs_available(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<bool> {
     let lim = for_tenant(pool, tenant).await?;
-    Ok(cloud_runs_used(pool, tenant, timezone, now).await? < lim.cloud_runs)
+    Ok(cloud_runs_used(pool, tenant, now).await? < lim.cloud_runs)
 }
 
 #[cfg(test)]

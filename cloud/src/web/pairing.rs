@@ -72,6 +72,9 @@ pub(super) async fn trigger_task(
             crate::executor::Trigger::AlreadyDone => "今天已经执行过",
             crate::executor::Trigger::QuotaFull => "今天的云端执行次数已用完（套餐配额）",
             crate::executor::Trigger::NotCloud => "这台设备上没有这个任务",
+            crate::executor::Trigger::Paused => {
+                "会员到期后超出额度的任务已暂停，请续费或在云端中心选择保留项"
+            }
         };
         return Ok(notice(msg).into_response());
     }
@@ -146,6 +149,16 @@ pub(super) async fn api_pair(
         Ok(Some(paired)) => {
             state.pair_failures.clear("pair");
             tracing::info!("设备配对成功: {}（{}）", paired.auth.name, paired.email);
+            // 推荐奖励有效条件：新用户首次成功绑定设备即达成（方案 §3.11）
+            if let Err(e) = crate::membership_referral::on_device_bound(
+                &state.pool,
+                paired.auth.tenant,
+                chrono::Utc::now().timestamp(),
+            )
+            .await
+            {
+                tracing::warn!("推荐关系达成（绑定设备）处理失败: {e:#}");
+            }
             axum::Json(json!({
                 "token": paired.token,
                 "device_id": paired.auth.device_id,
@@ -162,6 +175,9 @@ pub(super) async fn api_pair(
                 .into_response()
         }
         Err(e) => {
+            if let Some(q) = e.downcast_ref::<crate::quota::QuotaExceeded>() {
+                return (StatusCode::FORBIDDEN, axum::Json(q.to_json())).into_response();
+            }
             tracing::warn!("配对失败: {e:#}");
             (
                 StatusCode::BAD_REQUEST,
@@ -190,6 +206,18 @@ pub(super) async fn api_snapshot(
             axum::Json(json!({"accepted": req.tasks.len(), "handoffs": handoffs})).into_response()
         }
         Err(e) => {
+            // 套餐配额超限（方案 §8）：返回结构化错误，新客户端据此引导升级/管理名额；
+            // 旧客户端只读 `error` 字段，仍能看懂。
+            if let Some(q) = e.downcast_ref::<crate::quota::QuotaExceeded>() {
+                tracing::info!(
+                    "快照因套餐配额被拒: {} {} {}/{}",
+                    q.code,
+                    q.error,
+                    q.used,
+                    q.limit
+                );
+                return (StatusCode::FORBIDDEN, axum::Json(q.to_json())).into_response();
+            }
             tracing::warn!("快照被拒绝: {e:#}");
             (
                 StatusCode::BAD_REQUEST,
@@ -252,6 +280,7 @@ pub(super) async fn api_device_trigger(
             crate::executor::Trigger::AlreadyDone => "already_done",
             crate::executor::Trigger::QuotaFull => "quota_full",
             crate::executor::Trigger::NotCloud => "not_cloud",
+            crate::executor::Trigger::Paused => "paused",
         }}))
         .into_response(),
         Err(_) => (
