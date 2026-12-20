@@ -686,13 +686,16 @@ pub async fn create_batch(
 }
 
 async fn next_seq(conn: &mut SqliteConnection, incident_id: i64) -> Result<i64> {
-    let n: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM service_incident_batches WHERE incident_id = ? AND scope <> 'manual'",
+    // 取已有批次号里的最大序号 + 1，而不是 COUNT(*)+1：删过批次或以后加归档时不会撞唯一键
+    let max_seq: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(CAST(substr(batch_key, length(rtrim(batch_key, '0123456789')) + 1) AS INTEGER)), 0) \
+         FROM service_incident_batches WHERE incident_id = ? AND scope <> 'manual' AND batch_key LIKE ?",
     )
     .bind(incident_id)
+    .bind(format!("incident:{incident_id}:%"))
     .fetch_one(&mut *conn)
     .await?;
-    Ok(n + 1)
+    Ok(max_seq + 1)
 }
 
 /// 批次是否需要二次确认（人数 > 50 或总时长 >= 30 天/人且人数 > 5，或总人天 >= 1500）。
@@ -749,17 +752,39 @@ pub async fn run_batch(
         );
     }
     let tier = Tier::from_plan(&batch.tier).ok_or_else(|| anyhow::anyhow!("批次补偿套餐无效"))?;
-    if batch.status == "open" {
-        sqlx::query(
-            "UPDATE service_incident_batches SET status = 'running', updated_at = ? WHERE id = ?",
-        )
-        .bind(now)
-        .bind(batch_id)
-        .execute(pool)
-        .await?;
+    // 抢占执行权：条件更新保证两名管理员同时点「执行」时只有一个请求真正发放；
+    // 进程崩溃留下的 running 超过 10 分钟视为陈旧，可被重新接管。
+    let stale_before = now - 600;
+    let claimed = sqlx::query(
+        "UPDATE service_incident_batches SET status = 'running', updated_at = ? \
+         WHERE id = ? AND (status <> 'running' OR updated_at < ?)",
+    )
+    .bind(now)
+    .bind(batch_id)
+    .bind(stale_before)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if claimed != 1 {
+        bail!("该批次正在执行中，请稍后刷新查看结果");
     }
     let (ok, failed, skipped) =
-        apply_recipients(pool, &batch, &incident, tier, &recipients, now).await?;
+        match apply_recipients(pool, &batch, &incident, tier, &recipients, now).await {
+            Ok(result) => result,
+            Err(e) => {
+                // 发放过程异常中断：把状态退回执行前，管理员可立即重试（已成功的逐户幂等跳过）
+                let _ = sqlx::query(
+                    "UPDATE service_incident_batches SET status = ?, updated_at = ? \
+                     WHERE id = ? AND status = 'running'",
+                )
+                .bind(&batch.status)
+                .bind(now)
+                .bind(batch_id)
+                .execute(pool)
+                .await;
+                return Err(e);
+            }
+        };
     // 汇总批次状态
     let stats = batch_stats(pool, batch_id).await?;
     let status = if stats["failed"].as_i64().unwrap_or(0) > 0 {
@@ -1110,6 +1135,25 @@ pub async fn batch_detail(pool: &SqlitePool, batch_id: i64) -> Result<Value> {
 
 /// 导出批次结果 CSV（供客服跟进）。字段：批次标识、事件、邮箱、账号、受影响档位、
 /// 补偿结果、失败原因、尝试次数、开始/结束时间、是否已通知、是否已读。
+/// CSV 单元格转义：与前端 `src/runExport.ts` 同一套规则——以 `= + - @` 或制表符 / 回车
+/// 开头的字段前置单引号防公式注入（邮箱等字段用户可控），再按 RFC 4180 处理引号与换行。
+fn csv_field(v: &str) -> String {
+    let guarded = if v.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{v}")
+    } else {
+        v.to_string()
+    };
+    let needs_quote = guarded.contains(',')
+        || guarded.contains('"')
+        || guarded.contains('\n')
+        || guarded.contains('\r');
+    if needs_quote {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
+    } else {
+        guarded
+    }
+}
+
 pub async fn export_batch_csv(pool: &SqlitePool, batch_id: i64) -> Result<String> {
     let detail = batch_detail(pool, batch_id).await?;
     let batch: Batch =
@@ -1122,15 +1166,6 @@ pub async fn export_batch_csv(pool: &SqlitePool, batch_id: i64) -> Result<String
     );
     let empty: Vec<Value> = Vec::new();
     for r in detail["recipients"].as_array().unwrap_or(&empty) {
-        let csv_field = |v: &str| -> String {
-            let needs_quote =
-                v.contains(',') || v.contains('"') || v.contains('\n') || v.contains('\r');
-            if needs_quote {
-                format!("\"{}\"", v.replace('"', "\"\""))
-            } else {
-                v.to_string()
-            }
-        };
         let row = [
             csv_field(&batch.batch_key),
             batch.incident_id.to_string(),
@@ -1455,6 +1490,18 @@ mod tests {
         assert_eq!(suggested_tier("legacy_invite"), Tier::Starter);
         assert_eq!(suggested_tier("plus"), Tier::Plus);
         assert_eq!(suggested_tier("max"), Tier::Max);
+    }
+
+    #[test]
+    fn csv_field_guards_against_formula_injection() {
+        assert_eq!(csv_field("=cmd|' /C calc'!A0"), "'=cmd|' /C calc'!A0");
+        assert_eq!(csv_field("=1+1,2"), "\"'=1+1,2\"");
+        assert_eq!(csv_field("+1+1"), "'+1+1");
+        assert_eq!(csv_field("-2"), "'-2");
+        assert_eq!(csv_field("@SUM(A1)"), "'@SUM(A1)");
+        assert_eq!(csv_field("\tx"), "'\tx");
+        assert_eq!(csv_field("a@b.com"), "a@b.com");
+        assert_eq!(csv_field("a,\"b\""), "\"a,\"\"b\"\"\"");
     }
 
     #[test]

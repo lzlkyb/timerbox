@@ -476,7 +476,8 @@ async fn max_active_end(
     Ok(end)
 }
 
-/// 校验指定用户、批次状态、批次每人次数与每人累计自然日上限（方案 §3.13）。
+/// 校验指定用户、批次状态、批次每人次数、批次每人累计自然日上限与通用 365 天上限（方案 §3.13）。
+/// 批次上限只统计本批次的兑换记录；365 天为所有兑换码合计的通用上限。
 async fn ensure_redeem_allowed(
     conn: &mut SqliteConnection,
     tenant: TenantId,
@@ -489,8 +490,7 @@ async fn ensure_redeem_allowed(
             bail!("该兑换码仅限指定用户兑换，你的账号不能使用");
         }
     }
-    let mut cap = 365_i64;
-    let mut scope = String::new();
+    let add_days = natural_days_for(current_end, code.days, code.months, now);
     if code.batch_id > 0 {
         let Some(batch) = load_batch_rule(conn, code.batch_id).await? else {
             bail!("兑换码批次不存在");
@@ -514,12 +514,29 @@ async fn ensure_redeem_allowed(
                 used_in_batch
             );
         }
-        if batch.user_days_cap < cap {
-            cap = batch.user_days_cap;
-            scope = format!("（批次 {} 设置上限 {} 天）", batch.batch_key, cap);
+        // 批次上限按本批次单独累计：其它批次已经用掉的天数不占用本批次额度
+        let batch_days: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(CASE WHEN r.natural_days > 0 THEN r.natural_days ELSE r.days END), 0) \
+             FROM membership_code_redemptions r JOIN membership_codes c ON c.id = r.code_id \
+             WHERE c.batch_id = ? AND r.tenant_id = ?",
+        )
+        .bind(code.batch_id)
+        .bind(tenant.0)
+        .fetch_one(&mut *conn)
+        .await?;
+        if batch_days + add_days > batch.user_days_cap {
+            let left = (batch.user_days_cap - batch_days).max(0);
+            bail!(
+                "本批次每人累计时长不能超过 {} 天（批次 {}；已用 {} 天，本次 +{} 天超出；最多还能兑换 {} 天）",
+                batch.user_days_cap,
+                batch.batch_key,
+                batch_days,
+                add_days,
+                left
+            );
         }
     }
-    // 同一用户经兑换码累计自然日上限（旧记录没有 natural_days 时回退 days 列）
+    // 通用上限：同一用户经所有兑换码累计自然日不超过 365 天（旧记录没有 natural_days 时回退 days 列）
     let used_days: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(CASE WHEN natural_days > 0 THEN natural_days ELSE days END), 0) \
          FROM membership_code_redemptions WHERE tenant_id = ?",
@@ -527,11 +544,10 @@ async fn ensure_redeem_allowed(
     .bind(tenant.0)
     .fetch_one(&mut *conn)
     .await?;
-    let add_days = natural_days_for(current_end, code.days, code.months, now);
-    if used_days + add_days > cap {
-        let left = (cap - used_days).max(0);
+    if used_days + add_days > 365 {
+        let left = (365 - used_days).max(0);
         bail!(
-            "同一用户经兑换码累计时长不能超过 {cap} 天{scope}（已用 {used_days} 天，本次 +{add_days} 天超出；最多还能兑换 {left} 天）"
+            "同一用户经兑换码累计时长不能超过 365 天（已用 {used_days} 天，本次 +{add_days} 天超出；最多还能兑换 {left} 天）"
         );
     }
     Ok(())
@@ -615,7 +631,7 @@ pub async fn preview_code(
 }
 
 /// 用户兑换：事务内校验未过期、未停用、未被他人使用，并写订阅与流水。
-/// 单用户经兑换码累计自然日上限默认 365 天（方案 §3.13），批次可设更小上限。
+/// 单用户经兑换码累计自然日上限默认 365 天（方案 §3.13），批次可对本批次设更小的每人上限。
 pub async fn redeem_code(
     pool: &SqlitePool,
     tenant: TenantId,

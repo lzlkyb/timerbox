@@ -122,11 +122,50 @@ async fn refresh_xingchi(
     }
 }
 
+/// 按凭据串行化 MiniMax 续期的进程内锁。键是租户 + 设备 + 凭据类型 + 账号；
+/// 用 Weak 持有，凭据不再续期后锁对象自动释放，不随账号数无限增长。
+fn minimax_refresh_lock(key: String) -> Arc<tokio::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock, Weak};
+    static LOCKS: OnceLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = map.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    map.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
 async fn refresh_minimax(
     ctx: &SiteCtx<'_>,
     client: &reqwest::Client,
     auth: &MinimaxAuth,
 ) -> std::result::Result<MinimaxAuth, RefreshError> {
+    // refresh_token 是轮换制：同一账号的两个任务同时续期时，后到的那次会拿着已作废的
+    // 旧令牌去换，把账号打成「需重新授权」。这里按凭据加锁，拿到锁后先看库里是不是
+    // 已经被别的任务刷新过——是就直接复用，不再重复请求续期接口。
+    let lock = minimax_refresh_lock(format!(
+        "{}:{}:{}:{}",
+        ctx.tenant.0, ctx.device_id, ctx.cred_kind, ctx.subject
+    ));
+    let _guard = lock.lock().await;
+    if let Ok(Some(opened)) = credentials::open(
+        ctx.pool,
+        ctx.keys,
+        ctx.tenant,
+        ctx.device_id,
+        ctx.cred_kind,
+        ctx.subject,
+    )
+    .await
+    {
+        let latest = MinimaxAuth::from_payload(&opened.payload);
+        if !latest.refresh_token.is_empty() && latest.refresh_token != auth.refresh_token {
+            return Ok(latest);
+        }
+    }
     match crate::minimax_login::renew_at(client, &ctx.refresh_origin, auth).await {
         Ok(next) => {
             // refresh_token 每次轮换，整份写回，否则下一次续期必然失败。

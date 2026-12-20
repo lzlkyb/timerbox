@@ -1166,6 +1166,34 @@ async fn incident_routes_check_admin_and_return_overview_detail_export() {
     .await;
     let ex = body_json(res).await;
     assert!(ex["csv"].as_str().unwrap().contains("user@corp.example"));
+    assert_eq!(ex["format"], json!("csv"));
+    // format=json 返回结构化名单，不再把 CSV 文本塞进 json 字段
+    let res = send(
+        &t.app,
+        auth_get(
+            format!("/api/app/admin/service-incidents/batches/{bid}/export?format=json"),
+            &admin_token,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let ex_json = body_json(res).await;
+    assert_eq!(ex_json["format"], json!("json"));
+    assert_eq!(ex_json["rows"], json!(1));
+    assert_eq!(
+        ex_json["recipients"][0]["email"],
+        json!("user@corp.example")
+    );
+    assert!(ex_json.get("csv").is_none());
+    let res = send(
+        &t.app,
+        auth_get(
+            format!("/api/app/admin/service-incidents/batches/{bid}/export?format=xml"),
+            &admin_token,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 
     // 用户侧补偿记录 + 通知已读后未读归零
     let res = send(

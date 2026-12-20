@@ -285,42 +285,79 @@ pub fn verify_response(cfg: &AlipayConfig, body: &str, response_key: &str) -> Re
 
 /// 从网关原始 JSON 里截取 `"response_key"` 对应值对象的原文片段。
 fn extract_response_object(body: &str, response_key: &str) -> Option<String> {
-    let needle = format!("\"{response_key}\"");
-    let pos = body.find(&needle)?;
-    let rest = &body[pos + needle.len()..];
-    let colon = rest.find(':')?;
-    let after = &rest[colon + 1..];
-    let start_rel = after.find('{')?;
-    let start = pos + needle.len() + colon + 1 + start_rel;
-    let mut depth = 0i32;
-    let mut in_str = false;
-    let mut esc = false;
-    let mut end = None;
-    for (i, ch) in body[start..].char_indices() {
-        if in_str {
-            if esc {
-                esc = false;
-            } else if ch == '\\' {
-                esc = true;
-            } else if ch == '"' {
-                in_str = false;
-            }
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'"' {
+            i += 1;
             continue;
         }
-        match ch {
-            '"' => in_str = true,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = Some(start + i + 1);
-                    break;
-                }
+        // 读一个完整的字符串字面量（处理反斜杠转义）：字符串内部的同名文字不是键
+        let start = i + 1;
+        let mut j = start;
+        let mut escaped = false;
+        while j < bytes.len() {
+            match bytes[j] {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => break,
+                _ => {}
             }
-            _ => {}
+            j += 1;
         }
+        if j >= bytes.len() {
+            return None;
+        }
+        let raw = &body[start..j];
+        i = j + 1;
+        if raw != response_key {
+            continue;
+        }
+        // 键后面必须跟冒号，说明这是对象里的键而不是别的字段值
+        let mut k = i;
+        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if k >= bytes.len() || bytes[k] != b':' {
+            continue;
+        }
+        k += 1;
+        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if k >= bytes.len() || bytes[k] != b'{' {
+            return None;
+        }
+        let start = k;
+        let mut depth = 0i32;
+        let mut in_str = false;
+        let mut esc = false;
+        for (off, ch) in body[start..].char_indices() {
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_str = true,
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(body[start..start + off + 1].to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        return None;
     }
-    end.map(|e| body[start..e].to_string())
+    None
 }
 
 /// 向支付宝网关请求账务明细（单次区间 ≤31 天，`page_size=200` 分页直到取完）。

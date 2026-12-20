@@ -42,23 +42,30 @@ pub async fn record_diffs(
         ),
         ("support_hours", old.support_hours, new.support_hours),
     ];
-    for (scope, old_limit, new_limit) in items {
-        if old_limit == new_limit {
-            continue;
-        }
-        sqlx::query(
-            "INSERT OR IGNORE INTO membership_shadow_diffs \
-             (day, scope, tenant_id, old_limit, new_limit, seen_at) VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(day)
-        .bind(scope)
-        .bind(tenant.0)
-        .bind(old_limit)
-        .bind(new_limit)
-        .bind(now)
-        .execute(&mut *conn)
-        .await?;
+    // 只有差异项才写库；合成一条多行 INSERT，热路径上每次调用最多一次写往返
+    let rows: Vec<(&str, i64, i64)> = items
+        .into_iter()
+        .filter(|(_, old_limit, new_limit)| old_limit != new_limit)
+        .collect();
+    if rows.is_empty() {
+        return Ok(());
     }
+    let placeholders = vec!["(?, ?, ?, ?, ?, ?)"; rows.len()].join(", ");
+    let sql = format!(
+        "INSERT OR IGNORE INTO membership_shadow_diffs \
+         (day, scope, tenant_id, old_limit, new_limit, seen_at) VALUES {placeholders}"
+    );
+    let mut query = sqlx::query(&sql);
+    for (scope, old_limit, new_limit) in &rows {
+        query = query
+            .bind(day)
+            .bind(*scope)
+            .bind(tenant.0)
+            .bind(*old_limit)
+            .bind(*new_limit)
+            .bind(now);
+    }
+    query.execute(&mut *conn).await?;
     Ok(())
 }
 

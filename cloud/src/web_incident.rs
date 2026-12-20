@@ -9,7 +9,7 @@
 //! - `GET  /api/app/admin/service-incidents/batches/{id}`                批次明细（名单、失败原因、通知/未读）
 //! - `POST /api/app/admin/service-incidents/batches/{id}/run`            发放批次（大范围/高金额需 confirm）
 //! - `POST /api/app/admin/service-incidents/batches/{id}/retry`          只重试失败项
-//! - `GET  /api/app/admin/service-incidents/batches/{id}/export`         导出结果 CSV 文本
+//! - `GET  /api/app/admin/service-incidents/batches/{id}/export`         导出结果（默认 CSV 文本；`?format=json` 返回结构化名单）
 //! - `POST /api/app/admin/service-incidents/compensate`                  单用户手工补偿（必须原因 + 事件或工单）
 //!
 //! 用户侧：
@@ -359,15 +359,35 @@ async fn export_batch(
     }
     match crate::service_incidents::export_batch_csv(&state.pool, id).await {
         Ok(csv) => {
-            let format = q.format.unwrap_or_else(|| "csv".into());
-            if format == "json" {
-                let lines = csv.lines().count().saturating_sub(1);
-                axum::Json(
-                    json!({"ok": true, "batch_id": id, "format": "csv", "rows": lines, "csv": csv}),
-                )
-                .into_response()
-            } else {
-                axum::Json(json!({"ok": true, "batch_id": id, "csv": csv})).into_response()
+            let format = q.format.as_deref().unwrap_or("csv");
+            match format {
+                "csv" => {
+                    let lines = csv.lines().count().saturating_sub(1);
+                    axum::Json(json!({
+                        "ok": true,
+                        "batch_id": id,
+                        "format": "csv",
+                        "rows": lines,
+                        "csv": csv
+                    }))
+                    .into_response()
+                }
+                "json" => match crate::service_incidents::batch_detail(&state.pool, id).await {
+                    Ok(detail) => {
+                        let recipients = detail["recipients"].clone();
+                        let rows = recipients.as_array().map(|a| a.len()).unwrap_or(0);
+                        axum::Json(json!({
+                            "ok": true,
+                            "batch_id": id,
+                            "format": "json",
+                            "rows": rows,
+                            "recipients": recipients
+                        }))
+                        .into_response()
+                    }
+                    Err(e) => bad_request(e.to_string()),
+                },
+                other => bad_request(format!("不支持的导出格式：{other}（仅支持 csv 或 json）")),
             }
         }
         Err(e) => bad_request(e.to_string()),

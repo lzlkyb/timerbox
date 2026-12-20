@@ -160,6 +160,16 @@ fn extract_response_object_handles_strings_with_braces() {
 }
 
 #[test]
+fn extract_response_object_skips_same_text_inside_other_strings() {
+    // 前面的字段值里出现同名字符串（带转义引号），不能把那段当成键截取
+    let body = r#"{"msg":"note \"x_response\" here","x_response":{"code":"10000","nested":{"a":"}"}},"sign":"s"}"#;
+    let frag = extract_response_object(body, "x_response").unwrap();
+    assert_eq!(frag, r#"{"code":"10000","nested":{"a":"}"}}"#);
+    // 只有作为字符串值出现、没有同名键时返回 None
+    assert!(extract_response_object(r#"{"msg":"x_response"}"#, "x_response").is_none());
+}
+
+#[test]
 fn parse_trans_dt_reads_beijing_time() {
     // 北京时间 19:34:42 = UTC 11:34:42
     let ts = parse_trans_dt("2026-12-19 19:34:42").unwrap();

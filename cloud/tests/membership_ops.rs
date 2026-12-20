@@ -582,3 +582,49 @@ async fn code_batch_restrictions_batch_admin_and_natural_days() {
     .await;
     assert!(bad.is_err());
 }
+
+#[tokio::test]
+async fn batch_days_cap_is_scoped_to_its_own_batch() {
+    let c = setup().await;
+    let t = tenant(&c.pool, "scope@example.com").await;
+    let batch = |note: &'static str| ops::CodeBatch {
+        operator: "admin",
+        tier: Tier::Starter,
+        months: 0,
+        days: 10,
+        count: 2,
+        expires_at: 0,
+        note,
+    };
+    let opts = || ops::CodeBatchOptions {
+        allowed_email: "",
+        per_user_limit: 2,
+        user_days_cap: 15,
+    };
+    let first = ops::create_code_batch_with(&c.pool, batch("A"), opts())
+        .await
+        .unwrap();
+    ops::redeem_code(&c.pool, t, &first.codes[0]).await.unwrap();
+    // 同一批次第二张仍受本批次 15 天上限约束
+    let err = ops::redeem_code(&c.pool, t, &first.codes[1])
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("本批次") && err.contains("15"), "{err}");
+
+    // 另一批次有独立的 15 天额度：A 批次用掉的 10 天不占用 B 批次
+    let second = ops::create_code_batch_with(&c.pool, batch("B"), opts())
+        .await
+        .unwrap();
+    ops::redeem_code(&c.pool, t, &second.codes[0])
+        .await
+        .unwrap();
+    let used: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(natural_days), 0) FROM membership_code_redemptions WHERE tenant_id = ?",
+    )
+    .bind(t.0)
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!(used, 20, "两批各 10 天都成功入账");
+}

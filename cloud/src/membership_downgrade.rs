@@ -188,6 +188,9 @@ fn kept_set(tasks: &[CloudTask], limit: i64) -> std::collections::HashSet<String
 }
 
 /// 到期（或没有有效订阅）后回落的档位与额度：只看 `tenants.plan` 与会员开关。
+/// 到期后回落的档位：只看 `tenants.plan`。历史档（`legacy_invite` / `legacy_pro` 与迁移前
+/// 的 `invite`）都记在这一列，由 `Tier::from_plan` 解析，所以与 `effective_tier` 到期后的
+/// 结果一致；到期提醒、到期前卡片与降级对账共用这一口径。
 async fn expiry_target(
     conn: &mut SqliteConnection,
     tenant: TenantId,

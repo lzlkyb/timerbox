@@ -48,6 +48,10 @@ const MAX_ERROR_CHARS: usize = 300;
 /// 额度用完和上游故障的审计按账号节流：一直刷屏时不要把审计写满。
 const LIMIT_AUDIT_GAP: Duration = Duration::from_secs(3600);
 const FAILURE_AUDIT_GAP: Duration = Duration::from_secs(600);
+/// 内存计数表的上限：超过后清掉过期的键，避免租户 / 设备长期增长把内存撑大。
+const MAX_TRACKED_KEYS: usize = 4096;
+/// 单次请求最多放行多少个工具定义。
+const MAX_TOOLS: usize = 64;
 
 /// 上游模型服务。`Config` 派生了 `Debug`，所以密钥单独包一层，打印时只有星号。
 #[derive(Clone)]
@@ -60,7 +64,7 @@ pub struct Upstream {
     /// 每个账号今天用了多少、此刻有几个在途。只在内存里，重启清零。
     usage: Arc<Mutex<HashMap<TenantId, Usage>>>,
     /// 每台设备的在途、当天用量和上次请求的时间。
-    devices: Arc<Mutex<HashMap<u32, DeviceUsage>>>,
+    devices: Arc<Mutex<HashMap<i64, DeviceUsage>>>,
     /// 审计节流：这个账号上次写「额度用完」「上游故障」是什么时候。
     audits: Arc<Mutex<HashMap<TenantId, AuditTimes>>>,
 }
@@ -173,12 +177,15 @@ impl Upstream {
     }
 
     /// 记一次用量并占一个并发名额。额度按账号算，北京时间零点清零。
-    fn admit(&self, tenant: TenantId, device: u32) -> Result<InFlight, Refusal> {
+    fn admit(&self, tenant: TenantId, device: i64) -> Result<InFlight, Refusal> {
         let today = crate::bjtime::today();
         let now = Instant::now();
         // 先看设备：同一台电脑一秒发好几条，是脚本在刷，不是人在说话
         {
             let mut devices = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+            if devices.len() > MAX_TRACKED_KEYS {
+                devices.retain(|_, entry| entry.day == today || entry.in_flight > 0);
+            }
             let entry = devices.entry(device).or_insert(DeviceUsage {
                 day: today,
                 ..DeviceUsage::default()
@@ -208,6 +215,9 @@ impl Upstream {
             entry.in_flight += 1;
         }
         let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+        if usage.len() > MAX_TRACKED_KEYS {
+            usage.retain(|_, entry| entry.day == today || entry.in_flight > 0);
+        }
         let entry = usage.entry(tenant).or_insert(Usage {
             day: today,
             count: 0,
@@ -237,7 +247,7 @@ impl Upstream {
         })
     }
 
-    fn release_device(&self, device: u32) {
+    fn release_device(&self, device: i64) {
         if let Some(entry) = self
             .devices
             .lock()
@@ -251,17 +261,29 @@ impl Upstream {
 
     /// 上游的正文要是原样带回了密钥，换掉再往外给。
     fn redact(&self, text: String) -> String {
-        if self.key.0.chars().count() >= 8 {
+        let out = if self.key.0.chars().count() >= 8 {
             text.replace(self.key.0.as_str(), "[已隐去]")
         } else {
             text
-        }
+        };
+        // 精确替换之外再按常见形态兜底：上游可能把密钥打码、截断或换个写法回显
+        scrub_secret_patterns(&out)
     }
 
     /// 这一条审计该不该现在写：同一种事按账号节流，一小时或十分钟最多一条。
     fn should_audit(&self, tenant: TenantId, kind: &'static str) -> bool {
         let now = Instant::now();
         let mut audits = self.audits.lock().unwrap_or_else(|e| e.into_inner());
+        if audits.len() > MAX_TRACKED_KEYS {
+            audits.retain(|_, times| {
+                times
+                    .limit
+                    .is_some_and(|at| now.duration_since(at) < LIMIT_AUDIT_GAP)
+                    || times
+                        .failure
+                        .is_some_and(|at| now.duration_since(at) < FAILURE_AUDIT_GAP)
+            });
+        }
         let times = audits.entry(tenant).or_default();
         let (slot, gap) = if kind == "limit" {
             (&mut times.limit, LIMIT_AUDIT_GAP)
@@ -304,9 +326,9 @@ enum Refusal {
 /// 一次在途请求的凭据：离开作用域时把并发名额还回去；上游没答上来时把额度也退回去。
 struct InFlight {
     usage: Arc<Mutex<HashMap<TenantId, Usage>>>,
-    devices: Arc<Mutex<HashMap<u32, DeviceUsage>>>,
+    devices: Arc<Mutex<HashMap<i64, DeviceUsage>>>,
     tenant: TenantId,
-    device: u32,
+    device: i64,
     refunded: bool,
 }
 
@@ -385,8 +407,8 @@ async fn api_chat(
         Err(msg) => return json_err(StatusCode::BAD_REQUEST, &msg),
     };
     let actor = format!("device:{}", dev.device_id);
-    // 设备 id 是库里的自增整数；按设备限额只看「是不是同一台」，取低 32 位就够
-    let device = dev.device_id as u32;
+    // 设备 id 是库里的自增整数，直接按原值计限额（不再截断成 32 位）
+    let device = dev.device_id;
     let mut permit = match upstream.admit(dev.tenant, device) {
         Ok(permit) => permit,
         Err(Refusal::DailyLimit) => {
@@ -481,17 +503,41 @@ fn forward_body(input: Value, model: &str) -> Result<Value, String> {
         }
         chars += message_chars(message);
     }
+    // tools 只放行标准 function 定义，并计入长度上限（以前原样透传，异常结构会白耗上游额度）
+    let tools = match input.get("tools") {
+        None => None,
+        Some(value) => {
+            let items = value
+                .as_array()
+                .ok_or_else(|| "tools 必须是数组".to_string())?;
+            if items.len() > MAX_TOOLS {
+                return Err(format!("tools 最多 {MAX_TOOLS} 个"));
+            }
+            for (index, tool) in items.iter().enumerate() {
+                if !valid_tool(tool) {
+                    return Err(format!("第 {} 个工具定义不合法", index + 1));
+                }
+                chars += tool.to_string().chars().count();
+            }
+            Some(value.clone())
+        }
+    };
+    let tool_choice = match input.get("tool_choice") {
+        None => None,
+        Some(value) if valid_tool_choice(value) => Some(value.clone()),
+        Some(_) => return Err("tool_choice 不合法".into()),
+    };
     if chars > MAX_PROMPT_CHARS {
         return Err(format!(
             "这次对话太长了（{chars} 字，上限 {MAX_PROMPT_CHARS} 字），请新开一个对话"
         ));
     }
     let mut out = json!({ "model": model, "messages": messages, "stream": false });
-    if let Some(tools) = input.get("tools").filter(|value| value.is_array()) {
-        out["tools"] = tools.clone();
+    if let Some(tools) = tools {
+        out["tools"] = tools;
     }
-    if let Some(choice) = input.get("tool_choice") {
-        out["tool_choice"] = choice.clone();
+    if let Some(choice) = tool_choice {
+        out["tool_choice"] = choice;
     }
     if let Some(max_tokens) = input.get("max_tokens").and_then(Value::as_u64) {
         out["max_tokens"] = json!(max_tokens.min(MAX_TOKENS_CAP));
@@ -500,6 +546,88 @@ fn forward_body(input: Value, model: &str) -> Result<Value, String> {
         out["temperature"] = json!(temperature.clamp(0.0, 2.0));
     }
     Ok(out)
+}
+
+/// 只接受标准的 OpenAI function 工具定义：`{"type":"function","function":{"name":"..."}}`。
+fn valid_tool(tool: &Value) -> bool {
+    let Some(obj) = tool.as_object() else {
+        return false;
+    };
+    if obj.get("type").and_then(Value::as_str) != Some("function") {
+        return false;
+    }
+    let Some(function) = obj.get("function").and_then(Value::as_object) else {
+        return false;
+    };
+    function
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.trim().is_empty() && name.chars().count() <= 64)
+}
+
+/// `tool_choice` 只放行 `auto` / `none` / `required` 或指定某个 function。
+fn valid_tool_choice(value: &Value) -> bool {
+    match value {
+        Value::String(s) => matches!(s.as_str(), "auto" | "none" | "required"),
+        Value::Object(_) => {
+            value.get("type").and_then(Value::as_str) == Some("function")
+                && value
+                    .pointer("/function/name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| !name.trim().is_empty())
+        }
+        _ => false,
+    }
+}
+
+/// 按常见形态再兜底一次密钥脱敏：`Bearer xxx` 与 `sk-...` 令牌。
+fn scrub_secret_patterns(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"sk-") {
+            let end = scan_token_end(bytes, i + 3);
+            if end - i >= 12 {
+                out.push_str("[已隐去]");
+                i = end;
+                continue;
+            }
+        }
+        if bytes[i..].len() >= 7 && bytes[i..i + 7].eq_ignore_ascii_case(b"bearer ") {
+            let start = i + 7;
+            // 已经脱敏过的占位符不再重复处理（否则 "[已隐去]" 会被截成 "[已隐去" 多出一个括号）
+            if bytes.get(start) != Some(&b'[') {
+                let end = scan_token_end(bytes, start);
+                if end > start {
+                    out.push_str("Bearer [已隐去]");
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let ch = text[i..].chars().next().unwrap_or_default();
+        if ch == '\0' {
+            break;
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 令牌字符的结束位置：遇到空白或 JSON / 标点分隔符就停。
+fn scan_token_end(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len()
+        && !bytes[i].is_ascii_whitespace()
+        && !matches!(
+            bytes[i],
+            b'"' | b'\'' | b',' | b'}' | b']' | b')' | b'<' | b'\\'
+        )
+    {
+        i += 1;
+    }
+    i
 }
 
 /// 一条消息里放了多少字：正文按字符算，工具参数按序列化后的长度估。
@@ -644,7 +772,7 @@ mod tests {
         .unwrap()
     }
 
-    fn admit(up: &Upstream, tenant: TenantId, device: u32) -> Result<InFlight, Refusal> {
+    fn admit(up: &Upstream, tenant: TenantId, device: i64) -> Result<InFlight, Refusal> {
         up.admit(tenant, device)
     }
 
@@ -814,10 +942,10 @@ mod tests {
         let tenant = TenantId(1);
         // 每台设备只占一个名额，账号上一共四个
         let held: Vec<InFlight> = (1..=PER_TENANT_IN_FLIGHT)
-            .map(|device| admit(&upstream, tenant, device).unwrap())
+            .map(|device| admit(&upstream, tenant, i64::from(device)).unwrap())
             .collect();
         assert!(matches!(
-            admit(&upstream, tenant, PER_TENANT_IN_FLIGHT + 1),
+            admit(&upstream, tenant, i64::from(PER_TENANT_IN_FLIGHT) + 1),
             Err(Refusal::Busy)
         ));
         drop(held);
@@ -860,6 +988,56 @@ mod tests {
     }
 
     /// 本机地址按 URL 的主机名判断：`127.0.0.1.evil.com` 前缀像本机，其实是别人的服务器。
+    #[test]
+    fn tools_and_tool_choice_are_shape_checked_and_counted() {
+        let ok = json!({
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {"name": "task__list"}}],
+            "tool_choice": "auto",
+        });
+        assert!(forward_body(ok, "m").is_ok());
+        let bad_tools = json!({"messages": [{"role": "user", "content": "hi"}], "tools": "nope"});
+        assert_eq!(
+            forward_body(bad_tools, "m").unwrap_err(),
+            "tools 必须是数组"
+        );
+        let bad_shape = json!({
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function"}],
+        });
+        assert!(
+            forward_body(bad_shape, "m")
+                .unwrap_err()
+                .contains("第 1 个工具定义不合法")
+        );
+        let bad_choice = json!({
+            "messages": [{"role": "user", "content": "hi"}],
+            "tool_choice": "always",
+        });
+        assert_eq!(
+            forward_body(bad_choice, "m").unwrap_err(),
+            "tool_choice 不合法"
+        );
+        // 工具定义本身也计入长度上限：超大 description 会被挡住
+        let huge = json!({
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {"name": "t", "description": "字".repeat(MAX_PROMPT_CHARS)}}],
+        });
+        assert!(forward_body(huge, "m").unwrap_err().contains("太长了"));
+    }
+
+    #[test]
+    fn redact_also_scrubs_bearer_and_sk_tokens() {
+        let upstream = upstream(0);
+        let out = upstream.redact(
+            "bad key sk-other-1234567890 and Authorization: Bearer abc.def-123 done".into(),
+        );
+        assert!(!out.contains("sk-other"), "{out}");
+        assert!(!out.contains("abc.def-123"), "{out}");
+        assert!(out.contains("[已隐去]"), "{out}");
+        assert!(out.ends_with(" done"), "{out}");
+    }
+
     #[test]
     fn loopback_is_judged_by_host_not_by_prefix() {
         assert!(is_loopback("http://127.0.0.1:8080/v1"));

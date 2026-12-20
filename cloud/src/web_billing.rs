@@ -240,7 +240,7 @@ pub(crate) async fn status_value(
     .bind(now)
     .fetch_all(&state.pool)
     .await
-    .unwrap_or_default();
+    .map_err(|_| "读取暂停状态失败")?;
     let suspended = !suspended_rows.is_empty();
     let suspended_until = suspended_rows.first().map(|s| s.1);
     let suspended_note = suspended_rows
@@ -262,7 +262,7 @@ pub(crate) async fn status_value(
     .bind(now)
     .fetch_all(&state.pool)
     .await
-    .unwrap_or_default();
+    .map_err(|_| "读取订阅区间失败")?;
     let periods: Vec<Value> = period_rows
         .into_iter()
         .map(|(tier_s, starts_at, ends_at, source)| {

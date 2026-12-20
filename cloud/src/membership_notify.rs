@@ -188,27 +188,35 @@ pub async fn sync_expiry(pool: &SqlitePool, now: i64) -> Result<u64> {
         if later.unwrap_or(0) > ends_at {
             continue;
         }
-        let left_days = (ends_at - now + 86_399) / 86_400;
-        let bucket = if left_days <= 1 {
+        // 不到 1 天、1–3 天、3–7 天三档；按剩余秒数取档，不出现「约 0 天后到期」
+        let left_secs = ends_at - now;
+        let bucket = if left_secs <= 86_400 {
             1
-        } else if left_days <= 3 {
+        } else if left_secs <= 3 * 86_400 {
             3
         } else {
             7
         };
-        let title = if bucket == 1 && left_days <= 0 {
-            format!("{} 会员今天到期", tier.display_name())
+        let title = if bucket == 1 {
+            format!("{} 会员不到 1 天后到期", tier.display_name())
         } else {
             format!("{} 会员约 {bucket} 天后到期", tier.display_name())
         };
-        // 到期后受影响的任务与账号（按回落档位核算，与会员中心到期前卡片同一口径）
-        let impact = crate::membership_downgrade::expiry_impact(
+        // 到期后受影响的任务与账号（按回落档位核算，与会员中心到期前卡片同一口径）。
+        // 查不到影响范围时宁可不发这一条（30 秒后会重试），也不能发一条「0 个任务 / 0 个账号」的假通知。
+        let impact = match crate::membership_downgrade::expiry_impact(
             pool,
             crate::models::TenantId(tenant_id),
             now,
         )
         .await
-        .unwrap_or_default();
+        {
+            Ok(impact) => impact,
+            Err(e) => {
+                tracing::warn!("到期提醒核算受影响范围失败 tid={tenant_id}: {e:#}");
+                continue;
+            }
+        };
         let mut body = format!(
             "到期时间 {}。到期后回落到 {}：{} 个云端任务 / {} 个账号 / 每日 {} 次执行。",
             bjtime::fmt_short(ends_at),

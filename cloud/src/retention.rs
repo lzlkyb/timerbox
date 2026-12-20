@@ -24,6 +24,12 @@ const RULES: &[(&str, &str, i64)] = &[
     ("sessions", "expires_at", 0),
     ("email_codes", "expires_at", 0),
     ("pairing_codes", "expires_at", 0),
+    // 会员相关只追加表：观察差异、对账日切、支付流水与待认领流水按长窗口清理，
+    // 避免长期运行后无限增长。payment_events 是查账去重依据，保留期需大于账单可回溯期。
+    ("membership_shadow_diffs", "seen_at", 180 * DAY),
+    ("billing_daily_closes", "created_at", 400 * DAY),
+    ("billing_unmatched_transactions", "created_at", 400 * DAY),
+    ("payment_events", "created_at", 400 * DAY),
 ];
 
 const PRUNE_BATCH: i64 = 1000;
@@ -115,13 +121,19 @@ async fn prune_runs_by_tier(
     let tenants: Vec<i64> = sqlx::query_scalar("SELECT id FROM tenants ORDER BY id")
         .fetch_all(pool)
         .await?;
+    // 一次取全部租户的有效档位，避免逐租户重复查 subscriptions / settings
+    let tiers = crate::membership_report::tenant_tiers(pool, now).await?;
     for tid in tenants {
-        let tenant = crate::models::TenantId(tid);
-        let days = crate::membership::log_retention_days(pool, tenant, now)
-            .await
-            .unwrap_or(90);
+        let tier = tiers
+            .get(&tid)
+            .map(|(tier, _)| *tier)
+            .unwrap_or(crate::membership::Tier::Free);
+        let days = crate::membership::limits_for(tier, true)
+            .log_retention_days
+            .max(1);
         let cutoff = now - days * DAY;
-        if let Err(e) = notice_expiring_runs(pool, tid, now, days, cutoff, PRUNE_NOTICE_DAYS).await
+        if let Err(e) =
+            notice_expiring_runs(pool, tid, tier, now, days, cutoff, PRUNE_NOTICE_DAYS).await
         {
             tracing::warn!("写入运行明细清理提醒失败 tid={tid}: {e:#}");
         }
@@ -132,9 +144,11 @@ async fn prune_runs_by_tier(
 
 /// 清理前 3 天提醒（方案 §5.3）：对即将在 3 天内按档位保留期清理的运行明细写站内通知。
 /// 通知按 `(tenant, 期限日所在周)` 去重，同一租户每周最多一条；清理任务每 6 小时跑一次也不会刷屏。
+#[allow(clippy::too_many_arguments)]
 async fn notice_expiring_runs(
     pool: &SqlitePool,
     tenant_id: i64,
+    tier: crate::membership::Tier,
     now: i64,
     days: i64,
     cutoff: i64,
@@ -153,9 +167,6 @@ async fn notice_expiring_runs(
     if n == 0 {
         return Ok(());
     }
-    let tier = crate::membership::effective_tier(pool, crate::models::TenantId(tenant_id), now)
-        .await
-        .unwrap_or(crate::membership::Tier::Free);
     let bucket = cutoff.div_euclid(DAY).div_euclid(7);
     let title = format!("{n} 条运行明细将在 {notice_days} 天内到期清理");
     let body = format!(

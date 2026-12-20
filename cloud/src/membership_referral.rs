@@ -94,8 +94,8 @@ pub async fn rule(pool: &SqlitePool) -> Result<Rule> {
     Ok(Rule {
         version: RULE_VERSION.to_string(),
         tier: REWARD_TIER,
-        days: days.clamp(1, 180),
-        monthly_limit: limit.clamp(0, 1000),
+        days: days.clamp(1, MAX_REWARD_DAYS),
+        monthly_limit: limit.clamp(0, MAX_MONTHLY_LIMIT),
     })
 }
 
