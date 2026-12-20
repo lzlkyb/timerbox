@@ -211,6 +211,12 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// 发对话前的探测超时。宁可多等几秒拿到模型，也别白白退回本地规则
 pub(super) const SEND_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// 云端额度按北京时间零点清零：这边的「今天用完了」也按同一天算。
+pub(super) fn beijing_today() -> chrono::NaiveDate {
+    let offset = chrono::FixedOffset::east_opt(8 * 3600).expect("东八区是合法的时区偏移");
+    chrono::Utc::now().with_timezone(&offset).date_naive()
+}
+
 /// 一轮模型请求怎么发。
 pub enum Resolved {
     /// 只用本地规则，带上原因
@@ -242,6 +248,12 @@ pub fn resolve(
     if !cloud.paired() {
         return Resolved::Local(
             "还没连接云端账号，当前只用本地规则；连接后模型自动可用，不用自己配置".into(),
+        );
+    }
+    // 今天已经用过额度、云端明确说用完了：到北京时间零点之前不再去打它
+    if mem.quota_exhausted_today() {
+        return Resolved::Local(
+            "这个账号今天的 AI 额度已用完（明天零点恢复），当前只用本地规则".into(),
         );
     }
     match cloud_ai(mem, &cloud, probe_timeout) {

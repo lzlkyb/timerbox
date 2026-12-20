@@ -55,6 +55,8 @@ struct Record<'a> {
 }
 
 /// 追加一条。审计写不进去不该挡住操作本身，由调用方记日志。
+/// `summary` 是给以后翻记录的人看的一句「当时想做什么」，长数字和邮箱先打码：
+/// 审计文件会留在磁盘上，不该带着完整手机号。
 pub fn append(
     data_dir: &Path,
     time: &str,
@@ -62,6 +64,8 @@ pub fn append(
     plan: &AgentPlan,
     detail: &str,
 ) -> std::io::Result<()> {
+    let summary = mask(plan.goal.trim());
+    let detail = mask(detail);
     let record = Record {
         time,
         event: event.id(),
@@ -69,15 +73,80 @@ pub fn append(
         tool: &plan.tool,
         risk: plan.risk,
         args_digest: digest(&plan.args),
-        summary: &plan.goal,
-        detail,
+        summary: &summary,
+        detail: &detail,
     };
     let line = serde_json::to_string(&record)?;
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
         .open(data_file(data_dir))?;
-    writeln!(file, "{line}")
+    writeln!(file, "{line}")?;
+    drop(file);
+    prune(data_dir);
+    Ok(())
+}
+
+/// 审计最多留这么多条，超出时只留最近的这么多条的一半：审计是为了能查，
+/// 不是为了攒满磁盘。
+const MAX_RECORDS: usize = 2000;
+const KEEP_RECORDS: usize = 1000;
+
+/// 条数超了就把旧的一半去掉。读不出来就跳过：审计不该因为整理失败挡住操作。
+fn prune(data_dir: &Path) {
+    let path = data_file(data_dir);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= MAX_RECORDS {
+        return;
+    }
+    let kept = lines[lines.len() - KEEP_RECORDS..].join("\n");
+    let temp = path.with_extension("jsonl.tmp");
+    if std::fs::write(&temp, format!("{kept}\n")).is_ok() {
+        let _ = std::fs::rename(&temp, &path);
+    }
+}
+
+/// 长数字（手机号、单号）和邮箱打码。只留能认出「是哪个」的部分。
+pub fn mask(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        // 邮箱：连续的地址字符里带 @
+        if chars[i].is_ascii_alphanumeric() {
+            let mut end = i;
+            while end < chars.len()
+                && (chars[end].is_ascii_alphanumeric()
+                    || matches!(chars[end], '@' | '.' | '_' | '+' | '-'))
+            {
+                end += 1;
+            }
+            let word: String = chars[i..end].iter().collect();
+            if let Some((name, domain)) = word.split_once('@') {
+                let head: String = name.chars().take(1).collect();
+                out.push_str(&format!("{head}***@{domain}"));
+            } else if word.chars().filter(|c| c.is_ascii_digit()).count() >= 6 {
+                // 长数字：只留前 3 位
+                let head: String = word.chars().take(3).collect();
+                out.push_str(&format!("{head}****"));
+            } else {
+                out.push_str(&word);
+            }
+            i = end;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    if out.chars().count() > 60 {
+        let mut clipped: String = out.chars().take(60).collect();
+        clipped.push('…');
+        return clipped;
+    }
+    out
 }
 
 /// 参数摘要：规范化 JSON 的 SHA-256，取前 16 位十六进制。摘要不可逆，对不上原文。
@@ -157,5 +226,37 @@ mod tests {
         let mut other = base.clone();
         other.times = vec!["10:00".into()];
         assert_ne!(digest(&base), digest(&other));
+    }
+
+    /// 审计留一句话就够，不该留完整手机号和邮箱。
+    #[test]
+    fn summaries_lose_phone_numbers_and_mailboxes() {
+        assert_eq!(
+            mask("给 13800138000 创建刷步任务"),
+            "给 138**** 创建刷步任务"
+        );
+        assert_eq!(mask("alice@example.com 的账号"), "a***@example.com 的账号");
+        assert_eq!(mask("每天 9 点刷步"), "每天 9 点刷步");
+        assert_eq!(mask("订单 20261219000123"), "订单 202****");
+        assert_eq!(mask(&"很长的目标".repeat(30)).chars().count(), 61);
+    }
+
+    /// 条数超过上限时只保留最近的，不让审计文件无限长。
+    #[test]
+    fn audit_file_stops_growing() {
+        let dir = dir();
+        let plan = plan("p", "刷步");
+        for n in 0..(MAX_RECORDS + 50) {
+            append(&dir, "2026-12-19 09:00:00", Event::Created, &plan, "").unwrap();
+            let _ = n;
+        }
+        let text = std::fs::read_to_string(data_file(&dir)).unwrap();
+        // 整理是追加时顺手做的：可能比上限多一点，但不会再一路涨下去
+        assert!(
+            text.lines().count() < MAX_RECORDS,
+            "{}",
+            text.lines().count()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

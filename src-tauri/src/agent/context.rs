@@ -4,7 +4,7 @@
 //! 运行时只把这里产出的结构拼进消息，绝不序列化整份 `AppConfig` 或云端状态。
 //! 给界面的结果卡也从同一份投影生成，卡片上的数据和模型看到的一致。
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -16,6 +16,11 @@ use crate::scheduler;
 /// 一次最多带几条账号结果、多长的云端错误说明。
 const MAX_RUN_RESULTS: usize = 6;
 const MAX_ERROR_CHARS: usize = 160;
+/// 系统提示里最多逐项列出多少任务和账号。超出的只给总数，模型要用时再调工具查——
+/// 不然每一轮请求都带着整份任务表。
+const MAX_CONTEXT_TASKS: usize = 10;
+const MAX_CONTEXT_ACCOUNTS: usize = 8;
+const WEEKDAY_LABEL: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
 
 pub fn account_ref(index: usize) -> String {
     format!("账号{}", index + 1)
@@ -77,14 +82,15 @@ impl Snapshot {
     }
 }
 
-const ROLE_RULES: &str = "你是 TimerBox 的 AI 管家「盒仔玥玥」，帮用户了解软件、查询数据，并在用户确认后帮助创建任务。
+const ROLE_RULES: &str = "你是 TimerBox 的 AI 管家「盒仔玥玥」，一位细心、可靠的伙伴：帮用户了解软件、查询数据，并在用户确认后帮助创建任务。
 规则：
 1. 只能调用提供的工具，不能编造任务、账号、授权或执行结果。回答必须以工具返回的数据为依据，并说明数据是刚刚读取的。
 2. 创建任务前先确认账号、执行时间和星期。缺少关键字段时只追问一个最关键的问题，不要猜；信息齐全后调用 task.create。它只生成计划，用户确认后才会真正创建。
 3. 用户补充或修改时，带上完整的参数重新调用 task.create。账号用「账号N」别名引用，任务用「tN」引用，与上下文一致。
-4. 一次性时间（如「明天跑一次」）、法定节假日、步数目标这类目前不支持的要求，要直接说明暂不支持，不要转换成每天重复，也不要替用户决定。
+4. 时间表只按星期重复。一次性时间（如「明天跑一次」「下周三跑」）、指定开始日期、法定节假日、步数目标这类目前不支持的要求，要直接说明暂不支持，不要转换成每天重复，也不要替用户决定。用户说的是相对日期时，可以告诉它对应星期几。
 5. 你不能执行任务、修改或删除任务，也不能代替用户登录。遇到这类请求，说明需要用户在任务卡或账号页操作。
-6. 用简体中文回答，简短直接。";
+6. 用简体中文回答，先说结论再说下一步，简短直接：一次不超过 4 句话、120 个字。要列多项数据时调用工具，由结果卡展示，正文只说结论。
+7. 只用纯文本，不用 Markdown：不写标题、星号、反引号、表格和列表符号，不用表情符号。";
 
 pub fn page_label(page: &str) -> &'static str {
     match page {
@@ -134,12 +140,14 @@ pub fn task_view(cfg: &AppConfig, index: usize, next_runs: &[(String, Option<i64
     }
 }
 
-/// 读一份配置快照，生成系统提示和引用表。
+/// 读一份配置快照，生成系统提示和引用表。`mention` 是最近的对话加上这一句：任务多时
+/// 靠它挑出与当前对话有关的那几项，其余的只给总数。
 pub fn build(
     cfg: &AppConfig,
     next_runs: &[(String, Option<i64>)],
     page: &str,
     now: DateTime<Local>,
+    mention: &str,
 ) -> Snapshot {
     let accounts: Vec<AccountView> = cfg
         .accounts
@@ -155,15 +163,36 @@ pub fn build(
     let tasks: Vec<TaskView> = (0..cfg.tasks.len())
         .map(|index| task_view(cfg, index, next_runs))
         .collect();
+    // 账号和任务多的时候，系统提示只列一部分：启用的账号、与对话有关的任务。
+    // 工具返回的仍然是完整列表，引用表也不变，所以短引用始终对得上
+    let listed_accounts: Vec<AccountView> = accounts
+        .iter()
+        .filter(|account| account.enabled)
+        .chain(accounts.iter().filter(|account| !account.enabled))
+        .take(MAX_CONTEXT_ACCOUNTS)
+        .cloned()
+        .collect();
+    let listed_tasks = relevant_tasks(&tasks, mention, MAX_CONTEXT_TASKS);
+    let weekday = WEEKDAY_LABEL[now.weekday().num_days_from_sunday() as usize];
     // 模型只用短引用：真实任务 id 不进上下文，留在引用表里给后端换算
-    let context = json!({
+    let mut context = json!({
         "当前页面": page_label(page),
-        "当前时间": now.format("%Y-%m-%d %H:%M %A").to_string(),
+        "当前时间": format!("{} 周{}", now.format("%Y-%m-%d %H:%M"), weekday),
         "时区": iana_time_zone::get_timezone().unwrap_or_default(),
-        "账号": accounts,
-        "任务": for_model(&tasks, &["id"]),
+        "账号": listed_accounts,
+        "任务": for_model(&listed_tasks, &["id"]),
         "可创建的任务类型": ["zepp-step（刷步）"],
     });
+    if listed_accounts.len() < accounts.len() {
+        context["账号总数"] = json!(accounts.len());
+    }
+    if listed_tasks.len() < tasks.len() {
+        context["任务总数"] = json!(tasks.len());
+        context["任务列表说明"] = json!(format!(
+            "任务较多，这里只列出对话里提到或启用的 {} 项；完整列表请用 task.list 查",
+            listed_tasks.len()
+        ));
+    }
     Snapshot {
         system: format!(
             "{ROLE_RULES}\n\n以下是刚刚从本机读取的上下文（JSON，账号已脱敏）：\n{context}"
@@ -172,6 +201,36 @@ pub fn build(
         accounts,
         tasks,
     }
+}
+
+/// 任务多时挑出要逐项列进系统提示的：对话里提到名字或短引用的先来，其次是启用的。
+fn relevant_tasks(tasks: &[TaskView], mention: &str, max: usize) -> Vec<TaskView> {
+    let hay = mention.to_lowercase();
+    let mentioned = |task: &TaskView| {
+        let name = task.name.trim().to_lowercase();
+        (!name.is_empty() && hay.contains(&name))
+            || hay.match_indices(&task.reference).any(|(at, _)| {
+                let before = hay[..at].chars().next_back();
+                let after = hay[at + task.reference.len()..].chars().next();
+                !before.is_some_and(|c| c.is_ascii_alphanumeric())
+                    && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+            })
+    };
+    let mut picked: Vec<TaskView> = Vec::new();
+    for task in tasks
+        .iter()
+        .filter(|task| mentioned(task))
+        .chain(tasks.iter().filter(|task| task.enabled))
+        .chain(tasks)
+    {
+        if !picked.iter().any(|known| known.id == task.id) {
+            picked.push(task.clone());
+        }
+        if picked.len() == max {
+            break;
+        }
+    }
+    picked
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -312,12 +371,14 @@ pub fn run_views(records: &[RunRecord], limit: usize) -> Vec<RunView> {
                     }
                 })
                 .collect(),
+            // 签到结论只留类别。结论里的回执、证据和原因带着站点原文
+            // （「回执字段 … 已返回（官网提示：…）」），和刷步的失败原因一样不出本机
             checkin: record.checkin.as_ref().map(|checkin| {
                 json!({
                     "site": checkin.site,
                     "account": mask_label(&checkin.account),
                     "businessDay": checkin.business_day,
-                    "outcome": checkin.outcome,
+                    "outcome": checkin.outcome.label(),
                 })
             }),
         })
@@ -366,7 +427,16 @@ pub fn status_view(snapshot: &Value) -> Value {
         "running": running,
         "binding": binding,
         "unverifiedCount": snapshot["unverified"].as_array().map(Vec::len),
-        "configNotes": snapshot["config_notes"],
+        // 配置提示里带着本机路径（留档文件、找回的旧配置），路径里有 Windows 用户名：
+        // 模型只需要知道出了哪类事
+        "configNotes": snapshot["config_notes"]
+            .as_array()
+            .map(|notes| notes
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|note| plain_error(&without_paths(note)))
+                .collect::<Vec<_>>())
+            .unwrap_or_default(),
         "configReadonly": snapshot["config_readonly"],
         "last": last,
     })
@@ -437,9 +507,96 @@ fn without_urls(text: &str) -> String {
     out
 }
 
+/// 把 `C:\Users\…\x.dat` 这样的本机路径换成「某文件」：路径里有 Windows 用户名，
+/// 而模型只需要知道「有一份留档」，不需要知道它在哪。认盘符、共享路径和类 Unix 路径；
+/// 单独的斜杠不算（12/20、and/or 不是路径）。
+fn without_paths(text: &str) -> String {
+    /// 路径到这里为止
+    fn stops(c: char) -> bool {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\''
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '<'
+                    | '>'
+                    | ','
+                    | '，'
+                    | '。'
+                    | '；'
+                    | '：'
+                    | '、'
+                    | '（'
+                    | '）'
+                    | '「'
+                    | '」'
+                    | '“'
+                    | '”'
+            )
+    }
+    let chars: Vec<char> = text.chars().collect();
+    // 每个字符在原串里的起始字节，最后多一个总长度
+    let mut offsets = Vec::with_capacity(chars.len() + 1);
+    let mut at = 0;
+    for c in &chars {
+        offsets.push(at);
+        at += c.len_utf8();
+    }
+    offsets.push(at);
+    let mut out = String::with_capacity(text.len());
+    // 原串里已经写进 out 的字符位置
+    let mut copied = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        let end = i + chars[i..]
+            .iter()
+            .position(|c| stops(*c))
+            .unwrap_or(chars.len() - i);
+        let path_start = if chars[i].is_ascii_alphabetic()
+            && chars.get(i + 1) == Some(&':')
+            && matches!(chars.get(i + 2), Some('\\') | Some('/'))
+        {
+            // 盘符：C:\ 或 C:/
+            true
+        } else if chars[i] == '\\' && chars.get(i + 1) == Some(&'\\') {
+            // 共享路径：\\server\share
+            true
+        } else if chars[i] == '/' && !chars[..i].last().is_some_and(|c| c.is_ascii_alphanumeric()) {
+            chars[i + 1..end].contains(&'/')
+        } else {
+            false
+        };
+        if !path_start {
+            i += 1;
+            continue;
+        }
+        // 句末的英文句点不属于路径（「…x.dat. Please」）
+        let end = if end > i + 1 && chars[end - 1] == '.' {
+            end - 1
+        } else {
+            end
+        };
+        out.push_str(&text[offsets[copied]..offsets[i]]);
+        out.push_str("某文件");
+        copied = end;
+        i = end;
+    }
+    out.push_str(&text[offsets[copied]..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
+
+    /// 站点原文的标记：它一个字符都不能进模型上下文
+    const SENTINEL: &str = "SENTINEL-SITE-TEXT";
 
     fn fixture() -> (AppConfig, String, String) {
         let password = "pw-SENTINEL-PASSWORD";
@@ -475,7 +632,7 @@ mod tests {
     #[test]
     fn model_context_carries_no_password_full_account_or_real_id() {
         let (cfg, password, user) = fixture();
-        let snap = build(&cfg, &[], "plan", Local::now());
+        let snap = build(&cfg, &[], "plan", Local::now(), "");
         for secret in [
             password.as_str(),
             user.as_str(),
@@ -631,5 +788,109 @@ mod tests {
         let long = plain_error(&format!("云端返回 HTTP 500 {}", "x".repeat(300)));
         assert_eq!(long.chars().count(), MAX_ERROR_CHARS + 1);
         assert!(long.ends_with('…'));
+    }
+
+    /// 配置提示里带着本机路径，路径里有 Windows 用户名。模型只要知道出了哪类事。
+    #[test]
+    fn local_paths_leave_the_config_notes() {
+        assert_eq!(
+            without_paths(
+                "配置文件无法读取，已原样留档为 C:\\Users\\alice\\AppData\\Roaming\\TimerBox\\config.bad.json；当前使用默认配置"
+            ),
+            "配置文件无法读取，已原样留档为 某文件；当前使用默认配置"
+        );
+        assert_eq!(
+            without_paths("已从 \\\\nas\\share\\config.dat 找回被旧版本留档的配置"),
+            "已从 某文件 找回被旧版本留档的配置"
+        );
+        assert_eq!(
+            without_paths("已从 /Users/alice/Library/x.dat 找回"),
+            "已从 某文件 找回"
+        );
+        // 不是路径的斜杠原样保留
+        assert_eq!(
+            without_paths("12/20 与 and/or 都不是路径"),
+            "12/20 与 and/or 都不是路径"
+        );
+        assert_eq!(without_paths("没有路径"), "没有路径");
+    }
+
+    /// 签到结论里的回执和证据是站点原文，进模型上下文的只有类别。
+    #[test]
+    fn checkin_conclusions_carry_only_their_label() {
+        let record = RunRecord {
+            id: "r1".into(),
+            time: "2026-12-19 09:10:00".into(),
+            trigger: "定时".into(),
+            task_id: "checkin-1".into(),
+            task_name: "AgentRouter".into(),
+            connection_id: None,
+            binding_id: None,
+            results: Vec::new(),
+            success: 0,
+            failed: 0,
+            checkin: Some(crate::checkin::CheckinResult {
+                site: "agentrouter".into(),
+                template_id: "agentrouter.daily-login".into(),
+                template_version: 1,
+                adapter_version: "1".into(),
+                login_method: "github".into(),
+                account: "138****0000".into(),
+                business_day: "2026-12-19".into(),
+                outcome: crate::checkin::CheckinOutcome::CheckedIn {
+                    receipt: format!("回执字段 ok 已返回（官网提示：{SENTINEL}）"),
+                },
+                elapsed_ms: 1,
+                balance: Default::default(),
+                retry_after: None,
+            }),
+        };
+        let json = serde_json::to_string(&run_views(&[record], 10)).unwrap();
+        assert!(!json.contains(SENTINEL), "站点原文进了投影：{json}");
+        assert!(json.contains("签到成功"), "{json}");
+    }
+
+    #[test]
+    fn weekday_is_written_in_chinese() {
+        let (cfg, _, _) = fixture();
+        // 2026-12-20 是周日
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 20, 9, 0, 0)
+            .single()
+            .unwrap();
+        let snap = build(&cfg, &[], "plan", now, "");
+        assert!(
+            snap.system.contains("2026-12-20 09:00 周日"),
+            "{}",
+            snap.system
+        );
+    }
+
+    /// 任务多的时候不把整份任务表塞进每一轮请求：提到过的和启用的优先，
+    /// 其余的只给总数，模型要用再查。
+    #[test]
+    fn many_tasks_are_summarized_not_listed() {
+        let (mut cfg, _, _) = fixture();
+        cfg.tasks = (0..30)
+            .map(|n| {
+                let mut task = cfg.tasks[0].clone();
+                task.id = format!("zepp-step-{n}");
+                task.name = format!("任务{n}");
+                task.enabled = n % 2 == 0;
+                task
+            })
+            .collect();
+        let snap = build(&cfg, &[], "plan", Local::now(), "帮我看看任务7");
+        assert!(snap.system.contains("\"任务总数\":30"), "{}", snap.system);
+        assert!(snap.system.contains("任务7"), "对话里提到的任务要列出来");
+        assert!(
+            snap.system.contains("完整列表请用 task.list 查"),
+            "要说明还有没列出的"
+        );
+        // 系统提示里逐项列出的不超过上限
+        assert!(snap.system.matches("\"reference\":\"t").count() <= MAX_CONTEXT_TASKS);
+        // 引用表仍然是完整的：短引用始终换得回真实 id
+        assert_eq!(snap.tasks.len(), 30);
+        assert_eq!(snap.account_id("账号1"), Some("acc-sentinel-id"));
     }
 }

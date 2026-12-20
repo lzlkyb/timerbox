@@ -1,13 +1,3 @@
-//! 云端自带的模型服务：把桌面端「AI 管家」的模型请求转发给上游。
-//!
-//! 上游密钥只在这个文件里出现：来自环境变量，不进库、不进日志、不进任何响应。
-//! 对话内容只在内存里过一手，不落库也不写日志——日志和审计里只有账号、设备、
-//! 状态码和耗时。
-//!
-//! 请求和响应都是 OpenAI 兼容的形状，桌面端不用为「经云端转发」另写一套解析。
-//! 没配上游密钥时接口不存在（404），`/api/meta` 里也没有 `ai` 字段，桌面端据此
-//! 继续用本地规则或用户自己的密钥。
-
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -29,6 +19,11 @@ use crate::web::DeviceAuth;
 /// 这条路由的请求体上限。全局是 64 KiB，但一份模型请求里有系统提示、任务和账号的
 /// 脱敏摘要、工具的参数定义和最近几轮对话，任务多的用户会超过它。
 const BODY_LIMIT: usize = 256 * 1024;
+/// 一条请求里所有消息加起来最多这么多字。请求体上限挡的是字节，这里挡的是
+/// 「一次塞进几万字」：上游按 token 收费，超长的请求对它也是负担。
+const MAX_PROMPT_CHARS: usize = 60_000;
+/// 上游应答最多留这么多字节。正常的回复几 KB；超过多半是上游出错了。
+const MAX_REPLY_BYTES: usize = 1024 * 1024;
 /// 单次回复的长度上限，免得一个请求就吃掉大半天的额度。
 const MAX_TOKENS_CAP: u64 = 4096;
 /// 上游超时。桌面端最长等 120 秒，这里留出余量，别让两边同时放弃。
@@ -36,12 +31,23 @@ const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(130);
 const UPSTREAM_CONNECT: Duration = Duration::from_secs(10);
 /// 每个账号同时进行的请求数。桌面端一次只发一个，超出的多半是失控的脚本。
 const PER_TENANT_IN_FLIGHT: u32 = 4;
+/// 每台设备同时进行的请求数。同一台电脑同时开两个会话是上限了。
+const PER_DEVICE_IN_FLIGHT: u32 = 2;
+/// 同一台设备在一小段时间里最多发这么多次。一轮对话要 2–4 次，留出重试的余量；
+/// 真有人在刷时，30 秒里发不了第 9 条。
+const DEVICE_RATE_BURST: u32 = 8;
+const DEVICE_RATE_WINDOW: Duration = Duration::from_secs(30);
+/// 每台设备每天的请求数。一个账号下设备多了，单台设备也不该把额度全吃掉。
+const DEVICE_DAILY_LIMIT: u32 = 200;
 /// 每个账号每天多少次请求。一轮对话通常 2–4 次。
 const DEFAULT_DAILY_LIMIT: u32 = 300;
 pub const DEFAULT_UPSTREAM_BASE: &str = "https://apihub.agnes-ai.com/v1";
 pub const DEFAULT_MODEL: &str = "agnes-3.0-flash";
 /// 透传给桌面端的上游错误说明最多这么长。
 const MAX_ERROR_CHARS: usize = 300;
+/// 额度用完和上游故障的审计按账号节流：一直刷屏时不要把审计写满。
+const LIMIT_AUDIT_GAP: Duration = Duration::from_secs(3600);
+const FAILURE_AUDIT_GAP: Duration = Duration::from_secs(600);
 
 /// 上游模型服务。`Config` 派生了 `Debug`，所以密钥单独包一层，打印时只有星号。
 #[derive(Clone)]
@@ -53,6 +59,10 @@ pub struct Upstream {
     http: reqwest::Client,
     /// 每个账号今天用了多少、此刻有几个在途。只在内存里，重启清零。
     usage: Arc<Mutex<HashMap<TenantId, Usage>>>,
+    /// 每台设备的在途、当天用量和上次请求的时间。
+    devices: Arc<Mutex<HashMap<u32, DeviceUsage>>>,
+    /// 审计节流：这个账号上次写「额度用完」「上游故障」是什么时候。
+    audits: Arc<Mutex<HashMap<TenantId, AuditTimes>>>,
 }
 
 #[derive(Clone)]
@@ -80,6 +90,22 @@ struct Usage {
     day: NaiveDate,
     count: u32,
     in_flight: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct DeviceUsage {
+    day: NaiveDate,
+    count: u32,
+    in_flight: u32,
+    /// 这一小段时间从什么时候开始、已经发了几条
+    window: Option<Instant>,
+    window_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct AuditTimes {
+    limit: Option<Instant>,
+    failure: Option<Instant>,
 }
 
 impl Upstream {
@@ -132,6 +158,8 @@ impl Upstream {
             daily_limit,
             http,
             usage: Arc::default(),
+            devices: Arc::default(),
+            audits: Arc::default(),
         })
     }
 
@@ -145,8 +173,40 @@ impl Upstream {
     }
 
     /// 记一次用量并占一个并发名额。额度按账号算，北京时间零点清零。
-    fn admit(&self, tenant: TenantId) -> Result<InFlight, Refusal> {
+    fn admit(&self, tenant: TenantId, device: u32) -> Result<InFlight, Refusal> {
         let today = crate::bjtime::today();
+        let now = Instant::now();
+        // 先看设备：同一台电脑一秒发好几条，是脚本在刷，不是人在说话
+        {
+            let mut devices = self.devices.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = devices.entry(device).or_insert(DeviceUsage {
+                day: today,
+                ..DeviceUsage::default()
+            });
+            if entry.day != today {
+                entry.day = today;
+                entry.count = 0;
+            }
+            if entry.count >= DEVICE_DAILY_LIMIT {
+                return Err(Refusal::DeviceLimit);
+            }
+            if entry.in_flight >= PER_DEVICE_IN_FLIGHT {
+                return Err(Refusal::Busy);
+            }
+            if entry
+                .window
+                .is_none_or(|start| now.duration_since(start) >= DEVICE_RATE_WINDOW)
+            {
+                entry.window = Some(now);
+                entry.window_count = 0;
+            }
+            if entry.window_count >= DEVICE_RATE_BURST {
+                return Err(Refusal::TooFast);
+            }
+            entry.window_count += 1;
+            entry.count += 1;
+            entry.in_flight += 1;
+        }
         let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
         let entry = usage.entry(tenant).or_insert(Usage {
             day: today,
@@ -158,17 +218,35 @@ impl Upstream {
             entry.count = 0;
         }
         if self.daily_limit > 0 && entry.count >= self.daily_limit {
+            // 账号额度满了：刚占下的设备名额也还回去
+            self.release_device(device);
             return Err(Refusal::DailyLimit);
         }
         if entry.in_flight >= PER_TENANT_IN_FLIGHT {
+            self.release_device(device);
             return Err(Refusal::Busy);
         }
         entry.count += 1;
         entry.in_flight += 1;
         Ok(InFlight {
             usage: Arc::clone(&self.usage),
+            devices: Arc::clone(&self.devices),
             tenant,
+            device,
+            refunded: false,
         })
+    }
+
+    fn release_device(&self, device: u32) {
+        if let Some(entry) = self
+            .devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&device)
+        {
+            entry.in_flight = entry.in_flight.saturating_sub(1);
+            entry.count = entry.count.saturating_sub(1);
+        }
     }
 
     /// 上游的正文要是原样带回了密钥，换掉再往外给。
@@ -179,24 +257,83 @@ impl Upstream {
             text
         }
     }
+
+    /// 这一条审计该不该现在写：同一种事按账号节流，一小时或十分钟最多一条。
+    fn should_audit(&self, tenant: TenantId, kind: &'static str) -> bool {
+        let now = Instant::now();
+        let mut audits = self.audits.lock().unwrap_or_else(|e| e.into_inner());
+        let times = audits.entry(tenant).or_default();
+        let (slot, gap) = if kind == "limit" {
+            (&mut times.limit, LIMIT_AUDIT_GAP)
+        } else {
+            (&mut times.failure, FAILURE_AUDIT_GAP)
+        };
+        if slot.is_some_and(|last| now.duration_since(last) < gap) {
+            return false;
+        }
+        *slot = Some(now);
+        true
+    }
 }
 
+/// 是不是本机地址。按 URL 的主机名判断，不做前缀比较——`http://127.0.0.1.evil.com`
+/// 以前缀看是「本机」，实际是别人的服务器。
 fn is_loopback(base: &str) -> bool {
-    ["http://127.0.0.1", "http://localhost", "http://[::1]"]
-        .iter()
-        .any(|prefix| base.starts_with(prefix))
+    let Ok(url) = url::Url::parse(base) else {
+        return false;
+    };
+    if url.scheme() != "http" {
+        return false;
+    }
+    match url.host() {
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
 }
 
 #[derive(Debug)]
 enum Refusal {
     DailyLimit,
+    DeviceLimit,
     Busy,
+    TooFast,
 }
 
-/// 一次在途请求的凭据：离开作用域时把并发名额还回去。
+/// 一次在途请求的凭据：离开作用域时把并发名额还回去；上游没答上来时把额度也退回去。
 struct InFlight {
     usage: Arc<Mutex<HashMap<TenantId, Usage>>>,
+    devices: Arc<Mutex<HashMap<u32, DeviceUsage>>>,
     tenant: TenantId,
+    device: u32,
+    refunded: bool,
+}
+
+impl InFlight {
+    /// 上游没答上来（超时、5xx、连不上）：这一次不该算进额度。
+    fn refund(&mut self) {
+        if self.refunded {
+            return;
+        }
+        self.refunded = true;
+        if let Some(usage) = self
+            .usage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&self.tenant)
+        {
+            usage.count = usage.count.saturating_sub(1);
+        }
+        if let Some(device) = self
+            .devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&self.device)
+        {
+            device.count = device.count.saturating_sub(1);
+        }
+    }
 }
 
 impl Drop for InFlight {
@@ -208,6 +345,14 @@ impl Drop for InFlight {
             .get_mut(&self.tenant)
         {
             usage.in_flight = usage.in_flight.saturating_sub(1);
+        }
+        if let Some(device) = self
+            .devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&self.device)
+        {
+            device.in_flight = device.in_flight.saturating_sub(1);
         }
     }
 }
@@ -240,15 +385,32 @@ async fn api_chat(
         Err(msg) => return json_err(StatusCode::BAD_REQUEST, &msg),
     };
     let actor = format!("device:{}", dev.device_id);
-    let _in_flight = match upstream.admit(dev.tenant) {
+    // 设备 id 是库里的自增整数；按设备限额只看「是不是同一台」，取低 32 位就够
+    let device = dev.device_id as u32;
+    let mut permit = match upstream.admit(dev.tenant, device) {
         Ok(permit) => permit,
         Err(Refusal::DailyLimit) => {
             let msg = format!(
                 "这个账号今天的 AI 额度已用完（每天 {} 次），明天再来",
                 upstream.daily_limit
             );
-            let _ = audit::record(&state.pool, Some(dev.tenant), &actor, "ai.limit", &msg).await;
+            if upstream.should_audit(dev.tenant, "limit") {
+                let _ =
+                    audit::record(&state.pool, Some(dev.tenant), &actor, "ai.limit", &msg).await;
+            }
             return json_err(StatusCode::TOO_MANY_REQUESTS, &msg);
+        }
+        Err(Refusal::DeviceLimit) => {
+            let msg =
+                format!("这台设备今天的 AI 额度已用完（每天 {DEVICE_DAILY_LIMIT} 次），明天再来");
+            if upstream.should_audit(dev.tenant, "limit") {
+                let _ =
+                    audit::record(&state.pool, Some(dev.tenant), &actor, "ai.limit", &msg).await;
+            }
+            return json_err(StatusCode::TOO_MANY_REQUESTS, &msg);
+        }
+        Err(Refusal::TooFast) => {
+            return json_err(StatusCode::TOO_MANY_REQUESTS, "说得太快了，稍等一下再发");
         }
         Err(Refusal::Busy) => {
             return json_err(
@@ -268,18 +430,22 @@ async fn api_chat(
         relayed.status.as_u16(),
         started.elapsed().as_millis()
     );
-    if relayed.status.is_server_error() {
-        let upstream = if relayed.upstream == 0 {
+    // 上游没答上来：这一次不算额度，桌面端重试也不会被白白扣掉
+    if relayed.upstream == 0 || relayed.upstream >= 500 {
+        permit.refund();
+    }
+    if relayed.status.is_server_error() && upstream.should_audit(dev.tenant, "failure") {
+        let detail = if relayed.upstream == 0 {
             "没有应答".to_string()
         } else {
-            format!("HTTP {}", relayed.upstream)
+            format!("上游 HTTP {}", relayed.upstream)
         };
         let _ = audit::record(
             &state.pool,
             Some(dev.tenant),
             &actor,
             "ai.relay_failed",
-            &format!("上游 {upstream}"),
+            &detail,
         )
         .await;
     }
@@ -304,6 +470,7 @@ fn forward_body(input: Value, model: &str) -> Result<Value, String> {
     let Some(items) = messages.as_array().filter(|items| !items.is_empty()) else {
         return Err("messages 不能为空".into());
     };
+    let mut chars = 0usize;
     for (index, message) in items.iter().enumerate() {
         let known = message
             .get("role")
@@ -312,6 +479,12 @@ fn forward_body(input: Value, model: &str) -> Result<Value, String> {
         if !known {
             return Err(format!("第 {} 条消息的 role 不合法", index + 1));
         }
+        chars += message_chars(message);
+    }
+    if chars > MAX_PROMPT_CHARS {
+        return Err(format!(
+            "这次对话太长了（{chars} 字，上限 {MAX_PROMPT_CHARS} 字），请新开一个对话"
+        ));
     }
     let mut out = json!({ "model": model, "messages": messages, "stream": false });
     if let Some(tools) = input.get("tools").filter(|value| value.is_array()) {
@@ -329,6 +502,20 @@ fn forward_body(input: Value, model: &str) -> Result<Value, String> {
     Ok(out)
 }
 
+/// 一条消息里放了多少字：正文按字符算，工具参数按序列化后的长度估。
+fn message_chars(message: &Value) -> usize {
+    let text = |key: &str| -> usize {
+        message
+            .get(key)
+            .and_then(Value::as_str)
+            .map_or(0, |value| value.chars().count())
+    };
+    text("content")
+        + message
+            .get("tool_calls")
+            .map_or(0, |calls| calls.to_string().chars().count())
+}
+
 async fn relay(upstream: &Upstream, request: Value) -> Relayed {
     let sent = upstream
         .http
@@ -340,7 +527,20 @@ async fn relay(upstream: &Upstream, request: Value) -> Relayed {
     match sent {
         Ok(response) => {
             let status = response.status().as_u16();
+            // 先看长度再读：异常的应答不该把 1.9 GB 的机器拖垮
+            if response
+                .content_length()
+                .is_some_and(|len| len > MAX_REPLY_BYTES as u64)
+            {
+                tracing::warn!("AI 转发：上游应答过大，已丢弃");
+                return gateway(StatusCode::BAD_GATEWAY, "模型服务返回的内容过大");
+            }
             let body = response.text().await.unwrap_or_default();
+            let body = if body.len() > MAX_REPLY_BYTES {
+                return gateway(StatusCode::BAD_GATEWAY, "模型服务返回的内容过大");
+            } else {
+                body
+            };
             classify(upstream, status, body)
         }
         Err(e) if e.is_timeout() => {
@@ -372,7 +572,8 @@ fn classify(upstream: &Upstream, status: u16, body: String) -> Relayed {
         200..=299 => Relayed {
             status: StatusCode::OK,
             upstream: status,
-            body,
+            // 成功的正文也过一遍：上游偶尔会在正文里回显请求头
+            body: upstream.redact(body),
         },
         400..=422 if !matches!(status, 401 | 403 | 429) => {
             out.status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
@@ -443,6 +644,10 @@ mod tests {
         .unwrap()
     }
 
+    fn admit(up: &Upstream, tenant: TenantId, device: u32) -> Result<InFlight, Refusal> {
+        up.admit(tenant, device)
+    }
+
     #[test]
     fn only_the_agreed_fields_reach_the_upstream_and_the_model_is_ours() {
         let input = json!({
@@ -493,6 +698,14 @@ mod tests {
         .unwrap();
         assert!(out.get("tools").is_none());
         assert!(out.get("max_tokens").is_none());
+        // 一次塞进太多字：挡住，让桌面端新开对话
+        let huge = "字".repeat(MAX_PROMPT_CHARS + 1);
+        let err = forward_body(
+            json!({"messages": [{"role": "user", "content": huge}]}),
+            "m",
+        )
+        .unwrap_err();
+        assert!(err.contains("太长了"), "{err}");
     }
 
     #[test]
@@ -516,6 +729,9 @@ mod tests {
         );
         assert_eq!(ok.status, StatusCode::OK);
         assert!(ok.body.contains("好"));
+        // 成功的正文也过一遍脱敏：上游偶尔会回显请求头
+        let echoed = classify(&upstream, 200, format!(r#"{{"id":"{KEY}"}}"#));
+        assert!(!echoed.body.contains(KEY), "{}", echoed.body);
 
         let rejected = classify(&upstream, 400, json!({"error": {"message": format!("Unrecognized request argument supplied: tools {KEY}")}}).to_string());
         assert_eq!(
@@ -558,31 +774,101 @@ mod tests {
         let upstream = upstream(2);
         let tenant = TenantId(7);
         let other = TenantId(8);
-        let first = upstream.admit(tenant).unwrap();
-        let _second = upstream.admit(tenant).unwrap();
-        assert!(matches!(upstream.admit(tenant), Err(Refusal::DailyLimit)));
+        let first = admit(&upstream, tenant, 1).unwrap();
+        let second = admit(&upstream, tenant, 2).unwrap();
+        assert!(matches!(
+            admit(&upstream, tenant, 3),
+            Err(Refusal::DailyLimit)
+        ));
         // 别的账号各有各的额度
-        let _other = upstream.admit(other).unwrap();
+        let _other = admit(&upstream, other, 3).unwrap();
 
         // 名额随作用域归还：额度满了，但并发名额已经还回去了
         drop(first);
-        drop(_second);
+        drop(second);
         let usage = upstream.usage.lock().unwrap();
         assert_eq!(usage[&tenant].in_flight, 0);
         assert_eq!(usage[&tenant].count, 2);
         assert_eq!(usage[&other].in_flight, 1);
     }
 
+    /// 上游没答上来（超时、5xx、连不上）时，这一次不算额度。
+    #[test]
+    fn a_failed_relay_gives_the_quota_back() {
+        let upstream = upstream(1);
+        let tenant = TenantId(3);
+        {
+            let mut permit = admit(&upstream, tenant, 1).unwrap();
+            assert_eq!(upstream.usage.lock().unwrap()[&tenant].count, 1);
+            permit.refund();
+        }
+        assert_eq!(upstream.usage.lock().unwrap()[&tenant].count, 0);
+        assert_eq!(upstream.devices.lock().unwrap()[&1].count, 0);
+        // 归还之后还能再发
+        let _again = admit(&upstream, tenant, 1).unwrap();
+    }
+
     #[test]
     fn a_zero_limit_is_unlimited_but_concurrency_is_still_capped() {
         let upstream = upstream(0);
         let tenant = TenantId(1);
-        let held: Vec<InFlight> = (0..PER_TENANT_IN_FLIGHT)
-            .map(|_| upstream.admit(tenant).unwrap())
+        // 每台设备只占一个名额，账号上一共四个
+        let held: Vec<InFlight> = (1..=PER_TENANT_IN_FLIGHT)
+            .map(|device| admit(&upstream, tenant, device).unwrap())
             .collect();
-        assert!(matches!(upstream.admit(tenant), Err(Refusal::Busy)));
+        assert!(matches!(
+            admit(&upstream, tenant, PER_TENANT_IN_FLIGHT + 1),
+            Err(Refusal::Busy)
+        ));
         drop(held);
-        assert!(upstream.admit(tenant).is_ok());
+        assert!(admit(&upstream, tenant, 9).is_ok());
+    }
+
+    /// 同一台设备一秒发好几条、一天发太多条，都挡住：额度是给对话用的，不是给脚本刷的。
+    #[test]
+    fn a_device_has_its_own_gap_and_daily_cap() {
+        let upstream = upstream(0);
+        let tenant = TenantId(2);
+        // 30 秒里连发 8 条之后就要等一等（每条的并发名额立刻还回去，只看条数）
+        for _ in 0..DEVICE_RATE_BURST {
+            drop(upstream.admit(tenant, 5).unwrap());
+        }
+        assert!(matches!(upstream.admit(tenant, 5), Err(Refusal::TooFast)));
+        {
+            let mut devices = upstream.devices.lock().unwrap();
+            let device = devices.get_mut(&5).unwrap();
+            device.count = DEVICE_DAILY_LIMIT;
+            device.window = None;
+        }
+        assert!(matches!(
+            admit(&upstream, tenant, 5),
+            Err(Refusal::DeviceLimit)
+        ));
+    }
+
+    /// 审计按账号节流：一小时最多一条「额度用完」，十分钟最多一条「上游故障」。
+    #[test]
+    fn repeated_failures_do_not_flood_the_audit() {
+        let upstream = upstream(10);
+        let tenant = TenantId(4);
+        assert!(upstream.should_audit(tenant, "limit"));
+        assert!(!upstream.should_audit(tenant, "limit"));
+        assert!(upstream.should_audit(tenant, "failure"));
+        assert!(!upstream.should_audit(tenant, "failure"));
+        // 别的账号各算各的
+        assert!(upstream.should_audit(TenantId(5), "limit"));
+    }
+
+    /// 本机地址按 URL 的主机名判断：`127.0.0.1.evil.com` 前缀像本机，其实是别人的服务器。
+    #[test]
+    fn loopback_is_judged_by_host_not_by_prefix() {
+        assert!(is_loopback("http://127.0.0.1:8080/v1"));
+        assert!(is_loopback("http://localhost:11434"));
+        assert!(is_loopback("http://[::1]:8080"));
+        assert!(!is_loopback("http://127.0.0.1.evil.com/v1"));
+        assert!(!is_loopback("http://localhost.evil.com"));
+        assert!(!is_loopback("https://localhost:8080"));
+        assert!(!is_loopback("不是地址"));
     }
 
     #[test]

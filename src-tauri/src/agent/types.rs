@@ -149,6 +149,25 @@ pub enum Outcome {
     Failed,
     Uncertain,
     Unavailable,
+    /// 用户按了「停」，这一轮没有做完
+    Cancelled,
+}
+
+/// 一轮对话进行到哪一步。只是过程，不是结果；界面用它更新玥玥的状态和提示条，
+/// 真正的内容以最后返回的 [`AgentTurn`] 为准。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", tag = "step")]
+pub enum AgentProgress {
+    /// 这句话已经交给模型，在等回应
+    Thinking,
+    /// 模型要看数据，正在读本机
+    Reading { tool: String },
+    /// 模型整理出了计划，等用户确认
+    Planning,
+    /// 这一轮不用模型：没有可用的模型，或者用户关掉了发送
+    Local,
+    /// 模型出了问题，这一轮改由本地规则处理
+    Fallback { reason: String },
 }
 
 /// 一轮对话的返回：模式、结果、回复，以及要进时间线的卡片。

@@ -5,11 +5,17 @@
 //! 每一个都要读或写系统凭据库，而同步命令跑在主线程上，凭据库一卡窗口就点不动。
 //! 界面那边 `invoke` 本来就是异步的，命令改不改都一样调用。
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use super::exec::refresh_tray_title;
-use crate::agent::{AgentPlan, AgentState, AgentTurn, Outcome, TaskCreateArgs, runtime, settings};
+use crate::agent::{
+    AgentPlan, AgentProgress, AgentState, AgentTurn, Outcome, TaskCreateArgs, runtime, settings,
+};
 use crate::app_state::AppState;
+
+/// 一轮对话进行到哪一步。界面据此把「正在理解」换成「正在读本机」，
+/// 不用等整轮结束才更新。
+pub const AGENT_PROGRESS_EVENT: &str = "agent-progress";
 
 #[tauri::command]
 pub async fn agent_get_settings(app: AppHandle) -> Result<settings::AiSettingsView, String> {
@@ -81,18 +87,31 @@ pub async fn agent_send(
     text: String,
     page: Option<String>,
 ) -> Result<AgentTurn, String> {
+    let emitter = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        runtime::send(
+        let progress = move |step: AgentProgress| {
+            // 界面没开或已经关了，发不出去也不影响这一轮
+            let _ = emitter.emit(AGENT_PROGRESS_EVENT, &step);
+        };
+        runtime::send_with(
             &state,
             &app.state::<AgentState>(),
             &session_id,
             &text,
             page.as_deref().unwrap_or("plan"),
+            &progress,
         )
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 用户按了「停」：这一轮在下一个检查点收手，已经读到的内容保留。
+#[tauri::command]
+pub async fn agent_stop(app: AppHandle, session_id: String) -> Result<(), String> {
+    app.state::<AgentState>().request_stop(&session_id);
+    Ok(())
 }
 
 /// 用户在计划卡上改了字段：重新校验并更新计划。不产生任何副作用。

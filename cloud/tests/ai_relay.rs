@@ -354,10 +354,11 @@ async fn upstream_auth_and_server_errors_become_gateways_without_leaking_the_key
             "上游的内部细节不外传：{whole}"
         );
     }
+    // 同一个账号的连续故障按十分钟节流：两条错误只留一条，别把审计写满
     assert_eq!(
         audit_rows(&t, "ai.relay_failed").await,
-        2,
-        "上游出错的每次都记审计"
+        1,
+        "上游故障要记审计，但同一账号短时间内只记一条"
     );
 }
 

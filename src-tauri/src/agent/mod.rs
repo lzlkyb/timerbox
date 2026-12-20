@@ -23,7 +23,7 @@ pub mod settings;
 mod types;
 
 pub use runtime::AgentState;
-pub use types::{AgentPlan, AgentStep, AgentTurn, Outcome, TaskCreateArgs};
+pub use types::{AgentPlan, AgentProgress, AgentStep, AgentTurn, Outcome, TaskCreateArgs};
 
 #[cfg(test)]
 mod tests;

@@ -106,6 +106,11 @@ impl ModelError {
         }
     }
 
+    /// 云端说这个账号今天的额度用完了：今天不必再发。
+    pub fn quota_exhausted(&self) -> bool {
+        matches!(self, Self::Cloud(CloudFailure::Other(text)) if text.contains("额度"))
+    }
+
     /// 云端说没有这个接口：缓存的「云端支持 AI」已经不作数，调用方该清掉它。
     pub fn cloud_is_outdated(&self) -> bool {
         matches!(self, Self::Cloud(CloudFailure::Outdated))
@@ -116,6 +121,45 @@ impl ModelError {
     /// 这只是初筛——400 的原因很多，要不要改用 JSON 形态得再用 [`ModelClient::supports_tools`] 探实。
     pub fn rejects_request(&self) -> bool {
         matches!(self, Self::Http(status, _) if (400..=422).contains(status) && !matches!(status, 401 | 403 | 429))
+    }
+
+    /// 400 是不是「上下文太长」。这类错误裁掉历史就能过，不该当成服务端不认 `tools`。
+    pub fn context_too_long(&self) -> bool {
+        let Self::Http(status, detail) = self else {
+            return false;
+        };
+        if !(400..=422).contains(status) || matches!(status, 401 | 403 | 429) {
+            return false;
+        }
+        let detail = detail.to_lowercase();
+        [
+            "context length",
+            "context_length",
+            "maximum context",
+            "context window",
+            "too many tokens",
+            "prompt is too long",
+            "reduce the length",
+            "上下文长",
+            "内容过长",
+        ]
+        .iter()
+        .any(|needle| detail.contains(needle))
+    }
+
+    /// 这一次失败值不值得再试一次：超时、连不上、限流和服务端 5xx 都是一阵子的事。
+    /// 4xx 里除了 429 都是请求本身的问题，重发只会得到同样的回答。
+    /// 额度用完也不再试：再发一次只会再被拒一次。
+    fn transient(&self) -> bool {
+        match self {
+            Self::Timeout | Self::Network(_) => true,
+            Self::Http(status, _) => {
+                *status == 429 || (500..600).contains(status) && *status != 501
+            }
+            Self::Cloud(CloudFailure::Other(text)) => !text.contains("额度"),
+            Self::Cloud(_) => false,
+            Self::BadStructure(_) => false,
+        }
     }
 }
 
@@ -297,7 +341,24 @@ impl ModelClient {
     }
 
     /// 发一次对话请求。必须在阻塞线程上调用（不能在异步运行时里建阻塞客户端）。
+    /// 一阵子就过去的失败（超时、连不上、限流、5xx）自动再试一次：用户按一次发送，
+    /// 不该因为一次网络抖动就退回本地规则。
     pub fn complete(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match self.complete_once(request) {
+                Ok(response) => return Ok(response),
+                Err(error) if error.transient() && attempt < 2 => {
+                    log::info!("AI 管家：模型请求失败（{error}），稍后重试一次");
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn complete_once(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
         let mut body = json!({
             "model": self.model,
             "messages": request.messages,
@@ -883,6 +944,36 @@ mod tests {
         assert_eq!(response.tool_calls[0].arguments, json!({}));
         // 解析不了的参数原样保留：交给工具校验报出清楚的原因，而不是在这里悄悄丢掉
         assert_eq!(response.tool_calls[1].arguments, json!("not json"));
+    }
+
+    /// 400 的原因里，只有「上下文太长」这类才该裁历史重试；不认 tools 是另一回事。
+    #[test]
+    fn context_overflow_is_told_apart_from_other_bad_requests() {
+        let too_long = ModelError::Http(
+            400,
+            "This model's maximum context length is 8192 tokens. please reduce the length".into(),
+        );
+        assert!(too_long.rejects_request());
+        assert!(too_long.context_too_long());
+        let tools = ModelError::Http(400, "Unrecognized request argument supplied: tools".into());
+        assert!(tools.rejects_request());
+        assert!(!tools.context_too_long());
+        assert!(!ModelError::Http(401, "context length".into()).context_too_long());
+        assert!(!ModelError::Timeout.context_too_long());
+    }
+
+    /// 一时性的失败再试一次；请求本身的问题和额度用完不再发。
+    #[test]
+    fn only_transient_failures_are_worth_a_retry() {
+        assert!(ModelError::Timeout.transient());
+        assert!(ModelError::Network("连不上".into()).transient());
+        assert!(ModelError::Http(429, "限流".into()).transient());
+        assert!(ModelError::Http(502, "上游".into()).transient());
+        assert!(!ModelError::Http(400, "参数".into()).transient());
+        assert!(!ModelError::Http(401, "密钥".into()).transient());
+        assert!(!ModelError::BadStructure("空的".into()).transient());
+        assert!(!ModelError::Cloud(CloudFailure::Other("额度已用完".into())).transient());
+        assert!(ModelError::Cloud(CloudFailure::Other("模型服务暂时不可用".into())).transient());
     }
 
     /// 密钥不能经任何格式化途径漏出去。

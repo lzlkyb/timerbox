@@ -163,7 +163,7 @@ export type AgentMode = "model" | "local";
 
 export type AgentOutcome =
   | "answered" | "need_input" | "awaiting_confirm" | "executing"
-  | "success" | "failed" | "uncertain" | "unavailable";
+  | "success" | "failed" | "uncertain" | "unavailable" | "cancelled";
 
 /** 一轮对话的返回：模式、结果、回复，以及要进时间线的卡片。 */
 export interface AgentTurn {
@@ -177,6 +177,20 @@ export interface AgentTurn {
   /** 面向用户的说明：为什么降级到本地规则、为什么不可用 */
   notice?: string;
 }
+
+/**
+ * 一轮对话进行到哪一步。后端在过程中推一次，界面据此更新玥玥的状态；
+ * 真正的内容仍以 `send` 的返回为准。
+ */
+export type AgentProgress =
+  | { step: "thinking" }
+  | { step: "reading"; tool: string }
+  | { step: "planning" }
+  | { step: "local" }
+  | { step: "fallback"; reason: string };
+
+/** 后端推送过程事件的频道名，与 `commands::agent_cmds::AGENT_PROGRESS_EVENT` 一致。 */
+export const AGENT_PROGRESS_EVENT = "agent-progress";
 
 /** 会话所在的页面，决定带入哪一段上下文。 */
 export type AgentPage = "plan" | "accounts" | "logs" | "settings" | "cloud";
@@ -246,6 +260,8 @@ export interface AgentTestResult {
 /** 界面只依赖这个接口：设计稿给内存实现，真实应用走 Tauri。 */
 export interface AgentRuntimeClient {
   send(input: { sessionId: string; text: string; page: AgentPage }): Promise<AgentTurn>;
+  /** 让正在跑的这轮在下一个检查点停下；已经读到的结果仍会返回 */
+  stop?(sessionId: string): Promise<void>;
   preview(planId: string, args: TaskCreateArgs): Promise<AgentPlan>;
   confirm(planId: string): Promise<AgentTurn>;
   cancel(planId: string): Promise<void>;

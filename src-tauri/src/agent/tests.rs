@@ -786,6 +786,7 @@ fn cloud_status_reaches_the_model_without_the_server_address() {
         say("云端连不上：连接被拒绝。"),
     ]);
     let cloud = crate::cloud::store::CloudState {
+        device_name: "办公室的电脑-SENTINEL-DEVICE".into(),
         last_error: "请求云端失败: error sending request for url \
              (https://me:secret@box.example.com:8443/api/device/heartbeat): 连接被拒绝"
             .into(),
@@ -809,6 +810,12 @@ fn cloud_status_reaches_the_model_without_the_server_address() {
             );
         }
     }
+    // 设备名是电脑名或用户起的名字：结果卡上有，发给模型的没有
+    assert!(card.contains("SENTINEL-DEVICE"), "结果卡上照常显示：{card}");
+    assert!(
+        bodies.iter().all(|body| !body.contains("SENTINEL-DEVICE")),
+        "设备名进了模型请求"
+    );
     // 界面自己看的那一份没动
     assert!(
         crate::cloud::store::load(&f.dir)
@@ -961,6 +968,62 @@ fn without_a_usable_cloud_it_uses_local_rules_and_says_why() {
     std::fs::remove_dir_all(&f.dir).unwrap();
 }
 
+/// 模型在读完一批数据之后出错：已经读到的结果卡要留下，不能整轮丢掉。
+#[test]
+fn model_failure_keeps_the_cards_it_already_read() {
+    let _guard = serial();
+    // 第一次正常返回一次工具调用，第二次回了个空壳：结构错误，不是一时性的
+    let f = fixture(vec![
+        tool_call("task__list", json!({})),
+        json!({ "choices": [] }),
+    ]);
+
+    let turn = send(&f, "s", "今天有哪些任务？");
+
+    assert_eq!(turn.mode, Mode::Model);
+    assert_eq!(turn.results.len(), 1, "读到的数据不能因为后面出错就丢掉");
+    assert_eq!(turn.results[0].tool, "task.list");
+    let notice = notice_of(&turn);
+    assert!(notice.contains("模型暂时不可用"), "{notice}");
+    assert!(
+        turn.reply.as_deref().unwrap().contains("已经读到的内容"),
+        "{:?}",
+        turn.reply
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 用户在模型重试的间隙按了「停」：这一轮不再往下走，结果标记为已取消。
+#[test]
+fn stop_ends_the_turn_and_says_so() {
+    let _guard = serial();
+    let f = fixture_with(
+        vec![json!({"error": "boom"})],
+        StatusCode::INTERNAL_SERVER_ERROR,
+        false,
+    );
+    // 第一次失败后会等 400 毫秒再试；在这期间按停
+    std::thread::scope(|scope| {
+        let mem = &f.mem;
+        let state = &f.state;
+        scope.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            mem.request_stop("stop-session");
+        });
+        let turn = runtime::send(state, mem, "stop-session", "创建一个刷步任务", "plan").unwrap();
+        assert_eq!(turn.outcome, Outcome::Cancelled, "{:?}", turn);
+        assert!(turn.plan.is_none(), "停下的一轮不该留下计划");
+        assert!(
+            turn.reply.as_deref().unwrap().contains("停下"),
+            "{:?}",
+            turn.reply
+        );
+    });
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
 /// 云端转发失败：这一轮退回本地规则，提示语区分额度用完、要重新配对、版本过旧、上游不可用。
 #[test]
 fn cloud_failures_fall_back_to_local_rules_with_the_right_explanation() {
@@ -983,8 +1046,11 @@ fn cloud_failures_fall_back_to_local_rules_with_the_right_explanation() {
     for (n, (status, error, expected)) in cases.into_iter().enumerate() {
         let (origin, cloud) = fake_cloud(offers_ai(), vec![json!({ "error": error })], status);
         pair_with(&f, &origin);
+        // 每个情形各用一份新的内存状态：上一轮记住的「额度用完」不该影响下一轮
+        let mem = AgentState::default();
 
-        let turn = send(&f, &format!("s{n}"), "创建一个刷步任务");
+        let turn =
+            runtime::send(&f.state, &mem, &format!("s{n}"), "创建一个刷步任务", "plan").unwrap();
 
         assert_eq!(turn.mode, Mode::Local, "{expected}");
         assert_eq!(turn.outcome, Outcome::NeedInput, "{expected}");
@@ -993,10 +1059,15 @@ fn cloud_failures_fall_back_to_local_rules_with_the_right_explanation() {
             notice.contains(expected) && notice.contains("本地规则"),
             "{expected}：{notice}"
         );
-        assert_eq!(cloud.relayed().len(), 1, "{expected}");
+        // 一时性的失败会自动重试一次；额度用完不再试
+        let sent = cloud.relayed().len();
+        assert!((1..=2).contains(&sent), "{expected}：发了 {sent} 次");
+        if expected == "额度已用完" {
+            assert_eq!(sent, 1, "额度用完不该重试");
+        }
         if status == StatusCode::NOT_FOUND {
             // 云端说没有这个接口：缓存的「它支持 AI」作废，下一轮重新问
-            send(&f, &format!("s{n}"), "每天 9 点");
+            runtime::send(&f.state, &mem, &format!("s{n}"), "每天 9 点", "plan").unwrap();
             assert_eq!(cloud.meta_hits(), 2, "版本过旧后不再沿用它支持 AI 的结论");
         }
     }

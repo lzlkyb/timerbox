@@ -4,7 +4,7 @@
 //! 用户确认后执行 → 重新读取真实状态核对。模型不能凭文本制造任务、账号或执行结果：
 //! 没登记的工具不执行，计划里的每个字段都在后端重新校验，执行走现有的任务命令内核。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,13 @@ use crate::config::{self, AppConfig, Schedule};
 const MAX_TOOL_ROUNDS: usize = 3;
 /// 每个会话保留的对话条数（用户与助手的最终对话，不含工具往返）
 const MAX_HISTORY: usize = 12;
+/// 带进模型的历史对话最多这么多字：条数不多但每句很长时，上下文一样会撑爆
+const MAX_HISTORY_CHARS: usize = 4000;
+/// 一轮对话的总时限，从用户按下发送算起。模型和工具往返加起来超过它就不再往下走，
+/// 免得用户对着一个转圈的界面干等
+const TURN_BUDGET: Duration = Duration::from_secs(60);
+/// 一次回复的长度上限。回答本来就是「不超过 120 字」，给足余量又不让模型写个没完
+const MAX_OUTPUT_TOKENS: u32 = 1024;
 /// 计划多久没人处理就作废
 const PLAN_TTL: Duration = Duration::from_secs(30 * 60);
 /// 一句话的上限：再长多半是误粘贴，也会把上下文撑大
@@ -46,6 +53,12 @@ pub struct AgentState {
     mem: Mutex<Memory>,
     /// 已配对的云端能不能转发模型请求：问过一次的结果留一阵子，见 `settings::resolve`
     pub(super) cloud_ai: Mutex<Option<super::settings::CachedAi>>,
+    /// 用户按了「停」的会话。这一轮在下一个检查点收手
+    stop: Mutex<HashSet<String>>,
+    /// 这台模型服务认不认 `tools`。探测要发一到两次请求，同一台服务问一次就够了
+    tool_probe: Mutex<Option<(String, bool)>>,
+    /// 云端说今天的额度已经用完：记到北京时间零点，在那之前不再去打它
+    quota_exhausted: Mutex<Option<chrono::NaiveDate>>,
 }
 
 #[derive(Default)]
@@ -97,17 +110,21 @@ impl AgentState {
         mem.plans.insert(pending.plan.id.clone(), pending);
     }
 
-    /// 用户改了字段：更新同一份计划，其它都不变。
+    /// 用户改了字段：更新同一份计划，其它都不变。计划已经过期或处理过就不动它。
     fn restage(&self, plan: AgentPlan, account_ids: Vec<String>) {
         let mut mem = self.lock();
-        if let Some(pending) = mem.plans.get_mut(&plan.id) {
+        prune(&mut mem);
+        if let Some(pending) = mem.plans.get_mut(&plan.id)
+            && pending.status == Status::Open
+        {
             pending.plan = plan;
             pending.account_ids = account_ids;
         }
     }
 
     fn pending_plan(&self, session: &str) -> Option<Pending> {
-        let mem = self.lock();
+        let mut mem = self.lock();
+        prune(&mut mem);
         mem.active
             .get(session)
             .and_then(|id| mem.plans.get(id))
@@ -167,6 +184,12 @@ impl AgentState {
         if len > MAX_HISTORY {
             history.drain(..len - MAX_HISTORY);
         }
+        // 条数没超但每句都很长时，按字数再裁掉最老的：上下文是有限的
+        let mut chars: usize = history.iter().map(message_chars).sum();
+        while chars > MAX_HISTORY_CHARS && history.len() > 2 {
+            chars -= message_chars(&history[0]);
+            history.remove(0);
+        }
     }
 
     fn history(&self, session: &str) -> Vec<ChatMessage> {
@@ -175,6 +198,97 @@ impl AgentState {
             .get(session)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// 上下文太长时丢掉这个会话的历史：只留这一句和系统提示，先让请求发得出去。
+    fn forget_history(&self, session: &str) {
+        self.lock().history.remove(session);
+    }
+
+    /// 最近的对话加上这一句，用来挑出「对话里提到的任务」。超长时只留靠后的部分。
+    fn mention(&self, session: &str, text: &str) -> String {
+        let mut all = String::new();
+        for message in self.history(session) {
+            match message {
+                ChatMessage::User { content } | ChatMessage::System { content } => {
+                    all.push_str(&content);
+                    all.push('\n');
+                }
+                ChatMessage::Assistant {
+                    content: Some(content),
+                    ..
+                } => {
+                    all.push_str(&content);
+                    all.push('\n');
+                }
+                _ => {}
+            }
+        }
+        all.push_str(text);
+        let count = all.chars().count();
+        if count > MAX_HISTORY_CHARS {
+            all.chars().skip(count - MAX_HISTORY_CHARS).collect()
+        } else {
+            all
+        }
+    }
+
+    /// 用户按了「停」：这一轮在下一个检查点收手。
+    pub fn request_stop(&self, session: &str) {
+        self.stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session.to_string());
+    }
+
+    /// 这一轮还没开始：清掉上一轮留下的停止请求。
+    fn clear_stop(&self, session: &str) {
+        self.stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session);
+    }
+
+    fn stopped(&self, session: &str) -> bool {
+        self.stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(session)
+    }
+
+    fn forget_stop(&self, session: &str) {
+        self.clear_stop(session);
+    }
+
+    /// 这台服务认不认 `tools`，问过就记着。key 里带上地址、模型和形态：
+    /// 换了设置就重新探。
+    fn tool_support(&self, key: &str) -> Option<bool> {
+        self.tool_probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(known, _)| known == key)
+            .map(|(_, value)| *value)
+    }
+
+    /// 云端刚说今天的额度用完了：记下日期，北京时间零点之前不再发请求。
+    pub fn mark_quota_exhausted(&self) {
+        *self
+            .quota_exhausted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(super::settings::beijing_today());
+    }
+
+    /// 今天的额度是不是已经用完了。
+    pub(super) fn quota_exhausted_today(&self) -> bool {
+        self.quota_exhausted
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|day| day == super::settings::beijing_today())
+    }
+
+    fn remember_tool_support(&self, key: &str, value: bool) {
+        *self.tool_probe.lock().unwrap_or_else(|e| e.into_inner()) = Some((key.to_string(), value));
     }
 
     /// 测试用：留着的会话数、计划数。
@@ -192,6 +306,24 @@ fn prune(mem: &mut Memory) {
         pending.status == Status::Running || pending.created.elapsed() < PLAN_TTL
     });
     mem.active.retain(|_, id| mem.plans.contains_key(id));
+}
+
+/// 一条消息占多少字：按内容算，工具调用只按函数名估
+fn message_chars(message: &ChatMessage) -> usize {
+    match message {
+        ChatMessage::System { content } | ChatMessage::User { content } => content.chars().count(),
+        ChatMessage::Assistant {
+            content,
+            tool_calls,
+        } => {
+            content.as_ref().map_or(0, |text| text.chars().count())
+                + tool_calls
+                    .iter()
+                    .map(|call| call.name.chars().count() + 20)
+                    .sum::<usize>()
+        }
+        ChatMessage::Tool { content, .. } => content.chars().count(),
+    }
 }
 
 /// 记下这个会话刚用过。留着的会话数超过上限时，让出最久没用的那一个，
@@ -241,14 +373,14 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// 读一份配置并生成引用表。模型和界面看到的都是这一刻的数据。
-fn snapshot(state: &AppState, page: &str) -> (AppConfig, Snapshot) {
+fn snapshot(state: &AppState, page: &str, mention: &str) -> (AppConfig, Snapshot) {
     let cfg = state
         .config
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let next_runs = state.sched.next_run_map();
-    let snap = context::build(&cfg, &next_runs, page, Local::now());
+    let snap = context::build(&cfg, &next_runs, page, Local::now(), mention);
     (cfg, snap)
 }
 
@@ -259,6 +391,18 @@ pub fn send(
     session: &str,
     text: &str,
     page: &str,
+) -> Result<AgentTurn, String> {
+    send_with(state, mem, session, text, page, &|_| {})
+}
+
+/// 同上，`progress` 在每个阶段被调用一次：界面据此更新「正在理解 / 正在读本机」。
+pub fn send_with(
+    state: &AppState,
+    mem: &AgentState,
+    session: &str,
+    text: &str,
+    page: &str,
+    progress: &dyn Fn(AgentProgress),
 ) -> Result<AgentTurn, String> {
     let text = text.trim();
     if text.is_empty() {
@@ -272,10 +416,15 @@ pub fn send(
     if session.is_empty() || session.chars().count() > MAX_SESSION_CHARS {
         return Err("会话标识不合法，请重新打开对话".into());
     }
-    let (cfg, snap) = snapshot(state, page);
+    // 新的一轮开始：上一轮按过的「停」不再算数
+    mem.clear_stop(session);
+    let deadline = Instant::now() + TURN_BUDGET;
+    let mention = mem.mention(session, text);
+    let (cfg, snap) = snapshot(state, page, &mention);
     // 自己的密钥优先；没填就看已配对的云端愿不愿意转发；都不行只用本地规则，并说明原因
     let client = match settings::resolve(state, mem, &cfg.ai, settings::SEND_PROBE_TIMEOUT) {
         settings::Resolved::Local(reason) => {
+            progress(AgentProgress::Local);
             let mut turn = local_turn(state, mem, &cfg, &snap, session, text);
             turn.notice = Some(reason);
             return Ok(turn);
@@ -285,25 +434,90 @@ pub fn send(
             Ok(ModelClient::open_cloud(client, token, &ai.model))
         }
     };
-    let opened =
-        client.and_then(|client| model_turn(state, mem, &cfg, &snap, session, text, &client));
+    let opened = match client {
+        Ok(client) => model_turn(
+            state, mem, &cfg, &snap, session, text, &client, deadline, progress,
+        ),
+        // 连客户端都建不起来（地址、代理的问题）：照旧交给下面的降级处理
+        Err(error) => Err(TurnFailed {
+            error,
+            model: String::new(),
+            results: Vec::new(),
+            cancelled: false,
+        }),
+    };
     match opened {
         Ok(turn) => Ok(turn),
-        // 模型不可用：保留用户原话，改用本地规则处理，并在回复里说明
-        Err(error) => {
-            log::warn!("AI 管家：模型不可用，改用本地规则：{error}");
+        // 模型不可用：已经读到的结果保留下来，没有结果时才整句交给本地规则
+        Err(failed) => {
+            log::warn!("AI 管家：模型不可用，改用本地规则：{}", failed.error);
             // 云端刚说没有这个接口：缓存的「它支持 AI」不再作数，下次重新问
-            if error.cloud_is_outdated() {
+            if failed.error.cloud_is_outdated() {
                 settings::forget_cloud_ai(mem);
             }
-            let mut turn = local_turn(state, mem, &cfg, &snap, session, text);
-            turn.notice = Some(format!(
+            if failed.cancelled {
+                return Ok(cancelled_turn(
+                    Mode::Model,
+                    "按你的要求停下了。".into(),
+                    failed.results,
+                ));
+            }
+            // 云端说今天的额度用完了：记下来，北京时间零点之前不再去打它
+            if failed.error.quota_exhausted() {
+                mem.mark_quota_exhausted();
+            }
+            let notice = format!(
                 "模型暂时不可用（{}），这次用本地规则处理。",
-                error.user_message()
-            ));
+                failed.error.user_message()
+            );
+            progress(AgentProgress::Fallback {
+                reason: failed.error.user_message(),
+            });
+            let mut turn = if failed.results.is_empty() {
+                local_turn(state, mem, &cfg, &snap, session, text)
+            } else {
+                // 已经读到的数据是真实的，不能因为后面出错就丢掉
+                AgentTurn {
+                    mode: Mode::Model,
+                    model: Some(failed.model),
+                    outcome: Outcome::Answered,
+                    reply: Some("模型这边出了点问题，我先把已经读到的内容给你看。".into()),
+                    results: failed.results,
+                    plan: None,
+                    progress: Vec::new(),
+                    notice: None,
+                }
+            };
+            turn.notice = Some(notice);
             Ok(turn)
         }
     }
+}
+
+/// 用户按了「停」或这一轮超时：把手上的结果交出去，不再往下查。
+fn cancelled_turn(mode: Mode, why: String, results: Vec<AgentResultCard>) -> AgentTurn {
+    AgentTurn {
+        mode,
+        model: None,
+        outcome: Outcome::Cancelled,
+        reply: Some(if results.is_empty() {
+            "好，我停下了。".into()
+        } else {
+            "好，我停下了。已经读到的内容还在下面。".into()
+        }),
+        results,
+        plan: None,
+        progress: Vec::new(),
+        notice: Some(why),
+    }
+}
+
+/// 模型这一轮没走完。带着已经拿到的结果卡，调用方决定是保留结果还是整句交给本地规则。
+struct TurnFailed {
+    error: model::ModelError,
+    model: String,
+    results: Vec<AgentResultCard>,
+    cancelled: bool,
 }
 
 fn system_prompt(snap: &Snapshot, json_mode: bool) -> String {
@@ -314,6 +528,7 @@ fn system_prompt(snap: &Snapshot, json_mode: bool) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn model_turn(
     state: &AppState,
     mem: &AgentState,
@@ -322,8 +537,10 @@ fn model_turn(
     session: &str,
     text: &str,
     client: &ModelClient,
-) -> Result<AgentTurn, model::ModelError> {
-    let model = Some(client.model().to_string());
+    deadline: Instant,
+    progress: &dyn Fn(AgentProgress),
+) -> Result<AgentTurn, TurnFailed> {
+    let model_name = client.model().to_string();
     let mut json_mode = cfg.ai.uses_json_tools();
     // 系统提示 + 之前的对话 + 这句话。换形态时要从头再来：按另一种形态攒下的消息和卡片都不能带过去
     let opening = |json_mode: bool| {
@@ -338,7 +555,25 @@ fn model_turn(
     };
     let mut messages = opening(json_mode);
     let mut results: Vec<AgentResultCard> = Vec::new();
-    for _ in 0..MAX_TOOL_ROUNDS {
+    let mut retried_context = false;
+    let mut round = 0;
+    while round < MAX_TOOL_ROUNDS {
+        round += 1;
+        // 每个检查点都看一眼：用户按了停，或者这一轮已经用完了总时限
+        let stopped = mem.stopped(session);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if stopped || remaining < Duration::from_secs(3) {
+            mem.forget_stop(session);
+            let why = if stopped {
+                "按你的要求停下了。"
+            } else {
+                "这一轮花的时间太久了，先停下。"
+            };
+            let turn = cancelled_turn(Mode::Model, why.into(), results);
+            mem.remember(session, text, turn.reply.as_deref().unwrap_or_default());
+            return Ok(turn);
+        }
+        progress(AgentProgress::Thinking);
         let request = ChatRequest {
             messages: messages.clone(),
             tools: if json_mode {
@@ -346,24 +581,46 @@ fn model_turn(
             } else {
                 registry::openai_tools()
             },
-            max_tokens: None,
+            max_tokens: Some(MAX_OUTPUT_TOKENS),
         };
         let response = match client.complete(&request) {
             Ok(response) => response,
             // 服务端可能不认 `tools`。先探实再换形态：400 的原因很多，
             // 把「上下文太长」这类错误当成不支持，会把设置改错、还把这一轮的数据丢掉
             Err(error) if !json_mode && error.rejects_request() => {
-                if client.supports_tools() != Some(false) {
-                    return Err(error);
+                // 上下文太长也是 400：先裁掉历史再试一次，别急着改工具形态
+                if error.context_too_long() && !retried_context {
+                    log::info!("AI 管家：上下文太长，裁掉历史后重试");
+                    retried_context = true;
+                    mem.forget_history(session);
+                    messages = opening(false);
+                    round -= 1;
+                    continue;
+                }
+                if !supports_tools(mem, cfg, client) {
+                    return Err(TurnFailed {
+                        error,
+                        model: model_name,
+                        results,
+                        cancelled: false,
+                    });
                 }
                 log::info!("AI 管家：服务端不支持 tools，改用 JSON 形态");
                 json_mode = true;
                 let _ = settings::set_tool_mode_core(state, settings::TOOL_MODE_JSON);
                 messages = opening(true);
-                results.clear();
+                // 结果卡不丢：它是真实读到的数据，和工具形态无关
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                let cancelled = mem.stopped(session);
+                return Err(TurnFailed {
+                    error,
+                    model: model_name,
+                    results,
+                    cancelled,
+                });
+            }
         };
         let raw = response.content.clone().unwrap_or_default();
         let response = if json_mode {
@@ -375,13 +632,14 @@ fn model_turn(
             let reply = response.content.unwrap_or_default();
             mem.remember(session, text, &reply);
             return Ok(
-                AgentTurn::text(Mode::Model, model, Outcome::Answered, reply).with_results(results),
+                AgentTurn::text(Mode::Model, Some(model_name), Outcome::Answered, reply)
+                    .with_results(results),
             );
         }
         let reply = response.content.clone();
         if json_mode {
             // 不认 tools 的服务多半也不认 tool 角色的消息：模型刚说的原样放回去，
-            // 工具的结果另走一条用户消息
+            // 工具的结果另走一条标明来源的用户消息
             messages.push(ChatMessage::Assistant {
                 content: Some(raw),
                 tool_calls: Vec::new(),
@@ -394,6 +652,12 @@ fn model_turn(
         }
         let mut answers = Vec::new();
         for tool in &response.tool_calls {
+            if mem.stopped(session) {
+                break;
+            }
+            progress(AgentProgress::Reading {
+                tool: tool.name.clone(),
+            });
             let scope = Call {
                 state,
                 mem,
@@ -410,6 +674,7 @@ fn model_turn(
                     answers.push(answer(tool, &payload, json_mode));
                 }
                 ToolRun::Planned(turn) => {
+                    progress(AgentProgress::Planning);
                     mem.remember(session, text, turn.reply.as_deref().unwrap_or_default());
                     return Ok(turn.with_results(results));
                 }
@@ -418,18 +683,38 @@ fn model_turn(
                 }
             }
         }
+        if mem.stopped(session) {
+            mem.forget_stop(session);
+            let turn = cancelled_turn(Mode::Model, "按你的要求停下了。".into(), results);
+            mem.remember(session, text, turn.reply.as_deref().unwrap_or_default());
+            return Ok(turn);
+        }
         messages.extend(answers);
     }
     // 转了几轮还没结论：把已经读到的数据交给用户，不让模型继续绕
     Ok(AgentTurn::text(
         Mode::Model,
-        model,
+        Some(model_name),
         Outcome::Answered,
         "我查了几轮还没得出结论，先把读到的内容给你看。".into(),
     )
     .with_results(results))
 }
 
+/// 这台服务认不认 `tools`：同一个地址、模型和形态问过一次就记着。
+/// `false` 表示确实不认，调用方按 JSON 形态重来。
+fn supports_tools(mem: &AgentState, cfg: &AppConfig, client: &ModelClient) -> bool {
+    let key = format!("{}|{}|{}", cfg.ai.base_url, cfg.ai.model, cfg.ai.tool_mode);
+    if let Some(known) = mem.tool_support(&key) {
+        return known;
+    }
+    let probe = client.supports_tools();
+    if let Some(value) = probe {
+        mem.remember_tool_support(&key, value);
+    }
+    // 探不出来（网络、鉴权的问题）时不动设置，也不冒险换形态
+    probe == Some(false)
+}
 /// 工具的结果回给模型。原生形态用 tool 消息，对上刚才那次调用；
 /// JSON 形态的服务多半不认 tool 角色，改用一条标明了来源的用户消息。
 fn answer(call: &ToolCall, payload: &Value, json_mode: bool) -> ChatMessage {
@@ -743,7 +1028,11 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
         }
         registry::CLOUD_STATUS => {
             let view = context::cloud_view(&cloud_view(state));
-            let payload = json!({ "fetchedAt": now_label(), "cloud": view });
+            // 设备名多半是电脑名或用户起的名字：结果卡上照常显示，发给模型的那份去掉
+            let payload = json!({
+                "fetchedAt": now_label(),
+                "cloud": context::for_model(&view, &["deviceName"]),
+            });
             ToolRun::Card(card(name, "云端状态", cloud_rows(&view)), payload)
         }
         registry::ACCOUNT_LIST => {
@@ -1082,7 +1371,8 @@ pub fn preview(
     let pending = mem.open(plan_id)?;
     // 用户亲手核对过的字段都算用户确认
     args.inferred.clear();
-    let (cfg, snap) = snapshot(state, "plan");
+    let mention = mem.mention("", &pending.plan.goal);
+    let (cfg, snap) = snapshot(state, "plan", &mention);
     let (plan, account_ids) = plan_from_args(&cfg, &snap, &args, &pending.plan.goal, plan_id);
     mem.restage(plan.clone(), account_ids);
     Ok(plan)
@@ -1331,7 +1621,10 @@ fn local_turn(
     let intent = local_rules::route(text);
     // 有待处理的计划、这句话又不是在问别的：当成对这份计划的补充或修改
     if let Some(pending) = mem.pending_plan(session)
-        && !matches!(intent, Intent::Runs | Intent::Cloud | Intent::Execute)
+        && !matches!(
+            intent,
+            Intent::Runs | Intent::Cloud | Intent::Execute | Intent::Cannot(_)
+        )
         && !local_rules::is_fresh_create(text)
         && !local_rules::is_query(text)
     {
@@ -1352,11 +1645,7 @@ fn local_turn(
             let stated_days = draft.days.is_some();
             let args = TaskCreateArgs {
                 name: String::new(),
-                account_refs: draft
-                    .account
-                    .and_then(|pick| local_rules::account_reference(pick, &snap.accounts))
-                    .into_iter()
-                    .collect(),
+                account_refs: local_rules::account_references(&draft.accounts, &snap.accounts),
                 times: draft.times,
                 weekdays: draft
                     .days
@@ -1416,6 +1705,7 @@ fn local_turn(
                 .into(),
             Vec::new(),
         ),
+        Intent::Cannot(why) => (why.to_string(), Vec::new()),
         Intent::Schedule => {
             let tasks = snap.tasks.clone();
             let enabled = tasks.iter().filter(|task| task.enabled).count();
@@ -1456,7 +1746,7 @@ fn patch_turn(
             ..base
         };
     }
-    if patch.account.is_none() && patch.times.is_empty() && patch.days.is_none() {
+    if patch.accounts.is_empty() && patch.times.is_empty() && patch.days.is_none() {
         return AgentTurn {
             reply: Some(
                 "没听懂要改哪一项。可以直接说时间（例如「改成 10 点」）、星期（例如「周末」）或账号（例如「备用账号」）。"
@@ -1467,17 +1757,29 @@ fn patch_turn(
     }
     let mut args = pending.plan.args.clone();
     if !patch.times.is_empty() {
-        args.times = patch.times;
+        // 这一句只补了钟点、没说时段时，沿用计划里原来的时段（「晚上十点」→「改成十一点」）
+        let carry = pending
+            .plan
+            .args
+            .times
+            .iter()
+            .filter_map(|time| time.split(':').next())
+            .filter_map(|hour| hour.parse::<u32>().ok())
+            .find(|hour| *hour >= 12)
+            .and_then(local_rules::carry_period);
+        args.times = local_rules::parse_times_with(text, carry);
+        if args.times.is_empty() {
+            args.times = patch.times;
+        }
         args.inferred.retain(|field| !same_field(field, "times"));
     }
     if let Some(days) = patch.days {
         args.weekdays = days.days;
         args.inferred.retain(|field| !same_field(field, "weekdays"));
     }
-    if let Some(pick) = patch.account
-        && let Some(reference) = local_rules::account_reference(pick, &snap.accounts)
-    {
-        args.account_refs = vec![reference];
+    let refs = local_rules::account_references(&patch.accounts, &snap.accounts);
+    if !refs.is_empty() {
+        args.account_refs = refs;
         args.inferred
             .retain(|field| !same_field(field, "account_refs"));
     }
