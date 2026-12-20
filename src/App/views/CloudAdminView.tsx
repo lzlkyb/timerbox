@@ -321,13 +321,25 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
                       {overview.launch_gift.last_at ? ` 最近 ${fmtDateTime(overview.launch_gift.last_at)}。` : ""}</>
                   )}
                 </p>
-                {overview.business.conversion && overview.business.renewal && (
+                {(overview.business.conversion || overview.business.renewal) && (
                   <p className="membership-admin-note" style={{ padding: 0 }}>
                     转化与续费（近 {overview.business.window_days ?? 30} 天）：
-                    免费→付费 {overview.business.conversion.rate_pct == null ? "—" : `${overview.business.conversion.rate_pct}%`}
-                    （窗口内首次付费 {overview.business.conversion.paid_users} / 窗口初免费普通账号 {overview.business.conversion.free_base}）；
-                    到期续费 {overview.business.renewal.rate_pct == null ? "—" : `${overview.business.renewal.rate_pct}%`}
-                    （到期后再次付费 {overview.business.renewal.renewed_users} / 窗口内到期 {overview.business.renewal.expired_users}，流失 {overview.business.renewal.churned_users} 人）。
+                    {overview.business.conversion ? (
+                      <>
+                        免费→付费 {overview.business.conversion.rate_pct == null ? "—" : `${overview.business.conversion.rate_pct}%`}
+                        （窗口内首次付费 {overview.business.conversion.paid_users} / 窗口初免费普通账号 {overview.business.conversion.free_base}）；
+                      </>
+                    ) : (
+                      <>免费→付费：当前云端版本未提供；</>
+                    )}
+                    {overview.business.renewal ? (
+                      <>
+                        到期续费 {overview.business.renewal.rate_pct == null ? "—" : `${overview.business.renewal.rate_pct}%`}
+                        （到期后再次付费 {overview.business.renewal.renewed_users} / 窗口内到期 {overview.business.renewal.expired_users}，流失 {overview.business.renewal.churned_users} 人）。
+                      </>
+                    ) : (
+                      <>到期续费：当前云端版本未提供。</>
+                    )}
                   </p>
                 )}
                 {overview.business.capacity && (

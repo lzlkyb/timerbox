@@ -132,6 +132,26 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
     }
   }, []);
 
+  // 支付弹窗里手动点「我已支付」后的轻量刷新：只刷状态、订单与通知，不重拉 8 个接口
+  const statusSeq = useRef(0);
+  const loadStatus = useCallback(async () => {
+    const id = ++statusSeq.current;
+    try {
+      const [s, o, n] = await Promise.all([
+        api.getMembershipStatus(),
+        api.listMembershipOrders(),
+        api.listMembershipNotices(),
+      ]);
+      if (id !== statusSeq.current || !alive.current) return;
+      setStatus(s);
+      setOrders(o);
+      setNotices(n.notices);
+      setUnread(n.unread);
+    } catch {
+      // 轻量刷新失败不覆盖已有内容，弹窗内的轮询会继续尝试
+    }
+  }, []);
+
   useEffect(() => {
     setDismissed(false);
     setTab("overview");
@@ -293,6 +313,9 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
   // 会员到期提示：旧服务端只靠 current_period_end；新服务端还会在降级状态里给出 expired_at / keep_until
   const expiredHint = !active && (expiredWithoutSub || downgrade?.expired_at != null);
   const suspended = status.suspended === true;
+  // 暂停说明由管理员自由填写，过长时截断展示、悬浮看全文，避免撑破提示条
+  const suspendNote = (status.suspended_note ?? "").trim();
+  const suspendNoteShown = suspendNote.length > 120 ? `${suspendNote.slice(0, 120)}…` : suspendNote;
   // 到期后受影响的任务与账号（云端降级状态与到期通知同一口径）
   const expiryWillPause = downgrade?.expiry_will_pause ?? 0;
   const expiryAffectedAccounts = downgrade?.expiry_affected_accounts ?? 0;
@@ -383,7 +406,8 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
           <div className="membership-expiring" role="status">
             <CircleAlert size={15} aria-hidden="true" />
             <span>
-              会员权益已被管理员暂停{status.suspended_note ? `：${status.suspended_note}` : ""}。
+              会员权益已被管理员暂停
+              {suspendNoteShown ? <span title={suspendNote}>：{suspendNoteShown}</span> : null}。
               {status.suspended_until ? `剩余有效期保留至 ${fmtDate(status.suspended_until)}，恢复后继续生效；` : ""}
               暂停期间按 Free 档位执行
               {downgrade && downgrade.paused_now > 0 ? `，其中 ${downgrade.paused_now} 个超限的云端任务已暂停（不删除）` : ""}
@@ -524,7 +548,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
           onCloseOrder={() => void cancelOrder(dialog.order.order_no, true)}
           onPaid={() => void orderPaid(dialog.order)}
           busy={busyKey === "cancel-" + dialog.order.order_no}
-          onPaidChange={() => void loadLocal(false)}
+          onPaidChange={() => void loadStatus()}
           onExpired={(fresh) => {
             setOrders((list) => list.map((o) => (o.order_no === fresh.order_no ? fresh : o)));
             show("订单已过期，请重新下单");
@@ -1150,6 +1174,12 @@ function PayDialog({
   const [fresh, setFresh] = useState<BillingOrder>(order);
   const done = useRef(false);
   const expiredHandled = useRef(false);
+  // 父组件每次重渲染都会传新的内联回调；放进 ref 里，轮询定时器只跟订单号绑定，
+  // 不会因为父组件 state 变化被反复清理重启（否则到账确认会被推迟、等待计数会跳变）
+  const paidRef = useRef(onPaid);
+  const expiredRef = useRef(onExpired);
+  paidRef.current = onPaid;
+  expiredRef.current = onExpired;
 
   // 每秒刷新剩余时间
   useEffect(() => {
@@ -1159,6 +1189,7 @@ function PayDialog({
 
   const remaining = Math.max(0, fresh.expires_at - now);
   const expired = fresh.status !== "pending" || remaining <= 0;
+  const timedOut = remaining <= 0;
 
   // 2.5 秒轮询一次订单状态；到账/过期/关闭由服务端状态驱动
   useEffect(() => {
@@ -1173,10 +1204,10 @@ function PayDialog({
         setFresh(next);
         if (next.status === "paid") {
           done.current = true;
-          onPaid();
+          paidRef.current();
         } else if ((next.status === "expired" || next.status === "cancelled") && !expiredHandled.current) {
           expiredHandled.current = true;
-          onExpired(next);
+          expiredRef.current(next);
         }
       } catch (e) {
         if (!cancelled) setPollError(String(e));
@@ -1190,25 +1221,24 @@ function PayDialog({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [order.order_no, onPaid, onExpired]);
+  }, [order.order_no]);
 
   // 兜底：本地倒计时归零后立刻查一次，服务端已过期就关闭提示
   useEffect(() => {
-    if (remaining <= 0 && !done.current && !expiredHandled.current && fresh.status === "pending") {
-      api
-        .getMembershipOrder(order.order_no)
-        .then((next) => {
-          if (next.status === "paid") {
-            done.current = true;
-            onPaid();
-          } else if (next.status === "expired" || next.status === "cancelled") {
-            expiredHandled.current = true;
-            onExpired(next);
-          }
-        })
-        .catch(() => {});
-    }
-  }, [remaining, fresh.status, order.order_no, onPaid, onExpired]);
+    if (!timedOut || done.current || expiredHandled.current || fresh.status !== "pending") return;
+    api
+      .getMembershipOrder(order.order_no)
+      .then((next) => {
+        if (next.status === "paid") {
+          done.current = true;
+          paidRef.current();
+        } else if (next.status === "expired" || next.status === "cancelled") {
+          expiredHandled.current = true;
+          expiredRef.current(next);
+        }
+      })
+      .catch(() => {});
+  }, [timedOut, fresh.status, order.order_no]);
 
   async function checkNow() {
     if (checking || done.current) return;
