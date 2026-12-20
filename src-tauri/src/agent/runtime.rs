@@ -980,12 +980,34 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
                     "没有说明要看哪一项任务。请用任务名或短引用（如 t1）".into(),
                 );
             }
-            let Some(task) = snap.tasks.iter().find(|task| {
-                task.reference.eq_ignore_ascii_case(needle)
-                    || task.id == needle
-                    || task.name.contains(needle)
-            }) else {
-                return ToolRun::Refused(format!("找不到「{needle}」对应的任务"));
+            // 优先精确匹配引用 / id，其次才是名字包含；名字命中多项时让模型说清楚，不猜第一个
+            let task = if let Some(exact) = snap
+                .tasks
+                .iter()
+                .find(|task| task.reference.eq_ignore_ascii_case(needle) || task.id == needle)
+            {
+                exact
+            } else {
+                let named: Vec<_> = snap
+                    .tasks
+                    .iter()
+                    .filter(|task| task.name.contains(needle))
+                    .collect();
+                match named.len() {
+                    0 => return ToolRun::Refused(format!("找不到「{needle}」对应的任务")),
+                    1 => named[0],
+                    count => {
+                        let refs: Vec<String> = named
+                            .iter()
+                            .take(6)
+                            .map(|task| format!("{}（{}）", task.name, task.reference))
+                            .collect();
+                        return ToolRun::Refused(format!(
+                            "有 {count} 项任务的名字都包含「{needle}」：{}。请用编号（如 t1）或完整任务名再问一次",
+                            refs.join("、")
+                        ));
+                    }
+                }
             };
             let runs: Vec<RunView> = context::run_views(&crate::run_log::load(&state.data_dir), 50)
                 .into_iter()
