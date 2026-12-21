@@ -68,7 +68,33 @@ pub(super) fn routes() -> axum::Router<AppState> {
             "/api/app/admin/billing/orders/{no}/refund",
             post(record_refund),
         )
+        // 误付认领管理（P1）：查看认领/补差明细、关闭部分付款单、人工补齐、一键撤销认领
+        .route(
+            "/api/app/admin/billing/orders/{no}/payments",
+            get(order_payments),
+        )
+        .route(
+            "/api/app/admin/billing/orders/{no}/close-partial",
+            post(close_partial),
+        )
+        .route(
+            "/api/app/admin/billing/orders/{no}/settle-partial",
+            post(settle_partial),
+        )
+        .route(
+            "/api/app/admin/billing/orders/{no}/revoke-claim",
+            post(revoke_claim),
+        )
         .route("/api/app/admin/billing/daily-close", get(list_daily_close))
+        // 退款任务、运营任务队列与观测指标（P3-5 / P3-6）
+        .route("/api/app/admin/billing/refunds", get(list_refunds))
+        .route(
+            "/api/app/admin/billing/refunds/{refund_no}/complete",
+            post(complete_refund),
+        )
+        .route("/api/app/admin/billing/tasks", get(list_tasks))
+        .route("/api/app/admin/billing/tasks/{id}/done", post(done_task))
+        .route("/api/app/admin/billing/metrics", get(billing_metrics))
         .route("/api/app/admin/billing/appeals", get(list_appeals))
         .route(
             "/api/app/admin/billing/appeals/{id}/approve",
@@ -668,6 +694,219 @@ async fn record_refund(
     }
 }
 
+async fn order_payments(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(order_no): Path<String>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::billing_claims::order_payments(&state.pool, &order_no).await {
+        Ok(rows) => axum::Json(json!({"payments": rows})).into_response(),
+        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    }
+}
+
+async fn close_partial(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(order_no): Path<String>,
+    axum::Json(req): axum::Json<NoteRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let now = chrono::Utc::now().timestamp();
+    match crate::billing_ops::close_partial_order(
+        &state.pool,
+        &auth.email,
+        &order_no,
+        req.note.trim(),
+        now,
+    )
+    .await
+    {
+        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SettlePartialRequest {
+    #[serde(default)]
+    trade_no: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn settle_partial(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(order_no): Path<String>,
+    axum::Json(req): axum::Json<SettlePartialRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let now = chrono::Utc::now().timestamp();
+    match crate::billing_ops::settle_partial_manual(
+        &state.pool,
+        &auth.email,
+        &order_no,
+        req.trade_no.trim(),
+        req.note.trim(),
+        now,
+    )
+    .await
+    {
+        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+async fn revoke_claim(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(order_no): Path<String>,
+    axum::Json(req): axum::Json<NoteRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let now = chrono::Utc::now().timestamp();
+    match crate::billing_ops::revoke_claim_order(
+        &state.pool,
+        &auth.email,
+        &order_no,
+        req.note.trim(),
+        now,
+    )
+    .await
+    {
+        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RefundListQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn list_refunds(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Query(q): Query<RefundListQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::billing_ops::list_refunds(
+        &state.pool,
+        q.status.as_deref().unwrap_or(""),
+        q.limit.unwrap_or(100),
+    )
+    .await
+    {
+        Ok(rows) => axum::Json(json!({"refunds": rows})).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取退款任务失败"),
+    }
+}
+
+#[derive(Deserialize)]
+struct CompleteRefundRequest {
+    #[serde(default)]
+    channel_refund_no: String,
+    #[serde(default)]
+    note: String,
+}
+
+async fn complete_refund(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(refund_no): Path<String>,
+    axum::Json(req): axum::Json<CompleteRefundRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let now = chrono::Utc::now().timestamp();
+    match crate::billing_ops::complete_refund_task(
+        &state.pool,
+        &auth.email,
+        &refund_no,
+        req.channel_refund_no.trim(),
+        req.note.trim(),
+        now,
+    )
+    .await
+    {
+        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct TaskListQuery {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+async fn list_tasks(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Query(q): Query<TaskListQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::billing_ops::list_tasks(
+        &state.pool,
+        q.status.as_deref().unwrap_or(""),
+        q.limit.unwrap_or(100),
+    )
+    .await
+    {
+        Ok(rows) => axum::Json(json!({"tasks": rows})).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取运营任务失败"),
+    }
+}
+
+async fn done_task(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(id): Path<i64>,
+    axum::Json(req): axum::Json<NoteRequest>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let now = chrono::Utc::now().timestamp();
+    match crate::billing_ops::complete_task(&state.pool, &auth.email, id, req.note.trim(), now)
+        .await
+    {
+        Ok(()) => axum::Json(json!({"ok": true})).into_response(),
+        Err(e) => bad_request(e.to_string()),
+    }
+}
+
+async fn billing_metrics(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    let now = chrono::Utc::now().timestamp();
+    match crate::billing_ops::metrics(&state.pool, now).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取支付指标失败"),
+    }
+}
+
 #[derive(Deserialize)]
 struct AppealListQuery {
     #[serde(default)]
@@ -704,6 +943,9 @@ struct ApproveAppealRequest {
     amount_cents: i64,
     #[serde(default)]
     channel_refund_no: String,
+    /// 管理员核对到的支付宝交易号（付款申诉直接补结算时必填；空则回退申诉里用户填写的交易号）
+    #[serde(default)]
+    trade_no: String,
     note: String,
 }
 
@@ -724,6 +966,7 @@ async fn approve_appeal(
         req.order_no.trim(),
         req.amount_cents,
         req.channel_refund_no.trim(),
+        req.trade_no.trim(),
         req.note.trim(),
         now,
     )

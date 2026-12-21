@@ -12,7 +12,9 @@ pub mod audit;
 pub mod auth;
 pub mod billing;
 pub mod billing_appeals;
+pub mod billing_claims;
 pub mod billing_daily_close;
+pub mod billing_ops;
 pub mod bjtime;
 pub mod config;
 pub mod credentials;
@@ -46,6 +48,7 @@ pub mod notices;
 pub mod notify;
 pub mod outbound;
 pub mod quota;
+pub mod rate_limit;
 #[path = "执行读数.rs"]
 pub mod readings;
 pub mod registration;

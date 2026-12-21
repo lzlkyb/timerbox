@@ -181,3 +181,16 @@ fn parse_trans_dt_reads_beijing_time() {
     );
     assert!(parse_trans_dt("bad").is_none());
 }
+
+#[test]
+fn match_type_whitelist_parses_and_filters() {
+    assert!(match_type_whitelist_from("").is_empty());
+    assert!(match_type_whitelist_from(" , ").is_empty());
+    let wl = match_type_whitelist_from(" 收款码 , 交易 ");
+    assert_eq!(wl, vec!["收款码".to_string(), "交易".to_string()]);
+    // 空白名单：不过滤（保持旧行为）
+    assert!(match_type_allowed("转账", &[]));
+    assert!(match_type_allowed("收款码", &wl));
+    assert!(!match_type_allowed("转账", &wl));
+    assert!(!match_type_allowed("", &wl));
+}

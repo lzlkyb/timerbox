@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
-use crate::billing::{self, Order};
+use crate::billing::{self, ORDER_COLUMNS, Order};
 use crate::membership::{self, Tier};
 
 pub(super) fn routes() -> axum::Router<AppState> {
@@ -33,6 +33,14 @@ pub(super) fn routes() -> axum::Router<AppState> {
         )
         .route("/api/app/billing/orders/{no}", get(get_order))
         .route("/api/app/billing/orders/{no}/cancel", post(cancel_order))
+        // 误付认领与补差自动开通（P1）：扫描可认领流水 → 认领 → 刷新补差报价
+        .route("/api/app/billing/orders/{no}/claim/scan", post(claim_scan))
+        .route("/api/app/billing/orders/{no}/claim", post(claim_payment))
+        .route(
+            "/api/app/billing/orders/{no}/duplicate",
+            post(claim_duplicate),
+        )
+        .route("/api/app/billing/orders/{no}/topup", post(refresh_topup))
         // 会员兑换码（方案 §8）：预览不占用代码，确认在事务内消费
         .route("/api/app/membership/redeem/preview", post(redeem_preview))
         .route("/api/app/membership/redeem", post(redeem))
@@ -360,7 +368,19 @@ async fn create_order(
     if idem.len() > 80 {
         return json_error(StatusCode::BAD_REQUEST, "幂等键过长");
     }
+    // 下单接口限流（P0-1）：每租户每分钟最多 3 笔新订单；同一幂等键的重放不占配额。
     let now = chrono::Utc::now().timestamp();
+    let replay: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM billing_orders WHERE tenant_id = ? AND idem_key = ?",
+    )
+    .bind(auth.tenant.0)
+    .bind(&idem)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(0);
+    if replay == 0 && !state.order_limiter.allow(&auth.tenant.0.to_string(), now) {
+        return json_error(StatusCode::TOO_MANY_REQUESTS, "下单过于频繁，请稍后再试");
+    }
     match billing::create_order(&state.pool, auth.tenant, tier, req.months, &idem, now).await {
         Ok(order) => {
             let _ = crate::audit::record(
@@ -395,6 +415,29 @@ async fn create_order(
 fn order_json(o: &Order) -> Value {
     let tier = Tier::from_plan(&o.tier).unwrap_or(Tier::Free);
     let now = chrono::Utc::now().timestamp();
+    let remaining_cents = match o.status.as_str() {
+        "pending" | "expired" | "cancelled" => (o.pay_cents - o.paid_cents).max(0),
+        "partial" => (o.pay_cents - o.paid_cents).max(0),
+        _ => 0,
+    };
+    let topup_remaining_seconds = if o.status == "partial" {
+        o.topup_expires_at.map(|t| (t - now).max(0)).unwrap_or(0)
+    } else {
+        0
+    };
+    let partial_deadline = o
+        .partial_deadline
+        .unwrap_or(o.created_at + billing::PARTIAL_CLOSE_SECS);
+    let partial_remaining_seconds = if o.status == "partial" {
+        (partial_deadline - now).max(0)
+    } else {
+        0
+    };
+    let claim_base = if o.status == "paid" {
+        o.paid_at.unwrap_or(o.expires_at)
+    } else {
+        o.expires_at
+    };
     json!({
         "order_no": o.order_no,
         "tier": o.tier,
@@ -411,15 +454,206 @@ fn order_json(o: &Order) -> Value {
         "expires_at": o.expires_at,
         "paid_at": o.paid_at,
         "remaining_seconds": if o.status == "pending" { (o.expires_at - now).max(0) } else { 0 },
+        "paid_cents": o.paid_cents,
+        "remaining_cents": remaining_cents,
+        "topup_cents": o.topup_cents,
+        "topup_issued_at": o.topup_issued_at,
+        "topup_expires_at": o.topup_expires_at,
+        "topup_remaining_seconds": topup_remaining_seconds,
+        "partial_deadline": if o.status == "partial" { Some(partial_deadline) } else { None },
+        "partial_remaining_seconds": partial_remaining_seconds,
+        "overpay_cents": o.overpay_cents,
+        "claim_count": o.claim_count,
+        "claim_window_ends_at": claim_base + billing::CLAIM_WINDOW_SECS,
     })
 }
 
-async fn list_orders(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
-    let rows = match sqlx::query_as::<_, Order>(
-        "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
-         FROM billing_orders WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 50",
+/// 误付认领限流：每租户每小时 20 次（扫描/认领/刷新共用），失败扫描另有 10 次额度。
+const CLAIM_SCAN_FAIL_LIMIT: u32 = 10;
+
+fn claim_rate_limited(state: &AppState, tenant_id: i64, now: i64) -> bool {
+    !state
+        .claim_limiter
+        .allow(&format!("claim:{tenant_id}"), now)
+}
+
+async fn claim_scan(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(no): Path<String>,
+) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    let scan_key = format!("claim-scan:{}", auth.tenant.0);
+    if !state
+        .login_failures
+        .allowed_with(&scan_key, CLAIM_SCAN_FAIL_LIMIT)
+    {
+        return json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "查询过于频繁，请稍后再试或提交申诉",
+        );
+    }
+    if claim_rate_limited(&state, auth.tenant.0, now) {
+        return json_error(StatusCode::TOO_MANY_REQUESTS, "操作过于频繁，请稍后再试");
+    }
+    match crate::billing_claims::scan_candidates(&state.pool, auth.tenant, &no, now).await {
+        Ok(candidates) => {
+            // 扫描成功清空失败计数（B17），避免正常用户反复查看订单被累计封禁
+            state.login_failures.clear(&scan_key);
+            axum::Json(json!({
+                "order_no": no,
+                "candidates": candidates,
+            }))
+            .into_response()
+        }
+        Err(e) => {
+            state.login_failures.note_failure(&scan_key);
+            json_error(StatusCode::BAD_REQUEST, &e.to_string())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ClaimRequest {
+    /// 扫描返回的候选 id（P3-1 起必填）
+    #[serde(default)]
+    candidate_id: i64,
+    /// 用户从支付宝账单填写的交易号：完整交易号或后 8 位
+    #[serde(default)]
+    trade_no: String,
+    /// 兼容字段：与 trade_no 同义
+    #[serde(default)]
+    trade_no_tail: String,
+}
+
+fn claim_credential(req: &ClaimRequest) -> &str {
+    if req.trade_no_tail.trim().is_empty() {
+        req.trade_no.trim()
+    } else {
+        req.trade_no_tail.trim()
+    }
+}
+
+async fn claim_payment(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(no): Path<String>,
+    axum::Json(req): axum::Json<ClaimRequest>,
+) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    let fail_key = format!("claim-fail:{}", auth.tenant.0);
+    if !state
+        .login_failures
+        .allowed_with(&fail_key, CLAIM_SCAN_FAIL_LIMIT)
+    {
+        return json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "认领失败次数过多，请稍后再试或提交申诉",
+        );
+    }
+    if claim_rate_limited(&state, auth.tenant.0, now) {
+        return json_error(StatusCode::TOO_MANY_REQUESTS, "操作过于频繁，请稍后再试");
+    }
+    match crate::billing_claims::claim_payment(
+        &state.pool,
+        auth.tenant,
+        &no,
+        req.candidate_id,
+        claim_credential(&req),
+        now,
     )
+    .await
+    {
+        Ok(order) => {
+            state.login_failures.clear(&fail_key);
+            axum::Json(order_json(&order)).into_response()
+        }
+        Err(e) => {
+            state.login_failures.note_failure(&fail_key);
+            json_error(StatusCode::BAD_REQUEST, &e.to_string())
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct DuplicateRequest {
+    #[serde(default)]
+    candidate_id: i64,
+    #[serde(default)]
+    trade_no: String,
+    #[serde(default)]
+    trade_no_tail: String,
+    #[serde(default)]
+    action: String,
+}
+
+/// 重复付款处理（P3-3）：转同档续费或申请退款。
+async fn claim_duplicate(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(no): Path<String>,
+    axum::Json(req): axum::Json<DuplicateRequest>,
+) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    let fail_key = format!("claim-fail:{}", auth.tenant.0);
+    if !state
+        .login_failures
+        .allowed_with(&fail_key, CLAIM_SCAN_FAIL_LIMIT)
+    {
+        return json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "操作失败次数过多，请稍后再试或提交申诉",
+        );
+    }
+    if claim_rate_limited(&state, auth.tenant.0, now) {
+        return json_error(StatusCode::TOO_MANY_REQUESTS, "操作过于频繁，请稍后再试");
+    }
+    let cred = if req.trade_no_tail.trim().is_empty() {
+        req.trade_no.trim()
+    } else {
+        req.trade_no_tail.trim()
+    };
+    match crate::billing_claims::claim_duplicate_payment(
+        &state.pool,
+        auth.tenant,
+        &no,
+        req.candidate_id,
+        cred,
+        req.action.trim(),
+        now,
+    )
+    .await
+    {
+        Ok(order) => {
+            state.login_failures.clear(&fail_key);
+            axum::Json(order_json(&order)).into_response()
+        }
+        Err(e) => {
+            state.login_failures.note_failure(&fail_key);
+            json_error(StatusCode::BAD_REQUEST, &e.to_string())
+        }
+    }
+}
+
+async fn refresh_topup(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    Path(no): Path<String>,
+) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    if claim_rate_limited(&state, auth.tenant.0, now) {
+        return json_error(StatusCode::TOO_MANY_REQUESTS, "操作过于频繁，请稍后再试");
+    }
+    match crate::billing_claims::refresh_topup(&state.pool, auth.tenant, &no, now).await {
+        Ok(order) => axum::Json(order_json(&order)).into_response(),
+        Err(e) => json_error(StatusCode::BAD_REQUEST, &e.to_string()),
+    }
+}
+
+async fn list_orders(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+    let rows = match sqlx::query_as::<_, Order>(&format!(
+        "SELECT {ORDER_COLUMNS} FROM billing_orders WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 50"
+    ))
     .bind(auth.tenant.0)
     .fetch_all(&state.pool)
     .await
@@ -436,11 +670,9 @@ async fn get_order(
     AppAuth(auth): AppAuth,
     Path(no): Path<String>,
 ) -> Response {
-    let row = match sqlx::query_as::<_, Order>(
-        "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
-         FROM billing_orders WHERE tenant_id = ? AND order_no = ?",
-    )
+    let row = match sqlx::query_as::<_, Order>(&format!(
+        "SELECT {ORDER_COLUMNS} FROM billing_orders WHERE tenant_id = ? AND order_no = ?"
+    ))
     .bind(auth.tenant.0)
     .bind(&no)
     .fetch_optional(&state.pool)
@@ -459,11 +691,13 @@ async fn cancel_order(
     Path(no): Path<String>,
 ) -> Response {
     // 关闭待支付订单时一并释放首购资格：与过期关闭同规则，只有真正结算过（paid/refunded）的首购单才算用掉。
+    let now = chrono::Utc::now().timestamp();
     let changed = sqlx::query(
-        "UPDATE billing_orders SET status = 'cancelled', \
+        "UPDATE billing_orders SET status = 'cancelled', closed_at = ?, close_reason = 'user_cancel', \
          first_purchase = CASE WHEN price_kind = 'first' THEN 0 ELSE first_purchase END \
          WHERE tenant_id = ? AND order_no = ? AND status = 'pending'",
     )
+    .bind(now)
     .bind(auth.tenant.0)
     .bind(&no)
     .execute(&state.pool)
@@ -773,28 +1007,31 @@ pub async fn run_forever(state: std::sync::Arc<AppState>) {
 async fn run_once(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     let now = chrono::Utc::now().timestamp();
     billing::expire_orders(pool, now).await?;
+    // 部分付款到期自动关闭/提醒（P3-4）与运营任务队列同步（P3-6）
+    if let Err(e) = crate::billing_ops::sync_partial_lifecycle(pool, now).await {
+        tracing::warn!("部分付款生命周期处理失败: {e:#}");
+    }
     // 到期/降级后超限的云端任务暂停（保留项优先；幂等，每轮可安全重跑）
     if let Err(e) = crate::membership_downgrade::sync_downgrades(pool, now).await {
         tracing::warn!("会员到期降级核对失败: {e:#}");
     }
     // 到期前 7/3/1 天提醒与到期回落通知（dedup 幂等，每轮可安全重跑）
     crate::membership_notify::sync_expiry(pool, now).await?;
+    if let Err(e) = crate::billing_ops::sync_tasks(pool, now).await {
+        tracing::warn!("支付运营任务同步失败: {e:#}");
+    }
     let cfg = alipay_cfg();
-    // 独立日终对账（方案 §6.4）：过零点宽限期后核对前一日一次，与是否存在待支付订单无关
+    // 独立日终对账（方案 §6.4 / P3-2）：过了零点宽限期后核对前一日；失败会自动重试、漏天自动补跑
     if let Err(e) = crate::billing_daily_close::run_if_due(pool, cfg, now).await {
         tracing::warn!("日终对账失败: {e:#}");
     }
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM billing_orders WHERE status = 'pending' AND expires_at > ?",
-    )
-    .bind(now)
-    .fetch_one(pool)
-    .await?;
-    if pending == 0 {
+    // 活跃窗口（近 24 小时有下单/到账，或有部分付款订单）内持续查账（P3-2）
+    let active = billing::needs_reconcile(pool, now).await?;
+    if !active {
         return Ok(());
     }
     let Some(cfg) = cfg else {
-        tracing::warn!(pending, "有待核对订单但未配置支付宝查账参数，跳过本次查账");
+        tracing::warn!("有活跃订单但未配置支付宝查账参数，跳过本次查账");
         return Ok(());
     };
     let (fetched, paid, unmatched) = billing::reconcile_once(pool, cfg, now).await?;

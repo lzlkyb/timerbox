@@ -91,6 +91,59 @@ pub async fn cancel_membership_order(
     .await
 }
 
+/// 扫描订单可认领的误付流水（P1）。
+#[tauri::command]
+pub async fn scan_membership_order_claims(
+    state: State<'_, AppState>,
+    order_no: String,
+) -> Result<serde_json::Value, String> {
+    run(state, "查询误付流水", move |c| {
+        c.app_claim_scan(&order_no)
+    })
+    .await
+}
+
+/// 认领一笔误付流水（P3：候选 id + 用户手填完整交易号或后 8 位）。
+#[tauri::command]
+pub async fn claim_membership_order_payment(
+    state: State<'_, AppState>,
+    order_no: String,
+    candidate_id: i64,
+    trade_no: String,
+) -> Result<BillingOrder, String> {
+    run(state, "认领误付流水", move |c| {
+        c.app_claim_payment(&order_no, candidate_id, &trade_no)
+    })
+    .await
+}
+
+/// 重复付款处理（P3-3）：转同档续费或申请退款。
+#[tauri::command]
+pub async fn claim_membership_order_duplicate(
+    state: State<'_, AppState>,
+    order_no: String,
+    candidate_id: i64,
+    trade_no: String,
+    action: String,
+) -> Result<BillingOrder, String> {
+    run(state, "处理重复付款", move |c| {
+        c.app_claim_duplicate(&order_no, candidate_id, &trade_no, &action)
+    })
+    .await
+}
+
+/// 刷新补差金额（P1）。
+#[tauri::command]
+pub async fn refresh_membership_topup(
+    state: State<'_, AppState>,
+    order_no: String,
+) -> Result<BillingOrder, String> {
+    run(state, "刷新补差金额", move |c| {
+        c.app_refresh_topup(&order_no)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn preview_redeem_code(
     state: State<'_, AppState>,

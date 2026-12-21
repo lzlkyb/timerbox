@@ -262,12 +262,30 @@ pub struct BillingOrder {
     pub pay_cents: i64,
     /// first | regular
     pub price_kind: String,
-    /// pending | paid | expired | cancelled | refunded
+    /// pending | partial | paid | expired | cancelled | refunded
     pub status: String,
     pub created_at: i64,
     pub expires_at: i64,
     pub paid_at: Option<i64>,
     pub remaining_seconds: i64,
+    /// 已认领/已付累计金额（分，P1）；旧服务端不返回时为 0
+    pub paid_cents: i64,
+    /// 还差多少（分，P1）
+    pub remaining_cents: i64,
+    /// 当前待补差金额（分，P1，仅 partial）
+    pub topup_cents: i64,
+    pub topup_issued_at: Option<i64>,
+    pub topup_expires_at: Option<i64>,
+    pub topup_remaining_seconds: i64,
+    /// 多付金额（分，P1）
+    pub overpay_cents: i64,
+    pub claim_count: i64,
+    /// 误付认领截止时间（P3：过期单为过期后 7 天；已支付单为到账后 7 天）
+    pub claim_window_ends_at: i64,
+    /// 部分付款补差截止时间（仅 partial 返回，P3-4）
+    pub partial_deadline: Option<i64>,
+    /// 距补差截止的剩余秒数（仅 partial，P3-4）
+    pub partial_remaining_seconds: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -417,6 +435,65 @@ impl CloudClient {
             &json!({}),
         )?;
         Ok(())
+    }
+
+    /// 扫描指定订单可认领的误付流水（下单后 60 分钟内）。
+    pub fn app_claim_scan(&self, order_no: &str) -> Result<serde_json::Value, String> {
+        self.post(
+            &format!(
+                "/api/app/billing/orders/{}/claim/scan",
+                super::path_segment(order_no)
+            ),
+            &json!({}),
+        )
+    }
+
+    /// 认领一笔误付流水：金额足够直接结算，否则订单转 partial 并返回补差金额。
+    /// `candidate_id` 为扫描返回的候选 id，`credential` 为用户填写的完整交易号或后 8 位。
+    pub fn app_claim_payment(
+        &self,
+        order_no: &str,
+        candidate_id: i64,
+        credential: &str,
+    ) -> Result<BillingOrder, String> {
+        let v = self.post(
+            &format!(
+                "/api/app/billing/orders/{}/claim",
+                super::path_segment(order_no)
+            ),
+            &json!({"candidate_id": candidate_id, "trade_no": credential}),
+        )?;
+        parse(v, "订单")
+    }
+
+    /// 重复付款处理（P3-3）：`action` 为 `renew`（转同档续费）或 `refund`（登记待退款）。
+    pub fn app_claim_duplicate(
+        &self,
+        order_no: &str,
+        candidate_id: i64,
+        credential: &str,
+        action: &str,
+    ) -> Result<BillingOrder, String> {
+        let v = self.post(
+            &format!(
+                "/api/app/billing/orders/{}/duplicate",
+                super::path_segment(order_no)
+            ),
+            &json!({"candidate_id": candidate_id, "trade_no": credential, "action": action}),
+        )?;
+        parse(v, "订单")
+    }
+
+    /// 补差报价过期后刷新补差金额。
+    pub fn app_refresh_topup(&self, order_no: &str) -> Result<BillingOrder, String> {
+        let v = self.post(
+            &format!(
+                "/api/app/billing/orders/{}/topup",
+                super::path_segment(order_no)
+            ),
+            &json!({}),
+        )?;
+        parse(v, "订单")
     }
 
     pub fn app_redeem_preview(&self, code: &str) -> Result<RedeemPreview, String> {
@@ -704,6 +781,105 @@ impl CloudClient {
                 "note": note,
             }),
         )
+    }
+
+    /// 管理端：查看订单的认领/补差支付明细（P1）。
+    pub fn admin_order_payments(&self, order_no: &str) -> Result<Value, String> {
+        self.get(&format!(
+            "/api/app/admin/billing/orders/{}/payments",
+            super::path_segment(order_no)
+        ))
+    }
+
+    /// 管理端：关闭部分付款订单并释放认领流水（P1）。
+    pub fn admin_close_partial(&self, order_no: &str, note: &str) -> Result<Value, String> {
+        self.post(
+            &format!(
+                "/api/app/admin/billing/orders/{}/close-partial",
+                super::path_segment(order_no)
+            ),
+            &json!({"note": note}),
+        )
+    }
+
+    /// 管理端：人工确认补齐部分付款订单（P1）。
+    pub fn admin_settle_partial(
+        &self,
+        order_no: &str,
+        trade_no: &str,
+        note: &str,
+    ) -> Result<Value, String> {
+        self.post(
+            &format!(
+                "/api/app/admin/billing/orders/{}/settle-partial",
+                super::path_segment(order_no)
+            ),
+            &json!({"trade_no": trade_no, "note": note}),
+        )
+    }
+
+    /// 管理端：一键撤销认领（退款 + 停订阅 / 回退订单，P1）。
+    pub fn admin_revoke_claim(&self, order_no: &str, note: &str) -> Result<Value, String> {
+        self.post(
+            &format!(
+                "/api/app/admin/billing/orders/{}/revoke-claim",
+                super::path_segment(order_no)
+            ),
+            &json!({"note": note}),
+        )
+    }
+
+    /// 管理端：退款任务列表（P3-5/6），`status` 为空返回全部。
+    pub fn admin_refunds(&self, status: &str) -> Result<Value, String> {
+        let trimmed = status.trim();
+        if trimmed.is_empty() {
+            return self.get("/api/app/admin/billing/refunds");
+        }
+        let encoded =
+            percent_encoding::utf8_percent_encode(trimmed, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
+        self.get(&format!("/api/app/admin/billing/refunds?status={encoded}"))
+    }
+
+    /// 管理端：完成一笔待打款退款任务（线下转账后登记）。
+    pub fn admin_complete_refund(
+        &self,
+        refund_no: &str,
+        channel_refund_no: &str,
+        note: &str,
+    ) -> Result<Value, String> {
+        self.post(
+            &format!(
+                "/api/app/admin/billing/refunds/{}/complete",
+                super::path_segment(refund_no)
+            ),
+            &json!({"channel_refund_no": channel_refund_no, "note": note}),
+        )
+    }
+
+    /// 管理端：运营任务队列（P3-6），`status` 为空返回全部。
+    pub fn admin_tasks(&self, status: &str) -> Result<Value, String> {
+        let trimmed = status.trim();
+        if trimmed.is_empty() {
+            return self.get("/api/app/admin/billing/tasks");
+        }
+        let encoded =
+            percent_encoding::utf8_percent_encode(trimmed, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
+        self.get(&format!("/api/app/admin/billing/tasks?status={encoded}"))
+    }
+
+    /// 管理端：手工标记运营任务已处理。
+    pub fn admin_done_task(&self, id: i64, note: &str) -> Result<Value, String> {
+        self.post(
+            &format!("/api/app/admin/billing/tasks/{id}/done"),
+            &json!({"note": note}),
+        )
+    }
+
+    /// 管理端：支付健康指标。
+    pub fn admin_billing_metrics(&self) -> Result<Value, String> {
+        self.get("/api/app/admin/billing/metrics")
     }
 
     pub fn admin_appeals(&self, status: &str) -> Result<Value, String> {

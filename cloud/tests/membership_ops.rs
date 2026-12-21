@@ -320,6 +320,109 @@ async fn unmatched_link_requires_reason_and_matching_amount_and_settles() {
             .await
             .is_err()
     );
+    // P0-5：过期首购单经人工关联补结算后必须恢复占用首购资格，下一单不能再按首购价
+    let first_purchase: i64 =
+        sqlx::query_scalar("SELECT first_purchase FROM billing_orders WHERE order_no = ?")
+            .bind(&order.order_no)
+            .fetch_one(&c.pool)
+            .await
+            .unwrap();
+    assert_eq!(first_purchase, 1, "补结算的首购单必须占用首购资格");
+    let next = billing::create_order(&c.pool, t, Tier::Plus, 1, "k-next", now)
+        .await
+        .unwrap();
+    assert_eq!(next.price_kind, "regular");
+}
+
+/// P0-5：申诉直接补结算必须带可核对的支付宝交易号；空交易号或重复使用的交易号都拒绝，
+/// 首购单补结算后恢复占用首购资格并写入支付事件。
+#[tokio::test]
+async fn appeal_settlement_requires_unused_verifiable_trade_no() {
+    let c = setup().await;
+    let t = tenant(&c.pool, "u@example.com").await;
+    let now = chrono::Utc::now().timestamp();
+    let order = billing::create_order(&c.pool, t, Tier::Starter, 1, "k-appeal", now)
+        .await
+        .unwrap();
+    let err = ops::settle_appeal_order(&c.pool, "admin", &order.order_no, "  ", "人工核对")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("交易号"), "{err}");
+    // 订单保持待支付，未发放订阅
+    let status: String = sqlx::query_scalar("SELECT status FROM billing_orders WHERE order_no = ?")
+        .bind(&order.order_no)
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "pending");
+
+    // 伪造交易号不在账务记录里：拒绝（P3-5）
+    let forged = ops::settle_appeal_order(
+        &c.pool,
+        "admin",
+        &order.order_no,
+        "FAKE-TRADE-000",
+        "伪造交易号",
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(forged.contains("不在账务"), "{forged}");
+    // 预置已核对的账务流水（支付事件）供补单校验
+    sqlx::query(
+        "INSERT INTO payment_events (channel, trade_no, amount_cents, paid_at, outcome, created_at) \
+         VALUES ('alipay_bill', 'REAL-TRADE-001', ?, '', 'unmatched', ?)",
+    )
+    .bind(order.pay_cents)
+    .bind(now)
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    ops::settle_appeal_order(
+        &c.pool,
+        "admin",
+        &order.order_no,
+        "REAL-TRADE-001",
+        "人工核对到账",
+    )
+    .await
+    .unwrap();
+    let (status, trade, first): (String, String, i64) = sqlx::query_as(
+        "SELECT status, pay_trade_no, first_purchase FROM billing_orders WHERE order_no = ?",
+    )
+    .bind(&order.order_no)
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "paid");
+    assert_eq!(trade, "REAL-TRADE-001");
+    assert_eq!(first, 1);
+    let ev: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM payment_events WHERE trade_no = 'REAL-TRADE-001' AND outcome = 'matched' AND order_no = ?",
+    )
+    .bind(&order.order_no)
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    assert_eq!(ev, 1);
+
+    // 同一交易号不能再给另一张订单使用
+    let t2 = tenant(&c.pool, "v@example.com").await;
+    let order2 = billing::create_order(&c.pool, t2, Tier::Starter, 1, "k-appeal2", now)
+        .await
+        .unwrap();
+    let err = ops::settle_appeal_order(
+        &c.pool,
+        "admin",
+        &order2.order_no,
+        "REAL-TRADE-001",
+        "重复使用",
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("交易号"), "{err}");
 }
 
 #[tokio::test]

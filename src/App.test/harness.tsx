@@ -215,12 +215,17 @@ export interface Backend {
   redeemPreview?: Partial<import("../api").RedeemPreview>;
   /** 轮询订单状态时覆盖返回的状态（模拟扫码后到账/订单过期） */
   membershipOrderStatus?: string;
+  /** 误付认领扫描返回的候选流水（P1） */
+  membershipClaimCandidates?: import("../api").ClaimCandidate[];
   /** 管理员：兑换码列表 / 订单 / 待认领流水 */
   adminCodes?: { codes: AdminMembershipCode[]; summary: { unused: number; used: number; disabled: number } };
   adminCodeBatches?: AdminMembershipCodeBatch[];
   adminCodeBatchDetail?: Record<number, AdminCodeBatchDetail>;
   adminShadowDiffs?: AdminShadowDiffSummary;
   adminOrders?: AdminBillingOrder[];
+  adminRefunds?: import("../api").AdminRefund[];
+  adminOpsTasks?: import("../api").AdminOpsTask[];
+  adminBillingMetrics?: import("../api").BillingOpsMetrics;
   adminDailyClose?: import("../api").AdminDailyClose[];
   referralSummary?: import("../api").ReferralSummary;
   adminReferrals?: import("../api").AdminReferralOverview;
@@ -658,6 +663,68 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         o.order_no === args.orderNo ? { ...o, status: "cancelled" } : o,
       );
       return null;
+    }
+    case "scan_membership_order_claims": {
+      return JSON.parse(
+        JSON.stringify({
+          order_no: args.orderNo,
+          candidates: backend.membershipClaimCandidates ?? [],
+        }),
+      );
+    }
+    case "claim_membership_order_payment": {
+      const found = (backend.membershipOrders ?? []).find((o) => o.order_no === args.orderNo);
+      if (!found) throw "订单不存在";
+      const cand = (backend.membershipClaimCandidates ?? []).find(
+        (c) => c.candidate_id === args.candidateId,
+      );
+      if (!cand) throw "未找到该候选的待认领流水";
+      if (String(args.tradeNo ?? "").trim().length < 8) throw "交易号至少填写后 8 位";
+      const now = Math.floor(Date.now() / 1000);
+      const remaining = found.pay_cents - cand.amount_cents;
+      const updated: BillingOrder =
+        remaining > 0
+          ? {
+              ...found,
+              status: "partial",
+              paid_cents: cand.amount_cents,
+              remaining_cents: remaining,
+              topup_cents: remaining + 3,
+              topup_issued_at: now,
+              topup_expires_at: now + 600,
+              topup_remaining_seconds: 600,
+              claim_count: 1,
+              claim_window_ends_at: found.created_at + 3600,
+            }
+          : {
+              ...found,
+              status: "paid",
+              paid_cents: cand.amount_cents,
+              remaining_cents: 0,
+              overpay_cents: Math.max(0, -remaining),
+              paid_at: now,
+              claim_count: 1,
+            };
+      backend.membershipOrders = (backend.membershipOrders ?? []).map((o) =>
+        o.order_no === args.orderNo ? updated : o,
+      );
+      return JSON.parse(JSON.stringify(updated));
+    }
+    case "refresh_membership_topup": {
+      const found = (backend.membershipOrders ?? []).find((o) => o.order_no === args.orderNo);
+      if (!found) throw "订单不存在";
+      const now = Math.floor(Date.now() / 1000);
+      const updated: BillingOrder = {
+        ...found,
+        topup_cents: (found.topup_cents ?? 0) + 1,
+        topup_issued_at: now,
+        topup_expires_at: now + 600,
+        topup_remaining_seconds: 600,
+      };
+      backend.membershipOrders = (backend.membershipOrders ?? []).map((o) =>
+        o.order_no === args.orderNo ? updated : o,
+      );
+      return JSON.parse(JSON.stringify(updated));
     }
     case "preview_redeem_code":
       return {
@@ -1200,6 +1267,38 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       return { ok: true };
     case "admin_record_refund":
       return { ok: true, refund_no: "RFTEST0001" };
+    case "admin_list_refunds":
+      return { refunds: JSON.parse(JSON.stringify(backend.adminRefunds ?? [])) };
+    case "admin_complete_refund":
+      return { ok: true };
+    case "admin_list_billing_tasks":
+      return { tasks: JSON.parse(JSON.stringify(backend.adminOpsTasks ?? [])) };
+    case "admin_done_billing_task":
+      return { ok: true };
+    case "admin_billing_metrics":
+      return JSON.parse(
+        JSON.stringify(
+          backend.adminBillingMetrics ?? {
+            unmatched_pending: 0,
+            unmatched_pending_24h: 0,
+            partial_open: 0,
+            closed_refund_due: 0,
+            refunds_pending: 0,
+            refunds_pending_amount_cents: 0,
+            daily_close_failed: 0,
+            tasks_open: 0,
+            tasks_overdue: 0,
+            paid_orders_24h: 0,
+            unmatched_empty_payer_7d: 0,
+          },
+        ),
+      );
+    case "claim_membership_order_duplicate": {
+      const found = (backend.membershipOrders ?? []).find((o) => o.order_no === args.orderNo);
+      if (!found) throw "订单不存在";
+      if (String(args.tradeNo ?? "").trim().length < 8) throw "交易号至少填写后 8 位";
+      return JSON.parse(JSON.stringify(found));
+    }
     case "admin_list_billing_appeals":
       return { appeals: JSON.parse(JSON.stringify(backend.adminAppeals ?? [])) };
     case "admin_approve_billing_appeal": {

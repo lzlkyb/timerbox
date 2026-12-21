@@ -179,12 +179,13 @@ async fn create_order_validates_input_prices_on_server_and_is_idempotent() {
     )
     .await;
     let second = body_json(res).await;
-    assert_eq!(second["price_kind"], "regular");
-    assert_eq!(second["list_price_cents"], 690);
+    // 旧的首购单被取消后释放首购资格：新单仍按首购价计价，且应付金额不与旧单撞车
+    assert_eq!(second["price_kind"], "first");
+    assert_eq!(second["list_price_cents"], 190);
     assert_ne!(second["pay_cents"].as_i64().unwrap(), pay);
-
-    // 轮询单笔订单
-    let res = send(
+    let second_no = second["order_no"].as_str().unwrap().to_string();
+    // P0-1：同租户创建新单时旧的待支付单自动取消
+    let old = send(
         &t.app,
         api(
             "GET",
@@ -194,19 +195,33 @@ async fn create_order_validates_input_prices_on_server_and_is_idempotent() {
         ),
     )
     .await;
+    assert_eq!(old.status(), StatusCode::OK);
+    assert_eq!(body_json(old).await["status"], "cancelled");
+
+    // 轮询新订单
+    let res = send(
+        &t.app,
+        api(
+            "GET",
+            &format!("/api/app/billing/orders/{second_no}"),
+            &token,
+            None,
+        ),
+    )
+    .await;
     assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(body_json(res).await["order_no"], no);
+    assert_eq!(body_json(res).await["order_no"], second_no);
 
     // 订单列表
     let res = send(&t.app, api("GET", "/api/app/billing/orders", &token, None)).await;
     assert_eq!(body_json(res).await["orders"].as_array().unwrap().len(), 2);
 
-    // 取消：状态变 cancelled，再取消报错
+    // 取消当前待支付订单：状态变 cancelled，再取消报错
     let res = send(
         &t.app,
         api(
             "POST",
-            &format!("/api/app/billing/orders/{no}/cancel"),
+            &format!("/api/app/billing/orders/{second_no}/cancel"),
             &token,
             None,
         ),
@@ -217,7 +232,7 @@ async fn create_order_validates_input_prices_on_server_and_is_idempotent() {
         &t.app,
         api(
             "POST",
-            &format!("/api/app/billing/orders/{no}/cancel"),
+            &format!("/api/app/billing/orders/{second_no}/cancel"),
             &token,
             None,
         ),
@@ -235,6 +250,7 @@ async fn create_order_validates_input_prices_on_server_and_is_idempotent() {
         ),
     )
     .await;
+    assert_eq!(res.status(), StatusCode::OK);
     let again = body_json(res).await;
     assert_eq!(again["price_kind"], "first");
 }

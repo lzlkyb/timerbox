@@ -812,12 +812,44 @@ export interface BillingOrder {
   price_kind: "first" | "regular" | string;
   /** 下单时的价格表版本（旧服务端没有该字段） */
   price_version?: string;
-  status: "pending" | "paid" | "expired" | "cancelled" | "refunded" | string;
+  status: "pending" | "partial" | "paid" | "expired" | "cancelled" | "refunded" | "closed_refund_due" | string;
   created_at: number;
   expires_at: number;
   paid_at: number | null;
   remaining_seconds: number;
+  /** 以下为误付认领/补差字段（P1，旧服务端不返回） */
+  paid_cents?: number;
+  remaining_cents?: number;
+  topup_cents?: number;
+  topup_issued_at?: number | null;
+  topup_expires_at?: number | null;
+  topup_remaining_seconds?: number;
+  overpay_cents?: number;
+  claim_count?: number;
+  /** P3：误付认领截止时间（过期/取消单为过期后 7 天；已支付单为到账后 7 天） */
+  claim_window_ends_at?: number;
+  /** P3-4：部分付款补差截止时间（仅 partial 返回） */
+  partial_deadline?: number | null;
+  /** P3-4：距补差截止的剩余秒数 */
+  partial_remaining_seconds?: number;
 }
+
+/** 可认领的误付/重复付款流水（扫描结果，P3 起不再返回完整交易号）。 */
+export interface ClaimCandidate {
+  candidate_id: number;
+  amount_cents: number;
+  trans_dt: string;
+  paid_at: number;
+  other_account_masked: string;
+}
+
+export interface ClaimScanResult {
+  order_no: string;
+  candidates: ClaimCandidate[];
+}
+
+/** 重复付款处理动作：转同档续费或申请退款。 */
+export type DuplicateAction = "renew" | "refund";
 
 /** 套餐配额超限（服务端结构化错误，`cloud_task_limit_reached` 等）。 */
 export interface CloudQuotaError {
@@ -965,6 +997,9 @@ export interface AdminDailyClose {
   alipay_checked: boolean;
   alerts: string;
   created_at: number;
+  /** P3-2：失败重试次数与状态 done|failed|skipped */
+  attempts?: number;
+  status?: string;
 }
 
 
@@ -1192,6 +1227,76 @@ export interface AdminBillingOrder {
   pay_trade_no: string;
   created_at: number;
   paid_at: number | null;
+  paid_cents?: number;
+  topup_cents?: number;
+  topup_expires_at?: number | null;
+  overpay_cents?: number;
+  claim_count?: number;
+  partial_deadline?: number | null;
+  closed_at?: number | null;
+  close_reason?: string;
+}
+
+/** 退款任务（P3-5/6，`GET /api/app/admin/billing/refunds`）。 */
+export interface AdminRefund {
+  refund_no: string;
+  order_no: string;
+  tenant_id: number;
+  amount_cents: number;
+  channel_refund_no: string;
+  status: string;
+  note: string;
+  operator: string;
+  /** manual | claim_revoke | partial_closed | duplicate */
+  source: string;
+  trade_no: string;
+  created_at: number;
+  resolved_at: number | null;
+}
+
+/** 运营任务（P3-6，`GET /api/app/admin/billing/tasks`）。 */
+export interface AdminOpsTask {
+  id: number;
+  /** unmatched | partial | refund | daily_close */
+  kind: string;
+  ref_no: string;
+  priority: number;
+  status: string;
+  suggestion: string;
+  due_at: number;
+  created_at: number;
+  updated_at: number;
+  resolved_by: string;
+  resolved_at: number | null;
+}
+
+/** 支付健康指标（P3-6，`GET /api/app/admin/billing/metrics`）。 */
+export interface BillingOpsMetrics {
+  unmatched_pending: number;
+  unmatched_pending_24h: number;
+  partial_open: number;
+  closed_refund_due: number;
+  refunds_pending: number;
+  refunds_pending_amount_cents: number;
+  daily_close_failed: number;
+  tasks_open: number;
+  tasks_overdue: number;
+  paid_orders_24h: number;
+  unmatched_empty_payer_7d: number;
+}
+
+export interface AdminOrderPayment {
+  id: number;
+  order_no: string;
+  trade_no: string;
+  amount_cents: number;
+  kind: "claim" | "topup" | "manual" | string;
+  payer_account: string;
+  paid_at: number;
+  operator: string;
+  note: string;
+  created_at: number;
+  released_at: number | null;
 }
 
 export interface AdminUnmatchedTxn {
@@ -1206,6 +1311,8 @@ export interface AdminUnmatchedTxn {
   linked_order_no: string | null;
   note: string;
   created_at: number;
+  resolved_by?: string;
+  suggested_order_no?: string;
 }
 
 export interface AdminMembershipCode {

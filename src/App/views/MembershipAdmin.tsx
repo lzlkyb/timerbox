@@ -8,9 +8,13 @@ import {
   type AdminDailyClose,
   type AdminMembershipCode,
   type AdminMembershipCodeBatch,
+  type AdminOrderPayment,
+  type AdminOpsTask,
+  type AdminRefund,
   type AdminReferralOverview,
   type AdminShadowDiffSummary,
   type AdminUnmatchedTxn,
+  type BillingOpsMetrics,
   type CloudAdminOverview,
   type CloudAdminTenant,
 } from "../../api";
@@ -106,8 +110,12 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
   const [linkTargets, setLinkTargets] = useState<Record<number, string>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [refundTarget, setRefundTarget] = useState<AdminBillingOrder | null>(null);
+  const [claimTarget, setClaimTarget] = useState<AdminBillingOrder | null>(null);
   const [appeals, setAppeals] = useState<AdminBillingAppeal[] | null>(null);
   const [closes, setCloses] = useState<AdminDailyClose[] | null>(null);
+  const [refundTasks, setRefundTasks] = useState<AdminRefund[] | null>(null);
+  const [opsTasks, setOpsTasks] = useState<AdminOpsTask[] | null>(null);
+  const [opsMetrics, setOpsMetrics] = useState<BillingOpsMetrics | null>(null);
   // 补开已支付订单（方案 §6.3）：给待认领流水直接开一张已支付订单并结算
   const [reopen, setReopen] = useState<{ row: AdminUnmatchedTxn; email: string; tier: string; months: number } | null>(null);
   const [reopenEmail, setReopenEmail] = useState("");
@@ -154,20 +162,64 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
 
   async function loadBilling(query: string) {
     try {
-      const [o, u, ap, dc] = await Promise.all([
+      const [o, u, ap, dc, rf, tk, mt] = await Promise.all([
         api.adminListBillingOrders(query.trim() || undefined),
         api.adminListUnmatched(),
         api.adminListBillingAppeals().catch(() => ({ appeals: [] })),
         api.adminListDailyClose().catch(() => ({ closes: [] })),
+        api.adminListRefunds().catch(() => ({ refunds: [] })),
+        api.adminListBillingTasks().catch(() => ({ tasks: [] })),
+        api.adminBillingMetrics().catch(() => null),
       ]);
       if (!alive.current) return;
       setOrders(o.orders ?? []);
       setUnmatched(u.unmatched ?? []);
       setAppeals(ap.appeals ?? []);
       setCloses(dc.closes ?? []);
+      setRefundTasks(rf.refunds ?? []);
+      setOpsTasks(tk.tasks ?? []);
+      setOpsMetrics(mt);
     } catch (e) {
       setNotice({ kind: "error", text: String(e) });
     }
+  }
+
+  async function completeRefundRow(row: AdminRefund) {
+    const note = (notes["rf" + row.refund_no] ?? "").trim();
+    const channelNo = (notes["rfno" + row.refund_no] ?? "").trim();
+    if (!note) {
+      setNotice({ kind: "error", text: "完成退款任务必须填写打款说明或流水号" });
+      return;
+    }
+    await act("refund-" + row.refund_no, async () => {
+      try {
+        await api.adminCompleteRefund(row.refund_no, channelNo, note);
+        setNotice({ kind: "success", text: `退款任务 ${row.refund_no} 已标记完成（线下已打款 ${yuan(row.amount_cents)}）。` });
+        setNotes((m) => ({ ...m, ["rf" + row.refund_no]: "", ["rfno" + row.refund_no]: "" }));
+        await loadBilling(orderQuery);
+        await onReload();
+      } catch (e) {
+        setNotice({ kind: "error", text: String(e) });
+      }
+    });
+  }
+
+  async function doneOpsTaskRow(row: AdminOpsTask) {
+    const note = (notes["tk" + row.id] ?? "").trim();
+    if (!note) {
+      setNotice({ kind: "error", text: "标记任务已处理必须填写说明" });
+      return;
+    }
+    await act("task-" + row.id, async () => {
+      try {
+        await api.adminDoneBillingTask(row.id, note);
+        setNotice({ kind: "success", text: `运营任务 #${row.id}（${row.kind}）已标记为人工处理。` });
+        setNotes((m) => ({ ...m, ["tk" + row.id]: "" }));
+        await loadBilling(orderQuery);
+      } catch (e) {
+        setNotice({ kind: "error", text: String(e) });
+      }
+    });
   }
 
   async function approveAppeal(row: AdminBillingAppeal, note: string, orderNo?: string) {
@@ -1060,6 +1112,120 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
           <div className="panel cloud-list cloud-admin-panel">
             <div className="cloud-admin-panel-head">
               <div>
+                <p className="cloud-admin-eyebrow">支付健康指标</p>
+                <h2>自动化观测</h2>
+                <p>待认领、部分付款、待打款退款、日终失败与运营任务积压概览（P3-6）。</p>
+              </div>
+              <button className="btn btn-ghost btn-sm" type="button" onClick={() => void loadBilling(orderQuery)}>
+                <RefreshCw size={14} aria-hidden="true" />刷新
+              </button>
+            </div>
+            {opsMetrics && (
+              <div className="cloud-admin-kpis">
+                <article><strong>{opsMetrics.unmatched_pending}</strong><span>待认领流水</span></article>
+                <article><strong>{opsMetrics.unmatched_pending_24h}</strong><span>24h 新增待认领</span></article>
+                <article><strong>{opsMetrics.partial_open}</strong><span>部分付款待补差</span></article>
+                <article><strong>{opsMetrics.closed_refund_due}</strong><span>已关闭待退款单</span></article>
+                <article><strong>{opsMetrics.refunds_pending}</strong><span>待打款退款任务</span></article>
+                <article><strong>{yuan(opsMetrics.refunds_pending_amount_cents)}</strong><span>待打款金额</span></article>
+                <article><strong>{opsMetrics.daily_close_failed}</strong><span>日终失败待重试</span></article>
+                <article><strong>{opsMetrics.tasks_open}{opsMetrics.tasks_overdue > 0 ? `（逾期 ${opsMetrics.tasks_overdue}）` : ""}</strong><span>待处理运营任务</span></article>
+                <article><strong>{opsMetrics.paid_orders_24h}</strong><span>24h 已支付订单</span></article>
+                <article><strong>{opsMetrics.unmatched_empty_payer_7d}</strong><span>7 天无付款人待认领</span></article>
+              </div>
+            )}
+          </div>
+
+          <div className="panel cloud-list cloud-admin-panel">
+            <div className="cloud-admin-panel-head">
+              <div>
+                <p className="cloud-admin-eyebrow">运营任务队列</p>
+                <h2>待处理事项</h2>
+                <p>系统自动派生：待认领、部分付款、待打款退款、日终失败；同一事项去重，解决后自动关闭，也可人工填写说明后标记已处理。</p>
+              </div>
+            </div>
+            {opsTasks === null && <p className="cloud-center-empty">正在读取运营任务…</p>}
+            {opsTasks !== null && opsTasks.length === 0 && <p className="cloud-center-empty">当前没有需要处理的支付运营任务。</p>}
+            {(opsTasks ?? []).map((t) => (
+              <div className="cloud-list-row membership-unmatched" key={t.id}>
+                <div>
+                  <strong>
+                    #{t.id} · {t.kind === "unmatched" ? "待认领流水" : t.kind === "partial" ? "部分付款待补差" : t.kind === "refund" ? "待打款退款" : t.kind === "daily_close" ? "日终对账失败" : t.kind} · {t.ref_no}
+                    {t.status === "open" ? <span className="tag tag-warn">待处理</span> : <span className="tag">{t.status === "auto_resolved" ? "已自动解决" : "已人工处理"}</span>}
+                  </strong>
+                  <small>{t.suggestion}</small>
+                  <small className="muted">优先级 {t.priority} · 截止 {fmtDateTime(t.due_at)} · 创建 {fmtDateTime(t.created_at)}{t.resolved_by ? ` · 处理人 ${t.resolved_by}` : ""}</small>
+                  {t.status === "open" && (
+                    <div className="membership-unmatched-actions">
+                      <input
+                        className="membership-inline-input"
+                        placeholder="处理说明（必填）"
+                        aria-label={"任务 " + t.id + " 处理说明"}
+                        value={notes["tk" + t.id] ?? ""}
+                        onChange={(e) => setNotes((m) => ({ ...m, ["tk" + t.id]: e.target.value }))}
+                      />
+                      <button className="btn btn-ghost btn-sm" type="button" disabled={!!busy} onClick={() => void doneOpsTaskRow(t)}>
+                        标记已处理
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="panel cloud-list cloud-admin-panel">
+            <div className="cloud-admin-panel-head">
+              <div>
+                <p className="cloud-admin-eyebrow">退款任务</p>
+                <h2>线下打款与退款记录</h2>
+                <p>来源包括人工登记、撤销认领、部分付款超时关闭（closed_refund_due）与重复付款申请退款（duplicate）。线下转账完成后在此填写说明并标记完成；历史人工登记记录状态为 done。</p>
+              </div>
+            </div>
+            {refundTasks === null && <p className="cloud-center-empty">正在读取退款任务…</p>}
+            {refundTasks !== null && refundTasks.length === 0 && <p className="cloud-center-empty">还没有退款任务。</p>}
+            {(refundTasks ?? []).map((r) => (
+              <div className="cloud-list-row membership-unmatched" key={r.refund_no}>
+                <div>
+                  <strong>
+                    {r.refund_no} · 订单 {r.order_no} · {yuan(r.amount_cents)}
+                    <span className={"tag " + (r.status === "pending" ? "tag-warn" : "")}>{r.status === "pending" ? "待打款" : "已完成"}</span>
+                    <span className="tag">{r.source === "manual" ? "人工登记" : r.source === "claim_revoke" ? "撤销认领" : r.source === "partial_closed" ? "部分付款超时关闭" : r.source === "duplicate" ? "重复付款" : r.source}</span>
+                  </strong>
+                  <small>
+                    渠道/交易号 {r.channel_refund_no || r.trade_no || "—"} · 操作人 {r.operator || "—"} · 创建 {fmtDateTime(r.created_at)}
+                    {r.resolved_at ? ` · 完成 ${fmtDateTime(r.resolved_at)}` : ""}
+                    {r.note ? ` · 备注 ${r.note}` : ""}
+                  </small>
+                  {r.status === "pending" && (
+                    <div className="membership-unmatched-actions">
+                      <input
+                        className="membership-inline-input"
+                        placeholder="渠道退款流水号（可空）"
+                        aria-label={"退款 " + r.refund_no + " 渠道流水号"}
+                        value={notes["rfno" + r.refund_no] ?? ""}
+                        onChange={(e) => setNotes((m) => ({ ...m, ["rfno" + r.refund_no]: e.target.value }))}
+                      />
+                      <input
+                        className="membership-inline-input"
+                        placeholder="打款说明（必填）"
+                        aria-label={"退款 " + r.refund_no + " 打款说明"}
+                        value={notes["rf" + r.refund_no] ?? ""}
+                        onChange={(e) => setNotes((m) => ({ ...m, ["rf" + r.refund_no]: e.target.value }))}
+                      />
+                      <button className="btn btn-ghost btn-sm" type="button" disabled={!!busy} onClick={() => void completeRefundRow(r)}>
+                        {busy === "refund-" + r.refund_no ? "提交中…" : "标记已打款"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="panel cloud-list cloud-admin-panel">
+            <div className="cloud-admin-panel-head">
+              <div>
                 <p className="cloud-admin-eyebrow">独立日终对账</p>
                 <h2>每日核对记录</h2>
                 <p>每天过零点后核对前一日：漏匹配流水、未关闭订单、已支付未结算订单与待认领流水。有异常会记入审计并在此列出。</p>
@@ -1076,6 +1242,8 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
                   <small>
                     查到流水 {c.fetched} 条 · 补匹配 {c.paid} 笔 · 待认领新增 {c.unmatched} 笔
                     {c.alipay_checked ? "" : " · 未调用支付宝查账"}
+                    {c.status === "failed" ? ` · 查账失败（已重试 ${c.attempts ?? 0} 次，将自动补跑）` : ""}
+                    {c.status === "skipped" ? " · 未配置支付宝查账已跳过" : ""}
                     {c.pending_orders > 0 ? ` · 未关闭订单 ${c.pending_orders}` : ""}
                     {c.unsettled_paid > 0 ? ` · 已支付未结算 ${c.unsettled_paid}` : ""}
                     {c.open_unmatched > 0 ? ` · 待认领未处理 ${c.open_unmatched}` : ""}
@@ -1125,21 +1293,33 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
                         <td><code>{o.order_no}</code></td>
                         <td>{o.email}</td>
                         <td>{o.tier_name} · {monthsLabel(o.months)}</td>
-                        <td>{yuan(o.pay_cents)}{o.price_kind === "first" ? <span className="tag tag-warn">首购</span> : null}</td>
                         <td>
-                          <span className={"secondary-badge " + (o.status === "paid" ? "ok" : o.status === "pending" ? "warn" : "")}>
-                            {o.status === "paid" ? "已支付" : o.status === "pending" ? "待支付" : o.status === "cancelled" ? "已关闭" : o.status === "expired" ? "已过期" : o.status === "refunded" ? "已退款" : o.status}
+                          {o.status === "partial" ? `已认领 ${yuan(o.paid_cents ?? 0)} / 应付 ` : ""}
+                          {yuan(o.pay_cents)}{o.price_kind === "first" ? <span className="tag tag-warn">首购</span> : null}
+                        </td>
+                        <td>
+                          <span className={"secondary-badge " + (o.status === "paid" ? "ok" : o.status === "pending" || o.status === "partial" ? "warn" : "")}>
+                            {o.status === "paid" ? "已支付" : o.status === "pending" ? "待支付" : o.status === "partial" ? "部分付款（待补差）" : o.status === "closed_refund_due" ? "部分付款已关闭（待退款）" : o.status === "cancelled" ? "已关闭" : o.status === "expired" ? "已过期" : o.status === "refunded" ? "已退款" : o.status}
                           </span>
                         </td>
                         <td>
-                          <button
-                            className="btn btn-ghost btn-sm"
-                            type="button"
-                            disabled={o.status !== "paid"}
-                            onClick={() => setRefundTarget(o)}
-                          >
-                            登记退款
-                          </button>
+                          <div className="membership-row-actions">
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              type="button"
+                              disabled={o.status !== "paid"}
+                              onClick={() => setRefundTarget(o)}
+                            >
+                              登记退款
+                            </button>
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              type="button"
+                              onClick={() => setClaimTarget(o)}
+                            >
+                              认领明细
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1680,7 +1860,153 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
           onError={(text) => setNotice({ kind: "error", text })}
         />
       )}
+
+      {claimTarget && (
+        <ClaimAdminDialog
+          order={claimTarget}
+          onClose={() => setClaimTarget(null)}
+          onDone={async (text) => {
+            setClaimTarget(null);
+            setNotice({ kind: "success", text });
+            await loadBilling(orderQuery);
+          }}
+          onError={(text) => setNotice({ kind: "error", text })}
+        />
+      )}
     </div>
+  );
+}
+
+const PAYMENT_KIND: Record<string, string> = { claim: "认领误付", topup: "补差到账", manual: "人工补齐" };
+
+/** 订单认领/补差明细与处置（P1）：查看明细、关闭部分付款、人工补齐、一键撤销认领。 */
+function ClaimAdminDialog({
+  order,
+  onClose,
+  onDone,
+  onError,
+}: {
+  order: AdminBillingOrder;
+  onClose: () => void;
+  onDone: (text: string) => void | Promise<void>;
+  onError: (text: string) => void;
+}) {
+  const [payments, setPayments] = useState<AdminOrderPayment[] | null>(null);
+  const [note, setNote] = useState("");
+  const [tradeNo, setTradeNo] = useState("");
+  const [busy, setBusy] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .adminListOrderPayments(order.order_no)
+      .then((r) => {
+        if (alive) setPayments(r.payments ?? []);
+      })
+      .catch((e) => {
+        if (alive) {
+          setPayments([]);
+          onError(String(e));
+        }
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order.order_no]);
+
+  async function run(kind: "close" | "settle" | "revoke") {
+    if (!note.trim()) {
+      onError("请填写处置原因");
+      return;
+    }
+    if (kind === "settle" && !tradeNo.trim()) {
+      onError("人工补齐必须填写已核对的支付宝交易号");
+      return;
+    }
+    setBusy(kind);
+    try {
+      if (kind === "close") {
+        await api.adminClosePartialOrder(order.order_no, note.trim());
+        await onDone(`已关闭部分付款订单 ${order.order_no}，认领流水已释放回待认领。`);
+      } else if (kind === "settle") {
+        await api.adminSettlePartialOrder(order.order_no, tradeNo.trim(), note.trim());
+        await onDone(`已人工补齐并结算订单 ${order.order_no}。`);
+      } else {
+        await api.adminRevokeClaimOrder(order.order_no, note.trim());
+        await onDone(`已撤销订单 ${order.order_no} 的认领并处理退款/订阅。`);
+      }
+    } catch (e) {
+      onError(String(e));
+      setBusy("");
+    }
+  }
+
+  const activeCount = (payments ?? []).filter((p) => p.released_at == null).length;
+
+  return (
+    <BaseDialog className="location-dialog confirm-dialog" aria-label="认领明细" onDismiss={onClose} blocked={!!busy}>
+      <div className="panel cloud-login-card">
+        <h2>认领与补差明细</h2>
+        <p>
+          订单 {order.order_no} · {order.email} · {order.tier_name} {monthsLabel(order.months)} · 应付 {yuan(order.pay_cents)}
+          {order.status === "partial" ? ` · 已认领 ${yuan(order.paid_cents ?? 0)} · 待补差 ${yuan(order.topup_cents ?? 0)}` : ""}
+        </p>
+        {payments === null ? (
+          <p className="hint">正在读取支付明细…</p>
+        ) : payments.length === 0 ? (
+          <p className="hint">该订单没有认领/补差支付明细。</p>
+        ) : (
+          <div className="membership-table-wrap">
+            <table className="membership-table">
+              <thead>
+                <tr><th>类型</th><th>金额</th><th>交易号</th><th>付款账号</th><th>时间</th><th>说明</th></tr>
+              </thead>
+              <tbody>
+                {payments.map((p) => (
+                  <tr key={p.id}>
+                    <td>{PAYMENT_KIND[p.kind] ?? p.kind}{p.released_at != null ? <span className="tag tag-warn">已释放</span> : null}</td>
+                    <td>{yuan(p.amount_cents)}</td>
+                    <td><code>{p.trade_no}</code></td>
+                    <td>{p.payer_account || "—"}</td>
+                    <td>{fmtDateTime(p.paid_at)}</td>
+                    <td>{p.note || p.operator || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <label className="cloud-login-field">
+          <span>处置原因（必填）</span>
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="如 长期未补差关闭 / 已核对代付流水" />
+        </label>
+        {order.status === "partial" && (
+          <label className="cloud-login-field">
+            <span>人工补齐的交易号（人工补齐时必填）</span>
+            <input value={tradeNo} onChange={(e) => setTradeNo(e.target.value)} placeholder="待认领流水中的支付宝交易号" />
+          </label>
+        )}
+        <div className="cloud-access-actions">
+          <button className="btn btn-ghost" type="button" onClick={onClose} disabled={!!busy}>取消</button>
+          {order.status === "partial" && (
+            <>
+              <button className="btn btn-ghost" type="button" onClick={() => void run("close")} disabled={!!busy}>
+                {busy === "close" ? "关闭中…" : "关闭部分付款订单"}
+              </button>
+              <button className="btn btn-primary" type="button" onClick={() => void run("settle")} disabled={!!busy}>
+                {busy === "settle" ? "补齐中…" : "人工补齐并结算"}
+              </button>
+            </>
+          )}
+          {order.status !== "partial" && activeCount > 0 && (
+            <button className="btn btn-danger" type="button" onClick={() => void run("revoke")} disabled={!!busy}>
+              {busy === "revoke" ? "撤销中…" : "撤销认领（退款并停订阅）"}
+            </button>
+          )}
+        </div>
+      </div>
+    </BaseDialog>
   );
 }
 
@@ -1695,7 +2021,8 @@ function RefundDialog({
   onDone: (text: string) => void | Promise<void>;
   onError: (text: string) => void;
 }) {
-  const [amount, setAmount] = useState(() => centsInput(order.pay_cents));
+  const refundable = order.paid_cents || order.pay_cents;
+  const [amount, setAmount] = useState(() => centsInput(order.paid_cents || order.pay_cents));
   const [channelNo, setChannelNo] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1708,8 +2035,8 @@ function RefundDialog({
       return;
     }
     const cents = Math.round(yuanValue * 100);
-    if (cents > order.pay_cents) {
-      onError(`退款金额不能超过实付金额（${yuan(order.pay_cents)}）`);
+    if (cents > refundable) {
+      onError(`退款金额不能超过实付金额（${yuan(refundable)}）`);
       return;
     }
     if (!note.trim()) {
@@ -1731,8 +2058,8 @@ function RefundDialog({
       <div className="panel cloud-login-card">
         <h2>登记退款</h2>
         <p>
-          订单 {order.order_no} · {order.email} · {order.tier_name} {monthsLabel(order.months)} · 实付 {yuan(order.pay_cents)}。
-          首版没有 API 原路退款，这里只记录退款结果；请先在支付宝完成退款。退款不恢复首购资格。
+          订单 {order.order_no} · {order.email} · {order.tier_name} {monthsLabel(order.months)} · 实付 {yuan(refundable)}。
+          首版没有 API 原路退款，这里只记录退款结果；请先在支付宝完成退款。退款会撤销该订单发放的订阅权益，并重算叠加订阅（普适规则见方案 §4.5）。
         </p>
         <form onSubmit={(e) => void submit(e)}>
           <label className="cloud-login-field">

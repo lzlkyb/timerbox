@@ -306,6 +306,45 @@ describe("会员中心（云端中心概览）", () => {
     expect(dialog.textContent).toContain("云端尚未配置收款码图片");
   });
 
+  it("误付认领：扫描候选并认领后订单进入部分付款，展示待补差金额", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    const now = Math.floor(Date.now() / 1000);
+    backend.membershipClaimCandidates = [
+      {
+        candidate_id: 101,
+        amount_cents: 1000,
+        trans_dt: "2026-12-20 10:00:00",
+        paid_at: now - 30,
+        other_account_masked: "pa***er",
+      },
+    ];
+    await openCloud();
+    await clickIn(host.querySelector("#view-cloud")!, "升级会员");
+    await clickIn(host.querySelector("#view-cloud")!, "订阅 Plus");
+    const dialog = host.querySelector('dialog[open]')!;
+    await clickIn(dialog, "金额付错了？认领误付款");
+    await settle();
+    expect(dialog.textContent).toContain("认领误付流水");
+    expect(dialog.textContent).toContain("¥10");
+    expect(dialog.textContent).toContain("pa***er");
+    // P3：候选不再返回完整交易号，需用户从支付宝账单填写完整交易号或后 8 位
+    await type(dialog.querySelector('input[aria-label="支付宝交易号或后 8 位"]') as HTMLInputElement, "TXN123456789");
+    await clickIn(dialog, "确认认领这笔付款");
+    await settle();
+    expect(calls("claim_membership_order_payment")).toHaveLength(1);
+    expect(argsOf("claim_membership_order_payment").candidateId).toBe(101);
+    expect(argsOf("claim_membership_order_payment").tradeNo).toBe("TXN123456789");
+    expect(dialog.textContent).toContain("还需补差");
+    expect(dialog.textContent).toContain("已认领 ¥10");
+    // 首单应付 1297 分，认领 1000 分后补差 = 剩余 297 + 3 = 300 分
+    expect(dialog.textContent).toContain("¥3");
+    expect(dialog.textContent).not.toContain("订单已过期");
+  });
+
   it("兑换码先预览再确认，确认后提示到账并刷新", async () => {
     loggedIn();
     backend.membershipPlans = plans();
@@ -765,6 +804,102 @@ describe("会员中心（云端中心概览）", () => {
     expect(host.textContent).toContain("已提交付款申诉");
     expect(host.querySelector(".membership-appeals")!.textContent).toContain("2026122022001456151613130888");
   });
+
+  it("已支付订单可处理重复付款：填写交易号后转续费或申请退款", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    const paidAt = Math.floor(Date.now() / 1000) - 3600;
+    backend.membershipOrders = [
+      order({ order_no: "TB000902", status: "paid", paid_at: paidAt, pay_cents: 1297 }),
+    ];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    const now = Math.floor(Date.now() / 1000);
+    backend.membershipClaimCandidates = [
+      {
+        candidate_id: 202,
+        amount_cents: 1297,
+        trans_dt: "2026-12-20 11:00:00",
+        paid_at: now - 600,
+        other_account_masked: "pa***er",
+      },
+    ];
+    await openCloud();
+    await clickIn(host.querySelector("#view-cloud")!, "订单记录");
+    const orders = host.querySelector(".membership-orders")!;
+    expect(orders.textContent).toContain("重复付款处理");
+    await clickIn(orders, "重复付款处理");
+    const dialog = host.querySelector('dialog[open]')!;
+    await clickIn(dialog, "重复付款了？转续费 / 申请退款");
+    await settle();
+    expect(dialog.textContent).toContain("处理重复付款");
+    expect(dialog.textContent).toContain("¥12.97");
+    const input = dialog.querySelector<HTMLInputElement>('input[aria-label="支付宝交易号或后 8 位"]')!;
+    expect(input).not.toBeNull();
+    // 未填交易号时按钮禁用，不发送请求
+    const renewBtn = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("转为续费"),
+    )!;
+    expect(renewBtn.disabled).toBe(true);
+    await type(input, "2026122022001456151613130777");
+    await settle();
+    const refundBtn = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("申请退款"),
+    )!;
+    expect(refundBtn.disabled).toBe(false);
+    await clickIn(dialog, "转为续费");
+    await settle();
+    expect(calls("claim_membership_order_duplicate")).toHaveLength(1);
+    expect(argsOf("claim_membership_order_duplicate")).toMatchObject({
+      orderNo: "TB000902",
+      candidateId: 202,
+      tradeNo: "2026122022001456151613130777",
+      action: "renew",
+    });
+    await settle();
+    expect(host.textContent).toContain("会员权益已到账");
+  });
+
+  it("部分付款超时关闭后展示待退款状态与补差截止时间", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    const now = Math.floor(Date.now() / 1000);
+    backend.membershipOrders = [
+      order({
+        order_no: "TB000903",
+        status: "closed_refund_due",
+        paid_cents: 1000,
+        pay_cents: 1297,
+        remaining_cents: 0,
+        claim_window_ends_at: now + 7 * 86_400,
+      }),
+      order({
+        order_no: "TB000904",
+        status: "partial",
+        paid_cents: 1000,
+        pay_cents: 1297,
+        remaining_cents: 297,
+        topup_cents: 300,
+        topup_expires_at: now + 600,
+        topup_remaining_seconds: 600,
+        partial_deadline: now + 3600,
+        partial_remaining_seconds: 3600,
+        claim_window_ends_at: now + 7 * 86_400,
+      }),
+    ];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await openCloud();
+    await clickIn(host.querySelector("#view-cloud")!, "订单记录");
+    const orders = host.querySelector(".membership-orders")!;
+    expect(orders.textContent).toContain("部分付款已关闭（待退款）");
+    expect(orders.textContent).toContain("待退款 ¥10");
+    // 补差中的订单展示补差截止倒计时
+    await clickIn(orders, "查看 / 补差");
+    const dialog = host.querySelector('dialog[open]')!;
+    expect(dialog.textContent).toContain("补差截止剩余");
+    expect(dialog.textContent).toContain("还需补差");
+  });
 });
 
 describe("管理端会员运营分区", () => {
@@ -1171,6 +1306,74 @@ describe("管理端会员运营分区", () => {
     expect(text).toContain("TBREOPEN0001");
     expect(backend.adminUnmatched[0].status).toBe("linked");
     expect(backend.adminOrders?.some((o) => o.order_no === "TBREOPEN0001" && o.status === "paid")).toBe(true);
+  });
+
+  it("订单与对账：运营任务、退款任务与支付指标可展示并完成处理", async () => {
+    backend.adminOrders = [];
+    backend.adminUnmatched = [];
+    backend.adminAppeals = [];
+    backend.adminDailyClose = [];
+    backend.adminRefunds = [
+      {
+        refund_no: "RF0001", order_no: "TB000950", tenant_id: 2, amount_cents: 1000,
+        channel_refund_no: "", status: "pending", note: "部分付款超时关闭", operator: "system:auto_partial",
+        source: "partial_closed", trade_no: "TXN950", created_at: 1_800_000_000, resolved_at: null,
+      },
+    ];
+    backend.adminOpsTasks = [
+      {
+        id: 7, kind: "refund", ref_no: "RF0001", priority: 1, status: "open",
+        suggestion: "待打款退款 1000 分，请线下转账后标记完成", due_at: 1_800_086_400,
+        created_at: 1_800_000_000, updated_at: 1_800_000_000, resolved_by: "", resolved_at: null,
+      },
+    ];
+    backend.adminBillingMetrics = {
+      unmatched_pending: 2, unmatched_pending_24h: 1, partial_open: 1, closed_refund_due: 1,
+      refunds_pending: 1, refunds_pending_amount_cents: 1000, daily_close_failed: 0,
+      tasks_open: 1, tasks_overdue: 0, paid_orders_24h: 3, unmatched_empty_payer_7d: 0,
+    };
+    await openAdmin();
+    await section("订单与对账");
+    const box = host.querySelector("#cloud-admin-orders")!;
+    expect(box.textContent).toContain("支付健康指标");
+    expect(box.textContent).toContain("待打款退款任务");
+    expect(box.textContent).toContain("已关闭待退款单");
+    expect(box.textContent).toContain("运营任务队列");
+    expect(box.textContent).toContain("部分付款超时关闭");
+    expect(box.textContent).toContain("线下打款与退款记录");
+    const refundRow = [...box.querySelectorAll(".cloud-list-row")].find((r) =>
+      r.textContent?.includes("RF0001 · 订单 TB000950"),
+    )!;
+    expect(refundRow).toBeDefined();
+    expect(refundRow.textContent).toContain("待打款");
+    // 待打款任务：不填说明被本地拦截
+    const refundBtn = [...refundRow.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("标记已打款"),
+    )!;
+    await press(refundBtn, "标记已打款");
+    expect(calls("admin_complete_refund")).toHaveLength(0);
+    expect(host.textContent).toContain("完成退款任务必须填写打款说明或流水号");
+    const refundInputs = [...refundRow.querySelectorAll<HTMLInputElement>("input")];
+    await type(refundInputs[0], "ALI-REFUND-001");
+    await type(refundInputs[1], "支付宝线下转账");
+    await press(refundBtn, "标记已打款");
+    expect(calls("admin_complete_refund")).toHaveLength(1);
+    expect(argsOf("admin_complete_refund")).toMatchObject({
+      refundNo: "RF0001", channelRefundNo: "ALI-REFUND-001", note: "支付宝线下转账",
+    });
+    // 运营任务：填说明后标记已处理
+    const taskRow = [...box.querySelectorAll(".cloud-list-row")].find((r) =>
+      r.textContent?.includes("#7") && r.textContent?.includes("待打款退款"),
+    )!;
+    expect(taskRow).toBeDefined();
+    const noteInput = taskRow.querySelector<HTMLInputElement>('input[aria-label="任务 7 处理说明"]')!;
+    await type(noteInput, "已在支付宝打款");
+    const doneBtn = [...taskRow.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+      b.textContent?.includes("标记已处理"),
+    )!;
+    await press(doneBtn, "标记已处理");
+    expect(calls("admin_done_billing_task")).toHaveLength(1);
+    expect(argsOf("admin_done_billing_task")).toMatchObject({ id: 7, note: "已在支付宝打款" });
   });
 
   it("兑换码分区：生成后只展示一次原码，并列出历史兑换码与批次可停用", async () => {

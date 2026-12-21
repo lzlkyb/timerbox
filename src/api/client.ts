@@ -3,7 +3,7 @@ import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
 import type {
   AgentPage, AgentPlan, AgentSettingsPatch, AgentSettingsView, AgentTestResult, AgentTurn, TaskCreateArgs,
 } from "./agent";
-import type { AdminBillingAppeal, AdminBillingOrder, AdminCodeBatchDetail, AdminDailyClose, AdminMembershipCode, AdminMembershipCodeBatch, AdminUnmatchedTxn, BillingAppeal, RefundEligibility, AppCloudDashboard, AppConfig, BillingOrder, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, CloudQuotaError, MembershipDowngrade, MembershipKeepResult, MembershipNoticePage, MembershipHistoryPage, MembershipPlan, MembershipStatus, ProbeReport, RedeemPreview, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
+import type { AdminBillingAppeal, AdminBillingOrder, AdminCodeBatchDetail, AdminDailyClose, AdminMembershipCode, AdminMembershipCodeBatch, AdminUnmatchedTxn, BillingAppeal, ClaimScanResult, RefundEligibility, AppCloudDashboard, AppConfig, BillingOrder, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, CloudQuotaError, MembershipDowngrade, MembershipKeepResult, MembershipNoticePage, MembershipHistoryPage, MembershipPlan, MembershipStatus, ProbeReport, RedeemPreview, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
 
 export const api = {
   getConfig: async () => {
@@ -218,6 +218,24 @@ export const api = {
     invoke<BillingOrder>("get_membership_order", { orderNo }),
   cancelMembershipOrder: (orderNo: string) =>
     invoke<void>("cancel_membership_order", { orderNo }),
+  scanMembershipOrderClaims: (orderNo: string) =>
+    invoke<ClaimScanResult>("scan_membership_order_claims", { orderNo }),
+  claimMembershipOrderPayment: (orderNo: string, candidateId: number, tradeNo: string) =>
+    invoke<BillingOrder>("claim_membership_order_payment", { orderNo, candidateId, tradeNo }),
+  claimMembershipOrderDuplicate: (
+    orderNo: string,
+    candidateId: number,
+    tradeNo: string,
+    action: import("./types").DuplicateAction,
+  ) =>
+    invoke<BillingOrder>("claim_membership_order_duplicate", {
+      orderNo,
+      candidateId,
+      tradeNo,
+      action,
+    }),
+  refreshMembershipTopup: (orderNo: string) =>
+    invoke<BillingOrder>("refresh_membership_topup", { orderNo }),
   previewRedeemCode: (code: string) => invoke<RedeemPreview>("preview_redeem_code", { code }),
   redeemMembershipCode: (code: string) => invoke<RedeemPreview>("redeem_membership_code", { code }),
   checkCloudQuota: () => invoke<CloudQuotaError | null>("check_cloud_quota"),
@@ -507,6 +525,23 @@ export const api = {
       channelRefundNo,
       note,
     }),
+  adminListRefunds: (status?: string) =>
+    invoke<{ refunds: import("./types").AdminRefund[] }>("admin_list_refunds", { status: status ?? null }),
+  adminCompleteRefund: (refundNo: string, channelRefundNo: string, note: string) =>
+    invoke<{ ok: boolean }>("admin_complete_refund", { refundNo, channelRefundNo, note }),
+  adminListBillingTasks: (status?: string) =>
+    invoke<{ tasks: import("./types").AdminOpsTask[] }>("admin_list_billing_tasks", { status: status ?? null }),
+  adminDoneBillingTask: (id: number, note: string) =>
+    invoke<{ ok: boolean }>("admin_done_billing_task", { id, note }),
+  adminBillingMetrics: () => invoke<import("./types").BillingOpsMetrics>("admin_billing_metrics"),
+  adminListOrderPayments: (orderNo: string) =>
+    invoke<{ payments: import("./types").AdminOrderPayment[] }>("admin_order_payments", { orderNo }),
+  adminClosePartialOrder: (orderNo: string, note: string) =>
+    invoke<{ ok: boolean }>("admin_close_partial_order", { orderNo, note }),
+  adminSettlePartialOrder: (orderNo: string, tradeNo: string, note: string) =>
+    invoke<{ ok: boolean }>("admin_settle_partial_order", { orderNo, tradeNo, note }),
+  adminRevokeClaimOrder: (orderNo: string, note: string) =>
+    invoke<{ ok: boolean }>("admin_revoke_claim_order", { orderNo, note }),
   adminListBillingAppeals: (status?: string) =>
     invoke<{ appeals: AdminBillingAppeal[] }>("admin_list_billing_appeals", { status: status ?? null }),
   adminApproveBillingAppeal: (

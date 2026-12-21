@@ -12,7 +12,7 @@ import {
   Ticket,
   X,
 } from "lucide-react";
-import { api, type BillingAppeal, type BillingOrder, type MembershipDowngrade, type MembershipEvent, type MembershipNotice, type MembershipPlan, type MembershipStatus, type MyCompensation, type RedeemPreview } from "../../api";
+import { api, type BillingAppeal, type BillingOrder, type ClaimCandidate, type MembershipDowngrade, type MembershipEvent, type MembershipNotice, type MembershipPlan, type MembershipStatus, type MyCompensation, type RedeemPreview } from "../../api";
 import BaseDialog from "../../BaseDialog";
 import {
   clock,
@@ -23,6 +23,8 @@ import {
   fmtDateTime,
   membershipSource,
   monthsLabel,
+  orderClaimable,
+  orderDuplicateClaimable,
   orderPending,
   orderStatusLabel,
   periodOf,
@@ -549,9 +551,12 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
           onPaid={() => void orderPaid(dialog.order)}
           busy={busyKey === "cancel-" + dialog.order.order_no}
           onPaidChange={() => void loadStatus()}
+          onOrderUpdate={(fresh) => {
+            setOrders((list) => list.map((o) => (o.order_no === fresh.order_no ? fresh : o)));
+          }}
           onExpired={(fresh) => {
             setOrders((list) => list.map((o) => (o.order_no === fresh.order_no ? fresh : o)));
-            show("订单已过期，请重新下单");
+            show("订单已过期，请重新下单；如已误付，可在订单中认领误付款");
           }}
           onAppeal={() => setDialog({ kind: "appeal", appeal: { kind: "not_credited", order: dialog.order } })}
         />
@@ -814,7 +819,7 @@ function PlanCompare({
           <div><dt>怎么续费？</dt><dd>预付到期不自动扣款；到期前 7 天起在云端中心与通知记录提醒，由你主动续费。续费从当前有效期末顺延，过期后从支付确认时刻起算。</dd></div>
           <div><dt>到期会怎样？</dt><dd>回落到 Free：1 个云端任务 / 3 个账号 / 30 次每日执行。超出上限的云端任务会暂停并让你选择保留项，配置与凭据保留 30 天，不静默删除。</dd></div>
           <div><dt>怎么退款？</dt><dd>购买后 7 天内、未产生云端执行可申请人工退款，全额退；首版不提供票据。退款不恢复首购资格。</dd></div>
-          <div><dt>怎么付款？</dt><dd>支付宝扫码，按订单页显示的金额付款（含几分钱唯一偏移）；服务端查账到账后自动开通，通常 1–2 分钟，最晚 10 分钟。</dd></div>
+          <div><dt>怎么付款？</dt><dd>支付宝扫码，按订单页显示的金额付款（含几分钱唯一偏移）；订单 10 分钟内有效，服务端查账到账后自动开通，通常 1–2 分钟到账。请在有效期内付款，超时请勿重复支付，可关闭后重新下单或提交申诉。</dd></div>
         </dl>
       )}
       {active && currentTier !== "free" && (
@@ -933,26 +938,42 @@ function OrdersTable({
             <tbody>
               {orders.map((o) => {
                 const pending = orderPending(o, now);
+                const claimable = orderClaimable(o, now);
+                const duplicateClaimable = orderDuplicateClaimable(o, now);
                 const label = o.status === "pending" && !pending ? "已过期" : orderStatusLabel(o.status);
-                const badge = o.status === "paid" ? "ok" : pending ? "warn" : "";
+                const badge = o.status === "paid" ? "ok" : pending || o.status === "partial" || o.status === "closed_refund_due" ? "warn" : "";
                 return (
                   <tr key={o.order_no}>
                     <td><code>{o.order_no}</code></td>
                     <td>{tierName(o.tier)} {tierSub(o.tier)}</td>
                     <td>{monthsLabel(o.months)}</td>
-                    <td>{yuan(o.pay_cents)}{o.price_kind === "first" ? <span className="tag tag-warn">首购</span> : null}</td>
+                    <td>
+                      {o.status === "partial"
+                        ? <>已认领 {yuan(o.paid_cents ?? 0)} / 应付 {yuan(o.pay_cents)}</>
+                        : yuan(o.pay_cents)}
+                      {o.price_kind === "first" ? <span className="tag tag-warn">首购</span> : null}
+                    </td>
                     <td><span className={"secondary-badge " + badge}>{label}</span></td>
                     <td>{fmtDateTime(o.created_at)}</td>
                     <td>
-                      {pending && (
+                      {(pending || (["partial", "expired", "cancelled"].includes(o.status) && claimable)) && (
                         <span className="membership-row-actions">
-                          <button className="btn btn-ghost btn-sm" type="button" onClick={() => onReopen(o)}>继续支付</button>
-                          <button className="btn btn-ghost btn-sm" type="button" disabled={busyKey === "cancel-" + o.order_no} onClick={() => onCancel(o.order_no)}>关闭</button>
+                          <button className="btn btn-ghost btn-sm" type="button" onClick={() => onReopen(o)}>
+                            {o.status === "partial" ? "查看 / 补差" : pending ? "继续支付" : "认领误付款"}
+                          </button>
+                          {pending && (
+                            <button className="btn btn-ghost btn-sm" type="button" disabled={busyKey === "cancel-" + o.order_no} onClick={() => onCancel(o.order_no)}>关闭</button>
+                          )}
                         </span>
                       )}
                       {o.status === "paid" && (
                         <span className="membership-row-actions">
-                          <span className="muted">实付 {yuan(o.pay_cents)}</span>
+                          <span className="muted">实付 {yuan(o.paid_cents ?? o.pay_cents)}</span>
+                          {duplicateClaimable && (
+                            <button className="btn btn-ghost btn-sm" type="button" onClick={() => onReopen(o)}>
+                              重复付款处理
+                            </button>
+                          )}
                           {pendingByOrder.has(o.order_no) ? (
                             <span className="tag tag-warn">退款申请处理中</span>
                           ) : (
@@ -965,6 +986,9 @@ function OrdersTable({
                             </button>
                           )}
                         </span>
+                      )}
+                      {o.status === "closed_refund_due" && (
+                        <span className="muted">待退款 {yuan(o.paid_cents ?? 0)}</span>
                       )}
                     </td>
                   </tr>
@@ -1153,6 +1177,7 @@ function PayDialog({
   onCloseOrder,
   onPaid,
   onPaidChange,
+  onOrderUpdate,
   onExpired,
   onAppeal,
 }: {
@@ -1163,6 +1188,7 @@ function PayDialog({
   onCloseOrder: () => void;
   onPaid: () => void;
   onPaidChange: () => void;
+  onOrderUpdate: (fresh: BillingOrder) => void;
   onExpired: (fresh: BillingOrder) => void;
   onAppeal: () => void;
 }) {
@@ -1172,14 +1198,27 @@ function PayDialog({
   const [checking, setChecking] = useState(false);
   const [pollError, setPollError] = useState("");
   const [fresh, setFresh] = useState<BillingOrder>(order);
+  const [claimOpen, setClaimOpen] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState("");
+  const [candidates, setCandidates] = useState<ClaimCandidate[]>([]);
+  const [pickedId, setPickedId] = useState<number | null>(null);
+  const [tradeInput, setTradeInput] = useState("");
+  const [claiming, setClaiming] = useState(false);
+  const [duplicating, setDuplicating] = useState<"" | "renew" | "refund">("");
+  const [claimError, setClaimError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const [notice, setNotice] = useState("");
   const done = useRef(false);
   const expiredHandled = useRef(false);
   // 父组件每次重渲染都会传新的内联回调；放进 ref 里，轮询定时器只跟订单号绑定，
   // 不会因为父组件 state 变化被反复清理重启（否则到账确认会被推迟、等待计数会跳变）
   const paidRef = useRef(onPaid);
   const expiredRef = useRef(onExpired);
+  const updateRef = useRef(onOrderUpdate);
   paidRef.current = onPaid;
   expiredRef.current = onExpired;
+  updateRef.current = onOrderUpdate;
 
   // 每秒刷新剩余时间
   useEffect(() => {
@@ -1187,9 +1226,25 @@ function PayDialog({
     return () => window.clearInterval(t);
   }, []);
 
-  const remaining = Math.max(0, fresh.expires_at - now);
-  const expired = fresh.status !== "pending" || remaining <= 0;
-  const timedOut = remaining <= 0;
+  const remaining = fresh.status === "pending" ? Math.max(0, fresh.expires_at - now) : 0;
+  const topupRemaining =
+    fresh.status === "partial" ? Math.max(0, (fresh.topup_expires_at ?? 0) - now) : 0;
+  const claimWindowEnd = fresh.claim_window_ends_at ?? fresh.expires_at + 7 * 86_400;
+  const claimWindowLeft = Math.max(0, claimWindowEnd - now);
+  const claimable = orderClaimable(fresh, now);
+  const duplicateClaimable = orderDuplicateClaimable(fresh, now);
+  const timedOut = fresh.status === "pending" && remaining <= 0;
+  const partialQuoteExpired = fresh.status === "partial" && topupRemaining <= 0;
+  const partialDeadlineOver =
+    fresh.status === "partial" && fresh.partial_deadline != null && fresh.partial_deadline <= now;
+  const partialDeadlineLeft =
+    fresh.status === "partial"
+      ? fresh.partial_deadline != null
+        ? Math.max(0, fresh.partial_deadline - now)
+        : Math.max(0, fresh.partial_remaining_seconds ?? 0)
+      : 0;
+  const payable = fresh.status === "pending" || (fresh.status === "partial" && !partialDeadlineOver);
+  const canClose = fresh.status === "pending" && remaining > 0;
 
   // 2.5 秒轮询一次订单状态；到账/过期/关闭由服务端状态驱动
   useEffect(() => {
@@ -1202,10 +1257,14 @@ function PayDialog({
         if (cancelled || done.current) return;
         setPollError("");
         setFresh(next);
+        updateRef.current(next);
         if (next.status === "paid") {
           done.current = true;
           paidRef.current();
-        } else if ((next.status === "expired" || next.status === "cancelled") && !expiredHandled.current) {
+        } else if (
+          ["expired", "cancelled", "refunded", "closed_refund_due"].includes(next.status) &&
+          !expiredHandled.current
+        ) {
           expiredHandled.current = true;
           expiredRef.current(next);
         }
@@ -1232,7 +1291,7 @@ function PayDialog({
         if (next.status === "paid") {
           done.current = true;
           paidRef.current();
-        } else if (next.status === "expired" || next.status === "cancelled") {
+        } else if (["expired", "cancelled", "closed_refund_due"].includes(next.status)) {
           expiredHandled.current = true;
           expiredRef.current(next);
         }
@@ -1246,12 +1305,13 @@ function PayDialog({
     try {
       const next = await api.getMembershipOrder(order.order_no);
       setFresh(next);
+      updateRef.current(next);
       setPollError("");
       setWaited(0);
       if (next.status === "paid") {
         done.current = true;
         onPaid();
-      } else if (next.status === "expired" || next.status === "cancelled") {
+      } else if (["expired", "cancelled", "closed_refund_due"].includes(next.status)) {
         expiredHandled.current = true;
         onExpired(next);
       } else {
@@ -1264,8 +1324,93 @@ function PayDialog({
     }
   }
 
+  async function runScan() {
+    if (scanning) return;
+    setScanning(true);
+    setScanError("");
+    setClaimError("");
+    try {
+      const r = await api.scanMembershipOrderClaims(order.order_no);
+      const list = r.candidates ?? [];
+      setCandidates(list);
+      setPickedId(list.length === 1 ? list[0].candidate_id : null);
+      setTradeInput("");
+    } catch (e) {
+      setScanError(String(e));
+      setCandidates([]);
+      setPickedId(null);
+      setTradeInput("");
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function confirmClaim() {
+    const credential = tradeInput.trim();
+    if (claiming || pickedId == null || credential.length < 8) return;
+    setClaiming(true);
+    setClaimError("");
+    try {
+      const next = await api.claimMembershipOrderPayment(order.order_no, pickedId, credential);
+      setFresh(next);
+      updateRef.current(next);
+      setWaited(0);
+      if (next.status === "paid") {
+        done.current = true;
+        onPaid();
+        return;
+      }
+      setClaimOpen(false);
+      setNotice(`已认领 ${yuan(next.paid_cents ?? 0)}，还需补差 ${yuan(next.topup_cents ?? 0)}`);
+    } catch (e) {
+      setClaimError(String(e));
+    } finally {
+      setClaiming(false);
+    }
+  }
+
+  async function confirmDuplicate(action: "renew" | "refund") {
+    const credential = tradeInput.trim();
+    if (duplicating || pickedId == null || credential.length < 8) return;
+    setDuplicating(action);
+    setClaimError("");
+    try {
+      const next = await api.claimMembershipOrderDuplicate(order.order_no, pickedId, credential, action);
+      setFresh(next);
+      updateRef.current(next);
+      setClaimOpen(false);
+      if (action === "renew") {
+        onPaid();
+      } else {
+        setNotice("已登记重复付款退款申请，管理员核对后会线下打款到原支付宝");
+      }
+    } catch (e) {
+      setClaimError(String(e));
+    } finally {
+      setDuplicating("");
+    }
+  }
+
+  async function refreshQuote() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setClaimError("");
+    try {
+      const next = await api.refreshMembershipTopup(order.order_no);
+      setFresh(next);
+      updateRef.current(next);
+      setWaited(0);
+      setNotice(`已刷新补差金额：${yuan(next.topup_cents ?? 0)}`);
+    } catch (e) {
+      setClaimError(String(e));
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   async function copy() {
-    const text = (fresh.pay_cents / 100).toFixed(2);
+    const cents = fresh.status === "partial" ? (fresh.topup_cents ?? 0) : fresh.pay_cents;
+    const text = (cents / 100).toFixed(2);
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -1278,6 +1423,13 @@ function PayDialog({
   const target = projectedEnd(status.current_period_end, fresh.months);
   const qr = status.alipay_qr || "";
   const diff = fresh.pay_cents - fresh.list_price_cents;
+  const isPartial = fresh.status === "partial";
+  const isPaid = fresh.status === "paid";
+  const amountCents = isPartial ? (fresh.topup_cents ?? 0) : fresh.pay_cents;
+  const paidCents = fresh.paid_cents ?? 0;
+  const remainingCents = fresh.remaining_cents ?? Math.max(0, fresh.pay_cents - paidCents);
+  const topupDiff = Math.max(0, (fresh.topup_cents ?? 0) - remainingCents);
+  const windowOver = claimWindowLeft <= 0;
 
   return (
     <BaseDialog className="location-dialog membership-pay-dialog" aria-label="订单支付" onDismiss={onDismiss}>
@@ -1302,21 +1454,142 @@ function PayDialog({
           </div>
           <div className="membership-pay-info">
             <div className="membership-amount">
-              <span>本单应付</span>
-              <strong>{yuan(fresh.pay_cents)}</strong>
+              <span>{isPartial ? "还需补差" : "本单应付"}</span>
+              <strong>{yuan(amountCents)}</strong>
               <button className="btn btn-ghost btn-sm" type="button" onClick={() => void copy()}>
-                {copied ? <Check size={14} /> : <Copy size={14} />}{copied ? "已复制金额" : "复制金额"}
+                {copied ? <Check size={14} /> : <Copy size={14} />}{copied ? "已复制金额" : isPartial ? "复制补差金额" : "复制金额"}
               </button>
             </div>
+            {isPartial && (
+              <p className="membership-pay-claimed">
+                已认领 <strong>{yuan(paidCents)}</strong> · 订单应付 {yuan(fresh.pay_cents)} · 还需补差 {yuan(remainingCents)}（另含识别尾差 {yuan(topupDiff)}）
+              </p>
+            )}
             <p className="membership-pay-warn">
               <CircleAlert size={15} aria-hidden="true" />
-              必须按显示金额付款。末尾几分钱是本订单的唯一标识，多付、少付或扫旧码会进入人工核对，不会自动开通。
+              {isPartial
+                ? "已认领的误付款已登记，请按上方补差金额付款。末尾几分钱是本次补差的唯一标识；补差金额 24 小时内有效，过期请刷新，超过补差截止时间会自动关闭并登记退款。补差付款账号需与原认领流水一致才会自动开通。"
+                : "必须按显示金额付款。末尾几分钱是本订单的唯一标识，多付、少付或扫旧码不会自动开通；金额付错或多付不超过 0.99 元，可在下方认领误付款。"}
             </p>
+            {(claimable || duplicateClaimable) && (
+              <button
+                className="secondary-link membership-claim-entry"
+                type="button"
+                onClick={() => {
+                  setClaimOpen(true);
+                  void runScan();
+                }}
+              >
+                {isPaid
+                  ? "重复付款了？转续费 / 申请退款"
+                  : isPartial
+                    ? "再认领一笔误付流水"
+                    : "金额付错了？认领误付款"}
+              </button>
+            )}
+            {claimOpen && (
+              <div className="membership-claim-panel">
+                <div className="membership-claim-head">
+                  <strong>{isPaid ? "处理重复付款" : "认领误付流水"}</strong>
+                  <span>
+                    {isPaid
+                      ? "仅显示订单到账后 7 天内未匹配、与本单金额相差不超过 0.99 元的付款；转续费按同档常规价开通，首购特价单只能申请退款"
+                      : "仅显示订单有效期内未匹配的付款；认领金额不超过剩余应付 + 0.99 元；须填写支付宝账单里的交易号（完整或后 8 位）"}
+                  </span>
+                </div>
+                {scanning ? (
+                  <p className="membership-claim-empty"><RefreshCw size={14} className="membership-spin" /> 正在扫描可认领流水…</p>
+                ) : scanError ? (
+                  <p className="is-error" role="alert">{scanError}</p>
+                ) : candidates.length === 0 ? (
+                  <p className="membership-claim-empty">
+                    {isPaid
+                      ? "没有找到重复付款流水。如确认重复付款，可提交申诉由管理员核对。"
+                      : "没有找到可认领的流水。确认已用本人支付宝付款后，可提交申诉由管理员核对。"}
+                  </p>
+                ) : (
+                  <ul className="membership-claim-list">
+                    {candidates.map((c) => (
+                      <li key={c.candidate_id}>
+                        <label>
+                          <input
+                            type="radio"
+                            name="claim-candidate"
+                            checked={pickedId === c.candidate_id}
+                            onChange={() => setPickedId(c.candidate_id)}
+                          />
+                          <span>
+                            <strong>{yuan(c.amount_cents)}</strong> · {fmtDateTime(c.paid_at)}
+                            {c.other_account_masked ? ` · 付款账号 ${c.other_account_masked}` : ""}
+                          </span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {candidates.length > 0 && (
+                  <label className="membership-claim-credential">
+                    <span>支付宝交易号（完整交易号或后 8 位）</span>
+                    <input
+                      value={tradeInput}
+                      onChange={(e) => setTradeInput(e.target.value)}
+                      placeholder="如 20261221220014… 或后 8 位"
+                      autoComplete="off"
+                      aria-label="支付宝交易号或后 8 位"
+                    />
+                    <small className="muted">请打开支付宝账单复制交易号；只填完整交易号或后 8 位，用于防止误认领他人付款。</small>
+                  </label>
+                )}
+                {claimError && <p className="is-error" role="alert">{claimError}</p>}
+                <div className="cloud-access-actions">
+                  <button className="btn btn-ghost btn-sm" type="button" onClick={() => void runScan()} disabled={scanning || !!duplicating || claiming}>重新扫描</button>
+                  {isPaid ? (
+                    <>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        type="button"
+                        onClick={() => void confirmDuplicate("renew")}
+                        disabled={pickedId == null || tradeInput.trim().length < 8 || !!duplicating || claiming}
+                      >
+                        {duplicating === "renew" ? "处理中…" : "转为续费"}
+                      </button>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        type="button"
+                        onClick={() => void confirmDuplicate("refund")}
+                        disabled={pickedId == null || tradeInput.trim().length < 8 || !!duplicating || claiming}
+                      >
+                        {duplicating === "refund" ? "提交中…" : "申请退款"}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      className="btn btn-primary btn-sm"
+                      type="button"
+                      onClick={() => void confirmClaim()}
+                      disabled={pickedId == null || tradeInput.trim().length < 8 || claiming || !!duplicating}
+                    >
+                      {claiming ? "认领中…" : "确认认领这笔付款"}
+                    </button>
+                  )}
+                  <button className="btn btn-ghost btn-sm" type="button" onClick={() => setClaimOpen(false)}>收起</button>
+                </div>
+              </div>
+            )}
+            {notice && <p className="membership-claim-note" role="status">{notice}</p>}
             <dl>
               <div><dt>套餐</dt><dd>{fresh.tier_name}（{fresh.tier_subtitle}）</dd></div>
               <div><dt>时长</dt><dd>{monthsLabel(fresh.months)}</dd></div>
               <div><dt>牌价</dt><dd>{fresh.price_kind === "first" ? `首购 ${yuan(fresh.list_price_cents)}` : yuan(fresh.list_price_cents)}</dd></div>
-              <div><dt>含识别尾差</dt><dd>+{yuan(Math.max(0, diff))}（用于唯一匹配到账）</dd></div>
+              {isPartial ? (
+                <>
+                  <div><dt>已认领</dt><dd>{yuan(paidCents)}</dd></div>
+                  <div><dt>还需补差</dt><dd>{yuan(remainingCents)}</dd></div>
+                  <div><dt>补差含识别尾差</dt><dd>+{yuan(topupDiff)}（用于唯一匹配到账）</dd></div>
+                </>
+              ) : (
+                <div><dt>含识别尾差</dt><dd>+{yuan(Math.max(0, diff))}（用于唯一匹配到账）</dd></div>
+              )}
               <div>
                 <dt>预计到期</dt>
                 <dd>{fmtDateTime(target)}</dd>
@@ -1327,26 +1600,65 @@ function PayDialog({
         </div>
         <div className="membership-pay-status" role="status">
           <div>
-            {waited < 3 ? (
+            {fresh.status === "paid" ? (
+              <><Check size={15} aria-hidden="true" /><span>支付成功，会员权益已到账{duplicateClaimable ? "；如重复付款可在下方处理" : ""}</span></>
+            ) : isPartial ? (
+              partialDeadlineOver ? (
+                <><CircleAlert size={15} aria-hidden="true" /><span>已超过补差截止时间，订单将自动关闭并登记退款；如有疑问请提交申诉</span></>
+              ) : partialQuoteExpired ? (
+                <><CircleAlert size={15} aria-hidden="true" /><span>{windowOver ? "补差已超过认领时限，请提交申诉" : "补差金额已过期，请刷新后按新金额付款"}</span></>
+              ) : (
+                <><RefreshCw size={15} aria-hidden="true" className="membership-spin" /><span>已认领 {yuan(paidCents)}，还需补差 {yuan(amountCents)}；付款后自动开通</span></>
+              )
+            ) : fresh.status === "closed_refund_due" ? (
+              <><CircleAlert size={15} aria-hidden="true" /><span>部分付款已超时关闭，已登记待退款（{yuan(paidCents)}），管理员核对后会线下打款到原支付宝</span></>
+            ) : timedOut || ["expired", "cancelled", "refunded"].includes(fresh.status) ? (
+              <><CircleAlert size={15} aria-hidden="true" /><span>{claimable ? "订单已过期，如已误付可认领误付款" : "订单已过期，请重新下单或提交申诉"}</span></>
+            ) : waited < 3 ? (
               <><Clock3 size={15} aria-hidden="true" /><span>正在确认付款… 请用支付宝扫码支付，付款后自动到账 {yuan(fresh.pay_cents)}</span></>
             ) : (
-              <><RefreshCw size={15} aria-hidden="true" className="membership-spin" /><span>正在确认付款… 已等待 {waited} 秒，通常 1–2 分钟到账，最晚 10 分钟</span></>
+              <><RefreshCw size={15} aria-hidden="true" className="membership-spin" /><span>正在确认付款… 已等待 {waited} 秒，通常 1–2 分钟到账；订单 10 分钟内有效，超时请勿重复支付</span></>
             )}
           </div>
           <span className="membership-pay-timer">
-            {expired ? "订单已过期" : `订单剩余 ${clock(remaining)}`}
+            {isPartial
+              ? partialDeadlineOver
+                ? "已过补差截止"
+                : partialDeadlineLeft > 0
+                  ? `补差截止剩余 ${clock(partialDeadlineLeft)}`
+                  : topupRemaining > 0
+                    ? `补差剩余 ${clock(topupRemaining)}`
+                    : "补差金额已过期"
+              : fresh.status === "pending" && remaining > 0 ? `订单剩余 ${clock(remaining)}`
+              : fresh.status === "paid" ? "已支付"
+              : fresh.status === "closed_refund_due" ? "待退款"
+              : "订单已过期"}
           </span>
         </div>
         <footer className="membership-pay-foot">
           <p>
-            已付款但没到账？提供支付宝交易号或付款时间，由管理员人工核对。
+            {isPartial
+              ? `已认领 ${yuan(paidCents)} 会保留在订单明细；补差到账后自动开通，超过补差截止时间未补齐会自动关闭并登记退款，也可提交申诉由管理员核对。`
+              : fresh.status === "closed_refund_due"
+                ? "订单已关闭等待退款；退款完成后状态会更新为已退款。"
+                : "已付款但没到账？提供支付宝交易号或付款时间，由管理员人工核对。"}
             {pollError && <span className="is-error"> · 查询失败：{pollError}</span>}
           </p>
           <div className="cloud-access-actions">
-            <button className="btn btn-ghost" type="button" onClick={onCloseOrder} disabled={busy || expired}>
+            {partialQuoteExpired && !windowOver && !partialDeadlineOver && (
+              <button className="btn btn-primary" type="button" onClick={() => void refreshQuote()} disabled={refreshing}>
+                {refreshing ? "刷新中…" : "刷新补差金额"}
+              </button>
+            )}
+            <button className="btn btn-ghost" type="button" onClick={onCloseOrder} disabled={busy || !canClose}>
               {busy ? "关闭中…" : "关闭订单"}
             </button>
-            <button className="btn btn-primary" type="button" onClick={() => void checkNow()} disabled={checking || expired}>
+            <button
+              className={partialQuoteExpired && !windowOver && !partialDeadlineOver ? "btn btn-ghost" : "btn btn-primary"}
+              type="button"
+              onClick={() => void checkNow()}
+              disabled={checking || !payable || timedOut || partialQuoteExpired || windowOver || partialDeadlineOver}
+            >
               {checking ? "查询中…" : "我已完成付款"}
             </button>
             <button className="btn btn-ghost" type="button" onClick={onAppeal}>

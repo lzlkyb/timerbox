@@ -1,8 +1,9 @@
-//! 独立日终对账（方案 §6.4）：每天核对前一个自然日，检查是否存在漏匹配流水与未结算订单。
+//! 独立日终对账（方案 §6.4 / P3-2）：每天核对前一个自然日，检查是否存在漏匹配流水与未结算订单。
 //!
-//! 与 `billing::reconcile_once`（只在存在 pending 订单时查账）分开：日终对账每天固定对
-//! 前一日完整查一次账务明细，即使没有待支付订单；结果写入 `billing_daily_closes`
-//! （按日主键幂等，一天只记一次），有异常时写告警日志与审计，管理端可查看最近记录。
+//! - 失败可重试：查账失败记录 `status = 'failed'` 并累计 `attempts`，`run_if_due` 每次 tick 重试；
+//! - 漏天可补跑：从昨日往前直到遇到已完成/跳过的日期，缺失或失败的日期按顺序补跑（最多 31 天）；
+//! - 匹配走 `billing::process_transaction`（按到账时间 7 天回溯），所以日终能真正补结算前一日漏单；
+//! - 结果写入 `billing_daily_closes`（按日主键幂等），有异常写告警与审计。
 
 use anyhow::Result;
 use serde::Serialize;
@@ -14,6 +15,8 @@ use crate::quota;
 
 /// 日终对账在零点后多久才执行（给前一日最后一笔流水与查账落库留时间）。
 pub const GRACE_SECS: i64 = 300;
+/// 最多自动补跑/重试多少天。
+pub const MAX_BACKFILL_DAYS: usize = 31;
 
 /// 一条日终核对记录。
 #[derive(Debug, Clone, sqlx::FromRow, Serialize)]
@@ -29,8 +32,14 @@ pub struct DailyClose {
     pub alipay_checked: bool,
     /// 异常摘要（换行分隔），空串表示无异常。
     pub alerts: String,
+    pub attempts: i64,
+    /// done | failed | skipped
+    pub status: String,
     pub created_at: i64,
 }
+
+const CLOSE_COLUMNS: &str = "day, checked_at, fetched, paid, unmatched, pending_orders, \
+     unsettled_paid, open_unmatched, alipay_checked, alerts, attempts, status, created_at";
 
 /// 「前一日」窗口 `[start, end)` 与对应的北京时间日期。
 pub async fn previous_day_window(pool: &SqlitePool, now: i64) -> Result<(String, i64, i64)> {
@@ -48,31 +57,56 @@ pub async fn previous_day_window(pool: &SqlitePool, now: i64) -> Result<(String,
     Ok((day, prev_start, prev_end))
 }
 
-/// 需求调度：过了零点宽限期、前一日还没有核对记录时执行一次日终对账。
-/// 返回本次新写入的记录（已核对过或未到时间返回 `None`）。
+/// 需求调度：过了零点宽限期后，从昨日往前收集所有待重试（failed）或缺失的日期并顺序补跑；
+/// 遇到已完成/跳过的日期即停止（连续历史基线）。返回最后写入的一条记录。
 pub async fn run_if_due(
     pool: &SqlitePool,
     cfg: Option<&AlipayConfig>,
     now: i64,
 ) -> Result<Option<DailyClose>> {
-    let (day, start, end) = previous_day_window(pool, now).await?;
+    let (day, _start, end) = previous_day_window(pool, now).await?;
     if day.is_empty() || now < end + GRACE_SECS {
         return Ok(None);
     }
-    let exists: Option<(String,)> =
-        sqlx::query_as("SELECT day FROM billing_daily_closes WHERE day = ?")
-            .bind(&day)
-            .fetch_optional(pool)
-            .await?;
-    if exists.is_some() {
-        return Ok(None);
+    let mut pending: Vec<(String, i64, i64)> = Vec::new();
+    let mut cursor = now;
+    for _ in 0..MAX_BACKFILL_DAYS {
+        let (d, s, e) = previous_day_window(pool, cursor).await?;
+        if d.is_empty() {
+            break;
+        }
+        let row: Option<(String, i64)> =
+            sqlx::query_as("SELECT status, alipay_checked FROM billing_daily_closes WHERE day = ?")
+                .bind(&d)
+                .fetch_optional(pool)
+                .await?;
+        match row {
+            Some((status, checked)) if checked != 0 || status == "skipped" => break,
+            Some(_) => pending.push((d, s, e)),
+            None => {
+                let older: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM billing_daily_closes WHERE day < ?")
+                        .bind(&d)
+                        .fetch_one(pool)
+                        .await?;
+                pending.push((d, s, e));
+                // 没有更早的记录说明已到历史起点，不再往前补
+                if older == 0 {
+                    break;
+                }
+            }
+        }
+        cursor = s - 1;
     }
-    run_for_day(pool, cfg, &day, start, end, now)
-        .await
-        .map(Some)
+    pending.reverse();
+    let mut last = None;
+    for (d, s, e) in pending {
+        last = Some(run_for_day(pool, cfg, &d, s, e, now).await?);
+    }
+    Ok(last)
 }
 
-/// 对指定日 `[start, end)` 执行一次日终对账并记录结果。
+/// 对指定日 `[start, end)` 执行一次日终对账并记录结果；已成功或跳过的日期直接返回原记录。
 pub async fn run_for_day(
     pool: &SqlitePool,
     cfg: Option<&AlipayConfig>,
@@ -81,23 +115,24 @@ pub async fn run_for_day(
     end: i64,
     now: i64,
 ) -> Result<DailyClose> {
-    // 先占位（按 day 主键幂等），已有记录直接返回原结果，避免并发重复查账
-    let existing: Option<DailyClose> = sqlx::query_as(
-        "SELECT day, checked_at, fetched, paid, unmatched, pending_orders, unsettled_paid, \
-                open_unmatched, alipay_checked, alerts, created_at \
-         FROM billing_daily_closes WHERE day = ?",
-    )
+    let existing: Option<DailyClose> = sqlx::query_as(&format!(
+        "SELECT {CLOSE_COLUMNS} FROM billing_daily_closes WHERE day = ?"
+    ))
     .bind(day)
     .fetch_optional(pool)
     .await?;
-    if let Some(row) = existing {
-        return Ok(row);
+    if let Some(row) = &existing
+        && (row.alipay_checked || row.status == "skipped")
+    {
+        return Ok(row.clone());
     }
+    let attempts = existing.as_ref().map(|r| r.attempts).unwrap_or(0) + 1;
 
     let mut fetched = 0_i64;
     let mut paid = 0_i64;
     let mut unmatched = 0_i64;
     let mut alipay_checked = false;
+    let mut status = "done";
     let mut alerts: Vec<String> = Vec::new();
 
     // 1. 对前一日完整查账一次（不依赖是否有 pending 订单）
@@ -120,11 +155,13 @@ pub async fn run_for_day(
                     }
                 }
                 Err(e) => {
-                    alerts.push(format!("支付宝日终查账失败：{e}"));
+                    status = "failed";
+                    alerts.push(format!("支付宝日终查账失败（第 {attempts} 次）：{e}"));
                 }
             }
         }
         None => {
+            status = "skipped";
             alerts.push("未配置支付宝查账参数，仅完成数据库侧核对".to_string());
         }
     }
@@ -139,6 +176,20 @@ pub async fn run_for_day(
     if pending_orders > 0 {
         alerts.push(format!(
             "{pending_orders} 笔 {day} 及以前创建的订单仍未关闭（待支付或过期未清理）"
+        ));
+    }
+
+    // 2b. 前一日及以前创建、仍处于部分付款（partial）或关闭待退款的订单
+    let (partial_orders,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM billing_orders \
+         WHERE status IN ('partial','closed_refund_due') AND created_at < ?",
+    )
+    .bind(end)
+    .fetch_one(pool)
+    .await?;
+    if partial_orders > 0 {
+        alerts.push(format!(
+            "{partial_orders} 笔 {day} 及以前创建的订单仍为部分付款/待退款，请核对补差或退款任务"
         ));
     }
 
@@ -172,10 +223,17 @@ pub async fn run_for_day(
     }
 
     let alert_text = alerts.join("\n");
-    let inserted = sqlx::query(
-        "INSERT OR IGNORE INTO billing_daily_closes \
-         (day, checked_at, fetched, paid, unmatched, pending_orders, unsettled_paid, open_unmatched, alipay_checked, alerts, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    sqlx::query(
+        "INSERT INTO billing_daily_closes \
+         (day, checked_at, fetched, paid, unmatched, pending_orders, unsettled_paid, open_unmatched, \
+          alipay_checked, alerts, attempts, status, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(day) DO UPDATE SET \
+           checked_at = excluded.checked_at, fetched = excluded.fetched, paid = excluded.paid, \
+           unmatched = excluded.unmatched, pending_orders = excluded.pending_orders, \
+           unsettled_paid = excluded.unsettled_paid, open_unmatched = excluded.open_unmatched, \
+           alipay_checked = excluded.alipay_checked, alerts = excluded.alerts, \
+           attempts = excluded.attempts, status = excluded.status",
     )
     .bind(day)
     .bind(now)
@@ -187,37 +245,28 @@ pub async fn run_for_day(
     .bind(open_unmatched)
     .bind(alipay_checked)
     .bind(&alert_text)
+    .bind(attempts)
+    .bind(status)
     .bind(now)
     .execute(pool)
-    .await?
-    .rows_affected();
-    if inserted == 0 {
-        // 并发写入：以已落库的那条为准
-        let row: Option<DailyClose> = sqlx::query_as(
-            "SELECT day, checked_at, fetched, paid, unmatched, pending_orders, unsettled_paid, \
-                    open_unmatched, alipay_checked, alerts, created_at \
-             FROM billing_daily_closes WHERE day = ?",
-        )
-        .bind(day)
-        .fetch_optional(pool)
-        .await?;
-        if let Some(row) = row {
-            return Ok(row);
-        }
-    }
+    .await?;
 
-    if !alerts.is_empty() {
+    if status == "failed" {
+        tracing::warn!(day, attempts, "日终对账失败，将自动重试: {alert_text}");
+    } else if !alerts.is_empty() {
         tracing::warn!(day, %alert_text, "日终对账发现异常");
+    } else {
+        tracing::info!(day, fetched, paid, "日终对账完成，无异常");
+    }
+    if !alerts.is_empty() {
         let _ = audit::record(
             pool,
             None,
             "system:daily_close",
             "billing.daily_close",
-            &format!("{day}：{}", alerts.join("；")),
+            &format!("{day}（{status}）：{}", alerts.join("；")),
         )
         .await;
-    } else {
-        tracing::info!(day, fetched, paid, "日终对账完成，无异常");
     }
 
     Ok(DailyClose {
@@ -231,17 +280,17 @@ pub async fn run_for_day(
         open_unmatched,
         alipay_checked,
         alerts: alert_text,
-        created_at: now,
+        attempts,
+        status: status.to_string(),
+        created_at: existing.map(|r| r.created_at).unwrap_or(now),
     })
 }
 
 /// 最近若干天的日终对账记录（新到旧）。
 pub async fn recent(pool: &SqlitePool, limit: i64) -> Result<Vec<DailyClose>> {
-    let rows = sqlx::query_as::<_, DailyClose>(
-        "SELECT day, checked_at, fetched, paid, unmatched, pending_orders, unsettled_paid, \
-                open_unmatched, alipay_checked, alerts, created_at \
-         FROM billing_daily_closes ORDER BY day DESC LIMIT ?",
-    )
+    let rows = sqlx::query_as::<_, DailyClose>(&format!(
+        "SELECT {CLOSE_COLUMNS} FROM billing_daily_closes ORDER BY day DESC LIMIT ?"
+    ))
     .bind(limit.clamp(1, 90))
     .fetch_all(pool)
     .await?;
@@ -307,6 +356,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!close.alipay_checked);
+        assert_eq!(close.status, "skipped");
         assert_eq!(close.pending_orders, 1);
         assert_eq!(close.unsettled_paid, 1);
         assert_eq!(close.open_unmatched, 1);

@@ -500,12 +500,22 @@ pub async fn recent_orders(pool: &SqlitePool, query: &str, limit: i64) -> Result
         pay_trade_no: String,
         created_at: i64,
         paid_at: Option<i64>,
+        paid_cents: i64,
+        topup_cents: i64,
+        topup_expires_at: Option<i64>,
+        overpay_cents: i64,
+        claim_count: i64,
+        partial_deadline: Option<i64>,
+        closed_at: Option<i64>,
+        close_reason: String,
     }
     let trimmed = query.trim().to_lowercase();
     let q = format!("%{trimmed}%");
     let rows = sqlx::query_as::<_, Row>(
         "SELECT o.order_no, o.tenant_id, t.email, o.tier, o.months, o.list_price_cents, o.pay_cents, \
-                o.price_kind, o.price_version, o.status, o.pay_trade_no, o.created_at, o.paid_at \
+                o.price_kind, o.price_version, o.status, o.pay_trade_no, o.created_at, o.paid_at, \
+                o.paid_cents, o.topup_cents, o.topup_expires_at, o.overpay_cents, o.claim_count, \
+                o.partial_deadline, o.closed_at, o.close_reason \
          FROM billing_orders o JOIN tenants t ON t.id = o.tenant_id \
          WHERE ? = '' OR lower(o.order_no) LIKE ? OR lower(t.email) LIKE ? OR o.status LIKE ? \
          ORDER BY o.created_at DESC LIMIT ?",
@@ -537,6 +547,14 @@ pub async fn recent_orders(pool: &SqlitePool, query: &str, limit: i64) -> Result
                 "pay_trade_no": o.pay_trade_no,
                 "created_at": o.created_at,
                 "paid_at": o.paid_at,
+                "paid_cents": o.paid_cents,
+                "topup_cents": o.topup_cents,
+                "topup_expires_at": o.topup_expires_at,
+                "overpay_cents": o.overpay_cents,
+                "claim_count": o.claim_count,
+                "partial_deadline": o.partial_deadline,
+                "closed_at": o.closed_at,
+                "close_reason": o.close_reason,
             })
         })
         .collect())
@@ -557,10 +575,12 @@ pub async fn unmatched_list(pool: &SqlitePool, limit: i64) -> Result<Vec<Value>>
         linked_order_no: Option<String>,
         note: String,
         created_at: i64,
+        resolved_by: String,
+        suggested_order_no: String,
     }
     let rows = sqlx::query_as::<_, Row>(
         "SELECT id, trade_no, amount_cents, trans_dt, other_account, type_tag, reason, status, \
-                linked_order_no, note, created_at \
+                linked_order_no, note, created_at, resolved_by, suggested_order_no \
          FROM billing_unmatched_transactions \
          ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT ?",
     )
@@ -582,6 +602,8 @@ pub async fn unmatched_list(pool: &SqlitePool, limit: i64) -> Result<Vec<Value>>
                 "linked_order_no": r.linked_order_no,
                 "note": r.note,
                 "created_at": r.created_at,
+                "resolved_by": r.resolved_by,
+                "suggested_order_no": r.suggested_order_no,
             })
         })
         .collect())

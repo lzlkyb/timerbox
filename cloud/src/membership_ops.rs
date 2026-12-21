@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{SqliteConnection, SqlitePool};
 
 use crate::audit;
-use crate::billing::{self, GrantSpec, Order};
+use crate::billing::{self, GrantSpec, ORDER_COLUMNS, Order};
 use crate::membership::Tier;
 use crate::models::TenantId;
 
@@ -942,11 +942,15 @@ pub async fn link_unmatched(
     if status != "pending" {
         bail!("该流水已处理过（{status}）");
     }
-    let order: Option<Order> = sqlx::query_as(
-        "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
-         FROM billing_orders WHERE order_no = ?",
-    )
+    let trans_dt: String =
+        sqlx::query_scalar("SELECT trans_dt FROM billing_unmatched_transactions WHERE id = ?")
+            .bind(unmatched_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let paid_at = billing::parse_trans_dt(&trans_dt).unwrap_or(now);
+    let order: Option<Order> = sqlx::query_as(&format!(
+        "SELECT {ORDER_COLUMNS} FROM billing_orders WHERE order_no = ?"
+    ))
     .bind(order_no)
     .fetch_optional(&mut *tx)
     .await?;
@@ -960,19 +964,24 @@ pub async fn link_unmatched(
             order.pay_cents
         );
     }
-    if order.status == "paid" {
-        bail!("订单已支付，无需关联");
+    // 状态白名单（P3-5）：只允许未支付/过期/取消订单人工关联，已付、部分付款、已退款一律拒绝
+    match order.status.as_str() {
+        "pending" | "expired" | "cancelled" => {}
+        "paid" => bail!("订单已支付，无需关联"),
+        "partial" => {
+            bail!("该订单为部分付款（partial），请使用「人工补齐」或先关闭部分付款订单");
+        }
+        "refunded" | "closed_refund_due" => bail!("订单已退款或已关闭待退款，不能再关联补单"),
+        other => bail!("当前订单状态（{other}）不能关联"),
     }
-    // 人工纠正订单状态（过期/取消的订单允许补开），再走统一结算
-    sqlx::query("UPDATE billing_orders SET status = 'pending' WHERE order_no = ?")
-        .bind(order_no)
-        .execute(&mut *tx)
-        .await?;
     let updated = sqlx::query(
-        "UPDATE billing_orders SET status = 'paid', paid_at = ?, pay_trade_no = ? \
-         WHERE order_no = ? AND status = 'pending'",
+        "UPDATE billing_orders SET status = 'paid', paid_at = ?, pay_trade_no = ?, \
+         paid_cents = pay_cents, overpay_cents = 0, topup_cents = 0, \
+         topup_issued_at = NULL, topup_expires_at = NULL, partial_deadline = NULL, \
+         first_purchase = CASE WHEN price_kind = 'first' THEN 1 ELSE first_purchase END \
+         WHERE order_no = ? AND status IN ('pending','expired','cancelled')",
     )
-    .bind(now)
+    .bind(paid_at)
     .bind(&trade_no)
     .bind(order_no)
     .execute(&mut *tx)
@@ -981,23 +990,38 @@ pub async fn link_unmatched(
     if updated != 1 {
         bail!("订单状态更新失败");
     }
-    billing::grant_order_purchase(&mut tx, &order, now, now).await?;
-    sqlx::query(
-        "INSERT OR IGNORE INTO payment_events (channel, trade_no, amount_cents, outcome, order_no, created_at) \
-         VALUES (?, ?, ?, 'matched', ?, ?)",
+    billing::grant_order_purchase(&mut tx, &order, paid_at, now).await?;
+    let updated_events = sqlx::query(
+        "UPDATE payment_events SET outcome = 'matched', order_no = ? \
+         WHERE channel = ? AND trade_no = ? AND outcome IN ('unmatched','claimed')",
     )
+    .bind(order_no)
     .bind(&order.channel)
     .bind(&trade_no)
-    .bind(amount_cents)
-    .bind(order_no)
-    .bind(now)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if updated_events == 0 {
+        sqlx::query(
+            "INSERT OR IGNORE INTO payment_events (channel, trade_no, amount_cents, paid_at, outcome, order_no, created_at) \
+             VALUES (?, ?, ?, ?, 'matched', ?, ?)",
+        )
+        .bind(&order.channel)
+        .bind(&trade_no)
+        .bind(amount_cents)
+        .bind(&trans_dt)
+        .bind(order_no)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query(
-        "UPDATE billing_unmatched_transactions SET status = 'linked', linked_order_no = ?, note = ?, updated_at = ? WHERE id = ?",
+        "UPDATE billing_unmatched_transactions SET status = 'linked', linked_order_no = ?, \
+         note = ?, resolved_by = ?, updated_at = ? WHERE id = ?",
     )
     .bind(order_no)
     .bind(note)
+    .bind(operator)
     .bind(now)
     .bind(unmatched_id)
     .execute(&mut *tx)
@@ -1013,6 +1037,11 @@ pub async fn link_unmatched(
     .await?;
     if let Err(e) = crate::membership_notify::order_paid(pool, order_no).await {
         tracing::warn!("写入补单到账通知失败 {order_no}: {e:#}");
+    }
+    if let Err(e) =
+        crate::membership_downgrade::resume_if_covered(pool, TenantId(order.tenant_id), now).await
+    {
+        tracing::warn!("补单后恢复暂停任务失败 {order_no}: {e:#}");
     }
     Ok(())
 }
@@ -1041,18 +1070,19 @@ pub async fn reopen_unmatched_order(
     }
     let now = Utc::now().timestamp();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let row: Option<(String, i64, String)> = sqlx::query_as(
-        "SELECT trade_no, amount_cents, status FROM billing_unmatched_transactions WHERE id = ?",
+    let row: Option<(String, i64, String, String)> = sqlx::query_as(
+        "SELECT trade_no, amount_cents, status, trans_dt FROM billing_unmatched_transactions WHERE id = ?",
     )
     .bind(unmatched_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((trade_no, amount_cents, status)) = row else {
+    let Some((trade_no, amount_cents, status, trans_dt)) = row else {
         bail!("待认领流水不存在");
     };
     if status != "pending" {
         bail!("该流水已处理过（{status}）");
     }
+    let paid_at = billing::parse_trans_dt(&trans_dt).unwrap_or(now);
     // 目标用户必须是普通账号（管理员不参与购买/补偿）
     let who: Option<(String,)> =
         sqlx::query_as("SELECT email FROM tenants WHERE id = ? AND is_admin = 0")
@@ -1093,11 +1123,11 @@ pub async fn reopen_unmatched_order(
         );
     };
     let order_no = billing::reopen_order_no();
-    let expires_at = now + billing::ORDER_TTL_SECS;
     sqlx::query(
         "INSERT INTO billing_orders (order_no, tenant_id, tier, months, channel, list_price_cents, \
-         pay_cents, price_kind, first_purchase, status, idem_key, created_at, expires_at, price_version) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?)",
+         pay_cents, price_kind, first_purchase, status, idem_key, created_at, expires_at, price_version, \
+         paid_cents, paid_at, pay_trade_no) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&order_no)
     .bind(tenant_id)
@@ -1109,42 +1139,52 @@ pub async fn reopen_unmatched_order(
     .bind(price_kind)
     .bind(i64::from(price_kind == "first"))
     .bind(format!("reopen:{unmatched_id}"))
-    .bind(now)
-    .bind(expires_at)
+    .bind(paid_at)
+    .bind(paid_at + billing::ORDER_TTL_SECS)
     .bind(billing::PRICE_VERSION)
+    .bind(amount_cents)
+    .bind(paid_at)
+    .bind(&trade_no)
     .execute(&mut *tx)
     .await?;
-    let order: Order = sqlx::query_as(
-        "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
-         FROM billing_orders WHERE order_no = ?",
-    )
+    let order: Order = sqlx::query_as(&format!(
+        "SELECT {ORDER_COLUMNS} FROM billing_orders WHERE order_no = ?"
+    ))
     .bind(&order_no)
     .fetch_one(&mut *tx)
     .await?;
-    sqlx::query("UPDATE billing_orders SET paid_at = ?, pay_trade_no = ? WHERE order_no = ?")
-        .bind(now)
-        .bind(&trade_no)
-        .bind(&order_no)
-        .execute(&mut *tx)
-        .await?;
-    billing::grant_order_purchase(&mut tx, &order, now, now).await?;
-    sqlx::query(
-        "INSERT OR IGNORE INTO payment_events (channel, trade_no, amount_cents, outcome, order_no, created_at) \
-         VALUES (?, ?, ?, 'matched', ?, ?)",
+    billing::grant_order_purchase(&mut tx, &order, paid_at, now).await?;
+    let updated_events = sqlx::query(
+        "UPDATE payment_events SET outcome = 'matched', order_no = ? \
+         WHERE channel = ? AND trade_no = ? AND outcome IN ('unmatched','claimed')",
     )
+    .bind(&order_no)
     .bind(&order.channel)
     .bind(&trade_no)
-    .bind(amount_cents)
-    .bind(&order_no)
-    .bind(now)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if updated_events == 0 {
+        sqlx::query(
+            "INSERT OR IGNORE INTO payment_events (channel, trade_no, amount_cents, paid_at, outcome, order_no, created_at) \
+             VALUES (?, ?, ?, ?, 'matched', ?, ?)",
+        )
+        .bind(&order.channel)
+        .bind(&trade_no)
+        .bind(amount_cents)
+        .bind(&trans_dt)
+        .bind(&order_no)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query(
-        "UPDATE billing_unmatched_transactions SET status = 'linked', linked_order_no = ?, note = ?, updated_at = ? WHERE id = ?",
+        "UPDATE billing_unmatched_transactions SET status = 'linked', linked_order_no = ?, \
+         note = ?, resolved_by = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&order_no)
     .bind(note)
+    .bind(operator)
     .bind(now)
     .bind(unmatched_id)
     .execute(&mut *tx)
@@ -1176,23 +1216,28 @@ pub async fn reopen_unmatched_order(
 /// 用户付款申诉经管理员核对后补结算一笔订单（没有对应的待认领流水可关联时）。
 ///
 /// 与 [`link_unmatched`] 走同一套权益结算：订单置 paid、写支付事件、发放订阅、记审计与到账通知。
+/// P0-5：必须提供可在支付事件/账务明细中核对的支付宝交易号，且该交易号不能已被其他订单或
+/// 未匹配流水占用；空交易号一律拒绝，防止无凭证直接补单。
 /// 幂等：订单已是 paid / refunded 直接拒绝；同订单只会结算一次（`subscriptions` 唯一约束兜底）。
 pub async fn settle_appeal_order(
     pool: &SqlitePool,
     operator: &str,
     order_no: &str,
+    trade_no: &str,
     note: &str,
 ) -> Result<()> {
     if note.trim().is_empty() {
         bail!("补单必须填写原因");
     }
+    let trade_no = trade_no.trim();
+    if trade_no.is_empty() {
+        bail!("补单必须提供已核对到账的支付宝交易号");
+    }
     let now = Utc::now().timestamp();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let order: Option<Order> = sqlx::query_as(
-        "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
-         FROM billing_orders WHERE order_no = ?",
-    )
+    let order: Option<Order> = sqlx::query_as(&format!(
+        "SELECT {ORDER_COLUMNS} FROM billing_orders WHERE order_no = ?"
+    ))
     .bind(order_no)
     .fetch_optional(&mut *tx)
     .await?;
@@ -1205,14 +1250,84 @@ pub async fn settle_appeal_order(
     if order.status == "refunded" {
         bail!("订单已退款，不能再补单");
     }
-    let synthetic_trade = format!("appeal-{order_no}");
-    let updated = sqlx::query(
-        "UPDATE billing_orders SET status = 'paid', paid_at = COALESCE(paid_at, ?), \
-         pay_trade_no = CASE WHEN pay_trade_no = '' THEN ? ELSE pay_trade_no END \
-         WHERE order_no = ? AND status NOT IN ('paid','refunded')",
+    if order.status == "partial" {
+        bail!("该订单为部分付款（partial），请使用「人工补齐」结算");
+    }
+    // 交易号核对（P3-5）：必须真实存在于待认领流水或支付事件，且金额与订单应付一致；
+    // 不能与已有订单、其他结算事件冲突。空交易号或伪造交易号一律拒绝。
+    let used_order: Option<(String,)> = sqlx::query_as(
+        "SELECT order_no FROM billing_orders WHERE pay_trade_no = ? AND order_no <> ?",
     )
-    .bind(now)
-    .bind(&synthetic_trade)
+    .bind(trade_no)
+    .bind(order_no)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if used_order.is_some() {
+        bail!("该交易号已关联其他订单，不能重复使用");
+    }
+    let unmatched: Option<(i64, i64, String, String)> = sqlx::query_as(
+        "SELECT id, amount_cents, trans_dt, status FROM billing_unmatched_transactions \
+         WHERE channel = ? AND trade_no = ?",
+    )
+    .bind(&order.channel)
+    .bind(trade_no)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let mut unmatched_id: Option<i64> = None;
+    let mut paid_at: Option<i64> = None;
+    if let Some((id, amount, trans_dt, status)) = &unmatched {
+        if status != "pending" {
+            bail!("该交易号已处理（{status}），不能用于补单");
+        }
+        if *amount != order.pay_cents {
+            bail!(
+                "交易号金额（{} 分）与订单应付金额（{} 分）不一致，不能补单",
+                amount,
+                order.pay_cents
+            );
+        }
+        unmatched_id = Some(*id);
+        paid_at = billing::parse_trans_dt(trans_dt);
+    }
+    let seen: Option<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT amount_cents, paid_at, outcome, order_no FROM payment_events \
+         WHERE channel = ? AND trade_no = ?",
+    )
+    .bind(&order.channel)
+    .bind(trade_no)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((amount, ev_paid_at, outcome, ev_order)) = &seen {
+        if outcome == "matched" && ev_order != order_no {
+            bail!("该交易号已用于其他订单结算");
+        }
+        if outcome == "claimed" {
+            bail!("该交易号已在其他订单的认领/补差流程中");
+        }
+        if *amount != order.pay_cents {
+            bail!(
+                "交易号金额（{} 分）与订单应付金额（{} 分）不一致，不能补单",
+                amount,
+                order.pay_cents
+            );
+        }
+        if paid_at.is_none() {
+            paid_at = billing::parse_trans_dt(ev_paid_at);
+        }
+    }
+    if unmatched.is_none() && seen.is_none() {
+        bail!("该交易号不在账务明细/待认领记录中，请先在待认领列表核对后关联");
+    }
+    let paid_at = paid_at.unwrap_or(now);
+    let updated = sqlx::query(
+        "UPDATE billing_orders SET status = 'paid', paid_at = ?, pay_trade_no = ?, \
+         paid_cents = pay_cents, overpay_cents = 0, topup_cents = 0, \
+         topup_issued_at = NULL, topup_expires_at = NULL, partial_deadline = NULL, \
+         first_purchase = CASE WHEN price_kind = 'first' THEN 1 ELSE first_purchase END \
+         WHERE order_no = ? AND status NOT IN ('paid','refunded','closed_refund_due')",
+    )
+    .bind(paid_at)
+    .bind(trade_no)
     .bind(order_no)
     .execute(&mut *tx)
     .await?
@@ -1220,25 +1335,51 @@ pub async fn settle_appeal_order(
     if updated != 1 {
         bail!("订单状态更新失败");
     }
-    billing::grant_order_purchase(&mut tx, &order, now, now).await?;
-    sqlx::query(
-        "INSERT OR IGNORE INTO payment_events (channel, trade_no, amount_cents, outcome, order_no, created_at) \
-         VALUES (?, ?, ?, 'matched', ?, ?)",
+    billing::grant_order_purchase(&mut tx, &order, paid_at, now).await?;
+    let updated_events = sqlx::query(
+        "UPDATE payment_events SET outcome = 'matched', order_no = ? \
+         WHERE channel = ? AND trade_no = ? AND outcome IN ('unmatched','claimed')",
     )
-    .bind(&order.channel)
-    .bind(&synthetic_trade)
-    .bind(order.pay_cents)
     .bind(order_no)
-    .bind(now)
+    .bind(&order.channel)
+    .bind(trade_no)
     .execute(&mut *tx)
-    .await?;
+    .await?
+    .rows_affected();
+    if updated_events == 0 {
+        sqlx::query(
+            "INSERT OR IGNORE INTO payment_events (channel, trade_no, amount_cents, paid_at, outcome, order_no, created_at) \
+             VALUES (?, ?, ?, ?, 'matched', ?, ?)",
+        )
+        .bind(&order.channel)
+        .bind(trade_no)
+        .bind(order.pay_cents)
+        .bind(paid_at.to_string())
+        .bind(order_no)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    if let Some(uid) = unmatched_id {
+        sqlx::query(
+            "UPDATE billing_unmatched_transactions SET status = 'linked', linked_order_no = ?, \
+             note = ?, resolved_by = ?, updated_at = ? WHERE id = ? AND status = 'pending'",
+        )
+        .bind(order_no)
+        .bind(format!("申诉补单：{note}"))
+        .bind(operator)
+        .bind(now)
+        .bind(uid)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     audit::record(
         pool,
         Some(TenantId(order.tenant_id)),
         operator,
         "billing.appeal.settle",
-        &format!("申诉补单 {order_no}：{note}"),
+        &format!("申诉补单 {order_no}（交易号 {trade_no}）：{note}"),
     )
     .await?;
     if let Err(e) = crate::membership_notify::order_paid(pool, order_no).await {
@@ -1301,11 +1442,9 @@ pub async fn record_refund(
     }
     let now = Utc::now().timestamp();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let order: Option<Order> = sqlx::query_as(
-        "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
-         FROM billing_orders WHERE order_no = ?",
-    )
+    let order: Option<Order> = sqlx::query_as(&format!(
+        "SELECT {ORDER_COLUMNS} FROM billing_orders WHERE order_no = ?"
+    ))
     .bind(order_no)
     .fetch_optional(&mut *tx)
     .await?;
@@ -1315,14 +1454,17 @@ pub async fn record_refund(
     if order.status != "paid" {
         bail!("只有已支付订单可以登记退款");
     }
-    if amount_cents > order.pay_cents {
-        bail!("退款金额不能超过实付金额（{} 分）", order.pay_cents);
+    let refundable = billing::refundable_cents(&order);
+    if amount_cents > refundable {
+        bail!("退款金额不能超过实付金额（{} 分）", refundable);
     }
     // 7 天窗口：超过 7 天的退款要管理员特批，这里仍允许但记录原因（方案 §6.5）
     let refund_no = format!("RF{}", crate::auth::random_token(8).to_uppercase());
     sqlx::query(
-        "INSERT INTO billing_refunds (refund_no, order_no, tenant_id, amount_cents, channel_refund_no, status, note, operator, created_at) \
-         VALUES (?, ?, ?, ?, ?, 'done', ?, ?, ?)",
+        "INSERT INTO billing_refunds \
+         (refund_no, order_no, tenant_id, amount_cents, channel_refund_no, status, note, operator, \
+          created_at, source, trade_no, resolved_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, 'done', ?, ?, ?, 'manual', ?, ?, ?)",
     )
     .bind(&refund_no)
     .bind(order_no)
@@ -1332,13 +1474,22 @@ pub async fn record_refund(
     .bind(note)
     .bind(operator)
     .bind(now)
+    .bind(&order.pay_trade_no)
+    .bind(now)
+    .bind(now)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("UPDATE billing_orders SET status = 'refunded' WHERE order_no = ?")
-        .bind(order_no)
-        .execute(&mut *tx)
-        .await?;
-    // 权益调整：记一条流水，不改已发放订阅（方案：不删除原订单或支付记录，权益按确认规则调整）
+    sqlx::query(
+        "UPDATE billing_orders SET status = 'refunded', closed_at = ?, close_reason = 'refund', \
+         topup_cents = 0, topup_issued_at = NULL, topup_expires_at = NULL, partial_deadline = NULL \
+         WHERE order_no = ?",
+    )
+    .bind(now)
+    .bind(order_no)
+    .execute(&mut *tx)
+    .await?;
+    // 统一权益策略（P3-5）：退款即撤销该订单发放的权益，并按尾部扣减重算叠加订阅
+    let revoked_secs = billing::revoke_order_entitlement(&mut tx, &order, now).await?;
     sqlx::query(
         "INSERT INTO membership_events (tenant_id, kind, tier, days, order_no, operator, reason, new_end_at, created_at) \
          VALUES (?, 'refund', ?, 0, ?, ?, ?, NULL, ?)",
@@ -1347,7 +1498,10 @@ pub async fn record_refund(
     .bind(&order.tier)
     .bind(order_no)
     .bind(operator)
-    .bind(format!("退款 {amount_cents} 分：{note}"))
+    .bind(format!(
+        "退款 {amount_cents} 分（撤销 {} 秒权益）：{note}",
+        revoked_secs
+    ))
     .bind(now)
     .execute(&mut *tx)
     .await?;
@@ -1377,7 +1531,7 @@ pub async fn record_refund(
 }
 
 /// 金额（分）格式化为「12.34」。
-fn format_cents(cents: i64) -> String {
+pub(crate) fn format_cents(cents: i64) -> String {
     format!("{}.{:02}", cents / 100, (cents % 100).abs())
 }
 

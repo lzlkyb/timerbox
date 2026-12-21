@@ -297,6 +297,55 @@ pub async fn admin_reject_billing_appeal(
     .await
 }
 
+/// 管理端：订单认领/补差支付明细（P1）。
+#[tauri::command]
+pub async fn admin_order_payments(
+    state: State<'_, AppState>,
+    order_no: String,
+) -> Result<serde_json::Value, String> {
+    run(state, "读取支付明细", move |c| {
+        c.admin_order_payments(&order_no)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn admin_close_partial_order(
+    state: State<'_, AppState>,
+    order_no: String,
+    note: String,
+) -> Result<serde_json::Value, String> {
+    run(state, "关闭部分付款订单", move |c| {
+        c.admin_close_partial(&order_no, &note)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn admin_settle_partial_order(
+    state: State<'_, AppState>,
+    order_no: String,
+    trade_no: String,
+    note: String,
+) -> Result<serde_json::Value, String> {
+    run(state, "人工补齐部分付款", move |c| {
+        c.admin_settle_partial(&order_no, &trade_no, &note)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn admin_revoke_claim_order(
+    state: State<'_, AppState>,
+    order_no: String,
+    note: String,
+) -> Result<serde_json::Value, String> {
+    run(state, "撤销认领", move |c| {
+        c.admin_revoke_claim(&order_no, &note)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn admin_record_refund(
     state: State<'_, AppState>,
@@ -309,6 +358,59 @@ pub async fn admin_record_refund(
         c.admin_record_refund(&order_no, amount_cents, &channel_refund_no, &note)
     })
     .await
+}
+
+/// 管理端：退款任务列表（P3-5/6）。
+#[tauri::command]
+pub async fn admin_list_refunds(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let status = status.unwrap_or_default();
+    run(state, "读取退款任务", move |c| c.admin_refunds(&status)).await
+}
+
+/// 管理端：完成一笔待打款退款任务。
+#[tauri::command]
+pub async fn admin_complete_refund(
+    state: State<'_, AppState>,
+    refund_no: String,
+    channel_refund_no: String,
+    note: String,
+) -> Result<serde_json::Value, String> {
+    run(state, "完成退款任务", move |c| {
+        c.admin_complete_refund(&refund_no, &channel_refund_no, &note)
+    })
+    .await
+}
+
+/// 管理端：运营任务队列（P3-6）。
+#[tauri::command]
+pub async fn admin_list_billing_tasks(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let status = status.unwrap_or_default();
+    run(state, "读取运营任务", move |c| c.admin_tasks(&status)).await
+}
+
+/// 管理端：手工标记运营任务已处理。
+#[tauri::command]
+pub async fn admin_done_billing_task(
+    state: State<'_, AppState>,
+    id: i64,
+    note: String,
+) -> Result<serde_json::Value, String> {
+    run(state, "处理运营任务", move |c| c.admin_done_task(id, &note))
+        .await
+}
+
+/// 管理端：支付健康指标。
+#[tauri::command]
+pub async fn admin_billing_metrics(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    run(state, "读取支付指标", |c| c.admin_billing_metrics()).await
 }
 
 /// 管理端：推荐运营视图（统计、规则、关系、风控名单）。

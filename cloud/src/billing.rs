@@ -2,12 +2,15 @@
 //!
 //! 方案见 `docs/云端付费会员制方案.md` §6。要点：
 //! - 价格与服务端算的应付金额（含几分钱偏移）是唯一真相；客户端只传套餐与周期；
+//! - 偏移池 1..=99 分随机取值，永不为 0、也不落在整数元上：用户按整数金额付款不会命中任何订单，
+//!   只能进待认领人工核对，避免误付恰好撞上他人的待支付订单；
 //! - 查账只认支付宝网关里 `direction == "收入"` 的那一腿（同一笔业务有 `_101/_102` 两腿，
 //!   收入 + 支出，只取收入），并用 `(channel, trade_no)` 唯一约束防重复结算；
-//! - 订单 15 分钟过期，过期后不再匹配；过期后到账、金额不符、重复付款进待认领流水。
+//! - 订单 10 分钟过期，过期后不再匹配；过期后到账、金额不符、重复付款进待认领流水。
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
+use rand::Rng;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::pkcs8::{DecodePublicKey, EncodePublicKey};
@@ -22,11 +25,60 @@ use crate::models::TenantId;
 pub const CHANNEL_ALIPAY: &str = "alipay_bill";
 /// 当前价格表版本（方案 §3.3）：调价时递增并在新订单上锁定，历史订单保留购买时版本。
 pub const PRICE_VERSION: &str = "v1";
-pub const ORDER_TTL_SECS: i64 = 15 * 60;
+pub const ORDER_TTL_SECS: i64 = 10 * 60;
 /// 已打开待匹配订单的查询起点向前多看的秒数（下单与到账可能有几秒差）。
-pub const MATCH_LOOKBACK_SECS: i64 = 120;
+pub const MATCH_LOOKBACK_SECS: i64 = 30;
+/// 应付金额偏移池上界（分）：偏移取 1..=99，永不为 0，也不允许凑成整数元。
+pub const MAX_OFFSET_CENTS: i64 = 99;
+/// 同一租户 24 小时内最多创建多少笔订单（含过期/取消，防批量铺单）。
+pub const DAILY_ORDER_LIMIT: i64 = 10;
+/// 每日下单上限的滚动窗口（秒）。
+pub const DAILY_ORDER_WINDOW_SECS: i64 = 86_400;
+/// 订单过期后仍允许被自动匹配核对的宽限秒数（P0-4）：只补「付款时间在有效期内、但账单延迟
+/// 或查账晚到了」的情况；付款时间晚于 `expires_at` 的仍不自动开通。
+pub const MATCH_EXPIRED_GRACE_SECS: i64 = 900;
+/// 应付金额冷却（秒，P0-2）：订单过期或取消后，其应付金额在有效期末（或取消时刻所在有效期）之后
+/// 还要继续占用这么久，避免旧单迟到的付款命中新创建订单复用的同一金额。
+pub const AMOUNT_COOLDOWN_SECS: i64 = 60;
+/// 延迟匹配最大回溯（秒，P3-2）：只要到账时间落在订单/补差有效期内，最多回溯 7 天仍可自动结算；
+/// 账单晚到、夜间停机、日终补查都走同一规则。
+pub const LATE_MATCH_MAX_AGE_SECS: i64 = 7 * 86_400;
+/// 后台查账活跃窗口（秒，P3-2）：最近 24 小时有下单/到账/部分付款时持续每 30 秒查账，
+/// 以便及时发现重复付款；超过后交给日终对账与 7 天回溯匹配。
+pub const ACTIVITY_WINDOW_SECS: i64 = 24 * 3600;
+/// 误付认领窗口（秒，P3-3）：自到账时间（或订单过期时间）起 7 天内可认领；不再从下单时刻一刀切 60 分钟。
+pub const CLAIM_WINDOW_SECS: i64 = 7 * 86_400;
+/// 单个订单最多允许认领的次数（P1）：限制拆单刷认领。
+pub const MAX_CLAIMS_PER_ORDER: i64 = 3;
+/// 补差报价有效期（秒，P3-4）：保持 24 小时，过期后可刷新（直到部分付款截止时间）。
+pub const TOPUP_TTL_SECS: i64 = 24 * 3600;
+/// 部分付款自动关闭时长（秒，P3-4）：自首次认领成为 partial 起 72 小时未补齐，自动关闭并生成待退款任务。
+pub const PARTIAL_CLOSE_SECS: i64 = 72 * 3600;
 /// 支付宝账务明细单次查询最大跨度 31 天。
 pub const MAX_QUERY_DAYS: i64 = 31;
+/// 查账匹配允许的收款流水类型白名单（逗号分隔）；未配置或为空时不过滤（保持旧行为）。
+/// 用真实账单抽样确认收款码收款对应的 `type` 取值后，再配置为对应值。
+pub const MATCH_TYPES_ENV: &str = "TIMERBOX_ALIPAY_MATCH_TYPES";
+
+/// 解析白名单环境变量：逗号分隔、去空白、忽略空项。
+pub fn match_type_whitelist_from(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// 判断一条收入流水的 `type` 是否在白名单内；白名单为空时一律放行。
+pub fn match_type_allowed(type_tag: &str, whitelist: &[String]) -> bool {
+    whitelist.is_empty() || whitelist.iter().any(|t| t == type_tag.trim())
+}
+
+fn match_type_whitelist() -> Vec<String> {
+    std::env::var(MATCH_TYPES_ENV)
+        .map(|v| match_type_whitelist_from(&v))
+        .unwrap_or_default()
+}
 
 // ---------- 价格表 ----------
 
@@ -398,7 +450,16 @@ pub async fn fetch_account_log(
         if !verified {
             bail!("支付宝响应验签失败，拒绝采信");
         }
-        let page_total = node["total_size"].as_i64().unwrap_or(0);
+        // 支付宝开放平台把 `total_size` 序列化为字符串（如 "1"），也可能给数字，两种都兼容；
+        // 解析不到时按 0 处理（不做完整性判定），不要因此误报“不完整”。
+        let page_total = node["total_size"]
+            .as_i64()
+            .or_else(|| {
+                node["total_size"]
+                    .as_str()
+                    .and_then(|s| s.trim().parse().ok())
+            })
+            .unwrap_or(0);
         if page == 1 {
             total = page_total;
         }
@@ -414,6 +475,12 @@ pub async fn fetch_account_log(
         if all.len() as i64 >= total || list.len() < 200 {
             break;
         }
+    }
+    if total > 0 && all.len() as i64 != total {
+        bail!(
+            "账务明细不完整：取到 {} 条，账单共 {total} 条（可能超出分页上限），请稍后重试",
+            all.len()
+        );
     }
     Ok((all, total))
 }
@@ -447,7 +514,35 @@ pub struct Order {
     pub created_at: i64,
     pub expires_at: i64,
     pub paid_at: Option<i64>,
+    /// 已认领/已付累计金额（分，P1）；全额直接结算时等于实付金额
+    #[serde(default)]
+    pub paid_cents: i64,
+    /// 当前待补差金额（分，P1）；仅 `partial` 状态有意义
+    #[serde(default)]
+    pub topup_cents: i64,
+    #[serde(default)]
+    pub topup_issued_at: Option<i64>,
+    #[serde(default)]
+    pub topup_expires_at: Option<i64>,
+    /// 多付金额（分，P1）：实付超过订单应付的部分，不超过 99 分才会自动结算
+    #[serde(default)]
+    pub overpay_cents: i64,
+    /// 已认领次数（P1）
+    #[serde(default)]
+    pub claim_count: i64,
+    /// 部分付款截止时间（P3-4）：到期未补齐自动关闭并转入待退款任务
+    #[serde(default)]
+    pub partial_deadline: Option<i64>,
+    /// 订单关闭时间（P3-2）
+    #[serde(default)]
+    pub closed_at: Option<i64>,
 }
+
+/// 订单表的完整列清单（含 P1/P3 新增列），所有 `query_as::<_, Order>` 共用，避免漏列。
+pub(crate) const ORDER_COLUMNS: &str = "order_no, tenant_id, tier, months, channel, list_price_cents, \
+     pay_cents, price_kind, price_version, status, pay_trade_no, created_at, expires_at, paid_at, \
+     paid_cents, topup_cents, topup_issued_at, topup_expires_at, overpay_cents, claim_count, \
+     partial_deadline, closed_at";
 
 fn order_no() -> String {
     format!("TB{}", crate::auth::random_token(12).to_uppercase())
@@ -456,6 +551,26 @@ fn order_no() -> String {
 /// 管理员补开订单用的订单号（与普通订单同格式，便于用户侧识别与查询）。
 pub fn reopen_order_no() -> String {
     order_no()
+}
+
+/// 当前被占用的应付金额（分）：未关闭的 pending 单，加上过期/取消但仍在冷却窗口
+/// （`expires_at > now - AMOUNT_COOLDOWN_SECS`）内的订单，避免复用旧金额造成迟到付款误撞。
+pub async fn taken_pay_cents(conn: &mut SqliteConnection, now: i64) -> Result<Vec<i64>> {
+    // 应付金额 + 未过期的补差金额（P1）：两类唯一金额互不撞车，统一在同一集合里分配。
+    let cutoff = now - AMOUNT_COOLDOWN_SECS;
+    let rows = sqlx::query_scalar(
+        "SELECT pay_cents FROM billing_orders \
+         WHERE status IN ('pending','expired','cancelled') AND expires_at > ? \
+         UNION \
+         SELECT topup_cents FROM billing_orders \
+         WHERE status = 'partial' AND topup_cents > 0 AND topup_expires_at IS NOT NULL \
+           AND topup_expires_at > ?",
+    )
+    .bind(cutoff)
+    .bind(cutoff)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows)
 }
 
 /// 创建订单：服务端算价 + 在未关闭订单窗口里挑一个不撞车的唯一应付金额（含几分钱偏移）。
@@ -477,11 +592,9 @@ pub async fn create_order(
     }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     // 幂等：同一租户同 key 直接返回旧单
-    if let Some(old) = sqlx::query_as::<_, Order>(
-        "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
-         FROM billing_orders WHERE tenant_id = ? AND idem_key = ?",
-    )
+    if let Some(old) = sqlx::query_as::<_, Order>(&format!(
+        "SELECT {ORDER_COLUMNS} FROM billing_orders WHERE tenant_id = ? AND idem_key = ?"
+    ))
     .bind(tenant.0)
     .bind(idem_key)
     .fetch_optional(&mut *tx)
@@ -490,6 +603,41 @@ pub async fn create_order(
         tx.commit().await?;
         return Ok(old);
     }
+    // 防铺单（P0-1）：
+    // - 每租户 24 小时内最多创建 DAILY_ORDER_LIMIT 笔订单（含过期/取消，防批量脚本刷单占坑）；
+    // - 同一租户同时只保留 1 笔待支付订单：新单创建时把旧 pending 单关掉并释放其首购资格，
+    //   避免一个账号连续下多单把同一档位的偏移金额全部占满（旧单迟到付款仍按金额冷却防误撞）。
+    // 存在未关闭的部分付款订单时禁止再下新单（P3-4）：避免同时挂一笔待补差和一笔待支付造成重复付款
+    if let Some(partial_no) = sqlx::query_scalar::<_, String>(
+        "SELECT order_no FROM billing_orders WHERE tenant_id = ? AND status = 'partial' \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant.0)
+    .fetch_optional(&mut *tx)
+    .await?
+    {
+        tx.rollback().await?;
+        bail!("您有一笔待补差的订单（{partial_no}），请先完成补差后再下单");
+    }
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM billing_orders WHERE tenant_id = ? AND created_at > ?",
+    )
+    .bind(tenant.0)
+    .bind(now - DAILY_ORDER_WINDOW_SECS)
+    .fetch_one(&mut *tx)
+    .await?;
+    if recent >= DAILY_ORDER_LIMIT {
+        bail!("今日下单次数已达上限，请稍后再试或联系管理员");
+    }
+    sqlx::query(
+        "UPDATE billing_orders SET status = 'cancelled', closed_at = ?, close_reason = 'superseded', \
+         first_purchase = CASE WHEN price_kind = 'first' THEN 0 ELSE first_purchase END \
+         WHERE tenant_id = ? AND status = 'pending'",
+    )
+    .bind(now)
+    .bind(tenant.0)
+    .execute(&mut *tx)
+    .await?;
     // 首购特价：仅首单月付；用了首购资格（含退款单）就不恢复
     let used_first: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM billing_orders WHERE tenant_id = ? AND price_kind = 'first' AND first_purchase = 1",
@@ -507,17 +655,18 @@ pub async fn create_order(
     } else {
         base
     };
-    // 未关闭订单（pending 且未过期）的应付金额不能撞车；偏移 0..=99 分
-    let taken: Vec<i64> = sqlx::query_scalar(
-        "SELECT pay_cents FROM billing_orders WHERE status = 'pending' AND expires_at > ?",
-    )
-    .bind(now)
-    .fetch_all(&mut *tx)
-    .await?;
+    // 未关闭订单（pending 且未过期）的应付金额不能撞车。偏移池 1..=99 分：
+    // - 不用 0：用户按整数牌价（如 6.90）付款时不会命中任何订单，只能进待认领；
+    // - 跳过凑成整数元的偏移（如 690 + 10 = 700）：用户按 7.00 这类整数金额付款也不会误撞；
+    // - 从随机起点挑空位，避免各价格档的应付金额长期集中在固定几个值上；
+    // - 金额冷却（P0-2）：已过期/已取消订单在冷却窗口内仍占用原应付金额。
+    let taken = taken_pay_cents(&mut tx, now).await?;
+    let start = rand::thread_rng().gen_range(1..=MAX_OFFSET_CENTS);
     let mut offset = None;
-    for o in 0..100 {
+    for k in 0..MAX_OFFSET_CENTS {
+        let o = (start - 1 + k) % MAX_OFFSET_CENTS + 1;
         let candidate = list + o;
-        if !taken.contains(&candidate) && candidate > list.saturating_sub(1) {
+        if candidate % 100 != 0 && !taken.contains(&candidate) {
             offset = Some(o);
             break;
         }
@@ -563,6 +712,14 @@ pub async fn create_order(
         created_at: now,
         expires_at: now + ORDER_TTL_SECS,
         paid_at: None,
+        paid_cents: 0,
+        topup_cents: 0,
+        topup_issued_at: None,
+        topup_expires_at: None,
+        overpay_cents: 0,
+        claim_count: 0,
+        partial_deadline: None,
+        closed_at: None,
     })
 }
 
@@ -570,10 +727,11 @@ pub async fn create_order(
 pub async fn expire_orders(pool: &SqlitePool, now: i64) -> Result<u64> {
     // 过期未支付的订单不再占用首购资格：只有真正结算过（paid/refunded）的首购单才算用掉。
     let n = sqlx::query(
-        "UPDATE billing_orders SET status = 'expired', \
+        "UPDATE billing_orders SET status = 'expired', closed_at = ?, close_reason = 'expired', \
          first_purchase = CASE WHEN price_kind = 'first' THEN 0 ELSE first_purchase END \
          WHERE status = 'pending' AND expires_at <= ?",
     )
+    .bind(now)
     .bind(now)
     .execute(pool)
     .await?
@@ -602,6 +760,16 @@ pub async fn process_transaction(
     txn: &BillTxn,
     now: i64,
 ) -> Result<MatchOutcome> {
+    process_transaction_with(pool, txn, now, &match_type_whitelist()).await
+}
+
+/// 同 [`process_transaction`]，但由调用方显式传入收款类型白名单（测试或离线对账使用）。
+pub async fn process_transaction_with(
+    pool: &SqlitePool,
+    txn: &BillTxn,
+    now: i64,
+    type_whitelist: &[String],
+) -> Result<MatchOutcome> {
     // 只认收入方向；支出腿（同单另一条）直接跳过，不写事件（去重靠交易号唯一）。
     if txn.direction != "收入" {
         return Ok(MatchOutcome::Ignored);
@@ -627,29 +795,43 @@ pub async fn process_transaction(
         tx.commit().await?;
         return Ok(MatchOutcome::Duplicate);
     }
-    // 候选：同金额、未关闭、下单时间在流水之前（容差前看 2 分钟），且流水不超过过期+30分钟宽限
-    let candidates: Vec<Order> = sqlx::query_as(
-        "SELECT order_no, tenant_id, tier, months, channel, list_price_cents, pay_cents, price_kind, \
-                price_version, status, pay_trade_no, created_at, expires_at, paid_at \
-         FROM billing_orders \
-         WHERE status = 'pending' AND pay_cents = ? AND created_at <= ? + ? \
-           AND ? <= expires_at + 1800 \
-         ORDER BY created_at ASC",
-    )
+    // 收款类型白名单（P0-3）：非收款码收入（转账、红包回冲等）不参与自动匹配，只进待认领
+    if !match_type_allowed(&txn.type_tag, type_whitelist) {
+        record_unmatched(&mut tx, txn, cents, "non_qr_income", now).await?;
+        tx.commit().await?;
+        return Ok(MatchOutcome::Unmatched(txn.alipay_order_no.clone()));
+    }
+    // 匹配只看「到账时间是否在有效期内」（P3-2），`now` 只用于限制最大回溯 7 天。
+    let min_paid_at = now - LATE_MATCH_MAX_AGE_SECS;
+    // 补差匹配（P1/P3-2）：`partial` 订单按唯一补差金额命中，且到账时间必须落在报价有效期内。
+    // 付款账号：空值降级为「唯一金额 + 到账时间窗」自动结算；认领与补差账号都非空且不一致才转人工。
+    let topups: Vec<Order> = sqlx::query_as(&format!(
+        "SELECT {ORDER_COLUMNS} FROM billing_orders \
+         WHERE status = 'partial' AND topup_cents = ? \
+           AND topup_issued_at IS NOT NULL AND topup_expires_at IS NOT NULL \
+           AND topup_issued_at <= ? + ? AND topup_expires_at >= ? AND ? >= ? \
+         ORDER BY created_at ASC"
+    ))
     .bind(cents)
     .bind(paid_at)
     .bind(MATCH_LOOKBACK_SECS)
     .bind(paid_at)
+    .bind(paid_at)
+    .bind(min_paid_at)
     .fetch_all(&mut *tx)
     .await?;
-    let outcome = if candidates.len() == 1 {
-        let order = &candidates[0];
-        // 时间窗：下单时间 - 120s ≤ 到账 ≤ 过期 + 30 分钟（候选 SQL 已约束，双保险）
-        if paid_at >= order.created_at - MATCH_LOOKBACK_SECS
-            && paid_at <= order.expires_at + 1800
-            && order.pay_cents == cents
-        {
-            settle_paid_order(&mut tx, order, &txn.alipay_order_no, paid_at, now).await?;
+    let outcome = if topups.len() == 1 {
+        let order = &topups[0];
+        if claim_payer_matches(&mut tx, &order.order_no, &txn.other_account).await? {
+            settle_topup_order(
+                &mut tx,
+                order,
+                &txn.alipay_order_no,
+                cents,
+                &txn.other_account,
+                paid_at,
+            )
+            .await?;
             sqlx::query(
                 "INSERT INTO payment_events (channel, trade_no, amount_cents, paid_at, outcome, order_no, created_at) \
                  VALUES (?, ?, ?, ?, 'matched', ?, ?)",
@@ -664,18 +846,62 @@ pub async fn process_transaction(
             .await?;
             MatchOutcome::Paid(order.order_no.clone())
         } else {
-            record_unmatched(&mut tx, txn, cents, "amount_mismatch", now).await?;
+            record_unmatched(&mut tx, txn, cents, "payer_mismatch", now).await?;
             MatchOutcome::Unmatched(txn.alipay_order_no.clone())
         }
-    } else if candidates.len() > 1 {
-        // 金额冲突（理论上不同时窗不撞车；若发生不强行分配，转人工）
+    } else if topups.len() > 1 {
         record_unmatched(&mut tx, txn, cents, "ambiguous", now).await?;
         MatchOutcome::Unmatched(txn.alipay_order_no.clone())
     } else {
-        // 没有匹配订单：过期后到账/金额不符/未知
-        let reason = classify_unmatched(&mut tx, cents, paid_at).await?;
-        record_unmatched(&mut tx, txn, cents, reason, now).await?;
-        MatchOutcome::Unmatched(txn.alipay_order_no.clone())
+        // 普通订单匹配（P3-2）：pending / expired / cancelled 都按到账时间是否在有效期内判定；
+        // 金额对上了补差报价但到账时间不在报价期内时，会落到这里继续匹配新订单（修复 B5 短路）。
+        let candidates: Vec<Order> = sqlx::query_as(&format!(
+            "SELECT {ORDER_COLUMNS} FROM billing_orders \
+             WHERE status IN ('pending','expired','cancelled') AND pay_cents = ? \
+               AND created_at <= ? + ? AND ? <= expires_at AND expires_at >= ? \
+             ORDER BY created_at ASC"
+        ))
+        .bind(cents)
+        .bind(paid_at)
+        .bind(MATCH_LOOKBACK_SECS)
+        .bind(paid_at)
+        .bind(min_paid_at)
+        .fetch_all(&mut *tx)
+        .await?;
+        if candidates.len() == 1 {
+            let order = &candidates[0];
+            if paid_at >= order.created_at - MATCH_LOOKBACK_SECS
+                && paid_at <= order.expires_at
+                && order.pay_cents == cents
+            {
+                settle_paid_order(&mut tx, order, &txn.alipay_order_no, paid_at, now).await?;
+                sqlx::query(
+                    "INSERT INTO payment_events (channel, trade_no, amount_cents, paid_at, outcome, order_no, created_at) \
+                     VALUES (?, ?, ?, ?, 'matched', ?, ?)",
+                )
+                .bind(CHANNEL_ALIPAY)
+                .bind(&txn.alipay_order_no)
+                .bind(cents)
+                .bind(&txn.trans_dt)
+                .bind(&order.order_no)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+                MatchOutcome::Paid(order.order_no.clone())
+            } else {
+                record_unmatched(&mut tx, txn, cents, "amount_mismatch", now).await?;
+                MatchOutcome::Unmatched(txn.alipay_order_no.clone())
+            }
+        } else if candidates.len() > 1 {
+            // 金额冲突（理论上不同时窗不撞车；若发生不强行分配，转人工）
+            record_unmatched(&mut tx, txn, cents, "ambiguous", now).await?;
+            MatchOutcome::Unmatched(txn.alipay_order_no.clone())
+        } else {
+            // 没有匹配订单：过期后到账/金额不符/重复付款/未知
+            let reason = classify_unmatched(&mut tx, cents, paid_at).await?;
+            record_unmatched(&mut tx, txn, cents, reason, now).await?;
+            MatchOutcome::Unmatched(txn.alipay_order_no.clone())
+        }
     };
     tx.commit().await?;
     if let MatchOutcome::Paid(order_no) = &outcome {
@@ -703,8 +929,21 @@ async fn classify_unmatched(
     cents: i64,
     paid_at: i64,
 ) -> Result<&'static str> {
+    // 重复付款：同金额的已支付订单（金额唯一性使同额流水多半是重复支付）
+    let duplicate: Option<(String,)> = sqlx::query_as(
+        "SELECT order_no FROM billing_orders WHERE status = 'paid' AND pay_cents = ? \
+         AND created_at <= ? + ? ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(cents)
+    .bind(paid_at)
+    .bind(MATCH_LOOKBACK_SECS)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if duplicate.is_some() {
+        return Ok("duplicate");
+    }
     let expired: Option<(String,)> = sqlx::query_as(
-        "SELECT order_no FROM billing_orders WHERE status IN ('expired','paid') AND pay_cents = ? \
+        "SELECT order_no FROM billing_orders WHERE status IN ('expired','cancelled') AND pay_cents = ? \
          AND created_at <= ? + ? ORDER BY created_at DESC LIMIT 1",
     )
     .bind(cents)
@@ -770,8 +1009,11 @@ async fn settle_paid_order(
     now: i64,
 ) -> Result<()> {
     let changed = sqlx::query(
-        "UPDATE billing_orders SET status = 'paid', paid_at = ?, pay_trade_no = ? \
-         WHERE order_no = ? AND status = 'pending'",
+        "UPDATE billing_orders SET status = 'paid', paid_at = ?, pay_trade_no = ?, \
+         paid_cents = pay_cents, overpay_cents = 0, topup_cents = 0, \
+         topup_issued_at = NULL, topup_expires_at = NULL, \
+         first_purchase = CASE WHEN price_kind = 'first' THEN 1 ELSE first_purchase END \
+         WHERE order_no = ? AND status IN ('pending','expired','cancelled')",
     )
     .bind(paid_at)
     .bind(trade_no)
@@ -787,6 +1029,157 @@ async fn settle_paid_order(
     let _ = now;
     grant_order_purchase(tx, order, paid_at, paid_at).await?;
     Ok(())
+}
+
+/// 补差自动结算前的付款账号一致性检查（P1/P3-2）：
+/// 空值降级为「唯一金额 + 到账时间窗」自动结算；只有认领与补差账号都非空且不一致才返回 false。
+async fn claim_payer_matches(
+    tx: &mut SqliteConnection,
+    order_no: &str,
+    payer_account: &str,
+) -> Result<bool> {
+    let payer = payer_account.trim();
+    let accounts: Vec<String> = sqlx::query_scalar(
+        "SELECT payer_account FROM billing_order_payments \
+         WHERE order_no = ? AND kind = 'claim' AND released_at IS NULL",
+    )
+    .bind(order_no)
+    .fetch_all(&mut *tx)
+    .await?;
+    let nonempty: Vec<&String> = accounts.iter().filter(|a| !a.trim().is_empty()).collect();
+    if payer.is_empty() || nonempty.is_empty() {
+        return Ok(true);
+    }
+    Ok(nonempty.iter().all(|a| a.trim() == payer))
+}
+
+/// 补差到账结算（P1）：累计已付、记多付金额、写补差流水、发放权益。
+async fn settle_topup_order(
+    tx: &mut SqliteConnection,
+    order: &Order,
+    trade_no: &str,
+    amount_cents: i64,
+    payer_account: &str,
+    paid_at: i64,
+) -> Result<()> {
+    let paid_total = order.paid_cents + amount_cents;
+    let overpay = (paid_total - order.pay_cents).max(0);
+    let changed = sqlx::query(
+        "UPDATE billing_orders SET status = 'paid', paid_at = ?, pay_trade_no = ?, \
+         paid_cents = ?, overpay_cents = ?, topup_cents = 0, \
+         topup_issued_at = NULL, topup_expires_at = NULL, \
+         first_purchase = CASE WHEN price_kind = 'first' THEN 1 ELSE first_purchase END \
+         WHERE order_no = ? AND status = 'partial'",
+    )
+    .bind(paid_at)
+    .bind(trade_no)
+    .bind(paid_total)
+    .bind(overpay)
+    .bind(&order.order_no)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if changed != 1 {
+        bail!("订单 {} 状态已变更，无法结算", order.order_no);
+    }
+    sqlx::query(
+        "INSERT INTO billing_order_payments \
+         (order_no, trade_no, amount_cents, kind, payer_account, paid_at, created_at) \
+         VALUES (?, ?, ?, 'topup', ?, ?, ?)",
+    )
+    .bind(&order.order_no)
+    .bind(trade_no)
+    .bind(amount_cents)
+    .bind(payer_account)
+    .bind(paid_at)
+    .bind(paid_at)
+    .execute(&mut *tx)
+    .await?;
+    // 认领时该流水在 payment_events 里仍是 unmatched（B13）：订单结算后同步置为 matched
+    sqlx::query(
+        "UPDATE payment_events SET outcome = 'matched', order_no = ? \
+         WHERE channel = ? AND outcome IN ('unmatched','claimed') \
+           AND trade_no IN (SELECT trade_no FROM billing_order_payments WHERE order_no = ? AND kind = 'claim')",
+    )
+    .bind(&order.order_no)
+    .bind(CHANNEL_ALIPAY)
+    .bind(&order.order_no)
+    .execute(&mut *tx)
+    .await?;
+    grant_order_purchase(tx, order, paid_at, paid_at).await?;
+    Ok(())
+}
+
+/// 订单可退金额（分）：按实付计算（认领/补差累计的 `paid_cents`，含多付；旧数据回退到 `pay_cents`）。
+pub fn refundable_cents(order: &Order) -> i64 {
+    order.paid_cents.max(order.pay_cents)
+}
+
+/// 统一撤销某订单发放的会员权益（P3-5）：
+/// 1. 取消该订单产生的 `purchase` 与续费回馈 `renewal` 订阅；
+/// 2. 剩余有效订阅按原起始顺序、从 `now` 起首尾相接重排，保留各自时长
+///    （而不是按秒数从尾部硬扣，避免 31 天月 / 28 天月等自然月长度差异导致多扣或清空），
+///    保证叠加订阅下的总到期时间准确、不留空档。
+///
+/// 返回被撤销的总秒数。调用方负责写 `membership_events` 与业务状态。
+pub(crate) async fn revoke_order_entitlement(
+    tx: &mut SqliteConnection,
+    order: &Order,
+    now: i64,
+) -> Result<i64> {
+    let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, starts_at, ends_at FROM subscriptions \
+         WHERE tenant_id = ? AND status = 'active' \
+           AND ((source = 'purchase' AND source_ref = ?) OR (source = 'renewal' AND source_ref = ?))",
+    )
+    .bind(order.tenant_id)
+    .bind(&order.order_no)
+    .bind(format!("renewal:{}", order.order_no))
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut cut_secs = 0_i64;
+    for (id, start, end) in &rows {
+        cut_secs += (*end - *start).max(0);
+        sqlx::query("UPDATE subscriptions SET status = 'cancelled', cancelled_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if cut_secs == 0 {
+        return Ok(0);
+    }
+    let others: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, starts_at, ends_at FROM subscriptions \
+         WHERE tenant_id = ? AND status = 'active' AND ends_at > ? ORDER BY starts_at ASC, id ASC",
+    )
+    .bind(order.tenant_id)
+    .bind(now)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut cursor = now;
+    for (id, start, end) in others {
+        let dur = (end - start.max(now)).max(0);
+        if dur == 0 {
+            sqlx::query(
+                "UPDATE subscriptions SET status = 'cancelled', cancelled_at = ? WHERE id = ?",
+            )
+            .bind(now)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            continue;
+        }
+        let new_end = cursor + dur;
+        sqlx::query("UPDATE subscriptions SET starts_at = ?, ends_at = ? WHERE id = ?")
+            .bind(cursor)
+            .bind(new_end)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        cursor = new_end;
+    }
+    Ok(cut_secs)
 }
 
 /// 发放订阅的参数。
@@ -968,7 +1361,23 @@ pub async fn grant_order_purchase(
     Ok((end, bonus_end))
 }
 
-/// 后台查账一次：只在存在 pending 订单时调用支付宝；查询窗口覆盖最早待核对订单。
+/// 是否存在需要后台查账的活跃订单（P3-2）：最近 24 小时有下单/到账，或仍有部分付款订单。
+/// 活跃期持续每 30 秒查账，用于及时发现重复付款与延迟到账；更早的漏单由日终对账按 7 天回溯补结算。
+pub async fn needs_reconcile(pool: &SqlitePool, now: i64) -> Result<bool> {
+    let active = now - ACTIVITY_WINDOW_SECS;
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM billing_orders \
+         WHERE created_at > ? OR (paid_at IS NOT NULL AND paid_at > ?) OR status = 'partial' LIMIT 1",
+    )
+    .bind(active)
+    .bind(active)
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
+}
+
+/// 后台查账一次：最近 24 小时有支付活动或存在部分付款订单时调用支付宝；
+/// 查询窗口从最早相关订单的下单时间起（最多回溯 31 天）。
 /// 返回（查询到的流水条数，匹配到订单数，进待认领数）。
 pub async fn reconcile_once(
     pool: &SqlitePool,
@@ -976,20 +1385,22 @@ pub async fn reconcile_once(
     now: i64,
 ) -> Result<(usize, usize, usize)> {
     expire_orders(pool, now).await?;
-    let pending: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT order_no, created_at, expires_at FROM billing_orders WHERE status = 'pending' AND expires_at > ? \
-         ORDER BY created_at ASC",
-    )
-    .bind(now)
-    .fetch_all(pool)
-    .await?;
-    if pending.is_empty() {
+    if !needs_reconcile(pool, now).await? {
         return Ok((0, 0, 0));
     }
-    let earliest = pending.first().map(|p| p.1).unwrap_or(now).min(now);
+    let active = now - ACTIVITY_WINDOW_SECS;
+    let earliest: Option<i64> = sqlx::query_scalar(
+        "SELECT MIN(created_at) FROM billing_orders \
+         WHERE created_at > ? OR (paid_at IS NOT NULL AND paid_at > ?) OR status = 'partial'",
+    )
+    .bind(active)
+    .bind(active)
+    .fetch_one(pool)
+    .await?;
+    let earliest = earliest.unwrap_or(now).min(now);
     let start = earliest - MATCH_LOOKBACK_SECS;
     let end = now;
-    // 跨度超过 31 天：只查最近 31 天（订单 TTL 15 分钟，正常不会超）
+    // 跨度超过 31 天：只查最近 31 天（支付宝账务明细单次查询上限）
     let start = start.max(end - MAX_QUERY_DAYS * 86_400);
     let (start_s, end_s) = format_dt(start, end);
     let http = reqwest::Client::builder()

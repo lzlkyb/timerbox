@@ -130,6 +130,8 @@ export function orderStatusLabel(status: string): string {
   switch (status) {
     case "pending":
       return "待支付";
+    case "partial":
+      return "部分付款（待补差）";
     case "paid":
       return "已支付";
     case "cancelled":
@@ -138,6 +140,8 @@ export function orderStatusLabel(status: string): string {
       return "已过期";
     case "refunded":
       return "已退款";
+    case "closed_refund_due":
+      return "部分付款已关闭（待退款）";
     default:
       return status;
   }
@@ -191,6 +195,32 @@ export function planOf(plans: MembershipPlan[], tier: string): MembershipPlan | 
 /** 订单是否为待支付且尚未过期。 */
 export function orderPending(order: BillingOrder, nowSec = Date.now() / 1000): boolean {
   return order.status === "pending" && order.expires_at > nowSec;
+}
+
+/**
+ * 订单是否仍在误付认领窗口内（P3：待支付/已过期/已取消/部分付款；
+ * 过期单可认领到过期后 7 天，partial 受补差截止时间约束；旧服务端无该字段时按过期后 7 天估算）。
+ */
+export function orderClaimable(order: BillingOrder, nowSec = Date.now() / 1000): boolean {
+  if (!["pending", "expired", "cancelled", "partial"].includes(order.status)) return false;
+  if (
+    order.status === "partial" &&
+    order.partial_deadline != null &&
+    order.partial_deadline <= nowSec
+  ) {
+    return false;
+  }
+  const end = order.claim_window_ends_at ?? order.expires_at + 7 * 86400;
+  if (end <= nowSec) return false;
+  // partial 的补差截止时间可能早于认领窗口
+  return order.status !== "partial" || order.partial_deadline == null || order.partial_deadline > nowSec;
+}
+
+/** 已支付订单是否仍在重复付款认领窗口内（到账后 7 天）。 */
+export function orderDuplicateClaimable(order: BillingOrder, nowSec = Date.now() / 1000): boolean {
+  if (order.status !== "paid") return false;
+  const end = order.claim_window_ends_at ?? (order.paid_at ?? order.created_at) + 7 * 86400;
+  return end > nowSec;
 }
 
 /** 首购资格：未用过，且本单是 1 个月。 */

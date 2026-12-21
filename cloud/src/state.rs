@@ -18,6 +18,10 @@ pub struct AppState {
     pub login_failures: Arc<LoginFailures>,
     /// 配对失败计数：配对码空间很大，这里只防脚本乱试
     pub pair_failures: Arc<LoginFailures>,
+    /// 下单频率限制（每租户每分钟 3 笔新订单）
+    pub order_limiter: Arc<crate::rate_limit::RateLimiter>,
+    /// 误付认领/补差频率限制（每租户每小时 20 次）
+    pub claim_limiter: Arc<crate::rate_limit::RateLimiter>,
     /// `/metrics` 的短缓存（生成时刻, 文本）：整表 COUNT 不必每次抓取都重算
     pub metrics_cache: Arc<std::sync::Mutex<Option<(std::time::Instant, String)>>>,
 }
@@ -33,6 +37,8 @@ impl AppState {
             config: Arc::new(config),
             login_failures: Arc::new(LoginFailures::default()),
             pair_failures: Arc::new(LoginFailures::default()),
+            order_limiter: Arc::new(crate::rate_limit::RateLimiter::new(60, 3)),
+            claim_limiter: Arc::new(crate::rate_limit::RateLimiter::new(3600, 20)),
             metrics_cache: Arc::new(std::sync::Mutex::new(None)),
         }
     }

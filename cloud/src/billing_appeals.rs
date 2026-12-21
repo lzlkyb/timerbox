@@ -267,6 +267,8 @@ pub async fn admin_list(
 }
 
 /// 通过申诉：退款申请走 [`record_refund`]（全额），付款申诉走人工关联到给定订单。
+/// P0-5：付款申诉走直接补结算时，必须提供管理员核对过的支付宝交易号（`trade_no`，
+/// 为空时回退到申诉里用户填写的交易号），没有交易号一律拒绝。
 /// 必须在调用方已确认管理员身份后调用。
 #[allow(clippy::too_many_arguments)]
 pub async fn resolve_approve(
@@ -276,6 +278,7 @@ pub async fn resolve_approve(
     order_no: &str,
     amount_cents: i64,
     channel_refund_no: &str,
+    trade_no: &str,
     note: &str,
     now: i64,
 ) -> Result<Appeal> {
@@ -326,20 +329,21 @@ pub async fn resolve_approve(
     }
     let mut refund_no = String::new();
     if row.kind == "refund_request" {
-        // 全额退款：金额由服务端按订单实付取，不接受手填
-        let paid: Option<i64> = sqlx::query_scalar(
-            "SELECT pay_cents FROM billing_orders WHERE order_no = ? AND status = 'paid'",
+        // 全额退款：金额由服务端按订单实付（含认领/补差多付）取，不接受手填
+        let paid: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT paid_cents, pay_cents FROM billing_orders WHERE order_no = ? AND status = 'paid'",
         )
         .bind(&target_order)
         .fetch_optional(pool)
         .await?;
-        let Some(paid) = paid else {
+        let Some((paid_cents, pay_cents)) = paid else {
             bail!("订单不是已支付状态，无法退款");
         };
-        let amount = if amount_cents > 0 && amount_cents <= paid {
+        let refundable = paid_cents.max(pay_cents);
+        let amount = if amount_cents > 0 && amount_cents <= refundable {
             amount_cents
         } else {
-            paid
+            refundable
         };
         refund_no = crate::membership_ops::record_refund(
             pool,
@@ -351,15 +355,26 @@ pub async fn resolve_approve(
         )
         .await?;
     } else {
-        // 付款申诉：把申诉里的交易号/时间与目标订单核对后走人工关联逻辑
-        let trade: String = sqlx::query_scalar("SELECT trade_no FROM billing_appeals WHERE id = ?")
-            .bind(id)
-            .fetch_one(pool)
-            .await?;
+        // 付款申诉：统一以管理员核对后传入的交易号为准（为空才回退申诉里用户填写的）
+        let appeal_trade: String =
+            sqlx::query_scalar("SELECT trade_no FROM billing_appeals WHERE id = ?")
+                .bind(id)
+                .fetch_one(pool)
+                .await?;
+        let trade = if trade_no.trim().is_empty() {
+            appeal_trade.trim().to_string()
+        } else {
+            trade_no.trim().to_string()
+        };
+        if trade.is_empty() {
+            bail!("付款申诉必须提供核对过的支付宝交易号");
+        }
         let unmatched: Option<i64> = sqlx::query_scalar(
-            "SELECT id FROM billing_unmatched_transactions WHERE trade_no = ? AND status = 'pending'",
+            "SELECT id FROM billing_unmatched_transactions \
+             WHERE channel = ? AND trade_no = ? AND status = 'pending'",
         )
-        .bind(trade.trim())
+        .bind(crate::billing::CHANNEL_ALIPAY)
+        .bind(&trade)
         .fetch_optional(pool)
         .await?;
         if let Some(uid) = unmatched {
@@ -372,11 +387,12 @@ pub async fn resolve_approve(
             )
             .await?;
         } else {
-            // 没有待认领流水可关联：按申诉单直接补结算（管理员已核对到账）
+            // 没有待认领流水可关联：按核对后的交易号在账务记录内核对后直接补结算
             crate::membership_ops::settle_appeal_order(
                 pool,
                 operator,
                 &target_order,
+                &trade,
                 &format!("付款申诉 #{id}：{note}"),
             )
             .await?;
@@ -572,9 +588,9 @@ mod tests {
         .await
         .unwrap();
         assert!(a.eligible, "7 天内未使用应标记可退");
-        let err = resolve_approve(&pool, "admin", a.id, "", 0, "", "", now + 1).await;
+        let err = resolve_approve(&pool, "admin", a.id, "", 0, "", "", "", now + 1).await;
         assert!(err.is_err(), "必须填写说明");
-        let done = resolve_approve(&pool, "admin", a.id, "", 0, "", "核对未使用", now + 2)
+        let done = resolve_approve(&pool, "admin", a.id, "", 0, "", "", "核对未使用", now + 2)
             .await
             .unwrap();
         assert_eq!(done.status, "resolved");

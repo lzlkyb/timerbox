@@ -171,6 +171,17 @@ async fn admin_resolves_appeals_and_non_admin_is_rejected() {
     let now = chrono::Utc::now().timestamp();
     let _ = paid_order(&t, a, "TBCCC0001", "paid", Some(now - 1800)).await;
     let _ = paid_order(&t, a, "TBCCC0002", "expired", None).await;
+    // 付款申诉对应的交易号必须真实存在于账务记录（P3-5）：预置一条同金额待认领流水
+    sqlx::query(
+        "INSERT INTO billing_unmatched_transactions \
+         (channel, trade_no, amount_cents, trans_dt, other_account, reason, status, created_at, updated_at) \
+         VALUES ('alipay_bill', '2026X', 1997, '2026-12-21 08:00:00', 'payer', 'amount_mismatch', 'pending', ?, ?)",
+    )
+    .bind(now - 600)
+    .bind(now - 600)
+    .execute(&t.pool)
+    .await
+    .unwrap();
 
     // 提交退款申请 + 未到账申诉
     let res = send(
