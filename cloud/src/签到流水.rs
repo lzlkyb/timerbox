@@ -139,12 +139,14 @@ pub fn evidence(body: &Value, uid: &str, now: i64, balance: &mut BalanceReading)
         }
     }
     // 第一页未覆盖全天时，不能由缺少一条记录推断尚未发放。
-    if result == Evidence::Missing
-        && (rows.len() == 100
-            || data["total"]
-                .as_u64()
-                .is_some_and(|n| n > rows.len() as u64))
-    {
+    // 记录按时间倒序返回且本页最旧一条已早于今天时，今天的记录若存在必然在本页，
+    // 可以确认今天尚未发放；否则只有覆盖全部记录（complete）才能下结论。
+    let truncated = rows.len() == 100
+        || data["total"]
+            .as_u64()
+            .is_some_and(|n| n > rows.len() as u64);
+    let covers_today = complete || (descending && day(previous) < day(now));
+    if result == Evidence::Missing && truncated && !covers_today {
         return Evidence::Unknown;
     }
     result
@@ -331,6 +333,46 @@ mod tests {
         body["data"]["items"][2]["user_id"] = json!(43);
         assert_eq!(evidence(&body, "42", now, &mut b), Evidence::Unknown);
         assert!(b.today_usd.is_none() && b.month_usd.is_none() && b.ledger_usd.is_none());
+    }
+    #[test]
+    fn full_first_page_ordered_newest_first_proves_today_missing() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-03-02T09:00:00+08:00")
+            .unwrap()
+            .timestamp();
+        let row = |days_ago: i64| {
+            json!({
+                "user_id": 42,
+                "type": 4,
+                "created_at": now - days_ago * 86400,
+                "content": "每日签到成功，增加额度 $25 额度"
+            })
+        };
+        // 第一页满 100 条且还有更多记录；最新一条是昨天，说明今天的记录确实不在站点里。
+        let mut body = json!({"success": true, "data": {
+            "total": 150,
+            "items": (1..=100).map(row).collect::<Vec<_>>()
+        }});
+        let mut b = BalanceReading::default();
+        assert_eq!(evidence(&body, "42", now, &mut b), Evidence::Missing);
+        assert!(b.month_usd.is_some());
+        assert!(b.ledger_usd.is_none());
+        // 满页且最旧一条仍是今天：不能排除今天的记录在后面的页里。
+        let today: Vec<Value> = (0..100)
+            .map(|_| {
+                json!({
+                    "user_id": 42,
+                    "type": 4,
+                    "created_at": now - 60,
+                    "content": "邀请奖励 $5 额度"
+                })
+            })
+            .collect();
+        body["data"]["items"] = json!(today);
+        assert_eq!(evidence(&body, "42", now, &mut b), Evidence::Unknown);
+        // 总数恰好 100 条（没有截断）时可以直接确认今天未发放。
+        body["data"]["total"] = json!(100);
+        body["data"]["items"] = json!((1..=100).map(row).collect::<Vec<_>>());
+        assert_eq!(evidence(&body, "42", now, &mut b), Evidence::Missing);
     }
     #[test]
     fn rewards_are_scoped_to_owner_and_beijing_day() {
