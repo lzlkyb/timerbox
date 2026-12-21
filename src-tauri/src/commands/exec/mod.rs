@@ -85,6 +85,18 @@ pub fn trigger_task_with(
     plan: Option<PlanInstance>,
     force: bool,
 ) -> RunSummary {
+    trigger_task_outcome(app, task_id, trigger, plan, force).summary
+}
+
+/// 与 [`trigger_task_with`] 相同，但同时说明这次触发有没有真的执行：
+/// 被主动跳过时带上原因，调用方不需要靠「日志里有没有新记录」去猜。
+pub fn trigger_task_outcome(
+    app: &AppHandle,
+    task_id: &str,
+    trigger: &str,
+    plan: Option<PlanInstance>,
+    force: bool,
+) -> TriggerOutcome {
     let state = app.state::<AppState>();
     // MutexGuard<()> 不携带数据，毒化没有实际风险；一次 panic 之后不能永久拒绝执行
     let _guard: MutexGuard<()> = state.run_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -92,8 +104,7 @@ pub fn trigger_task_with(
     // 安装更新进行中：安装器一接手进程就没了，这时候开一轮执行只会停在半截。
     // 标记是在同一把执行锁底下立起来的，所以拿到锁之后看它一定是准的。
     if state.installing.load(Ordering::SeqCst) {
-        skip(app, task_id, trigger, "正在安装更新，本次不执行");
-        return RunSummary::empty();
+        return skipped(app, task_id, trigger, "正在安装更新，本次不执行");
     }
 
     let cfg: AppConfig = state
@@ -109,31 +120,28 @@ pub fn trigger_task_with(
         .find(|t| t.id == task_id && t.enabled)
         .cloned()
     else {
-        skip(app, task_id, trigger, "任务不存在或已停用");
-        return RunSummary::empty();
+        return skipped(app, task_id, trigger, "任务不存在或已停用");
     };
     // 由云端执行的任务不在这台电脑上跑：云端按同一份计划代为执行，手动点「执行」
     // 也不例外 —— 这里再跑一遍就成了同一天签两次、刷两次步。只是没跑，不是失败，
     // 所以不写运行日志。
     if task.cloud {
-        skip(
+        return skipped(
             app,
             &task.id,
             trigger,
             "这个任务由云端执行，不会在这台电脑上运行",
         );
-        return RunSummary::empty();
     }
     // 签到任务的授权已经不在了（解绑过）：它跑不了，也不该因为「到点白跑一趟」
     // 被停掉。调度轨道里本来没有它，这里兜住手动与托盘的触发。
     if !checkin::acceptance::eligible(&cfg, &task, plan.is_none() && trigger == "手动") {
-        skip(
+        return skipped(
             app,
             &task.id,
             trigger,
             "站点授权或验收未完成，请在任务卡单独验证",
         );
-        return RunSummary::empty();
     }
     let _running = mark_running(app, &state, &task.id, &task.name, task.spec.kind_id());
 
@@ -145,8 +153,7 @@ pub fn trigger_task_with(
     let mut outcome = match &task.spec {
         TaskSpec::ZeppStep { account_id, .. } => {
             if let Err(reason) = cfg.zepp_account_of(account_id) {
-                skip(app, &task.id, trigger, &reason);
-                return RunSummary::empty();
+                return skipped(app, &task.id, trigger, &reason);
             }
             run_zepp(&state, &cfg, &task, trigger, force)
         }
@@ -160,8 +167,7 @@ pub fn trigger_task_with(
         } => {
             let Some(target) = checkin::registry::candidate(site).filter(|_| trigger != "云端触发")
             else {
-                skip(app, &task.id, trigger, "仅支持本机预置提醒");
-                return RunSummary::empty();
+                return skipped(app, &task.id, trigger, "仅支持本机预置提醒");
             };
             let day = chrono::Local::now().date_naive().to_string();
             let outcome = reminder(target, confirmed_day.as_deref(), &day);
@@ -195,11 +201,12 @@ pub fn trigger_task_with(
             );
         }
     }
-    summary
+    TriggerOutcome::finished(summary)
 }
 
 /// 触发了但没有真的执行：不写日志，只通知前端这一轮结束了。
-fn skip(app: &AppHandle, task_id: &str, trigger: &str, message: &str) {
+/// 返回值带着同一个原因，AI 管家据此如实告诉用户「被跳过以及为什么」。
+fn skipped(app: &AppHandle, task_id: &str, trigger: &str, message: &str) -> TriggerOutcome {
     let _ = app.emit(
         "run-complete",
         serde_json::json!({
@@ -207,6 +214,7 @@ fn skip(app: &AppHandle, task_id: &str, trigger: &str, message: &str) {
             "message": message
         }),
     );
+    TriggerOutcome::skipped(message)
 }
 
 /// 登记「这个任务正在执行」，离开作用域时清掉（含提前返回与 panic 展开）。

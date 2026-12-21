@@ -143,8 +143,9 @@ pub async fn agent_confirm(app: AppHandle, plan_id: String) -> Result<AgentTurn,
             &runner.state::<AgentState>(),
             &plan_id,
             &|task_id| {
-                // 与手动「立即执行」同一个入口：照常做最小间隔、执行锁和运行日志
-                super::exec::trigger_task_with(&runner, task_id, "手动", None, false);
+                // 与手动「立即执行」同一个入口：照常做最小间隔、执行锁和运行日志；
+                // 被主动跳过时把原因带回去，管家如实说明「这次没有运行」
+                super::exec::trigger_task_outcome(&runner, task_id, "手动", None, false).skip_reason
             },
         )
     })

@@ -43,6 +43,7 @@
 .agent-plan-notes { display: grid; gap: 4px; color: var(--text-3); font-size: 11px; line-height: 1.45; }
 .agent-plan-notes span { display: inline-flex; align-items: center; gap: 5px; color: var(--warn); }
 .agent-plan-notes span.is-issue { color: var(--danger); }
+.agent-plan-notes .agent-plan-expiry { display: inline-flex; align-items: center; gap: 4px; color: var(--text-3); }
 .agent-plan-actions { justify-content: flex-end; }
 .agent-change-summary dd .agent-source { margin-left: 6px; vertical-align: 1px; }
 .agent-plan-card .agent-stepper { margin: 2px 0 4px; }

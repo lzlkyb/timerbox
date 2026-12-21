@@ -190,4 +190,119 @@ describe("盒仔玥玥接入正式应用", () => {
     await emit("run-complete", { task_id: "zepp-step", task_name: "刷步", trigger: "手动", success: 1, failed: 0, results: [] });
     expect(host.querySelector(".pet-stage")?.getAttribute("data-state")).toBe("success");
   });
+
+  it("计划到点过期：卡片置灰不能再确认，角色松开「等你确认」", async () => {
+    const expiring: AgentPlan = { ...plan, expiresAt: Math.floor(Date.now() / 1000) + 3 };
+    backend.aiTurn = { mode: "local", outcome: "awaiting_confirm", reply: "计划已整理好，请确认。", plan: expiring };
+    await mount();
+    const panel = await openAgent();
+
+    await type(input(".agent-compose input"), "创建一个刷步任务");
+    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    const card = panel.querySelector(".agent-plan-card");
+    expect(card?.getAttribute("data-phase")).toBe("open");
+    expect(card?.textContent).toContain("秒内有效");
+    expect(host.querySelector(".pet-stage")?.getAttribute("data-state")).toBe("waitConfirm");
+
+    // 等到有效期真正走完再断言
+    const left = expiring.expiresAt! * 1000 - Date.now();
+    await wait(Math.max(0, left) + 400);
+    expect(panel.querySelector(".agent-plan-card")?.getAttribute("data-phase")).toBe("expired");
+    expect(panel.querySelector(".agent-plan-card")?.textContent).toContain("计划已过期");
+    expect(panel.querySelector(".agent-plan-card")?.querySelector(".agent-plan-actions")).toBeNull();
+    expect(panel.querySelector(".agent-state-line")?.textContent).toContain("计划已过期");
+    expect(host.querySelector(".pet-stage")?.getAttribute("data-state")).not.toBe("waitConfirm");
+  });
+
+  it("确认执行中遮罩和 Esc 都关不掉面板，结果回来后可以正常关闭", async () => {
+    let finish!: (turn: AgentTurn) => void;
+    backend.aiTurn = { mode: "local", outcome: "awaiting_confirm", reply: "计划已整理好，请确认。", plan };
+    backend.aiConfirm = new Promise<AgentTurn>((resolve) => { finish = resolve; });
+    await mount();
+    const panel = await openAgent();
+
+    await type(input(".agent-compose input"), "创建一个刷步任务");
+    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await press([...panel.querySelectorAll<HTMLButtonElement>(".agent-plan-card button")].find((b) => b.textContent?.includes("确认并启用")), "确认并启用");
+    expect(calls("agent_confirm")).toHaveLength(1);
+
+    await act(async () => { host.querySelector<HTMLElement>(".agent-overlay")!.click(); });
+    await settle();
+    expect(host.querySelector(".agent-panel")).not.toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    await settle();
+    expect(host.querySelector(".agent-panel")).not.toBeNull();
+
+    await act(async () => {
+      finish({
+        mode: "local",
+        outcome: "success",
+        reply: "已创建并启用任务。",
+        results: [{ tool: "task.create", title: "任务已创建", fetchedAt: "09:00", rows: [] }],
+      });
+    });
+    await settle();
+    await act(async () => { host.querySelector<HTMLElement>(".agent-overlay")!.click(); });
+    await settle();
+    expect(host.querySelector(".agent-panel")).toBeNull();
+  });
+
+  it("关掉面板就松开「需要处理」，首页角色不会一直停在担心上", async () => {
+    backend.aiTurn = {
+      mode: "local",
+      outcome: "answered",
+      reply: "有两项任务需要处理。",
+      results: [{
+        tool: "task.list",
+        title: "需要处理的任务",
+        fetchedAt: "09:00",
+        rows: [{ id: zepp.id, title: zepp.name, value: "已停用", subtitle: "账号不可用", tone: "danger" }],
+      }],
+    };
+    await mount();
+    const panel = await openAgent();
+    await type(input(".agent-compose input"), "看看今天的执行安排");
+    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    expect(host.querySelector(".pet-stage")?.getAttribute("data-state")).toBe("concern");
+
+    await press(panel.querySelector<HTMLButtonElement>('button[aria-label="关闭盒仔玥玥"]'), "关闭");
+    await wait(50);
+    expect(host.querySelector(".agent-panel")).toBeNull();
+    expect(host.querySelector(".pet-stage")?.getAttribute("data-state")).not.toBe("concern");
+  });
+
+  it("修改成功后给出撤销按钮，点它把撤销请求交给玥玥；撤销计划本身不再给撤销", async () => {
+    const updatePlan: AgentPlan = {
+      ...plan,
+      id: "plan-update",
+      tool: "task.update",
+      risk: "reversible",
+      goal: "修改「刷步」的执行时间",
+      target: "刷步",
+      changes: [{ field: "times", label: "执行时间", before: "08:30", after: "10:00", source: "user" }],
+      args: { taskRef: "刷步", taskId: zepp.id, times: ["10:00"] },
+    };
+    const undoPlan: AgentPlan = { ...updatePlan, id: "plan-undo", goal: "撤销对「刷步」的上一次修改", changes: [], args: { taskRef: "刷步", taskId: zepp.id, times: ["08:30"] } };
+    backend.aiTurn = { mode: "local", outcome: "awaiting_confirm", reply: "计划已整理好，请确认。", plan: updatePlan };
+    await mount();
+    const panel = await openAgent();
+    await type(input(".agent-compose input"), "把刷步改到 10 点");
+    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await press([...panel.querySelectorAll<HTMLButtonElement>(".agent-plan-card button")].find((b) => b.textContent?.includes("确认修改")), "确认修改");
+
+    const undoButton = [...panel.querySelectorAll<HTMLButtonElement>(".agent-undo button")].find((b) => b.textContent?.includes("撤销这次修改"));
+    expect(undoButton).toBeDefined();
+    expect(calls("agent_confirm")).toHaveLength(1);
+
+    backend.aiTurn = { mode: "local", outcome: "awaiting_confirm", reply: "我按上次修改前的设置整理了一份撤销计划，请确认后才会改回去。", plan: undoPlan };
+    await press(undoButton, "撤销这次修改");
+    expect(argsOf("agent_send", 1).text).toBe("撤销上一次修改");
+    const cards = [...panel.querySelectorAll<HTMLElement>(".agent-plan-card")];
+    const undoCard = cards[cards.length - 1];
+    expect(undoCard.textContent).toContain("撤销对「刷步」的上一次修改");
+
+    await press([...undoCard.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("确认修改")), "确认修改");
+    // 只有正常修改留下撤销按钮；撤销计划本身成功不再冒出新的撤销入口
+    expect(panel.querySelectorAll(".agent-undo button")).toHaveLength(1);
+  });
 });

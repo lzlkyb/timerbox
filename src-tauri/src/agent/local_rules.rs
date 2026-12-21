@@ -116,6 +116,42 @@ pub fn is_query(text: &str) -> bool {
     QUERY.is_match(text)
 }
 
+/// 针对已有任务本身的操作词：删除、暂停、启用、签到、云端执行。带着这些词的话
+/// 不该被当成对草稿字段的修改——哪怕里面碰巧有时间或星期（「把每日刷步删掉」的「每日」）。
+static TASK_ACTION: LazyLock<Regex> =
+    LazyLock::new(|| re(r"删除|删掉|移除|暂停|停用|启用|恢复|签到|云端|在云端跑|切换.*云端"));
+
+/// 用户这句话像是在改草稿的字段吗：至少能解析出时间、星期或账号之一，并且不是
+/// 针对已有任务的删除/暂停/签到/云端操作。「改成 10 点」这种句子会被 [`route`] 归到
+/// `Cannot(修改)`，但有待确认的草稿时它其实是在改这份草稿。
+pub fn patchable(text: &str) -> bool {
+    if TASK_ACTION.is_match(text) {
+        return false;
+    }
+    let draft = parse_draft(text);
+    draft.unsupported.is_none()
+        && (!draft.accounts.is_empty() || !draft.times.is_empty() || draft.days.is_some())
+}
+
+/// 话里带着「修改、改成」这类改动说法（还没解析出具体字段也算）。
+static CHANGE_WORD: LazyLock<Regex> =
+    LazyLock::new(|| re(r"修改|改成|改为|改到|改一下|换到|换成|调到|换成"));
+
+/// 有待确认的草稿时，这句话算不算在改草稿：没有删除/暂停/签到/云端这类
+/// 「对已有任务的操作」，并且带着改动说法或能解析出字段。
+/// 「改一下」这种没解析出字段的也会进 [`patch_turn`]，由它追问要改哪一项。
+pub fn tries_patch(text: &str) -> bool {
+    !TASK_ACTION.is_match(text) && (CHANGE_WORD.is_match(text) || patchable(text))
+}
+
+/// 是不是在要求撤销上一次修改：「撤销这次修改」「撤销上一次修改」「撤回」「改回去」「还原」。
+/// 只认明确的撤销说法，单独一个「恢复」留给暂停/恢复任务。
+static UNDO: LazyLock<Regex> = LazyLock::new(|| re(r"撤销|撤回|改回去|改回原样|恢复原样|还原"));
+
+pub fn wants_undo(text: &str) -> bool {
+    UNDO.is_match(text)
+}
+
 // 时：点 / 时 / 冒号。中文数字的「十位」形式要排在个位前面，否则「十二」只认出「十」；
 // 「一刻」「三刻」同理，要排在单个数字前面。数字和单位之间允许空白（「9 点」），
 // 但单位不能省：没有单位的裸数字是步数、年份或次数，不是时间。

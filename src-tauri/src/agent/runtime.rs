@@ -70,6 +70,21 @@ struct Memory {
     active: HashMap<String, String>,
     /// 计划表。id 同时是幂等键：一份计划只能执行一次
     plans: HashMap<String, Pending>,
+    /// 每个会话上一次成功保存的修改，用来「撤销这次修改」
+    undo: HashMap<String, UndoRecord>,
+}
+
+/// 上一次通过对话成功改过的任务的旧值。撤销时按它生成一份反向的
+/// `task.update` 计划——照常预览、确认、回读核对，不另开一条写配置的路径。
+#[derive(Clone)]
+struct UndoRecord {
+    task_id: String,
+    task_name: String,
+    times: Option<Vec<String>>,
+    weekdays: Option<Vec<u32>>,
+    jitter_mins: Option<u32>,
+    name: Option<String>,
+    account_refs: Option<Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -82,6 +97,8 @@ struct Pending {
     model: Option<String>,
     created: Instant,
     status: Status,
+    /// 这份计划是「撤销上一次修改」生成的：保存成功后清掉撤销记录，避免来回切换
+    is_undo: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -111,6 +128,7 @@ impl AgentState {
     }
 
     /// 用户改了字段：更新同一份计划，其它都不变。计划已经过期或处理过就不动它。
+    /// 有效期沿用登记时定的那一刻，改字段不续期。
     fn restage(&self, plan: AgentPlan, account_ids: Vec<String>) {
         let mut mem = self.lock();
         prune(&mut mem);
@@ -120,6 +138,29 @@ impl AgentState {
             pending.plan = plan;
             pending.account_ids = account_ids;
         }
+    }
+
+    /// 记下这次成功保存的修改旧值，供下一句「撤销这次修改」用。
+    fn remember_undo(&self, session: &str, record: UndoRecord) {
+        let mut mem = self.lock();
+        admit(&mut mem, session);
+        prune(&mut mem);
+        mem.undo.insert(session.to_string(), record);
+    }
+
+    fn undo_record(&self, session: &str) -> Option<UndoRecord> {
+        self.lock().undo.get(session).cloned()
+    }
+
+    /// 改一份待确认计划的目标文字（撤销计划登记后再补上标题用）。
+    fn retitle_plan(&self, plan_id: &str, goal: &str) {
+        if let Some(pending) = self.lock().plans.get_mut(plan_id) {
+            pending.plan.goal = goal.to_string();
+        }
+    }
+
+    fn clear_undo(&self, session: &str) {
+        self.lock().undo.remove(session);
     }
 
     fn pending_plan(&self, session: &str) -> Option<Pending> {
@@ -306,6 +347,10 @@ fn prune(mem: &mut Memory) {
         pending.status == Status::Running || pending.created.elapsed() < PLAN_TTL
     });
     mem.active.retain(|_, id| mem.plans.contains_key(id));
+    // 撤销记录跟着会话走：会话被让出后旧值也不再保留（本地规则模式不写对话历史，
+    // 所以按 sessions 判断会把撤销记录误清掉）
+    let live: HashSet<&String> = mem.order.iter().collect();
+    mem.undo.retain(|session, _| live.contains(session));
 }
 
 /// 一条消息占多少字：按内容算，工具调用只按函数名估
@@ -344,6 +389,7 @@ fn admit(mem: &mut Memory, session: &str) {
             continue;
         }
         mem.history.remove(&old);
+        mem.undo.remove(&old);
         if let Some(id) = mem.active.remove(&old) {
             mem.plans.remove(&id);
         }
@@ -418,6 +464,19 @@ pub fn send_with(
     }
     // 新的一轮开始：上一轮按过的「停」不再算数
     mem.clear_stop(session);
+    // 对话里说了「撤销这次修改」：不论走模型还是本地规则，都按后端留下的旧值出反向计划
+    if local_rules::wants_undo(text) {
+        let (cfg, snap) = snapshot(state, page, &mem.mention(session, text));
+        return Ok(match mem.undo_record(session) {
+            Some(record) => undo_turn(state, mem, &cfg, &snap, session, text, record),
+            None => AgentTurn::text(
+                Mode::Local,
+                None,
+                Outcome::Answered,
+                "最近没有可以撤销的修改。".into(),
+            ),
+        });
+    }
     let deadline = Instant::now() + TURN_BUDGET;
     let mention = mem.mention(session, text);
     let (cfg, snap) = snapshot(state, page, &mention);
@@ -1152,13 +1211,30 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
 /// 什么操作」要先进审计——之后有没有确认、结果如何，都接在这一条后面。
 fn stage_plan(
     scope: &Call<'_>,
-    mut plan: AgentPlan,
+    plan: AgentPlan,
     account_ids: Vec<String>,
     mode: Mode,
 ) -> AgentTurn {
+    stage_plan_with(scope, plan, account_ids, mode, false)
+}
+
+/// 同 [`stage_plan`]；`is_undo` 标出这份计划就是「撤销上一次修改」。
+fn stage_plan_with(
+    scope: &Call<'_>,
+    mut plan: AgentPlan,
+    account_ids: Vec<String>,
+    mode: Mode,
+    is_undo: bool,
+) -> AgentTurn {
     plan.id = uuid::Uuid::new_v4().to_string();
+    let created = Instant::now();
+    stamp_expiry(&mut plan, created, PLAN_TTL);
     let model = (!scope.model.is_empty()).then(|| scope.model.to_string());
-    let turn = planned_turn(mode, model.clone(), plan.clone(), scope.reply);
+    let reply = scope.reply.or_else(|| is_undo.then_some(""));
+    let mut turn = planned_turn(mode, model.clone(), plan.clone(), reply);
+    if is_undo && turn.reply.as_deref() == Some("") {
+        turn.reply = Some("我按上次修改前的设置整理了一份撤销计划，请确认后才会改回去。".into());
+    }
     record(scope.state, audit_time(), audit::Event::Created, &plan, "");
     scope.mem.stage(Pending {
         session: scope.session.to_string(),
@@ -1166,8 +1242,9 @@ fn stage_plan(
         account_ids,
         mode,
         model,
-        created: Instant::now(),
+        created,
         status: Status::Open,
+        is_undo,
     });
     turn
 }
@@ -1441,6 +1518,7 @@ fn plan_from_args(
             issues,
             impact: format!("确认后在本机新增 {count} 项刷步任务并进入现有调度；确认前不会保存。"),
             args: serde_json::to_value(args).unwrap_or(Value::Null),
+            expires_at: None,
         },
         account_ids,
     )
@@ -1502,6 +1580,7 @@ fn plan_for_run(snap: &Snapshot, task: &TaskView, args: &TaskRunArgs) -> AgentPl
             task.location
         ),
         args: serde_json::to_value(&stored).unwrap_or(Value::Null),
+        expires_at: None,
     }
 }
 
@@ -1685,6 +1764,7 @@ fn plan_for_update(snap: &Snapshot, task: &TaskView, args: &TaskUpdateArgs) -> A
             }
         ),
         args: serde_json::to_value(&stored).unwrap_or(Value::Null),
+        expires_at: None,
     }
 }
 
@@ -1703,7 +1783,9 @@ pub fn preview(
     args.inferred.clear();
     let mention = mem.mention("", &pending.plan.goal);
     let (cfg, snap) = snapshot(state, "plan", &mention);
-    let (plan, account_ids) = plan_from_args(&cfg, &snap, &args, &pending.plan.goal, plan_id);
+    let (mut plan, account_ids) = plan_from_args(&cfg, &snap, &args, &pending.plan.goal, plan_id);
+    // 有效期沿用登记时定的那一刻，改字段不续期
+    plan.expires_at = pending.plan.expires_at;
     mem.restage(plan.clone(), account_ids);
     Ok(plan)
 }
@@ -1720,10 +1802,11 @@ fn step(key: &str, title: &str, detail: Option<&str>, state: StepState) -> Agent
 /// 执行一份已确认的计划。只能执行一次；写完重新读取配置核对，核对不上就报「不确定」，
 /// 不自动重试——重复创建比留下一项要人核对的任务更糟。
 ///
-/// `run_task` 负责真正触发一次任务执行（正式应用里走与手动「立即执行」相同的入口）；
-/// 运行后用执行日志核对结果，不凭触发返回值宣称成功。
+/// `run_task` 负责真正触发一次任务执行（正式应用里走与手动「立即执行」相同的入口），
+/// 返回这次触发的说明：`None` 表示真的跑了、以执行日志为准；`Some(原因)` 表示被主动
+/// 跳过且没有写日志。运行后用执行日志核对结果，不凭触发返回值宣称成功。
 pub fn confirm(state: &AppState, mem: &AgentState, plan_id: &str) -> Result<AgentTurn, String> {
-    confirm_with_runner(state, mem, plan_id, &|_| {})
+    confirm_with_runner(state, mem, plan_id, &|_| None)
 }
 
 /// 同 [`confirm`]，并注入真正触发任务执行的动作。只有 `task.run` 会用到它。
@@ -1731,7 +1814,7 @@ pub fn confirm_with_runner(
     state: &AppState,
     mem: &AgentState,
     plan_id: &str,
-    run_task: &dyn Fn(&str),
+    run_task: &dyn Fn(&str) -> Option<String>,
 ) -> Result<AgentTurn, String> {
     let pending = mem.begin(plan_id)?;
     record(
@@ -1741,15 +1824,38 @@ pub fn confirm_with_runner(
         &pending.plan,
         "",
     );
+    let mut undo: Option<UndoRecord> = None;
     let turn = match pending.plan.tool.as_str() {
         registry::TASK_CREATE => confirm_create(state, &pending),
         registry::TASK_RUN => confirm_run(state, &pending, run_task),
-        registry::TASK_UPDATE => confirm_update(state, &pending),
+        registry::TASK_UPDATE => {
+            let (turn, record) = confirm_update(state, &pending);
+            undo = record;
+            turn
+        }
         other => failed_plan_turn(
             &pending,
             format!("暂不支持执行「{other}」计划，没有做任何改动。"),
         ),
     };
+    // 确认结果写进会话历史：下一轮问「刚才改了什么」时，模型知道刚才发生过什么
+    if let Some(reply) = turn.reply.as_deref()
+        && !reply.is_empty()
+    {
+        mem.remember(
+            &pending.session,
+            &format!("（确认了计划：{}）", pending.plan.goal),
+            reply,
+        );
+    }
+    if turn.outcome == Outcome::Success {
+        if pending.is_undo {
+            // 撤销成功就清掉旧值记录，不留成来回切换的按钮
+            mem.clear_undo(&pending.session);
+        } else if let Some(record) = undo {
+            mem.remember_undo(&pending.session, record);
+        }
+    }
     mem.finish(plan_id);
     Ok(turn)
 }
@@ -1962,7 +2068,11 @@ fn confirm_create(state: &AppState, pending: &Pending) -> AgentTurn {
 }
 
 /// 立即执行任务的确认：触发真实执行，再用执行日志核对结果。
-fn confirm_run(state: &AppState, pending: &Pending, run_task: &dyn Fn(&str)) -> AgentTurn {
+fn confirm_run(
+    state: &AppState,
+    pending: &Pending,
+    run_task: &dyn Fn(&str) -> Option<String>,
+) -> AgentTurn {
     let args: TaskRunArgs = match serde_json::from_value(pending.plan.args.clone()) {
         Ok(args) => args,
         Err(_) => {
@@ -2001,7 +2111,7 @@ fn confirm_run(state: &AppState, pending: &Pending, run_task: &dyn Fn(&str)) -> 
         ),
         step("verify", "重新读取并核对结果", None, StepState::Pending),
     ];
-    let (cfg, _) = loaded(state);
+    let (cfg, next_runs) = loaded(state);
     let task = args
         .task_id
         .as_deref()
@@ -2056,12 +2166,61 @@ fn confirm_run(state: &AppState, pending: &Pending, run_task: &dyn Fn(&str)) -> 
         .into_iter()
         .map(|record| record.id)
         .collect();
-    run_task(&task_id);
+    let skip_reason = run_task(&task_id);
     let records = crate::run_log::load(&state.data_dir);
     let fresh = records
         .iter()
         .rev()
         .find(|record| record.task_id == task_id && !before.contains(&record.id));
+    // 执行层明确说被跳过了、而且确实没有写日志：如实说明「这次没有运行」和原因，
+    // 不把它当成「没有返回结果」这种待核对状态
+    if fresh.is_none()
+        && let Some(reason) = skip_reason.as_deref()
+    {
+        let reason = clip(reason, 120);
+        progress[2].state = StepState::Failed;
+        progress[2].detail = Some(reason.clone());
+        progress[3].state = StepState::Pending;
+        record(
+            state,
+            audit_time(),
+            audit::Event::Failed,
+            &pending.plan,
+            &format!("已跳过：{reason}"),
+        );
+        let view = cfg
+            .tasks
+            .iter()
+            .position(|item| item.id == task_id)
+            .map(|index| context::task_view(&cfg, index, &next_runs))
+            .unwrap_or_else(|| context::task_view(&cfg, 0, &next_runs));
+        let rows = vec![
+            row(
+                Some(view.id.clone()),
+                view.name.clone(),
+                Some(format!("{}执行", view.location)),
+                Some("本次已跳过，没有运行".into()),
+                Some(Tone::Warn),
+            ),
+            row(
+                None,
+                "跳过原因".into(),
+                None,
+                Some(reason.clone()),
+                Some(Tone::Warn),
+            ),
+        ];
+        return AgentTurn {
+            outcome: Outcome::Failed,
+            reply: Some(format!(
+                "这次没有运行：「{}」被跳过了，原因是 {reason}。没有产生执行记录，定时计划和其他任务都没有变化。",
+                view.name
+            )),
+            results: vec![card(registry::TASK_RUN, "执行被跳过", rows)],
+            progress,
+            ..base
+        };
+    }
     progress[2].state = StepState::Done;
     progress[3].state = StepState::Active;
     let Some(run_record) = fresh else {
@@ -2204,11 +2363,15 @@ fn confirm_run(state: &AppState, pending: &Pending, run_task: &dyn Fn(&str)) -> 
 }
 
 /// 修改任务的确认：写入配置并回读核对，核对不上报「不确定」。
-fn confirm_update(state: &AppState, pending: &Pending) -> AgentTurn {
+/// 同时返回一份撤销记录（修改前被改字段的旧值），成功的修改才能拿来撤销。
+fn confirm_update(state: &AppState, pending: &Pending) -> (AgentTurn, Option<UndoRecord>) {
     let args: TaskUpdateArgs = match serde_json::from_value(pending.plan.args.clone()) {
         Ok(args) => args,
         Err(_) => {
-            return failed_plan_turn(pending, "这份计划已经失效，请让玥玥重新整理。".into());
+            return (
+                failed_plan_turn(pending, "这份计划已经失效，请让玥玥重新整理。".into()),
+                None,
+            );
         }
     };
     let base = AgentTurn {
@@ -2238,13 +2401,16 @@ fn confirm_update(state: &AppState, pending: &Pending) -> AgentTurn {
         ),
         step("verify", "重新读取并核对", None, StepState::Pending),
     ];
-    let fail = |progress: Vec<AgentStep>, why: String| -> AgentTurn {
-        AgentTurn {
-            outcome: Outcome::Failed,
-            reply: Some(why),
-            progress,
-            ..base.clone()
-        }
+    let fail = |progress: Vec<AgentStep>, why: String| -> (AgentTurn, Option<UndoRecord>) {
+        (
+            AgentTurn {
+                outcome: Outcome::Failed,
+                reply: Some(why),
+                progress,
+                ..base.clone()
+            },
+            None,
+        )
     };
     let (cfg, next_runs) = loaded(state);
     let snapshot_before = snapshot(state, "plan", "");
@@ -2284,6 +2450,27 @@ fn confirm_update(state: &AppState, pending: &Pending) -> AgentTurn {
             "这个任务由云端执行，没有保存任何改动。请先在云端页面修改。".into(),
         );
     }
+    // 改之前先把旧值抄下来：确认成功后它就是「撤销这次修改」的依据
+    let index_before = cfg
+        .tasks
+        .iter()
+        .position(|task| task.id == view_before.id)
+        .map(|index| cfg.tasks[index].clone());
+    let undo = index_before.as_ref().map(|task| UndoRecord {
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        times: args.times.as_ref().map(|_| task.schedule.times.clone()),
+        weekdays: args
+            .weekdays
+            .as_ref()
+            .map(|_| task.schedule.weekdays.clone()),
+        jitter_mins: args.jitter_mins.map(|_| task.schedule.jitter_mins),
+        name: args.name.as_ref().map(|_| task.name.clone()),
+        account_refs: args
+            .account_refs
+            .as_ref()
+            .map(|_| view_before.account.clone().into_iter().collect()),
+    });
     let _ = &snapshot_before;
     let mut next_cfg = cfg.clone();
     let Some(index) = next_cfg
@@ -2397,16 +2584,19 @@ fn confirm_update(state: &AppState, pending: &Pending) -> AgentTurn {
             &pending.plan,
             "回读找不到任务",
         );
-        return AgentTurn {
-            outcome: Outcome::Uncertain,
-            reply: Some(
-                "修改已提交，但重新读取时找不到这项任务。我没有重复保存，请打开任务计划核对。"
-                    .into(),
-            ),
-            notice: Some("为避免重复修改，我没有自动重试。".into()),
-            progress,
-            ..base
-        };
+        return (
+            AgentTurn {
+                outcome: Outcome::Uncertain,
+                reply: Some(
+                    "修改已提交，但重新读取时找不到这项任务。我没有重复保存，请打开任务计划核对。"
+                        .into(),
+                ),
+                notice: Some("为避免重复修改，我没有自动重试。".into()),
+                progress,
+                ..base
+            },
+            None,
+        );
     };
     let mut matches = true;
     if args.name.is_some() && after_view.name != pending_change_after(&pending.plan, "name") {
@@ -2488,16 +2678,19 @@ fn confirm_update(state: &AppState, pending: &Pending) -> AgentTurn {
             &pending.plan,
             &summary,
         );
-        AgentTurn {
-            outcome: Outcome::Success,
-            reply: Some(format!(
-                "「{}」已按计划改好并重新读取核对：{summary}。只改了这项任务，其他计划不变；不满意可以让我撤销。",
-                after_view.name
-            )),
-            results: vec![card(registry::TASK_UPDATE, "修改结果", rows)],
-            progress,
-            ..base
-        }
+        (
+            AgentTurn {
+                outcome: Outcome::Success,
+                reply: Some(format!(
+                    "「{}」已按计划改好并重新读取核对：{summary}。只改了这项任务，其他计划不变；不满意可以让我撤销。",
+                    after_view.name
+                )),
+                results: vec![card(registry::TASK_UPDATE, "修改结果", rows)],
+                progress,
+                ..base
+            },
+            undo,
+        )
     } else {
         let new_after = serde_json::to_value(&after_view).ok();
         let current = new_after
@@ -2531,25 +2724,28 @@ fn confirm_update(state: &AppState, pending: &Pending) -> AgentTurn {
                 .map(String::as_str)
                 .unwrap_or("回读与计划不一致"),
         );
-        AgentTurn {
-            outcome: if changed {
-                Outcome::Uncertain
-            } else {
-                Outcome::Failed
+        (
+            AgentTurn {
+                outcome: if changed {
+                    Outcome::Uncertain
+                } else {
+                    Outcome::Failed
+                },
+                reply: Some(if changed {
+                    "修改可能已保存，但重新读取时发现和计划不完全一致。为避免重复修改，我没有自动重试，请先打开任务计划核对。".into()
+                } else {
+                    format!(
+                        "保存修改时出了问题：{}。我重新读取过，任务设置没有变化，请稍后再试。",
+                        saved.err().unwrap_or_else(|| "回读与计划不一致".into())
+                    )
+                }),
+                results: vec![card(registry::TASK_UPDATE, "修改核对", rows)],
+                notice: Some("为避免重复修改，我没有自动重试。请打开任务卡核对。".into()),
+                progress,
+                ..base
             },
-            reply: Some(if changed {
-                "修改可能已保存，但重新读取时发现和计划不完全一致。为避免重复修改，我没有自动重试，请先打开任务计划核对。".into()
-            } else {
-                format!(
-                    "保存修改时出了问题：{}。我重新读取过，任务设置没有变化，请稍后再试。",
-                    saved.err().unwrap_or_else(|| "回读与计划不一致".into())
-                )
-            }),
-            results: vec![card(registry::TASK_UPDATE, "修改核对", rows)],
-            notice: Some("为避免重复修改，我没有自动重试。请打开任务卡核对。".into()),
-            progress,
-            ..base
-        }
+            None,
+        )
     }
 }
 
@@ -2595,14 +2791,15 @@ fn local_turn(
     text: &str,
 ) -> AgentTurn {
     let intent = local_rules::route(text);
-    // 有待处理的计划、这句话又不是在问别的：当成对这份计划的补充或修改
+    // 有待处理的计划、这句话又不是在问别的：当成对这份计划的补充或修改。
+    // 「改成 10 点」这类句子虽然被 route 归到「不能修改已有任务」，但有待确认的草稿时
+    // 它改的就是这份草稿——能解析出时间/星期/账号，就走回填，而不是回一句做不到。
     if let Some(pending) = mem.pending_plan(session)
-        && !matches!(
-            intent,
-            Intent::Runs | Intent::Cloud | Intent::Execute | Intent::Cannot(_)
-        )
+        && pending.plan.tool == registry::TASK_CREATE
+        && !matches!(intent, Intent::Runs | Intent::Cloud | Intent::Execute)
         && !local_rules::is_fresh_create(text)
         && !local_rules::is_query(text)
+        && (!matches!(intent, Intent::Cannot(_)) || local_rules::tries_patch(text))
     {
         return patch_turn(mem, cfg, snap, pending, text);
     }
@@ -2697,6 +2894,71 @@ fn local_turn(
     AgentTurn::text(Mode::Local, None, Outcome::Answered, reply).with_results(results)
 }
 
+/// 撤销上一次修改：用后端留下的旧值生成一份反向的 `task.update` 计划。
+/// 仍然先出计划、等用户确认，确认后走同一条保存与回读核对路径；审计里记成普通修改。
+fn undo_turn(
+    state: &AppState,
+    mem: &AgentState,
+    cfg: &AppConfig,
+    snap: &Snapshot,
+    session: &str,
+    text: &str,
+    record: UndoRecord,
+) -> AgentTurn {
+    let Some(task) = snap.tasks.iter().find(|task| task.id == record.task_id) else {
+        return AgentTurn::text(
+            Mode::Local,
+            None,
+            Outcome::Answered,
+            format!(
+                "找不到「{}」，它可能已经被删除，没法撤销。",
+                record.task_name
+            ),
+        );
+    };
+    let args = TaskUpdateArgs {
+        task_ref: task.reference.clone(),
+        name: record.name.clone(),
+        times: record.times.clone(),
+        weekdays: record.weekdays.clone(),
+        jitter_mins: record.jitter_mins,
+        account_refs: record.account_refs.clone(),
+        inferred: Vec::new(),
+        task_id: Some(task.id.clone()),
+    };
+    let base_plan = plan_for_update(snap, task, &args);
+    let ready = base_plan.missing.is_empty() && base_plan.issues.is_empty();
+    let scope = Call {
+        state,
+        mem,
+        cfg,
+        snap,
+        session,
+        user_text: text,
+        model: "",
+        reply: None,
+    };
+    let mut turn = stage_plan_with(&scope, base_plan, Vec::new(), Mode::Local, true);
+    // 撤销计划的目标写清楚，计划卡和确认后的结果才不会看起来像又一次「修改」；
+    // 已登记的计划也要同步改，确认时用到的仍是同一份文案
+    let goal = format!("撤销对「{}」的上一次修改", task.name);
+    if let Some(plan) = turn.plan.as_mut() {
+        plan.goal = goal.clone();
+    }
+    mem.retitle_plan(
+        &turn
+            .plan
+            .as_ref()
+            .map(|plan| plan.id.clone())
+            .unwrap_or_default(),
+        &goal,
+    );
+    if !ready {
+        turn.reply = Some("现在没有可以撤销的改动，或者任务已经变了，没法撤销上一次修改。".into());
+    }
+    turn
+}
+
 /// 对正在处理的计划补字段或改字段：回填同一份计划，重新校验。
 fn patch_turn(
     mem: &AgentState,
@@ -2771,8 +3033,10 @@ fn patch_turn(
         args.inferred
             .retain(|field| !same_field(field, "account_refs"));
     }
-    let (plan, account_ids) =
+    let (mut plan, account_ids) =
         plan_from_args(cfg, snap, &args, &pending.plan.goal, &pending.plan.id);
+    // 有效期沿用登记时定的那一刻，改字段不续期
+    plan.expires_at = pending.plan.expires_at;
     mem.restage(plan.clone(), account_ids);
     planned_turn(pending.mode, pending.model, plan, None)
 }

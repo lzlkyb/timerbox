@@ -154,6 +154,8 @@ interface AgentPlanBase {
   /** 后端校验发现的问题；非空时不能执行 */
   issues: string[];
   impact: string;
+  /** 计划有效期（Unix 秒）。到点后不能再确认；设计稿和旧版本没有这个字段 */
+  expiresAt?: number;
 }
 
 export type AgentPlan = AgentPlanBase & (

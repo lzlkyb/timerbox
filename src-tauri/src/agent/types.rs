@@ -119,6 +119,9 @@ pub struct AgentPlan {
     pub issues: Vec<String>,
     pub impact: String,
     pub args: Value,
+    /// 计划的有效期（Unix 秒）。到点后不能再确认；旧版本或未登记的计划没有这个字段
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,4 +268,11 @@ impl AgentTurn {
             quota: None,
         }
     }
+}
+
+/// 给计划打上失效时间（Unix 秒）。计划一登记就定下来，重新校验不会续期。
+/// `ttl` 是有效期，从 `created` 起算；已经过去的就从现在算剩余的。
+pub fn stamp_expiry(plan: &mut AgentPlan, created: std::time::Instant, ttl: std::time::Duration) {
+    let remaining = ttl.checked_sub(created.elapsed()).unwrap_or_default();
+    plan.expires_at = Some(chrono::Utc::now().timestamp() + remaining.as_secs() as i64);
 }

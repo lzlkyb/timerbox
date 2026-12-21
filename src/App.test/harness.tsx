@@ -259,6 +259,8 @@ export interface Backend {
   aiSendError?: string;
   /** 确认执行返回的一轮；不给就是成功 */
   aiConfirmTurn?: AgentTurn;
+  /** 覆盖 agent_confirm：传一个还没落定的 promise，模拟「执行中」时的面板状态 */
+  aiConfirm?: Promise<AgentTurn>;
   /** 确认执行失败时给的原因：有值就抛错 */
   aiConfirmError?: string;
   /** 计划卡重新校验后的计划；不给就原样回传传入的参数 */
@@ -1507,6 +1509,7 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       };
     case "agent_confirm":
       if (backend.aiConfirmError) throw backend.aiConfirmError;
+      if (backend.aiConfirm) return backend.aiConfirm;
       return backend.aiConfirmTurn ?? {
         mode: "local",
         outcome: "success",

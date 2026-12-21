@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, CircleAlert, Loader2, Play, Plus, RotateCcw, Settings2, Sparkles, X } from "lucide-react";
+import { Check, CircleAlert, Clock3, Loader2, Play, Plus, RotateCcw, Settings2, Sparkles, X } from "lucide-react";
 import { maskUser, type Account } from "../api";
 import type { AgentChange, AgentStep, TaskCreateArgs } from "../api/agent";
 import { previewSchedule } from "../timeEditor";
 import type { PlanLike, RuntimeLike } from "./types";
 
 /** 计划卡现在处于哪一步 */
-export type PlanPhase = "open" | "running" | "succeeded" | "failed" | "uncertain" | "cancelled";
+export type PlanPhase = "open" | "running" | "succeeded" | "failed" | "uncertain" | "cancelled" | "expired";
 
 const SOURCE: Record<AgentChange["source"], string> = { user: "来自你的说明", existing: "现有值", default: "默认值", inferred: "AI 推断", pending: "待确认" };
 const RISK: Record<PlanLike["risk"], string> = { readonly: "只读", reversible: "可撤销", write: "写入", external: "有副作用", high: "高风险" };
@@ -25,7 +25,7 @@ const sameArgs = (a: TaskCreateArgs, b: TaskCreateArgs) => JSON.stringify([a.nam
  * 创建任务时字段可以直接改，每改一次都重新校验；其它计划只展示变更前后。
  * 确认后卡片自己变成进度卡，走完四步，读到结果才算完成。
  */
-export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan, onConfirm, onCancel, onLocate }: {
+export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan, onConfirm, onCancel, onLocate, onExpire }: {
   plan: PlanLike;
   phase: PlanPhase;
   steps?: AgentStep[];
@@ -35,6 +35,8 @@ export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan
   onConfirm: () => void;
   onCancel: () => void;
   onLocate: (taskId: string) => void;
+  /** 计划倒计时走到头：外层把卡片标成已过期并松开「等你确认」 */
+  onExpire?: () => void;
 }) {
   const tool = TOOL[plan.tool] ?? { label: "操作计划", goal: "我理解的目标", confirm: "确认", cancel: "取消" };
   const creating = plan.tool === "task.create";
@@ -66,24 +68,43 @@ export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan
   const toggleDay = (day: number) => edit({ weekdays: args.weekdays.includes(day) ? args.weekdays.filter(value => value !== day) : [...args.weekdays, day].sort() });
 
   const Icon = plan.tool === "task.run" ? Play : plan.tool === "task.update" ? Settings2 : Sparkles;
-  const closed = phase === "succeeded" ? "is-resolved" : phase === "failed" || phase === "uncertain" ? "is-alert" : phase === "cancelled" ? "is-resolved" : "";
-  const riskLabel = phase === "open" ? RISK[plan.risk] + (creating ? " · 尚未保存" : " · 等你确认") : phase === "cancelled" ? "已取消" : phase === "succeeded" ? "已执行并核对" : phase === "failed" ? "没有确认成功" : phase === "uncertain" ? "结果待核对" : "执行中";
+  // 计划到点失效：卡片自己数到点并通知外层把状态改成已过期，避免界面一直停在「等你确认」
+  const expiresAt = typeof plan.expiresAt === "number" ? plan.expiresAt * 1000 : undefined;
+  const [now, setNow] = useState(() => Date.now());
+  const remaining = phase === "open" && expiresAt !== undefined ? expiresAt - now : null;
+  const timedOut = remaining !== null && remaining <= 0;
+  useEffect(() => {
+    if (phase !== "open" || expiresAt === undefined || expiresAt <= Date.now()) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [phase, expiresAt]);
+  useEffect(() => {
+    if (!timedOut) return;
+    onExpire?.();
+  }, [timedOut]);
+  const shownPhase: PlanPhase = timedOut && phase === "open" ? "expired" : phase;
+  const closed = shownPhase === "succeeded" ? "is-resolved" : shownPhase === "failed" || shownPhase === "uncertain" ? "is-alert" : shownPhase === "cancelled" || shownPhase === "expired" ? "is-resolved" : "";
+  const riskLabel = shownPhase === "open" ? RISK[plan.risk] + (creating ? " · 尚未保存" : " · 等你确认") : shownPhase === "cancelled" ? "已取消" : shownPhase === "expired" ? "已过期" : shownPhase === "succeeded" ? "已执行并核对" : shownPhase === "failed" ? "没有确认成功" : shownPhase === "uncertain" ? "结果待核对" : "执行中";
   const blocked = plan.missing.length > 0 || plan.issues.length > 0;
+  const showCountdown = remaining !== null && remaining > 0 && remaining <= 31 * 60 * 1000;
+  const expiresText = !showCountdown ? null : remaining! >= 60_000 ? `${Math.ceil(remaining! / 60_000)} 分钟内有效` : `${Math.max(1, Math.ceil(remaining! / 1000))} 秒内有效`;
 
-  return <div className={"agent-action-card agent-plan-card " + closed + (phase === "open" ? " is-open" : "")} data-phase={phase}>
-    <div className="agent-card-label"><span><Icon size={14}/>{tool.label} · {plan.tool}</span><span className={"agent-risk " + (plan.risk === "write" || plan.risk === "external" ? "medium" : phase === "cancelled" || phase === "succeeded" ? "neutral" : "low")}>{riskLabel}</span></div>
+  return <div className={"agent-action-card agent-plan-card " + closed + (shownPhase === "open" ? " is-open" : "")} data-phase={shownPhase}>
+    <div className="agent-card-label"><span><Icon size={14}/>{tool.label} · {plan.tool}</span><span className={"agent-risk " + (plan.risk === "write" || plan.risk === "external" ? "medium" : shownPhase === "cancelled" || shownPhase === "succeeded" || shownPhase === "expired" ? "neutral" : "low")}>{riskLabel}</span></div>
     <strong>{plan.goal}</strong>
 
-    {phase === "running" || phase === "succeeded" || phase === "failed" || phase === "uncertain"
+    {shownPhase === "running" || shownPhase === "succeeded" || shownPhase === "failed" || shownPhase === "uncertain"
       ? steps && <ol className="agent-stepper" aria-label="执行进度">
         {steps.map(step => <li key={step.key} className={"is-" + step.state}>
           <span className="agent-step-marker">{step.state === "done" ? <Check size={11}/> : step.state === "failed" ? <X size={11}/> : step.state === "active" ? <Loader2 size={11} className="agent-spin"/> : null}</span>
           <span><b>{step.title}</b>{step.detail && <small>{step.detail}</small>}</span>
         </li>)}
       </ol>
-      : phase === "cancelled"
+      : shownPhase === "cancelled"
         ? <p className="agent-resolved-note"><Check size={14}/>已取消。这次不会保存、不会执行，现有计划没有变化。</p>
-        : <>
+        : shownPhase === "expired"
+          ? <p className="agent-resolved-note"><CircleAlert size={14}/>计划已过期，这次不能确认了。需要的话让玥玥重新整理一份。</p>
+          : <>
           <p>{plan.impact}。执行位置：{plan.location}。</p>
 
           {creating ? <div className="agent-plan-fields">
@@ -120,6 +141,7 @@ export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan
             <div className="agent-plan-notes">
               {plan.missing.length > 0 && <span><CircleAlert size={13}/>还缺：{plan.missing.join("、")}</span>}
               {plan.issues.map(issue => <span key={issue} className="is-issue"><CircleAlert size={13}/>{issue}</span>)}
+              {expiresText && <small className="agent-plan-expiry"><Clock3 size={12}/>{expiresText}</small>}
               {plan.tool === "task.create" && <small>确认后任务才会进入校验和调度流程。</small>}
             </div>
             <div className="agent-inline-actions agent-plan-actions">

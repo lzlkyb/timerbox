@@ -15,13 +15,39 @@ pub struct RunSummary {
 }
 
 impl RunSummary {
-    pub(super) fn empty() -> Self {
+    pub fn empty() -> Self {
         Self {
             total: 0,
             success: 0,
             failed: 0,
             retryable: false,
             retry_after: None,
+        }
+    }
+}
+
+/// 一次触发的完整结果：统计数字之外，还说明「触发后有没有真的跑」。
+///
+/// `skip_reason` 只在执行层主动跳过、没有写日志时才有值（安装更新中、任务刚被删、
+/// 账号或授权不满足等）。调用方（例如 AI 管家的 `task.run` 核对）据此把「被跳过及
+/// 原因」如实说清楚，而不是当作「没有读到执行记录」。
+pub struct TriggerOutcome {
+    pub summary: RunSummary,
+    pub skip_reason: Option<String>,
+}
+
+impl TriggerOutcome {
+    pub fn skipped(reason: impl Into<String>) -> Self {
+        Self {
+            summary: RunSummary::empty(),
+            skip_reason: Some(reason.into()),
+        }
+    }
+
+    pub fn finished(summary: RunSummary) -> Self {
+        Self {
+            summary,
+            skip_reason: None,
         }
     }
 }

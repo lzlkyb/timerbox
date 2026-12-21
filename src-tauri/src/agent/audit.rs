@@ -186,6 +186,7 @@ mod tests {
                 inferred: Vec::new(),
             })
             .unwrap(),
+            expires_at: None,
         }
     }
 

@@ -146,10 +146,12 @@ export default function AgentPanel({
   };
 
   useEffect(() => () => window.clearTimeout(speakTimer.current), []);
-  // 面板关掉时松开只属于对话的状态；等着确认的计划留着，首页角色会继续「等你确认」
+  // 面板关掉时松开只属于对话的状态；等着确认的计划留着，首页角色会继续「等你确认」。
+  // 「需要处理」是对话里看到危险结果给的担心，不是首页待办：关掉面板就松开，
+  // 否则角色会一直停在「我来帮你看看」，直到下次发消息或点「稍后处理」。
   useEffect(() => {
     if (open) return;
-    (["listening", "thinking", "speaking", "executing"] as PetState[]).forEach(leave);
+    (["listening", "thinking", "speaking", "executing", "concern"] as PetState[]).forEach(leave);
   }, [open]);
   // 打开那一刻焦点在哪——通常是首页的角色。只在 open 变化时记一次，
   // 之后的重渲染不覆盖（下面的聚焦会把焦点挪进输入框）
@@ -161,8 +163,10 @@ export default function AgentPanel({
     if (!open) return;
     inputRef.current?.focus();
   }, [open]);
-  /** 用户自己关掉面板：焦点回到打开它的元素，键盘用户不用从头再 Tab 一遍 */
+  /** 用户自己关掉面板：焦点回到打开它的元素，键盘用户不用从头再 Tab 一遍。
+   *  确认执行中不关（Esc 和遮罩都拦），否则会看不到执行进度与结果。 */
   function closeFromPanel() {
+    if (busy === "confirm") return;
     onClose();
     openerRef.current?.focus();
   }
@@ -253,7 +257,10 @@ export default function AgentPanel({
       if (turn.quota) setQuota(turn.quota);
       const phase: PlanPhase = turn.outcome === "success" ? "succeeded" : turn.outcome === "failed" ? "failed" : "uncertain";
       setPlans(all => ({ ...all, [planId]: { ...all[planId], phase, steps: turn.progress ?? all[planId].steps } }));
-      setEntries(items => [...items, { id: ++seq.current, kind: "result", reply: turn, undo: phase === "succeeded" && plans[planId].plan.tool === "task.update" ? planId : undefined }]);
+      // 修改成功才给「撤销这次修改」；撤销计划本身成功后不再给（旧值记录已清空）
+      const updated = plans[planId].plan;
+      const canUndo = phase === "succeeded" && updated.tool === "task.update" && !updated.goal.startsWith("撤销对");
+      setEntries(items => [...items, { id: ++seq.current, kind: "result", reply: turn, undo: canUndo ? planId : undefined }]);
       // 执行结果直接让角色庆祝或担忧，不先经过「播报」：结果已在时间线里
       if (turn.results?.some(danger)) enter("concern");
       settle(turn.outcome === "success");
@@ -280,6 +287,33 @@ export default function AgentPanel({
     setPlans(all => ({ ...all, [planId]: { ...all[planId], phase: "cancelled" } }));
     leave("waitConfirm");
   }
+
+  /** 计划倒计时走到头：卡片置为已过期；没有别的待确认计划时松开「等你确认」 */
+  function expire(planId: string) {
+    setPlans(all => all[planId]?.phase === "open" ? { ...all, [planId]: { ...all[planId], phase: "expired" } } : all);
+  }
+  // 没有待确认的计划了（被取消、过期或已确认），角色不再保持「等你确认」。
+  // 只在确实有「等你确认」占位时才松开，避免把刚进入的 waitConfirm 抢掉。
+  const hasOpenPlan = Object.values(plans).some(view => view.phase === "open");
+  useEffect(() => {
+    if (!hasOpenPlan) leave("waitConfirm");
+  }, [hasOpenPlan]);
+  // 计划在面板关闭时也会到点失效：由面板统一为每份待确认计划排一个到期定时器，
+  // 到点把卡片标成已过期并松开「等你确认」，首页角色不会一直待在「等你确认」
+  useEffect(() => {
+    const timers: number[] = [];
+    for (const [planId, view] of Object.entries(plans)) {
+      const expiresAt = view.phase === "open" && typeof view.plan.expiresAt === "number" ? view.plan.expiresAt * 1000 : undefined;
+      if (expiresAt === undefined) continue;
+      const wait = expiresAt - Date.now();
+      if (wait <= 0) {
+        queueMicrotask(() => expire(planId));
+        continue;
+      }
+      timers.push(window.setTimeout(() => expire(planId), wait));
+    }
+    return () => timers.forEach(timer => window.clearTimeout(timer));
+  }, [plans]);
 
   /** 对话框里的 Tab 不跑出去：焦点在面板内循环，关闭后回到打开它的地方 */
   function trapFocus(event: ReactKeyboardEvent) {
@@ -308,7 +342,11 @@ export default function AgentPanel({
     if (busy === "send") return progress ? progressText(progress) : streaming ? "正在回复…" : "正在理解你说的话";
     if (busy === "confirm") return "正在执行 · 完成后我会回读核对";
     const last = entries[entries.length - 1];
-    if (last?.kind === "ask" && last.reply?.outcome === "awaiting_confirm" && last.reply.plan && plans[last.reply.plan.id]?.phase === "open") return "计划已整理好，等你确认";
+    if (last?.kind === "ask" && last.reply?.outcome === "awaiting_confirm" && last.reply.plan) {
+      const phase = plans[last.reply.plan.id]?.phase;
+      if (phase === "open") return "计划已整理好，等你确认";
+      if (phase === "expired") return "计划已过期 · 需要的话让玥玥重新整理";
+    }
     if (last?.kind === "ask" && last.reply?.outcome === "need_input") return "还差一点信息，补上就能整理好";
     if (last?.kind === "result") return last.reply.outcome === "success" ? "已完成 · 结果已核对" : last.reply.outcome === "uncertain" ? "结果待核对 · 没有重复执行" : "执行未确认 · 已停止重试";
     return "查询、草稿、执行和结果都留在同一条会话里";
@@ -400,7 +438,7 @@ export default function AgentPanel({
                 {entry.undo && <div className="agent-inline-actions agent-undo"><button type="button" className="btn btn-ghost btn-sm" onClick={() => void ask("撤销上一次修改")}>撤销这次修改</button></div>}
               </>}
           {entry.kind === "ask" && entry.planIds.map(planId => plans[planId] && <PlanCard key={planId} plan={plans[planId].plan} phase={plans[planId].phase} steps={plans[planId].steps} accounts={accounts} runtime={runtime}
-            onPlan={plan => setPlans(all => ({ ...all, [planId]: { ...all[planId], plan } }))} onConfirm={() => void confirm(planId)} onCancel={() => cancel(planId)} onLocate={onOpenTask}/>)}
+            onPlan={plan => setPlans(all => ({ ...all, [planId]: { ...all[planId], plan } }))} onConfirm={() => void confirm(planId)} onCancel={() => cancel(planId)} onLocate={onOpenTask} onExpire={() => expire(planId)}/>)}
         </div>)}
 
         {entries.length > 0 && waiting && !dismissed.includes(lastEntry.id) && <div className="agent-followup"><span>还要继续处理吗？</span><button type="button" className="agent-text-button" onClick={() => inputRef.current?.focus()}>继续问玥玥</button></div>}

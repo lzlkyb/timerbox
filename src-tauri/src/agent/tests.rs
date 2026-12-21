@@ -1223,6 +1223,7 @@ fn run_tool_plans_then_executes_and_verifies_from_the_log() {
             },
         )
         .unwrap();
+        None
     };
     let done = runtime::confirm_with_runner(&f.state, &f.mem, &plan.id, &runner).unwrap();
     assert_eq!(
@@ -1260,6 +1261,7 @@ fn run_tool_without_a_fresh_log_record_reports_failure_and_retries_nothing() {
     let calls = std::sync::atomic::AtomicUsize::new(0);
     let done = runtime::confirm_with_runner(&f.state, &f.mem, &plan.id, &|_| {
         calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
     })
     .unwrap();
     assert_eq!(done.outcome, Outcome::Failed);
@@ -1447,4 +1449,233 @@ fn real_endpoint_answers_a_read_only_question() {
         "模型没有读数据就回答了：{}",
         turn.reply.as_deref().unwrap_or("")
     );
+}
+
+/// 本地模式下有待确认的草稿时说「改成 10 点」：改的是这份草稿，而不是回一句「不能修改」。
+/// （以前「改成」会被路由归到「不能修改已有任务」，这条路径被挡住了。）
+#[test]
+fn local_rules_patch_the_open_draft_instead_of_refusing() {
+    let _guard = serial();
+    let f = fixture(vec![]);
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+
+    let turn = send(&f, "s", "每天晚上 10 点给主账号刷步");
+    assert_eq!(turn.mode, Mode::Local);
+    assert_eq!(turn.outcome, Outcome::AwaitingConfirm);
+    let plan = turn.plan.clone().unwrap();
+    assert_eq!(plan.missing, Vec::<String>::new(), "{:?}", plan.missing);
+    let before: TaskCreateArgs = serde_json::from_value(plan.args.clone()).unwrap();
+    assert_eq!(before.times, ["22:00"]);
+    let plan_id = plan.id.clone();
+
+    // 补一个钟点：沿用原来的时段（晚上），回填同一份计划
+    let turn = send(&f, "s", "改成 11 点");
+    assert_eq!(turn.outcome, Outcome::AwaitingConfirm, "{:?}", turn.reply);
+    let plan = turn.plan.clone().unwrap();
+    assert_eq!(plan.id, plan_id, "还是同一份计划");
+    let after: TaskCreateArgs = serde_json::from_value(plan.args.clone()).unwrap();
+    assert_eq!(after.times, ["23:00"], "沿用晚上的时段");
+    assert!(
+        turn.reply.as_deref().unwrap().contains("确认"),
+        "应当是新计划的确认提示：{:?}",
+        turn.reply
+    );
+
+    // 改星期也能走同一条回填路径
+    let turn = send(&f, "s", "改成周末");
+    let weekend: TaskCreateArgs = serde_json::from_value(turn.plan.clone().unwrap().args).unwrap();
+    assert_eq!(weekend.weekdays, [0, 6]);
+
+    // 真正的「删除已有任务」不能被当成改草稿，仍然明确说做不到
+    let turn = send(&f, "s", "把每日刷步删掉");
+    assert!(turn.plan.is_none());
+    assert!(
+        turn.reply
+            .as_deref()
+            .unwrap()
+            .contains("不能修改、删除、暂停"),
+        "{:?}",
+        turn.reply
+    );
+
+    assert_eq!(tasks(&f), 0, "确认前不能创建");
+    assert!(f.fake.bodies().is_empty());
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 「撤销这次修改」有后端实现：修改成功后保存旧值，确认撤销后按旧值改回去并再次回读核对。
+#[test]
+fn update_can_be_undone_through_a_reversed_plan() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__create", create_call("账号1")),
+        tool_call(
+            "task__update",
+            json!({ "taskRef": "t1", "times": ["10:30"], "inferred": [] }),
+        ),
+    ]);
+    let created = send(&f, "c", "工作日早上 9 点给主账号刷步").plan.unwrap();
+    runtime::confirm(&f.state, &f.mem, &created.id).unwrap();
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times,
+        ["09:00"]
+    );
+
+    let plan = send(&f, "u", "把刷步改成上午十点半").plan.unwrap();
+    let done = runtime::confirm(&f.state, &f.mem, &plan.id).unwrap();
+    assert_eq!(done.outcome, Outcome::Success);
+    assert!(done.reply.as_deref().unwrap().contains("撤销"));
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times,
+        ["10:30"]
+    );
+
+    // 撤销：生成一份反向计划（10:30 → 09:00），确认之前不改
+    let undo = send(&f, "u", "撤销这次修改");
+    assert_eq!(undo.outcome, Outcome::AwaitingConfirm, "{:?}", undo.reply);
+    let undo_plan = undo.plan.clone().unwrap();
+    assert_eq!(undo_plan.tool, "task.update");
+    assert!(undo_plan.goal.contains("撤销"), "{}", undo_plan.goal);
+    let change = undo_plan
+        .changes
+        .iter()
+        .find(|change| change.field == "times")
+        .unwrap();
+    assert_eq!(change.before.as_deref(), Some("10:30"));
+    assert_eq!(change.after, "09:00");
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times,
+        ["10:30"],
+        "确认撤销前不能改"
+    );
+
+    let back = runtime::confirm(&f.state, &f.mem, &undo_plan.id).unwrap();
+    assert_eq!(back.outcome, Outcome::Success, "{:?}", back.reply);
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times,
+        ["09:00"],
+        "按旧值改回去了"
+    );
+
+    // 撤销成功后旧值记录清空：再说一次没有可撤销的
+    let again = send(&f, "u", "撤销这次修改");
+    assert_eq!(again.outcome, Outcome::Answered);
+    assert!(again.plan.is_none());
+    assert!(again.reply.as_deref().unwrap().contains("没有可以撤销"));
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 模型不可用（本地规则模式）时也能撤销：撤销不依赖模型，按后端留下的旧值出反向计划。
+#[test]
+fn undo_still_works_when_only_local_rules_are_available() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__create", create_call("账号1")),
+        tool_call(
+            "task__update",
+            json!({ "taskRef": "t1", "times": ["10:30"], "inferred": [] }),
+        ),
+    ]);
+    let created = send(&f, "c", "工作日早上 9 点给主账号刷步").plan.unwrap();
+    runtime::confirm(&f.state, &f.mem, &created.id).unwrap();
+    let plan = send(&f, "u", "把刷步改成上午十点半").plan.unwrap();
+    runtime::confirm(&f.state, &f.mem, &plan.id).unwrap();
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times,
+        ["10:30"]
+    );
+
+    // 密钥没了或模型不可用：之后的对话都走本地规则
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    let undo = send(&f, "u", "撤销上一次修改");
+    assert_eq!(undo.mode, Mode::Local);
+    assert_eq!(undo.outcome, Outcome::AwaitingConfirm, "{:?}", undo.reply);
+    let undo_plan = undo.plan.clone().unwrap();
+    assert!(undo_plan.goal.contains("撤销"), "{}", undo_plan.goal);
+    let back = runtime::confirm(&f.state, &f.mem, &undo_plan.id).unwrap();
+    assert_eq!(back.outcome, Outcome::Success, "{:?}", back.reply);
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times,
+        ["09:00"]
+    );
+    assert!(
+        f.fake.bodies().len() <= 4,
+        "撤销计划本身由本地规则整理，不发请求"
+    );
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 计划带有效期；确认结果写进会话历史，下一轮问起时模型能看到刚才做了什么。
+#[test]
+fn plans_carry_an_expiry_and_confirmed_results_enter_history() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__create", create_call("账号1")),
+        say("你刚才创建了工作日刷步，早上 9 点执行。"),
+    ]);
+    let turn = send(&f, "s", "工作日早上 9 点给主账号刷步");
+    let plan = turn.plan.clone().unwrap();
+    let expires = plan.expires_at.expect("计划要带有效期");
+    let now = chrono::Utc::now().timestamp();
+    assert!(
+        expires > now + 25 * 60 && expires <= now + 30 * 60 + 5,
+        "有效期应在 30 分钟内：{expires} vs {now}"
+    );
+    // 改字段不续期
+    let mut args: TaskCreateArgs = serde_json::from_value(plan.args.clone()).unwrap();
+    args.times = vec!["09:30".into()];
+    let fixed = runtime::preview(&f.state, &f.mem, &plan.id, args).unwrap();
+    assert_eq!(fixed.expires_at, plan.expires_at, "改字段不续期");
+
+    runtime::confirm(&f.state, &f.mem, &plan.id).unwrap();
+    let follow = send(&f, "s", "刚才创建的任务几点执行？");
+    assert_eq!(follow.outcome, Outcome::Answered);
+    let bodies = f.fake.bodies();
+    let last = bodies.last().unwrap();
+    assert!(
+        last.contains("确认了计划") && last.contains("已创建"),
+        "确认结果应进入下一轮上下文：{last}"
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// task.run 被执行层跳过（没有写日志）：如实说明被跳过及原因，而不是当成「没有读到执行记录」。
+#[test]
+fn run_tool_reports_a_skip_reason_instead_of_uncertainty() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__create", create_call("账号1")),
+        tool_call("task__run", json!({ "taskRef": "t1" })),
+    ]);
+    let created = send(&f, "c", "工作日早上 9 点给主账号刷步").plan.unwrap();
+    runtime::confirm(&f.state, &f.mem, &created.id).unwrap();
+    let plan = send(&f, "r", "立即执行刷步任务").plan.unwrap();
+    let done = runtime::confirm_with_runner(&f.state, &f.mem, &plan.id, &|_| {
+        Some("正在安装更新，本次不执行".to_string())
+    })
+    .unwrap();
+    assert_eq!(done.outcome, Outcome::Failed);
+    let reply = done.reply.clone().unwrap();
+    assert!(
+        reply.contains("没有运行") && reply.contains("正在安装更新"),
+        "{reply}"
+    );
+    assert!(
+        !reply.contains("没有返回可用结果"),
+        "不该报成不确定：{reply}"
+    );
+    assert!(crate::run_log::load(&f.dir).is_empty(), "被跳过不写日志");
+    assert_eq!(done.results[0].tool, "task.run");
+    assert!(
+        done.results[0]
+            .rows
+            .iter()
+            .any(|row| row.value.as_deref() == Some("本次已跳过，没有运行")),
+        "{:?}",
+        done.results[0].rows
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
 }
