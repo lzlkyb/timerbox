@@ -367,7 +367,10 @@ pub async fn admin_list_refunds(
     status: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let status = status.unwrap_or_default();
-    run(state, "读取退款任务", move |c| c.admin_refunds(&status)).await
+    run(state, "读取退款任务", move |c| {
+        c.admin_refunds(&status)
+    })
+    .await
 }
 
 /// 管理端：完成一笔待打款退款任务。
@@ -401,8 +404,10 @@ pub async fn admin_done_billing_task(
     id: i64,
     note: String,
 ) -> Result<serde_json::Value, String> {
-    run(state, "处理运营任务", move |c| c.admin_done_task(id, &note))
-        .await
+    run(state, "处理运营任务", move |c| {
+        c.admin_done_task(id, &note)
+    })
+    .await
 }
 
 /// 管理端：支付健康指标。
