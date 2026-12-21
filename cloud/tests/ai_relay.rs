@@ -427,8 +427,8 @@ async fn malformed_bodies_never_reach_the_upstream() {
             "第 1 条消息的 role 不合法",
         ),
         (
-            json!({ "messages": [{ "role": "user", "content": "hi" }], "stream": true }),
-            "只支持非流式请求",
+            json!({ "messages": [{ "role": "robot", "content": "hi" }], "stream": true }),
+            "第 1 条消息的 role 不合法",
         ),
     ] {
         let res = send_device(&t, &token, chat(body)).await;

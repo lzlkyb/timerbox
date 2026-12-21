@@ -66,7 +66,7 @@ pub fn save_config(app: AppHandle, state: State<AppState>, cfg: AppConfig) -> Re
 /// 保存界面回传的整份配置，返回真正落盘的那一份。
 ///
 /// 抽出来是为了能在测试里直接跑（不依赖 AppHandle）。
-fn save_config_core(state: &AppState, mut cfg: AppConfig) -> Result<AppConfig, String> {
+pub(crate) fn save_config_core(state: &AppState, mut cfg: AppConfig) -> Result<AppConfig, String> {
     // 后端是最后一道闸：前端的输入约束可能被绕过，也可能是旧版本前端
     // 锁中毒也得拿到旧配置：跳过回填等于把密码和站点授权一起抹掉。
     let mut old = state.config.lock().unwrap_or_else(|e| e.into_inner());

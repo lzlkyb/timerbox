@@ -59,9 +59,24 @@
 | `_cutout_walk.py` | 走路精灵图去背景 + 切帧 |
 | `_cutout_actions.py` | 五张互动动作单图去背景 + 归一化到主图画布 |
 | `_cutout_action_sheets.py` | 四张互动动作精灵图去背景 + 切帧 + 归一化 |
+| `_cutout_pet.py` | 256×256 正式应用精灵图去背景、切帧与统一基线 |
+| `_derive_pet_extras.py` | 从已有动作派生 `talk-loop` / `working-loop` / `notice-card` |
+| `_quantize_pet.py` | 把 `src/assets/pet/` 全部素材量化为 256 色 PNG 并校验尺寸/透明角 |
 
 生成原稿（纯平浅灰底 RGB）放在 `_gen/`，已加入 `.gitignore` 不随仓库提交；
 运行脚本需要原稿存在，重新生成需按需求文档提示词 + 主图参考重新出图。
+
+## 正式应用动作精灵图（256 × 256）
+
+正式应用以 `src/assets/pet/` 下的横排精灵图为唯一来源：每格 256 × 256 RGBA，
+站立角色高 228px、脚底基线 y=241，前端按 `PET_STATE_CLIP` 切换。
+
+- 15 组基础动作由 `_cutout_pet.py` 从 `_gen/pet-raw/` 原稿处理。
+- 新增业务动作 `talk-loop.png`、`working-loop.png`、`notice-card.png`（各 6 帧）
+  由 `_derive_pet_extras.py` 从已有动作按同一画布、基线和比例重组派生；
+  它们对应的新原稿尚未入库，日后有专门原稿时覆盖同名文件即可，不用改前端。
+- 全部 19 张图由 `_quantize_pet.py` 量化为 256 色调色板 PNG（保留透明通道）：
+  体积合计约 4.85 MB → 0.91 MB（约省 81%），尺寸、帧数与基线不变。
 
 ## 精灵图排列
 

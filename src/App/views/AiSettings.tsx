@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type AgentSettingsPatch, type AgentSettingsView } from "../../api";
 
 const TIMEOUTS = [15, 30, 60, 120];
@@ -23,7 +23,8 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
  * AI 管家（盒仔玥玥）的模型设置：官方服务、自己的密钥、连接测试和发送范围。
  * 密钥只进不出：保存后输入框清空，界面只知道「配置过没有」。
  */
-export default function AiSettings({ active }: { active: boolean }) {
+export default function AiSettings({ active, focusSignal = 0 }: { active: boolean; focusSignal?: number }) {
+  const panelRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<AgentSettingsView | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [key, setKey] = useState("");
@@ -48,6 +49,16 @@ export default function AiSettings({ active }: { active: boolean }) {
     api.agentGetSettings().then(apply, (error: unknown) =>
       setMessage({ kind: "error", text: `读取 AI 设置失败：${errorText(error)}` }));
   }, [active, loaded]);
+
+  // 会话面板里点了「模型设置」：把 AI 管家分区滚到眼前，键盘焦点也落过去
+  useEffect(() => {
+    if (!focusSignal) return;
+    const frame = requestAnimationFrame(() => {
+      panelRef.current?.scrollIntoView?.({ block: "start" });
+      panelRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusSignal]);
 
   // 输入框里有还没保存的密钥：关窗时不能销毁窗口，否则刚粘贴的内容就没了
   useEffect(() => {
@@ -120,7 +131,7 @@ export default function AiSettings({ active }: { active: boolean }) {
   return (
     <>
       <h2 className="secondary-heading">AI 管家</h2>
-      <div className="panel settings-list cloud-panel ai-panel" aria-labelledby="ai-heading">
+      <div ref={panelRef} tabIndex={-1} className="panel settings-list cloud-panel ai-panel" aria-labelledby="ai-heading">
         <div className="setting-row">
           <div>
             <strong id="ai-heading">盒仔玥玥</strong>

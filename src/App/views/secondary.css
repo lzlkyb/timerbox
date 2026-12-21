@@ -216,6 +216,8 @@
 .secondary .cloud-input.ai-endpoint { width: min(440px, 100%); grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) auto; }
 .secondary .cloud-input.ai-key { width: min(440px, 100%); grid-template-columns: minmax(0, 1fr) auto auto; }
 .secondary .cloud-input.ai-key input { font-family: var(--font-mono); }
+/* 从会话面板跳过来时焦点落在 AI 管家分区上：只作为落点，不画整块焦点框 */
+.secondary .ai-panel:focus { outline: none; }
 .cloud-version { overflow-wrap: anywhere; }
 .cloud-version > span { display: inline-block; margin-top: 5px; padding: 2px 7px; border-radius: var(--r-sm); font-size: var(--fs-sm); }
 .secondary .cloud-list h2 { justify-content: space-between; }

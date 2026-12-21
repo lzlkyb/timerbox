@@ -29,20 +29,23 @@ AI 管家现在把每轮查询和卡片都保留在同一条时间线里：用�
 
 当前稿使用本地规则和演示数据模拟对话流程；面板里的状态条是交互状态展示，不代表已连接线上模型。动作与页面覆盖情况见 [盒仔玥玥动作规划](pet-assets/盒仔玥玥动作规划.md) 的“设计稿实现核对”。
 
-## 这一轮的文件分工
+## 文件分工
 
-给下一轮把设计稿接到真实运行时的人看。
+角色舞台、状态机、会话面板和计划卡已提升到正式源码目录 [src/agent](../../src/agent)，素材在 [src/assets/pet](../../src/assets/pet)；正式应用与设计稿共用同一份实现。设计稿目录只保留转出文件、`?inline` 素材映射和演示运行时。
 
 | 文件 | 作用 |
 | --- | --- |
-| `petClips.ts` | 状态和彩蛋到素材的映射、每段素材的帧数和时长 |
-| `petState.ts` | 纯函数状态机：事件进来，算出现在该是哪个状态、哪个动作 |
-| `petStore.ts` | 状态机放在组件外面：唯一的计时器、派发事件、订阅。只有舞台和面板头订阅它 |
-| `PetStageLive.tsx` | 跟着状态机走的舞台，换动作只重绘这一小块 |
-| `PetStage.tsx` + `pet.css` | 首页角色舞台，分层结构；循环动作用 `steps(帧数, jump-none)`，最后一帧不会被跳过 |
-| `mockRuntime.ts` | 内存运行时，方法名和桌面端的 AI 管家运行时一致 |
-| `AgentPanel.tsx` + `timeline.css` | 会话面板，单条时间线 |
-| `PlanCard.tsx` | 时间线里的计划卡：字段编辑、来源、确认区、进度、结果 |
+| `petClips.ts` | 设计稿的素材映射：`src/assets/pet/*.png?inline` + `src/agent/petClipLogic.ts` 的共用逻辑 |
+| `petClipLogic.ts`（在 src/agent） | 状态和彩蛋到素材的映射、每段素材的帧数和时长，两边共用 |
+| `petState.ts` / `petStore.ts` | 转出 `src/agent` 的状态机与状态存储（唯一计时器、派发事件、订阅） |
+| `PetStage.tsx` / `PetStageLive.tsx` | 转出 `src/agent` 的角色舞台；样式在 `src/agent/pet.css` |
+| `mockRuntime.ts` | 内存运行时，接口与正式应用的 `AgentRuntimeClient` 一致（多演示 `task.run`、`task.update`） |
+| `AgentPanel.tsx` | 转出 `src/agent` 的会话面板；样式在 `src/agent/agent.css`、`agent-upgrade.css`、`timeline.css` |
+| `PlanCard.tsx` | 转出 `src/agent` 的计划卡：字段编辑、来源、确认区、进度、结果 |
+
+构建时 `build.mjs` 把正式组件里的 `./petClips` 指到设计稿的 `?inline` 版本，所以单文件 HTML 仍不依赖外部图片。
+
+正式应用里角色、面板和计划卡由 `src/App.tsx` 接入：计划页锚在概览卡右上，其它页面悬浮在右上；面板通过 `src/agent/runtime.ts` 调 Tauri 的 `agent_*` 命令并订阅 `agent-progress` 事件。设计稿仍用 `mockRuntime.ts` 演示。
 
 状态和类型的来源是 [agent.ts](../../src/api/agent.ts)，设计稿和真实应用共用同一份：状态名、优先级、工具名、计划和结果卡的结构都从那里取，不要在两边各写一套。
 

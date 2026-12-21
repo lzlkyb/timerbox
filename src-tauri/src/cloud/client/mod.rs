@@ -97,10 +97,43 @@ pub struct CloudAi {
     pub daily_limit: u32,
 }
 
-/// 一次透传请求的应答：状态码和没动过的正文。
+/// 云端 AI 应答头里的今日额度。旧云端没有这两个头时是 `None`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloudQuota {
+    /// 每个账号每天的请求上限；0 表示不限
+    pub limit: u32,
+    /// 今天还剩多少次；不限额度时是 `None`
+    pub remaining: Option<u32>,
+}
+
+/// 一次透传请求的应答：状态码、额度头和没动过的正文。
 pub struct RawReply {
     pub status: u16,
     pub body: String,
+    pub quota: Option<CloudQuota>,
+}
+
+/// 流式透传打开的应答：状态码和额度头先读出来，正文由调用方逐块读取。
+pub struct RawStream {
+    pub status: u16,
+    pub quota: Option<CloudQuota>,
+    pub response: reqwest::blocking::Response,
+}
+
+/// 从云端应答头读今日额度。没有 `x-ai-daily-limit` 就当作旧云端、不显示额度。
+fn quota_from_headers(headers: &reqwest::header::HeaderMap) -> Option<CloudQuota> {
+    let limit = headers
+        .get("x-ai-daily-limit")?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+    let remaining = headers
+        .get("x-ai-remaining")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u32>().ok());
+    Some(CloudQuota { limit, remaining })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -515,6 +548,7 @@ impl CloudClient {
             })
             .map_err(transport)?;
         let status = resp.status();
+        let quota = quota_from_headers(resp.headers());
         let text = resp.text().map_err(transport)?;
         if status.as_u16() == 401
             && !self.token.is_empty()
@@ -525,6 +559,40 @@ impl CloudClient {
         Ok(RawReply {
             status: status.as_u16(),
             body: text,
+            quota,
+        })
+    }
+
+    /// 发一份 JSON 并拿回可逐块读取的应答，给云端 AI 的流式转发用。
+    /// 非 2xx 时正文仍是 JSON 错误说明，由调用方按普通失败读取并交给 [`cloud_failure`] 那套判断。
+    pub fn post_stream(&self, path: &str, body: &Value) -> Result<RawStream, PostError> {
+        let url = format!("{}{}", self.base, path);
+        let transport = |e: reqwest::Error| {
+            if e.is_timeout() {
+                PostError::Timeout
+            } else {
+                PostError::Network(request_error(e))
+            }
+        };
+        let resp = self
+            .http
+            .send(|client| {
+                let mut req = client.post(&url);
+                if !self.token.is_empty() {
+                    req = req.bearer_auth(&self.token);
+                }
+                req.json(body)
+            })
+            .map_err(transport)?;
+        let status = resp.status().as_u16();
+        let quota = quota_from_headers(resp.headers());
+        if status == 401 && !self.token.is_empty() {
+            self.revoked.store(true, Ordering::Relaxed);
+        }
+        Ok(RawStream {
+            status,
+            quota,
+            response: resp,
         })
     }
 

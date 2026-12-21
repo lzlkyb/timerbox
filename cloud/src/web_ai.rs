@@ -3,12 +3,14 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::NaiveDate;
+use futures_util::Stream;
 use serde_json::{Value, json};
 
 use crate::audit;
@@ -29,6 +31,11 @@ const MAX_TOKENS_CAP: u64 = 4096;
 /// 上游超时。桌面端最长等 120 秒，这里留出余量，别让两边同时放弃。
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(130);
 const UPSTREAM_CONNECT: Duration = Duration::from_secs(10);
+/// 流式应答最多转发这么多字节，和整份应答的上限一致。
+const MAX_STREAM_BYTES: usize = MAX_REPLY_BYTES;
+/// 成功应答带回来的今日额度：桌面端据此在输入区显示剩余次数。
+const AI_LIMIT_HEADER: &str = "x-ai-daily-limit";
+const AI_REMAINING_HEADER: &str = "x-ai-remaining";
 /// 每个账号同时进行的请求数。桌面端一次只发一个，超出的多半是失控的脚本。
 const PER_TENANT_IN_FLIGHT: u32 = 4;
 /// 每台设备同时进行的请求数。同一台电脑同时开两个会话是上限了。
@@ -177,6 +184,20 @@ impl Upstream {
     /// 每个账号每天的上限；0 表示不限。
     pub fn daily_limit(&self) -> u32 {
         self.daily_limit
+    }
+
+    /// 这个账号今天还剩多少次。不限额度时返回 `None`；当天没用过时是满额。
+    fn remaining(&self, tenant: TenantId) -> Option<u32> {
+        if self.daily_limit == 0 {
+            return None;
+        }
+        let today = crate::bjtime::today();
+        let usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+        let used = usage
+            .get(&tenant)
+            .filter(|entry| entry.day == today)
+            .map_or(0, |entry| entry.count);
+        Some(self.daily_limit.saturating_sub(used))
     }
 
     /// 记一次用量并占一个并发名额。额度按账号算，北京时间零点清零。
@@ -446,11 +467,59 @@ async fn api_chat(
     };
 
     let started = Instant::now();
+    if request.get("stream").and_then(Value::as_bool) == Some(true) {
+        return match relay_stream(upstream, request).await {
+            Streamed::Live(response) => {
+                tracing::info!(
+                    "AI 转发（流式）：账号 {} 设备 {} 上游 200，{} 毫秒",
+                    dev.tenant.0,
+                    dev.device_id,
+                    started.elapsed().as_millis()
+                );
+                let stream = redacted_sse(upstream.clone(), response, permit);
+                sse_response(stream, upstream, dev.tenant)
+            }
+            Streamed::Buffered(relayed) => {
+                finish_buffered(
+                    &state,
+                    dev.tenant,
+                    &actor,
+                    upstream,
+                    &mut permit,
+                    relayed,
+                    started,
+                )
+                .await
+            }
+        };
+    }
     let relayed = relay(upstream, request).await;
+    finish_buffered(
+        &state,
+        dev.tenant,
+        &actor,
+        upstream,
+        &mut permit,
+        relayed,
+        started,
+    )
+    .await
+}
+
+/// 非流式（以及流式请求被上游拒掉/忽略后拿到的整份应答）的收尾：
+/// 记日志、按失败情形退回额度、写审计，并把额度响应头带给桌面端。
+async fn finish_buffered(
+    state: &AppState,
+    tenant: TenantId,
+    actor: &str,
+    upstream: &Upstream,
+    permit: &mut InFlight,
+    relayed: Relayed,
+    started: Instant,
+) -> Response {
     tracing::info!(
-        "AI 转发：账号 {} 设备 {} 上游 {} → HTTP {}，{} 毫秒",
-        dev.tenant.0,
-        dev.device_id,
+        "AI 转发：账号 {} 上游 {} → HTTP {}，{} 毫秒",
+        tenant.0,
         relayed.upstream,
         relayed.status.as_u16(),
         started.elapsed().as_millis()
@@ -459,22 +528,168 @@ async fn api_chat(
     if relayed.upstream == 0 || relayed.upstream >= 500 {
         permit.refund();
     }
-    if relayed.status.is_server_error() && upstream.should_audit(dev.tenant, "failure") {
+    if relayed.status.is_server_error() && upstream.should_audit(tenant, "failure") {
         let detail = if relayed.upstream == 0 {
             "没有应答".to_string()
         } else {
             format!("上游 HTTP {}", relayed.upstream)
         };
-        let _ = audit::record(
-            &state.pool,
-            Some(dev.tenant),
-            &actor,
-            "ai.relay_failed",
-            &detail,
-        )
-        .await;
+        let _ = audit::record(&state.pool, Some(tenant), actor, "ai.relay_failed", &detail).await;
     }
-    json_response(relayed.status, relayed.body)
+    let mut response = json_response(relayed.status, relayed.body);
+    apply_quota_headers(&mut response, upstream, tenant);
+    response
+}
+
+/// 给成功应答加上今日额度头。不限额度时只带上限 0，不带剩余数。
+fn apply_quota_headers(response: &mut Response, upstream: &Upstream, tenant: TenantId) {
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&upstream.daily_limit.to_string()) {
+        headers.insert(HeaderName::from_static(AI_LIMIT_HEADER), value);
+    }
+    if let Some(remaining) = upstream.remaining(tenant) {
+        if let Ok(value) = HeaderValue::from_str(&remaining.to_string()) {
+            headers.insert(HeaderName::from_static(AI_REMAINING_HEADER), value);
+        }
+    }
+}
+
+fn sse_response(
+    stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
+    upstream: &Upstream,
+    tenant: TenantId,
+) -> Response {
+    let mut response = Response::new(Body::from_stream(stream));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    apply_quota_headers(&mut response, upstream, tenant);
+    response
+}
+
+enum Streamed {
+    /// 上游回了 SSE：逐块转发给桌面端
+    Live(reqwest::Response),
+    /// 上游没按流式回（或直接失败）：整份应答照普通路径处理
+    Buffered(Relayed),
+}
+
+/// 发起流式转发。只有上游真的回了 `text/event-stream` 才走流式；
+/// 其余（错误码、忽略 stream 字段而返回整份 JSON）都交给 [`classify`]。
+async fn relay_stream(upstream: &Upstream, request: Value) -> Streamed {
+    let sent = upstream
+        .http
+        .post(&upstream.endpoint)
+        .bearer_auth(upstream.key.0.as_str())
+        .json(&request)
+        .send()
+        .await;
+    let response = match sent {
+        Ok(response) => response,
+        Err(e) if e.is_timeout() => {
+            return Streamed::Buffered(gateway(
+                StatusCode::GATEWAY_TIMEOUT,
+                "模型服务响应超时，请稍后再试",
+            ));
+        }
+        Err(e) => {
+            tracing::warn!("AI 转发：请求没有发到上游：{}", transport_error(&e));
+            return Streamed::Buffered(gateway(
+                StatusCode::BAD_GATEWAY,
+                "模型服务暂时不可用，请稍后再试",
+            ));
+        }
+    };
+    let status = response.status().as_u16();
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_STREAM_BYTES as u64)
+    {
+        tracing::warn!("AI 转发：上游流式应答过大，已丢弃");
+        return Streamed::Buffered(gateway(StatusCode::BAD_GATEWAY, "模型服务返回的内容过大"));
+    }
+    let is_sse = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
+    if (200..300).contains(&status) && is_sse {
+        return Streamed::Live(response);
+    }
+    let body = response.text().await.unwrap_or_default();
+    if body.len() > MAX_STREAM_BYTES {
+        return Streamed::Buffered(gateway(StatusCode::BAD_GATEWAY, "模型服务返回的内容过大"));
+    }
+    Streamed::Buffered(classify(upstream, status, body))
+}
+
+/// 把上游 SSE 按行转给桌面端：每行输出前做一次密钥脱敏，并限制总字节数。
+/// 在途凭据跟着流走，流没结束时并发名额不还；流结束（含中途断开）时一起释放。
+fn redacted_sse(
+    upstream: Upstream,
+    response: reqwest::Response,
+    permit: InFlight,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+    struct State {
+        upstream: Upstream,
+        response: reqwest::Response,
+        pending: Vec<u8>,
+        seen: usize,
+        done: bool,
+        _permit: InFlight,
+    }
+    let state = State {
+        upstream,
+        response,
+        pending: Vec::new(),
+        seen: 0,
+        done: false,
+        _permit: permit,
+    };
+    futures_util::stream::unfold(state, |mut st| async move {
+        loop {
+            if let Some(pos) = st.pending.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = st.pending.drain(..=pos).collect();
+                let text = String::from_utf8_lossy(&line).into_owned();
+                let safe = st.upstream.redact(text);
+                return Some((Ok(Bytes::from(safe)), st));
+            }
+            if st.done {
+                if st.pending.is_empty() {
+                    return None;
+                }
+                let rest = std::mem::take(&mut st.pending);
+                let text = String::from_utf8_lossy(&rest).into_owned();
+                let safe = st.upstream.redact(text);
+                return Some((Ok(Bytes::from(safe)), st));
+            }
+            match st.response.chunk().await {
+                Ok(Some(chunk)) => {
+                    st.seen += chunk.len();
+                    if st.seen > MAX_STREAM_BYTES {
+                        st.done = true;
+                        return Some((Err(std::io::Error::other("模型服务返回的内容过大")), st));
+                    }
+                    st.pending.extend_from_slice(&chunk);
+                }
+                Ok(None) => st.done = true,
+                Err(e) => {
+                    st.done = true;
+                    if st.pending.is_empty() {
+                        let why = format!("上游流式中断：{}", transport_error(&e));
+                        return Some((Err(std::io::Error::other(why)), st));
+                    }
+                }
+            }
+        }
+    })
 }
 
 struct Relayed {
@@ -486,9 +701,10 @@ struct Relayed {
 
 /// 把桌面端的请求整成要发给上游的那一份：只放行约定的几个字段，模型名一律用服务器配置的。
 fn forward_body(input: Value, model: &str) -> Result<Value, String> {
-    if input.get("stream").and_then(Value::as_bool) == Some(true) {
-        return Err("只支持非流式请求".into());
-    }
+    let streaming = input
+        .get("stream")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let Some(messages) = input.get("messages").filter(|value| value.is_array()) else {
         return Err("缺少 messages".into());
     };
@@ -535,7 +751,7 @@ fn forward_body(input: Value, model: &str) -> Result<Value, String> {
             "这次对话太长了（{chars} 字，上限 {MAX_PROMPT_CHARS} 字），请新开一个对话"
         ));
     }
-    let mut out = json!({ "model": model, "messages": messages, "stream": false });
+    let mut out = json!({ "model": model, "messages": messages, "stream": streaming });
     if let Some(tools) = tools {
         out["tools"] = tools;
     }
@@ -761,6 +977,7 @@ fn transport_error(e: &reqwest::Error) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::StreamExt;
 
     const KEY: &str = "sk-upstream-sentinel-key";
 
@@ -818,8 +1035,8 @@ mod tests {
             "第 1 条消息的 role 不合法"
         );
         assert_eq!(
-            bad(json!({"messages": [{"role": "user"}], "stream": true})),
-            "只支持非流式请求"
+            bad(json!({"messages": [{"role": "robot", "content": "hi"}], "stream": true})),
+            "第 1 条消息的 role 不合法"
         );
         // 没有 tools 就不带这个字段
         let out = forward_body(
@@ -898,6 +1115,78 @@ mod tests {
             upstream_summary(r#"{"error":{"message":"  "}}"#),
             "模型服务拒绝了这次请求"
         );
+    }
+
+    #[test]
+    fn stream_flag_is_forwarded_and_quota_headers_report_remaining() {
+        let out = forward_body(
+            json!({"messages": [{"role": "user", "content": "hi"}], "stream": true}),
+            "m",
+        )
+        .unwrap();
+        assert_eq!(out["stream"], true);
+
+        let limited = upstream(2);
+        let tenant = TenantId(9);
+        assert_eq!(limited.remaining(tenant), Some(2));
+        let _first = admit(&limited, tenant, 1).unwrap();
+        assert_eq!(limited.remaining(tenant), Some(1));
+        let mut response = json_response(StatusCode::OK, "{}".into());
+        apply_quota_headers(&mut response, &limited, tenant);
+        assert_eq!(response.headers().get(AI_LIMIT_HEADER).unwrap(), "2");
+        assert_eq!(response.headers().get(AI_REMAINING_HEADER).unwrap(), "1");
+
+        // 不限额度：上限写 0，不带剩余数
+        let unlimited = upstream(0);
+        assert_eq!(unlimited.remaining(tenant), None);
+        let mut response = json_response(StatusCode::OK, "{}".into());
+        apply_quota_headers(&mut response, &unlimited, tenant);
+        assert_eq!(response.headers().get(AI_LIMIT_HEADER).unwrap(), "0");
+        assert!(response.headers().get(AI_REMAINING_HEADER).is_none());
+    }
+
+    #[tokio::test]
+    async fn streaming_relay_forwards_sse_lines_and_redacts_the_key() {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|Json(_body): Json<Value>| async move {
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"hi {KEY}\"}}}}]}}\n\ndata: [DONE]\n\n"
+                    ),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let upstream = Upstream::new(
+            &format!("http://{addr}/v1"),
+            KEY.into(),
+            "m",
+            5,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        let permit = admit(&upstream, TenantId(1), 1).unwrap();
+        let response = upstream
+            .http
+            .post(&upstream.endpoint)
+            .bearer_auth(KEY)
+            .json(&json!({"messages": [], "stream": true}))
+            .send()
+            .await
+            .unwrap();
+        let mut stream = Box::pin(redacted_sse(upstream.clone(), response, permit));
+        let mut text = String::new();
+        while let Some(chunk) = stream.next().await {
+            text.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
+        }
+        assert!(text.contains("data:"), "{text}");
+        assert!(text.contains("[DONE]"), "{text}");
+        assert!(text.contains("[已隐去]"), "{text}");
+        assert!(!text.contains(KEY), "{text}");
     }
 
     #[test]

@@ -10,13 +10,15 @@
 //! 两种形态在这里归一成同一个返回，运行时不用关心服务端是哪一种。
 
 use std::fmt;
+use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use super::settings::{AiSettings, KEY_ID, KEY_SERVICE};
-use crate::cloud::client::{CloudClient, PostError};
+use super::types::AgentQuota;
+use crate::cloud::client::{CloudClient, CloudQuota, PostError};
 use crate::net::FallbackClient;
 use crate::vault;
 
@@ -255,6 +257,8 @@ pub struct ChatRequest {
 pub struct ChatResponse {
     pub content: Option<String>,
     pub tool_calls: Vec<ToolCall>,
+    /// 走云端转发时云端在应答头里带回的今日额度；直连时为空
+    pub quota: Option<AgentQuota>,
 }
 
 pub struct ModelClient {
@@ -279,10 +283,25 @@ enum Route {
 /// 云端转发模型请求的接口。请求和应答都是 OpenAI 兼容的形状。
 const CLOUD_AI_CHAT: &str = "/api/device/ai/chat/completions";
 
-/// 一次请求拿回来的东西：状态码和没动过的正文。两条路在这里汇合。
+/// 一次请求拿回来的东西：状态码、没动过的正文和可能的额度头。两条路在这里汇合。
 struct Reply {
     status: u16,
     body: String,
+    quota: Option<AgentQuota>,
+}
+
+fn quota_of(quota: CloudQuota) -> AgentQuota {
+    AgentQuota {
+        limit: quota.limit,
+        remaining: quota.remaining,
+    }
+}
+
+fn is_event_stream(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"))
 }
 
 impl ModelClient {
@@ -358,11 +377,11 @@ impl ModelClient {
         }
     }
 
-    fn complete_once(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
+    fn request_body(&self, request: &ChatRequest, stream: bool) -> Value {
         let mut body = json!({
             "model": self.model,
             "messages": request.messages,
-            "stream": false,
+            "stream": stream,
             "temperature": 0.2,
         });
         if !request.tools.is_empty() {
@@ -372,6 +391,28 @@ impl ModelClient {
         if let Some(max_tokens) = request.max_tokens {
             body["max_tokens"] = json!(max_tokens);
         }
+        body
+    }
+
+    fn checked_parse(
+        &self,
+        body: &str,
+        quota: Option<AgentQuota>,
+    ) -> Result<ChatResponse, ModelError> {
+        parse_response(body)
+            .map(|mut response| {
+                response.quota = quota;
+                response
+            })
+            .map_err(|error| match error {
+                // 解析失败的原因里可能带着正文片段
+                ModelError::BadStructure(why) => ModelError::BadStructure(self.redact(why)),
+                other => other,
+            })
+    }
+
+    fn complete_once(&self, request: &ChatRequest) -> Result<ChatResponse, ModelError> {
+        let body = self.request_body(request, false);
         let reply = match &self.route {
             Route::Direct {
                 endpoint,
@@ -384,12 +425,17 @@ impl ModelClient {
                 let status = response.status().as_u16();
                 // 正文读到一半断了：是超时或网络的问题，不是服务端回了奇怪的结构
                 let text = response.text().map_err(send_error)?;
-                Reply { status, body: text }
+                Reply {
+                    status,
+                    body: text,
+                    quota: None,
+                }
             }
             Route::Cloud(cloud) => match cloud.post_raw(CLOUD_AI_CHAT, &body) {
                 Ok(reply) => Reply {
                     status: reply.status,
                     body: reply.body,
+                    quota: reply.quota.map(quota_of),
                 },
                 Err(PostError::Timeout) => return Err(ModelError::Timeout),
                 Err(PostError::Network(e)) => {
@@ -406,11 +452,110 @@ impl ModelClient {
                 Route::Cloud(_) => cloud_failure(reply.status, detail),
             });
         }
-        parse_response(&reply.body).map_err(|error| match error {
-            // 解析失败的原因里可能带着正文片段
-            ModelError::BadStructure(why) => ModelError::BadStructure(self.redact(why)),
-            other => other,
-        })
+        self.checked_parse(&reply.body, reply.quota)
+    }
+
+    /// 流式发一次对话请求：模型每吐出一段文字就回调 `on_delta`，最后拼回和
+    /// [`ModelClient::complete`] 一样的应答。上游不认 `stream` 字段时自动退回非流式；
+    /// 还没吐出任何文字前遇到一时性失败会再试一次，已经显示出去的内容不会重来一遍。
+    pub fn complete_stream(
+        &self,
+        request: &ChatRequest,
+        on_delta: &dyn Fn(&str),
+    ) -> Result<ChatResponse, ModelError> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let mut emitted = false;
+            match self.complete_stream_once(request, &mut emitted, on_delta) {
+                Ok(response) => return Ok(response),
+                Err(error) => {
+                    // 有的服务认 tools 但不认 `stream`：退回整份请求，别把它误判成不支持工具。
+                    // 只认说明里点到 stream 的 400，免得把「不认 tools」也重发一遍。
+                    if error.rejects_request() && mentions_stream(&error) && !emitted {
+                        return self.complete(request);
+                    }
+                    if error.transient() && attempt < 2 && !emitted {
+                        log::info!("AI 管家：流式请求失败（{error}），稍后重试一次");
+                        std::thread::sleep(Duration::from_millis(400));
+                        continue;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    fn complete_stream_once(
+        &self,
+        request: &ChatRequest,
+        emitted: &mut bool,
+        on_delta: &dyn Fn(&str),
+    ) -> Result<ChatResponse, ModelError> {
+        let body = self.request_body(request, true);
+        match &self.route {
+            Route::Direct {
+                endpoint,
+                key,
+                http,
+            } => {
+                let response = http
+                    .send(|client| client.post(endpoint).bearer_auth(key.expose()).json(&body))
+                    .map_err(send_error)?;
+                let status = response.status().as_u16();
+                if !(200..300).contains(&status) {
+                    let text = response.text().map_err(send_error)?;
+                    let detail = self.redact(error_summary(&text));
+                    return Err(ModelError::Http(status, detail));
+                }
+                if is_event_stream(response.headers()) {
+                    read_sse(response, emitted, on_delta).map_err(|error| match error {
+                        ModelError::BadStructure(why) => ModelError::BadStructure(self.redact(why)),
+                        other => other,
+                    })
+                } else {
+                    let text = response.text().map_err(send_error)?;
+                    self.checked_parse(&text, None)
+                }
+            }
+            Route::Cloud(cloud) => {
+                let raw = match cloud.post_stream(CLOUD_AI_CHAT, &body) {
+                    Ok(raw) => raw,
+                    Err(PostError::Timeout) => return Err(ModelError::Timeout),
+                    Err(PostError::Network(e)) => {
+                        return Err(ModelError::Cloud(CloudFailure::Other(format!(
+                            "连不上云端（{e}）"
+                        ))));
+                    }
+                };
+                let quota = raw.quota.map(quota_of);
+                if !(200..300).contains(&raw.status) {
+                    let body = raw
+                        .response
+                        .text()
+                        .map_err(|e| ModelError::Network(e.without_url().to_string()))?;
+                    let detail = self.redact(error_summary(&body));
+                    return Err(cloud_failure(raw.status, detail));
+                }
+                if is_event_stream(raw.response.headers()) {
+                    let mut response =
+                        read_sse(raw.response, emitted, on_delta).map_err(|error| match error {
+                            ModelError::BadStructure(why) => {
+                                ModelError::BadStructure(self.redact(why))
+                            }
+                            other => other,
+                        })?;
+                    response.quota = quota;
+                    Ok(response)
+                } else {
+                    let body = raw
+                        .response
+                        .text()
+                        .map_err(|e| ModelError::Network(e.without_url().to_string()))?;
+                    self.checked_parse(&body, quota)
+                }
+            }
+        }
     }
 
     /// 一条极短的探测请求：只用来确认服务通不通、认不认 `tools`。
@@ -447,6 +592,15 @@ impl ModelClient {
                 text.replace(secret.as_str(), "[已隐去]")
             })
     }
+}
+
+/// 服务端拒绝请求时有没有明确提到 `stream` 参数。
+fn mentions_stream(error: &ModelError) -> bool {
+    matches!(
+        error,
+        ModelError::Http(_, detail)
+            if detail.to_ascii_lowercase().contains("stream") || detail.contains("流式")
+    )
 }
 
 /// 请求没有发到或者没有读完：超时和网络分开报，前者用户只会干等。
@@ -493,6 +647,134 @@ fn error_summary(body: &str) -> String {
         clipped.push('…');
     }
     clipped
+}
+
+/// 流式应答里正在拼的工具调用。分片可能只带 id、名字或参数的一部分。
+#[derive(Default)]
+struct PartialCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+/// 读 OpenAI 兼容的 SSE 流：`data: {...}` 逐块拼出正文与工具调用，`data: [DONE]` 结束。
+/// 第一段正文到达时把 `emitted` 标上——之后的失败不再重试或退回整份请求，避免重复显示。
+fn read_sse<R: std::io::Read>(
+    reader: R,
+    emitted: &mut bool,
+    on_delta: &dyn Fn(&str),
+) -> Result<ChatResponse, ModelError> {
+    let mut reader = BufReader::new(reader);
+    let mut content = String::new();
+    let mut calls: Vec<PartialCall> = Vec::new();
+    let mut line = String::new();
+    let mut saw_event = false;
+    loop {
+        line.clear();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|e| ModelError::Network(format!("读取模型流式应答失败：{e}")))?;
+        if read == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        let Some(data) = trimmed.strip_prefix("data:") else {
+            continue;
+        };
+        let data = data.trim_start();
+        if data.is_empty() {
+            continue;
+        }
+        saw_event = true;
+        if data == "[DONE]" {
+            break;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        if let Some(error) = value.get("error") {
+            let message = error["message"]
+                .as_str()
+                .or_else(|| error.as_str())
+                .unwrap_or("模型服务返回了错误");
+            return Err(ModelError::Http(502, message.to_string()));
+        }
+        let Some(choice) = value["choices"].get(0) else {
+            continue;
+        };
+        let Some(delta) = choice.get("delta").or_else(|| choice.get("message")) else {
+            continue;
+        };
+        if let Some(text) = delta["content"].as_str()
+            && !text.is_empty()
+        {
+            *emitted = true;
+            content.push_str(text);
+            on_delta(text);
+        }
+        if let Some(items) = delta["tool_calls"].as_array() {
+            for item in items {
+                let index = item["index"].as_u64().unwrap_or(0) as usize;
+                if index > 64 {
+                    continue;
+                }
+                while calls.len() <= index {
+                    calls.push(PartialCall::default());
+                }
+                let slot = &mut calls[index];
+                if let Some(id) = item["id"].as_str()
+                    && !id.trim().is_empty()
+                {
+                    slot.id = id.trim().to_string();
+                }
+                if let Some(function) = item.get("function") {
+                    if let Some(name) = function["name"].as_str() {
+                        slot.name.push_str(name);
+                    }
+                    if let Some(arguments) = function["arguments"].as_str() {
+                        slot.arguments.push_str(arguments);
+                    }
+                }
+            }
+        }
+    }
+    let tool_calls: Vec<ToolCall> = calls
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, call)| {
+            let name = call.name.trim();
+            if name.is_empty() {
+                return None;
+            }
+            Some(ToolCall {
+                id: if call.id.is_empty() {
+                    format!("call-{index}")
+                } else {
+                    call.id
+                },
+                name: name.to_string(),
+                arguments: normalize_arguments(Value::String(call.arguments)),
+            })
+        })
+        .collect();
+    let content = if content.trim().is_empty() {
+        None
+    } else {
+        Some(content.trim().to_string())
+    };
+    if content.is_none() && tool_calls.is_empty() {
+        if !saw_event {
+            return Err(ModelError::BadStructure(
+                "响应不是约定的结构：没有读到事件流数据".into(),
+            ));
+        }
+        return Err(ModelError::BadStructure("模型返回了空回复".into()));
+    }
+    Ok(ChatResponse {
+        content,
+        tool_calls,
+        quota: None,
+    })
 }
 
 #[derive(Deserialize)]
@@ -563,6 +845,7 @@ fn text_reply(content: Option<String>) -> ChatResponse {
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty()),
         tool_calls: Vec::new(),
+        quota: None,
     }
 }
 
@@ -602,6 +885,7 @@ fn parse_response(body: &str) -> Result<ChatResponse, ModelError> {
     let response = ChatResponse {
         content: message.content,
         tool_calls,
+        quota: None,
     };
     if response.content.is_none() && response.tool_calls.is_empty() {
         return Err(ModelError::BadStructure("模型返回了空回复".into()));
@@ -646,6 +930,7 @@ pub fn parse_json_plan(content: &str) -> ChatResponse {
                     .map(normalize_arguments)
                     .unwrap_or_else(|| json!({})),
             }],
+            quota: None,
         },
         Some(object) => text_reply(reply(&object)),
         None => text_reply(Some(content.to_string())),
@@ -656,7 +941,9 @@ pub fn parse_json_plan(content: &str) -> ChatResponse {
 mod tests {
     use super::*;
     use crate::agent::registry;
-    use axum::http::{HeaderMap, StatusCode};
+    use axum::body::Body;
+    use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+    use axum::response::Response;
     use axum::{Json, Router, extract::State, routing::post};
     use std::sync::{Arc, Mutex};
 
@@ -974,6 +1261,150 @@ mod tests {
         assert!(!ModelError::BadStructure("空的".into()).transient());
         assert!(!ModelError::Cloud(CloudFailure::Other("额度已用完".into())).transient());
         assert!(ModelError::Cloud(CloudFailure::Other("模型服务暂时不可用".into())).transient());
+    }
+
+    #[test]
+    fn sse_text_and_tool_arguments_are_accumulated_across_chunks() {
+        let stream = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"今天\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"有 3 项任务\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"task__list\",\"arguments\":\"{\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let deltas: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let mut emitted = false;
+        let response = read_sse(
+            std::io::Cursor::new(stream.as_bytes()),
+            &mut emitted,
+            &|text| deltas.lock().unwrap().push(text.to_string()),
+        )
+        .unwrap();
+        assert!(emitted);
+        assert_eq!(*deltas.lock().unwrap(), vec!["今天", "有 3 项任务"]);
+        assert_eq!(response.content.as_deref(), Some("今天有 3 项任务"));
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].id, "call_1");
+        assert_eq!(response.tool_calls[0].name, "task__list");
+        assert_eq!(response.tool_calls[0].arguments, json!({}));
+
+        // 没有事件流数据不能悄悄当成空回复
+        let mut emitted = false;
+        let error =
+            read_sse(std::io::Cursor::new(b"".as_slice()), &mut emitted, &|_| {}).unwrap_err();
+        assert!(matches!(error, ModelError::BadStructure(_)));
+    }
+
+    #[tokio::test]
+    async fn streaming_request_asks_upstream_for_sse_and_forwards_deltas() {
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let record = Arc::clone(&record);
+                async move {
+                    record.lock().unwrap().push(body);
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"，我在\"}}]}\n\ndata: [DONE]\n\n",
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let deltas: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let received = Arc::clone(&deltas);
+        let response = tokio::task::spawn_blocking(move || {
+            let client = ModelClient::new(
+                &origin,
+                "test-model",
+                ApiKey::new("k"),
+                Duration::from_secs(10),
+            )?;
+            client.complete_stream(&chat("hi", Vec::new()), &|text| {
+                received.lock().unwrap().push(text.to_string())
+            })
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(response.content.as_deref(), Some("你好，我在"));
+        assert_eq!(*deltas.lock().unwrap(), vec!["你好", "，我在"]);
+        let sent = seen.lock().unwrap();
+        assert_eq!(sent[0]["stream"], true);
+    }
+
+    #[tokio::test]
+    async fn cloud_reply_reads_quota_headers_for_streaming_and_whole_responses() {
+        let app = Router::new().route(
+            "/api/device/ai/chat/completions",
+            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                let mut response = if body["stream"] == true {
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "text/event-stream")
+                        .body(Body::from(
+                            "data: {\"choices\":[{\"delta\":{\"content\":\"流式回答\"}}]}\n\ndata: [DONE]\n\n",
+                        ))
+                        .unwrap()
+                } else {
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            r#"{"choices":[{"message":{"role":"assistant","content":"整份回答"}}]}"#,
+                        ))
+                        .unwrap()
+                };
+                response.headers_mut().insert(
+                    HeaderName::from_static("x-ai-daily-limit"),
+                    HeaderValue::from_static("300"),
+                );
+                response.headers_mut().insert(
+                    HeaderName::from_static("x-ai-remaining"),
+                    HeaderValue::from_static("42"),
+                );
+                // 把收到的鉴权头塞进响应头，测试断言用
+                response.headers_mut().insert(
+                    HeaderName::from_static("x-seen-auth"),
+                    HeaderValue::from_str(&auth).unwrap(),
+                );
+                response
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let result = tokio::task::spawn_blocking(move || {
+            let cloud = CloudClient::new(&origin, "device-token").unwrap();
+            let client = ModelClient::open_cloud(cloud, "device-token".into(), "cloud-model");
+            let streamed = client.complete_stream(&chat("hi", Vec::new()), &|_| {})?;
+            let whole = client.complete(&chat("hi", Vec::new()))?;
+            Ok::<_, ModelError>((streamed, whole))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let expected = Some(AgentQuota {
+            limit: 300,
+            remaining: Some(42),
+        });
+        assert_eq!(result.0.content.as_deref(), Some("流式回答"));
+        assert_eq!(result.0.quota, expected);
+        assert_eq!(result.1.content.as_deref(), Some("整份回答"));
+        assert_eq!(result.1.quota, expected);
     }
 
     /// 密钥不能经任何格式化途径漏出去。

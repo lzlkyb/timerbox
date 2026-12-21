@@ -1,7 +1,7 @@
 """盒仔玥玥 256 像素动作精灵图：去背景 + 统一画布归一化。
 
 输入：docs/hezi/_gen/pet-raw/*.png（4096/5632 宽纯平浅灰底 RGB，横向多帧）
-输出：design-prototype/task-flow/pet-assets/<name>.png（每格 256x256 RGBA 透明）
+输出：src/assets/pet/<name>.png（每格 256x256 RGBA 透明）
 
 与现有 256 素材保持同一规范：站立时角色高 228px、脚底基线 y=241、四周留透明安全边距，
 多人一行时不裁切。
@@ -26,14 +26,14 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parent
 GEN = ROOT / "_gen" / "pet-raw"
-OUT = ROOT.parent.parent / "design-prototype" / "task-flow" / "pet-assets"
+OUT = ROOT.parent.parent / "src" / "assets" / "pet"
 
 CELL = 256
 CHAR_H = 228
 BASELINE = 241
 AVATAR = 144
 
-# 每张图页面按多少帧播放（design-prototype/task-flow/petClips.ts）。切出来的帧数对不上，
+# 每张图页面按多少帧播放（src/agent/petClipLogic.ts）。切出来的帧数对不上，
 # 动画就会跳帧或串帧，所以对不上就不出图。
 EXPECTED_FRAMES = {
     "idle-loop.png": 6, "walk-loop.png": 8, "greet-wave.png": 6, "bye-wave.png": 6, "listen.png": 6,

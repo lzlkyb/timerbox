@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, type BindComplete } from "../api";
 import { runSummary } from "../执行明细";
 import { checkinLabel } from "../checkin";
+import { dispatch as petEvent } from "../agent/petStore";
 import type { LiveResult } from "./meta";
 import type { AppData } from "./useAppData";
 import type { Notify } from "./useToast";
@@ -58,10 +59,15 @@ export function useEvents(
     // 跑没跑完只看后端的登记：占位由 refreshStatus 在「没有任务在跑」时撤，
     // 这样一个接一个跑的多任务之间不会闪一下「没在跑」
     const offStart = listen("run-start", () => {
+      // 玥玥跟着进入「执行中」，直到后端登记完这一轮
+      petEvent({ type: "enter", state: "executing", now: Date.now() });
       refreshStatus();
     });
     const offDone = listen("run-complete", (event) => {
       const p = event.payload as LiveResult;
+      // 结果已由后端核对：先松开执行状态，再按成败让角色庆祝或担心
+      petEvent({ type: "leave", state: "executing", now: Date.now() });
+      petEvent({ type: "result", ok: p.failed === 0, now: Date.now() });
       const who = p.task_name ? "「" + p.task_name + "」" : "";
       const account = p.checkin?.account || (p.results?.length === 1 ? p.results[0].user : "");
       const prefix = account && account !== p.task_name ? account + " · " : "";

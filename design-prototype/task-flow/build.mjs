@@ -6,8 +6,12 @@ import path from 'node:path';
 const dir = fileURLToPath(new URL('.', import.meta.url));
 const result = await build({
   configFile: false, root: path.resolve(dir, '../..'), publicDir: false,
-  plugins: [react(), { name: 'preview-native-boundary', resolveId(id) {
+  plugins: [react(), { name: 'preview-native-boundary', resolveId(id, importer) {
     if (id.startsWith('@tauri-apps/')) return path.join(dir, 'native.ts');
+    // 正式源码里的组件引用 ./petClips；设计稿的单文件 HTML 要内联素材，换成同目录的 ?inline 版本
+    if (id === './petClips' && importer && path.resolve(path.dirname(importer)) === path.resolve(dir, '../../src/agent')) {
+      return path.join(dir, 'petClips.ts');
+    }
   } }],
   build: { write: false, minify: true, cssCodeSplit: false,
     lib: { entry: path.join(dir, 'main.tsx'), name: 'TimerBoxPreview', formats: ['iife'] },

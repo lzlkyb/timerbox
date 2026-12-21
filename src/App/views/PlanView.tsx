@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CalendarClock, Search, KeyRound, Play, Plus, Trash2 } from "lucide-react";
 import {
   type Account,
@@ -77,6 +77,10 @@ interface Props {
   onRemoveConnection: (connection: SiteConnection) => void;
   onNotify: Notify;
   onRunRemote: (deviceId: number, taskId: string) => Promise<void>;
+  /** 概览卡右上角的角色舞台（由应用壳层传入，设计稿不传） */
+  pet?: ReactNode;
+  /** 当前需要用户处理的短句，供首页角色气泡显示；没有待处理事项时为空 */
+  onPendingChange?: (items: string[]) => void;
 }
 
 /** 任务计划：新建任务弹窗、任务卡列表、以及「有授权但没任务在用」的站点账号 */
@@ -122,6 +126,8 @@ export default function PlanView({
   onRemoveConnection,
   onNotify,
   onRunRemote,
+  pet,
+  onPendingChange,
 }: Props) {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
@@ -161,18 +167,39 @@ export default function PlanView({
     const result = taskResult(task, byTask.get(task.id), snapshot,
       task.kind === "daily-checkin" ? task.name : resultAccount,
       task.kind === "daily-checkin" ? dailyDay : day);
-    const problem = !!handoffs?.[task.id]?.pending || (site && site.state !== "bound") || (task.enabled && (
-      pending ||
-      (task.kind === "manual-checkin" && task.confirmed_day !== day) || zeppBlocked ||
-      statusOf.get(task.id)?.has_retry || result.attention));
-    return { task, snapshot, result, runnable, cloud: task.cloud, enabled: task.enabled, problem, matches: match(task.name + " " + account) };
+    // 一条任务只报最要紧的那件待处理事项，气泡里不用罗列一串
+    let attention: string | null = null;
+    if (handoffs?.[task.id]?.pending) attention = "正在切换执行位置";
+    else if (site && site.state !== "bound") attention = site.state === "reauth" ? "需要重新授权" : "还没绑定站点账号";
+    else if (task.enabled) {
+      if (pending) attention = "等待首次核对";
+      else if (task.kind === "manual-checkin" && task.confirmed_day !== day) attention = "今天还没确认";
+      else if (zeppBlocked) attention = "账号不可用";
+      else if (statusOf.get(task.id)?.has_retry) attention = "等待重试";
+      else if (result.attention) attention = "需要查看";
+    }
+    const problem = attention !== null;
+    return { task, snapshot, result, runnable, cloud: task.cloud, enabled: task.enabled, problem, attention, matches: match(task.name + " " + account) };
   });
   const anyRunnable = localRows.some(row => row.runnable);
   const remoteRows = remote.map(task => {
     const snapshot = cloudData.get(taskKey(task.device_id, task.local_id));
-    return { task, snapshot, cloud: true, enabled: task.enabled, problem: cloudProgress(snapshot).attention,
+    const problem = cloudProgress(snapshot).attention;
+    return { task, snapshot, cloud: true, enabled: task.enabled, problem,
+      attention: problem ? "云端任务需要处理" : null,
       matches: match([task.name, task.device_name, snapshot?.run?.account].join(" ")) };
   });
+  // 待处理事项：首页角色旁的气泡只报用户需要留意的几项，不打断当前操作
+  const pendingItems = [
+    ...localRows.flatMap(row => row.attention ? [`「${row.task.name}」${row.attention}`] : []),
+    ...remoteRows.flatMap(row => row.attention ? [`「${row.task.name}」${row.attention}`] : []),
+  ];
+  const pendingKey = pendingItems.join("\u0001");
+  const pendingRef = useRef(onPendingChange);
+  pendingRef.current = onPendingChange;
+  useEffect(() => {
+    pendingRef.current?.(pendingKey ? pendingKey.split("\u0001") : []);
+  }, [pendingKey]);
   type Row = typeof localRows[number] | typeof remoteRows[number];
   const include = (row: Row, mode: Filter) => mode === "all" || (mode === "cloud" ? row.cloud : mode === "local" ? !row.cloud : mode === "paused" ? !row.enabled : row.problem);
   const visible = (row: Row) => row.matches && include(row, filter);
@@ -229,7 +256,10 @@ export default function PlanView({
         </div>
       </div>
 
-      <ScheduleOverview status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} onLocate={locate} />
+      <div className="schedule-pet-anchor">
+        <ScheduleOverview status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} onLocate={locate} />
+        {pet}
+      </div>
       {cloud.dashboardError && <div className="secondary-alert" role="status">
         <span>云端刷新失败{cloud.dashboardAt ? " · 上次更新 " + new Date(cloud.dashboardAt).toLocaleString() : ""}</span>
         <button className="btn btn-ghost btn-sm" disabled={cloud.refreshing} onClick={() => void cloud.refreshDashboard()}>

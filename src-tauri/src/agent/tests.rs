@@ -259,7 +259,7 @@ fn plan_with_an_unusable_account_cannot_be_confirmed() {
     assert_eq!(audit_events(&f), ["created"], "没确认就不该有执行记录");
 
     // 用户在计划卡上换成可用的账号：重新校验通过，还是同一份计划
-    let mut args = plan.args.clone();
+    let mut args: TaskCreateArgs = serde_json::from_value(plan.args.clone()).unwrap();
     args.account_refs = vec!["账号1".into()];
     let fixed = runtime::preview(&f.state, &f.mem, &plan.id, args).unwrap();
     assert_eq!(fixed.id, plan.id);
@@ -279,7 +279,7 @@ fn plan_with_an_unusable_account_cannot_be_confirmed() {
 fn unregistered_tools_and_bad_arguments_are_refused() {
     let _guard = serial();
     let f = fixture(vec![
-        tool_call("task__run", json!({ "taskId": "zepp-step-1" })),
+        tool_call("task__delete", json!({ "taskId": "zepp-step-1" })),
         tool_call(
             "task__create",
             json!({ "accountRefs": ["账号1"], "times": ["09:00"], "weekdays": [1], "runNow": true }),
@@ -389,8 +389,9 @@ fn model_failure_falls_back_to_local_rules() {
         turn.notice
     );
     let plan = turn.plan.unwrap();
-    assert_eq!(plan.args.times, ["09:00"]);
-    assert_eq!(plan.args.weekdays, [1, 2, 3, 4, 5]);
+    let create: TaskCreateArgs = serde_json::from_value(plan.args.clone()).unwrap();
+    assert_eq!(create.times, ["09:00"]);
+    assert_eq!(create.weekdays, [1, 2, 3, 4, 5]);
     assert_eq!(source_of_field(&plan, "weekdays"), FieldSource::User);
 
     assert_eq!(
@@ -482,7 +483,7 @@ fn cancel_invalid_edits_and_failed_writes_leave_nothing_behind() {
     let f = fixture(vec![tool_call("task__create", create_call("账号1"))]);
 
     let plan = send(&f, "a", "工作日早上 9 点给主账号刷步").plan.unwrap();
-    let mut bad = plan.args.clone();
+    let mut bad: TaskCreateArgs = serde_json::from_value(plan.args.clone()).unwrap();
     bad.times = vec!["25:00".into()];
     let edited = runtime::preview(&f.state, &f.mem, &plan.id, bad).unwrap();
     assert!(
@@ -1160,6 +1161,205 @@ fn the_settings_view_explains_when_only_local_rules_are_available() {
         result.message.contains("还没连接云端账号"),
         "{}",
         result.message
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// task.run：只生成计划、不运行；确认后触发一次，并以新增的执行记录为准核对结果。
+#[test]
+fn run_tool_plans_then_executes_and_verifies_from_the_log() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__create", create_call("账号1")),
+        tool_call("task__run", json!({ "taskRef": "t1" })),
+    ]);
+    let created = send(&f, "c", "工作日早上 9 点给主账号刷步").plan.unwrap();
+    assert_eq!(
+        runtime::confirm(&f.state, &f.mem, &created.id)
+            .unwrap()
+            .outcome,
+        Outcome::Success
+    );
+
+    let planned = send(&f, "r", "立即执行一下刷步任务");
+    assert_eq!(planned.outcome, Outcome::AwaitingConfirm);
+    let plan = planned.plan.clone().unwrap();
+    assert_eq!(plan.tool, "task.run");
+    assert_eq!(plan.risk, crate::agent::types::Risk::External);
+    assert!(plan.issues.is_empty(), "{:?}", plan.issues);
+    assert!(
+        crate::run_log::load(&f.dir).is_empty(),
+        "确认前不能真正执行"
+    );
+
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let runner = |task_id: &str| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let task = f
+            .state
+            .config
+            .lock()
+            .unwrap()
+            .tasks
+            .iter()
+            .find(|task| task.id == task_id)
+            .cloned()
+            .expect("触发的是真实任务");
+        crate::run_log::append(
+            &f.dir,
+            crate::run_log::RunRecord {
+                id: "run-1".into(),
+                time: "2026-12-21 10:00:00".into(),
+                trigger: "手动".into(),
+                task_id: task.id.clone(),
+                task_name: task.name.clone(),
+                connection_id: None,
+                binding_id: None,
+                results: Vec::new(),
+                success: 1,
+                failed: 0,
+                checkin: None,
+            },
+        )
+        .unwrap();
+    };
+    let done = runtime::confirm_with_runner(&f.state, &f.mem, &plan.id, &runner).unwrap();
+    assert_eq!(
+        done.outcome,
+        Outcome::Success,
+        "{}",
+        done.reply.unwrap_or_default()
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(done.results[0].tool, "task.run");
+    assert_eq!(
+        runtime::confirm_with_runner(&f.state, &f.mem, &plan.id, &runner).unwrap_err(),
+        "这份计划已经处理过，不能重复执行"
+    );
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "同一计划不能执行两次"
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// task.run：触发后日志里没有新记录时如实报失败，不自动重试。
+#[test]
+fn run_tool_without_a_fresh_log_record_reports_failure_and_retries_nothing() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__create", create_call("账号1")),
+        tool_call("task__run", json!({ "taskRef": "t1" })),
+    ]);
+    let created = send(&f, "c", "工作日早上 9 点给主账号刷步").plan.unwrap();
+    runtime::confirm(&f.state, &f.mem, &created.id).unwrap();
+    let plan = send(&f, "r", "立即执行刷步任务").plan.unwrap();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let done = runtime::confirm_with_runner(&f.state, &f.mem, &plan.id, &|_| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    })
+    .unwrap();
+    assert_eq!(done.outcome, Outcome::Failed);
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "失败后不能自动重跑"
+    );
+    assert!(done.reply.unwrap().contains("没有自动重试"));
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// task.update：预览列出变更前后；确认后保存并回读核对，结果卡带上旧值→新值。
+#[test]
+fn update_tool_shows_before_after_then_saves_and_verifies() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__create", create_call("账号1")),
+        tool_call(
+            "task__update",
+            json!({ "taskRef": "t1", "times": ["10:30", "18:00"], "inferred": [] }),
+        ),
+    ]);
+    let created = send(&f, "c", "工作日早上 9 点给主账号刷步").plan.unwrap();
+    runtime::confirm(&f.state, &f.mem, &created.id).unwrap();
+
+    let before = f.state.config.lock().unwrap().tasks[0].clone();
+    let planned = send(&f, "u", "把刷步改成上午十点半和下午六点");
+    assert_eq!(planned.outcome, Outcome::AwaitingConfirm);
+    let plan = planned.plan.clone().unwrap();
+    assert_eq!(plan.tool, "task.update");
+    assert_eq!(plan.risk, crate::agent::types::Risk::Reversible);
+    let change = plan
+        .changes
+        .iter()
+        .find(|change| change.field == "times")
+        .unwrap();
+    assert_eq!(change.before.as_deref(), Some("09:00"));
+    assert_eq!(change.after, "10:30 / 18:00");
+    assert_eq!(before.schedule.times, ["09:00"], "确认前不能保存");
+    let args: crate::agent::types::TaskUpdateArgs =
+        serde_json::from_value(plan.args.clone()).unwrap();
+    assert_eq!(args.task_id.as_deref(), Some(before.id.as_str()));
+
+    let done = runtime::confirm(&f.state, &f.mem, &plan.id).unwrap();
+    assert_eq!(
+        done.outcome,
+        Outcome::Success,
+        "{}",
+        done.reply.unwrap_or_default()
+    );
+    let after = f.state.config.lock().unwrap().tasks[0].clone();
+    assert_eq!(after.schedule.times, ["10:30", "18:00"]);
+    assert_eq!(
+        after.schedule.weekdays,
+        [1, 2, 3, 4, 5],
+        "没改的字段保持原值"
+    );
+    assert_eq!(done.results[0].tool, "task.update");
+    assert!(
+        done.results[0].rows[0]
+            .value
+            .as_deref()
+            .unwrap()
+            .contains("09:00 → 10:30 / 18:00")
+    );
+    assert!(done.reply.unwrap().contains("09:00 → 10:30 / 18:00"));
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// task.update：不合法的设置能预览出问题，但不能确认；PlanCard 仍可按原计划撤销字段。
+#[test]
+fn update_tool_rejects_invalid_schedule_and_explains_no_change() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__create", create_call("账号1")),
+        tool_call(
+            "task__update",
+            json!({ "taskRef": "t1", "times": ["25:00"] }),
+        ),
+    ]);
+    let created = send(&f, "c", "工作日早上 9 点给主账号刷步").plan.unwrap();
+    runtime::confirm(&f.state, &f.mem, &created.id).unwrap();
+    let plan = send(&f, "u", "把刷步改到二十五点").plan.unwrap();
+    assert_eq!(plan.tool, "task.update");
+    assert!(
+        plan.issues.iter().any(|issue| issue.contains("时点")),
+        "{:?}",
+        plan.issues
+    );
+    assert!(
+        runtime::confirm(&f.state, &f.mem, &plan.id)
+            .unwrap_err()
+            .contains("暂时不能执行")
+    );
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times,
+        ["09:00"]
     );
     vault::delete(KEY_SERVICE, KEY_ID).unwrap();
     std::fs::remove_dir_all(&f.dir).unwrap();

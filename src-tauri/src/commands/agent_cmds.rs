@@ -135,19 +135,24 @@ pub async fn agent_preview(
 
 #[tauri::command]
 pub async fn agent_confirm(app: AppHandle, plan_id: String) -> Result<AgentTurn, String> {
-    let handle = app.clone();
+    let runner = app.clone();
     let turn = tauri::async_runtime::spawn_blocking(move || {
-        runtime::confirm(
-            &app.state::<AppState>(),
-            &app.state::<AgentState>(),
+        let state = runner.state::<AppState>();
+        runtime::confirm_with_runner(
+            &state,
+            &runner.state::<AgentState>(),
             &plan_id,
+            &|task_id| {
+                // 与手动「立即执行」同一个入口：照常做最小间隔、执行锁和运行日志
+                super::exec::trigger_task_with(&runner, task_id, "手动", None, false);
+            },
         )
     })
     .await
     .map_err(|e| e.to_string())??;
     // 任务表变了（成功，或写入后需要核对），托盘上的下次执行要跟着更新
     if turn.outcome != Outcome::Failed {
-        refresh_tray_title(&handle);
+        refresh_tray_title(&app);
     }
     Ok(turn)
 }

@@ -1,6 +1,11 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, Clock3, FileText, Cloud } from "lucide-react";
 import { api, type DailySite } from "./api";
+import type { AgentPage, PetState } from "./api/agent";
+import AgentPanel from "./agent/AgentPanel";
+import PetStageLive from "./agent/PetStageLive";
+import { createAgentRuntime } from "./agent/runtime";
+import { dispatch as petEvent, resetPet } from "./agent/petStore";
 import UpdatePanel from "./UpdatePanel";
 import UpgradeWelcomeBar from "./update/UpgradeWelcomeBar";
 import pkg from "../package.json";
@@ -15,7 +20,7 @@ import { useEvents } from "./App/useEvents";
 import { useSiteActions } from "./App/useSiteActions";
 import { triggerMessage, useTaskActions } from "./App/useTaskActions";
 import { useTitlebarDrag } from "./App/useTitlebarDrag";
-import { useToast } from "./App/useToast";
+import { useToast, type Notify } from "./App/useToast";
 import WindowControls from "./App/WindowControls";
 import AccountsView from "./App/views/AccountsView";
 import LogsView from "./App/views/LogsView";
@@ -26,7 +31,12 @@ import type { TaskCreatePreset } from "./App/views/TaskCreateModal";
 import "./App.css";
 
 export default function App() {
-  const { toast, notify } = useToast();
+  const { toast, notify: rawNotify } = useToast();
+  // 失败提示同时告诉玥玥：让她做出关心的反应，而不是只弹一条提示
+  const notify = useCallback<Notify>((msg, tone) => {
+    rawNotify(msg, tone);
+    if (tone === "error") petEvent({ type: "result", ok: false, now: Date.now() });
+  }, [rawNotify]);
   // 后端那几份数据 + 事件订阅：跑没跑完、绑定成没成，都以后端为准
   const data = useAppData(notify);
   const cloud = useCloud();
@@ -42,11 +52,26 @@ export default function App() {
   const [unread, setUnread] = useState(() => unreadCount());
   // 递增一次 = 请设置页展开并滚到更新历史（独立信号，不复用已读状态）
   const [aboutFocus, setAboutFocus] = useState(0);
+  // 递增一次 = 请设置页滚到「AI 管家」分区（会话面板里的「模型设置」）
+  const [aiFocus, setAiFocus] = useState(0);
+  // 盒仔玥玥的会话面板与角色状态
+  const [agentOpen, setAgentOpen] = useState(false);
+  // 计划页里需要用户处理的事项：角色旁的气泡据此提醒，不自动打开对话
+  const [planPending, setPlanPending] = useState<string[]>([]);
+  const reportPlanPending = useCallback((items: string[]) => {
+    setPlanPending(prev => (prev.length === items.length && prev.every((item, index) => item === items[index]) ? prev : items));
+  }, []);
+  // 这一份会话由什么在回答：模型服务（附模型名）还是本地规则
+  const [agentSource, setAgentSource] = useState<"model" | "local">("local");
+  const [agentModel, setAgentModel] = useState<string | undefined>(undefined);
   const [showAddTask, setShowAddTask] = useState(false);
   const [taskPreset, setTaskPreset] = useState<TaskCreatePreset | null>(null);
   const [newCheckin, setNewCheckin] = useState<NewCheckin | null>(null);
   const main = useRef<HTMLElement>(null);
   const checkinForm = useRef<HTMLFormElement>(null);
+  // 运行时只建一次：它只是把调用转给 Tauri 命令，不保存状态
+  const runtime = useMemo(() => createAgentRuntime(), []);
+  const agentTimer = useRef<number | undefined>(undefined);
 
   const tasks = useTaskActions({
     cfg: data.cfg,
@@ -114,6 +139,72 @@ export default function App() {
     setUnread(0);
   }
 
+  /** 从会话面板跳到设置页的「AI 管家」：复用设置页，但不顺手展开更新历史 */
+  function openAgentSettings() {
+    if (main.current) main.current.scrollTop = 0;
+    setReturnTask(null);
+    setView("settings");
+    setAiFocus((value) => value + 1);
+    if (unread > 0) {
+      markSeen();
+      setUnread(0);
+    }
+  }
+
+  /**
+   * 打开玥玥的会话面板：先让角色招一下手，抬手那一帧出现后再把面板滑进来。
+   * 顺手读一次 AI 设置，面板副标题才能如实写「模型服务 · xxx」还是「本地规则」。
+   */
+  function openAgent() {
+    petEvent({ type: "greet", greeting: "greet", now: Date.now() });
+    window.clearTimeout(agentTimer.current);
+    agentTimer.current = window.setTimeout(() => setAgentOpen(true), 420);
+    api.agentGetSettings().then((settings) => {
+      setAgentSource(settings.mode === "model" ? "model" : "local");
+      setAgentModel(settings.mode === "model"
+        ? (settings.source === "cloud" ? settings.cloud?.model : settings.model) || undefined
+        : undefined);
+    }, () => {
+      setAgentSource("local");
+      setAgentModel(undefined);
+    });
+  }
+
+  /** 关面板：先松开对话里的状态、告诉状态机面板关了，告别动作才排得进来 */
+  function closeAgent() {
+    (["listening", "thinking", "speaking", "executing"] as PetState[]).forEach((state) => {
+      petEvent({ type: "leave", state, now: Date.now() });
+    });
+    petEvent({ type: "panel", open: false, now: Date.now() });
+    petEvent({ type: "greet", greeting: "bye", now: Date.now() });
+    setAgentOpen(false);
+  }
+
+  // 每次进入应用都从干净的玥玥状态开始（上一个窗口卸载后状态机还在模块里）
+  useEffect(() => {
+    resetPet();
+    return () => window.clearTimeout(agentTimer.current);
+  }, []);
+  // 软件启动、从别的页面回到计划页：玥玥招一下手，让用户知道她在这儿
+  const onPlan = view === "plan";
+  useEffect(() => {
+    const timer = window.setTimeout(() => petEvent({ type: "greet", greeting: "greet", now: Date.now() }), 600);
+    return () => window.clearTimeout(timer);
+  }, [onPlan]);
+  // 首页只有一个定时器，在 petStore 里；这里只把用户活动告诉状态机
+  useEffect(() => {
+    const wake = () => petEvent({ type: "activity", now: Date.now() });
+    window.addEventListener("pointerdown", wake);
+    window.addEventListener("keydown", wake);
+    return () => {
+      window.removeEventListener("pointerdown", wake);
+      window.removeEventListener("keydown", wake);
+    };
+  }, []);
+  useEffect(() => {
+    petEvent({ type: "panel", open: agentOpen, now: Date.now() });
+  }, [agentOpen]);
+
   const doClearLogs = useCallback(async () => {
     try {
       await api.clearLogs();
@@ -130,9 +221,16 @@ export default function App() {
   const enabledAccounts = cfg.accounts.filter((a) => a.enabled).length;
   const enabledTasks = cfg.tasks.filter((t) => t.enabled && t.schedule.times.length > 0);
   const boundSites = cfg.site_connections.filter((c) => c.auth_state === "ok").length;
+  // 会话面板带入哪一段上下文：云端中心也算一个页面
+  const agentPage: AgentPage =
+    view === "accounts" || view === "logs" || view === "settings" || view === "cloud" ? view : "plan";
+  const greet = () => petEvent({ type: "greet", greeting: "greet", now: Date.now() });
   // 这次启动读配置时出的状况：读不出来时界面上的账号和任务只是个替身，必须说清楚
   const configNotes = data.status?.config_notes ?? [];
   const unverified = data.status?.unverified ?? [];
+  const petPending = view === "plan"
+    ? [...planPending, ...unverified.map(day => `${day.site} 有一次签到待核对`)]
+    : [];
 
   return (
     <div className="app">
@@ -341,6 +439,8 @@ export default function App() {
             onCreateTaskFor={(c) => void site.createTaskFor(c)}
             onRemoveConnection={(c) => void site.removeConnection(c)}
             onNotify={notify}
+            onPendingChange={reportPlanPending}
+            pet={<PetStageLive view={view} pending={petPending} onGreet={greet} onOpen={openAgent} />}
             onRunRemote={(deviceId, id) => {
               return api.triggerRemoteCloudTask(deviceId, id)
                 .then((result) => {
@@ -420,6 +520,7 @@ export default function App() {
             onGapBlur={tasks.commitCfg}
             cloud={cloud}
             aboutFocus={aboutFocus}
+            aiFocus={aiFocus}
             update={update}
           />
 
@@ -465,9 +566,32 @@ export default function App() {
         </div>
       </footer>
 
+      {/* 计划页的角色在概览卡右上；其它页面固定在右上角，随手能叫出玥玥 */}
+      {data.ready && view !== "plan" && (
+        <PetStageLive floating view={view} pending={petPending} onGreet={greet} onOpen={openAgent} />
+      )}
+
+      <AgentPanel
+        open={agentOpen}
+        page={agentPage}
+        source={agentSource}
+        modelName={agentModel}
+        runtime={runtime}
+        accounts={cfg.accounts}
+        taskCount={cfg.tasks.length}
+        enabledTaskCount={enabledTasks.length}
+        accountCount={enabledAccounts}
+        onClose={closeAgent}
+        onOpenTask={(id) => { closeAgent(); if (id) viewTask(id); }}
+        onOpenLogs={() => { closeAgent(); navigate("logs"); }}
+        onOpenSettings={() => { closeAgent(); openAgentSettings(); }}
+        onRefresh={() => { void data.loadAll(); }}
+        onNotify={notify}
+      />
+
       {toast && (
         <div
-          className={`toast${toast.tone === "error" ? " toast-error" : ""}`}
+          className={`toast${toast.tone === "error" ? " toast-error" : ""}${agentOpen ? " is-beside-agent" : ""}`}
           role={toast.tone === "error" ? "alert" : "status"}
         >
           {toast.text}

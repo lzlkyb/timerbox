@@ -444,6 +444,7 @@ pub fn send_with(
             model: String::new(),
             results: Vec::new(),
             cancelled: false,
+            quota: None,
         }),
     };
     match opened {
@@ -456,11 +457,10 @@ pub fn send_with(
                 settings::forget_cloud_ai(mem);
             }
             if failed.cancelled {
-                return Ok(cancelled_turn(
-                    Mode::Model,
-                    "按你的要求停下了。".into(),
-                    failed.results,
-                ));
+                let mut turn =
+                    cancelled_turn(Mode::Model, "按你的要求停下了。".into(), failed.results);
+                turn.quota = failed.quota;
+                return Ok(turn);
             }
             // 云端说今天的额度用完了：记下来，北京时间零点之前不再去打它
             if failed.error.quota_exhausted() {
@@ -473,6 +473,7 @@ pub fn send_with(
             progress(AgentProgress::Fallback {
                 reason: failed.error.user_message(),
             });
+            let quota = failed.quota;
             let mut turn = if failed.results.is_empty() {
                 local_turn(state, mem, &cfg, &snap, session, text)
             } else {
@@ -486,8 +487,10 @@ pub fn send_with(
                     plan: None,
                     progress: Vec::new(),
                     notice: None,
+                    quota,
                 }
             };
+            turn.quota = quota;
             turn.notice = Some(notice);
             Ok(turn)
         }
@@ -509,6 +512,7 @@ fn cancelled_turn(mode: Mode, why: String, results: Vec<AgentResultCard>) -> Age
         plan: None,
         progress: Vec::new(),
         notice: Some(why),
+        quota: None,
     }
 }
 
@@ -518,6 +522,7 @@ struct TurnFailed {
     model: String,
     results: Vec<AgentResultCard>,
     cancelled: bool,
+    quota: Option<AgentQuota>,
 }
 
 fn system_prompt(snap: &Snapshot, json_mode: bool) -> String {
@@ -555,6 +560,7 @@ fn model_turn(
     };
     let mut messages = opening(json_mode);
     let mut results: Vec<AgentResultCard> = Vec::new();
+    let mut quota: Option<AgentQuota> = None;
     let mut retried_context = false;
     let mut round = 0;
     while round < MAX_TOOL_ROUNDS {
@@ -569,7 +575,8 @@ fn model_turn(
             } else {
                 "这一轮花的时间太久了，先停下。"
             };
-            let turn = cancelled_turn(Mode::Model, why.into(), results);
+            let mut turn = cancelled_turn(Mode::Model, why.into(), results);
+            turn.quota = quota;
             mem.remember(session, text, turn.reply.as_deref().unwrap_or_default());
             return Ok(turn);
         }
@@ -583,7 +590,17 @@ fn model_turn(
             },
             max_tokens: Some(MAX_OUTPUT_TOKENS),
         };
-        let response = match client.complete(&request) {
+        // 原生工具调用形态下用流式：模型吐字时界面先逐段显示；
+        // JSON 形态会把整段 JSON 当正文吐出来，不适合展示给用户，仍走整份应答
+        let response = match if json_mode {
+            client.complete(&request)
+        } else {
+            client.complete_stream(&request, &|text| {
+                progress(AgentProgress::Delta {
+                    text: text.to_string(),
+                });
+            })
+        } {
             Ok(response) => response,
             // 服务端可能不认 `tools`。先探实再换形态：400 的原因很多，
             // 把「上下文太长」这类错误当成不支持，会把设置改错、还把这一轮的数据丢掉
@@ -603,6 +620,7 @@ fn model_turn(
                         model: model_name,
                         results,
                         cancelled: false,
+                        quota,
                     });
                 }
                 log::info!("AI 管家：服务端不支持 tools，改用 JSON 形态");
@@ -619,9 +637,14 @@ fn model_turn(
                     model: model_name,
                     results,
                     cancelled,
+                    quota,
                 });
             }
         };
+        // 走云端时每次应答都可能带回最新的今日额度
+        if let Some(latest) = response.quota {
+            quota = Some(latest);
+        }
         let raw = response.content.clone().unwrap_or_default();
         let response = if json_mode {
             model::parse_json_plan(&raw)
@@ -631,10 +654,10 @@ fn model_turn(
         if response.tool_calls.is_empty() {
             let reply = response.content.unwrap_or_default();
             mem.remember(session, text, &reply);
-            return Ok(
-                AgentTurn::text(Mode::Model, Some(model_name), Outcome::Answered, reply)
-                    .with_results(results),
-            );
+            let mut turn = AgentTurn::text(Mode::Model, Some(model_name), Outcome::Answered, reply)
+                .with_results(results);
+            turn.quota = quota;
+            return Ok(turn);
         }
         let reply = response.content.clone();
         if json_mode {
@@ -676,7 +699,9 @@ fn model_turn(
                 ToolRun::Planned(turn) => {
                     progress(AgentProgress::Planning);
                     mem.remember(session, text, turn.reply.as_deref().unwrap_or_default());
-                    return Ok(turn.with_results(results));
+                    let mut turn = turn.with_results(results);
+                    turn.quota = quota;
+                    return Ok(turn);
                 }
                 ToolRun::Refused(reason) => {
                     answers.push(answer(tool, &json!({ "error": reason }), json_mode));
@@ -685,20 +710,23 @@ fn model_turn(
         }
         if mem.stopped(session) {
             mem.forget_stop(session);
-            let turn = cancelled_turn(Mode::Model, "按你的要求停下了。".into(), results);
+            let mut turn = cancelled_turn(Mode::Model, "按你的要求停下了。".into(), results);
+            turn.quota = quota;
             mem.remember(session, text, turn.reply.as_deref().unwrap_or_default());
             return Ok(turn);
         }
         messages.extend(answers);
     }
     // 转了几轮还没结论：把已经读到的数据交给用户，不让模型继续绕
-    Ok(AgentTurn::text(
+    let mut turn = AgentTurn::text(
         Mode::Model,
         Some(model_name),
         Outcome::Answered,
         "我查了几轮还没得出结论，先把读到的内容给你看。".into(),
     )
-    .with_results(results))
+    .with_results(results);
+    turn.quota = quota;
+    Ok(turn)
 }
 
 /// 这台服务认不认 `tools`：同一个地址、模型和形态问过一次就记着。
@@ -827,6 +855,41 @@ fn run_summary(run: &RunView) -> String {
         })
         .collect::<Vec<_>>()
         .join("；")
+}
+
+/// 按引用 / id / 名称找任务：优先精确匹配，其次名字包含；名字命中多项时让模型说清楚。
+fn find_task<'a>(snap: &'a Snapshot, needle: &str) -> Result<&'a TaskView, String> {
+    let needle = needle.trim();
+    if needle.is_empty() {
+        return Err("没有说明是哪一项任务。请用任务名或短引用（如 t1）".into());
+    }
+    if let Some(exact) = snap
+        .tasks
+        .iter()
+        .find(|task| task.reference.eq_ignore_ascii_case(needle) || task.id == needle)
+    {
+        return Ok(exact);
+    }
+    let named: Vec<_> = snap
+        .tasks
+        .iter()
+        .filter(|task| task.name.contains(needle))
+        .collect();
+    match named.len() {
+        0 => Err(format!("找不到「{needle}」对应的任务")),
+        1 => Ok(named[0]),
+        count => {
+            let refs: Vec<String> = named
+                .iter()
+                .take(6)
+                .map(|task| format!("{}（{}）", task.name, task.reference))
+                .collect();
+            Err(format!(
+                "有 {count} 项任务的名字都包含「{needle}」：{}。请用编号（如 t1）或完整任务名再问一次",
+                refs.join("、")
+            ))
+        }
+    }
 }
 
 fn run_rows(runs: &[RunView]) -> Vec<AgentResultRow> {
@@ -974,40 +1037,9 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
                 Ok(args) => args,
                 Err(e) => return ToolRun::Refused(e),
             };
-            let needle = args.task_ref.trim();
-            if needle.is_empty() {
-                return ToolRun::Refused(
-                    "没有说明要看哪一项任务。请用任务名或短引用（如 t1）".into(),
-                );
-            }
-            // 优先精确匹配引用 / id，其次才是名字包含；名字命中多项时让模型说清楚，不猜第一个
-            let task = if let Some(exact) = snap
-                .tasks
-                .iter()
-                .find(|task| task.reference.eq_ignore_ascii_case(needle) || task.id == needle)
-            {
-                exact
-            } else {
-                let named: Vec<_> = snap
-                    .tasks
-                    .iter()
-                    .filter(|task| task.name.contains(needle))
-                    .collect();
-                match named.len() {
-                    0 => return ToolRun::Refused(format!("找不到「{needle}」对应的任务")),
-                    1 => named[0],
-                    count => {
-                        let refs: Vec<String> = named
-                            .iter()
-                            .take(6)
-                            .map(|task| format!("{}（{}）", task.name, task.reference))
-                            .collect();
-                        return ToolRun::Refused(format!(
-                            "有 {count} 项任务的名字都包含「{needle}」：{}。请用编号（如 t1）或完整任务名再问一次",
-                            refs.join("、")
-                        ));
-                    }
-                }
+            let task = match find_task(snap, &args.task_ref) {
+                Ok(task) => task,
+                Err(e) => return ToolRun::Refused(e),
             };
             let runs: Vec<RunView> = context::run_views(&crate::run_log::load(&state.data_dir), 50)
                 .into_iter()
@@ -1088,6 +1120,30 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
             let (plan, account_ids) = plan_from_args(scope.cfg, snap, &args, &goal, "");
             ToolRun::Planned(Box::new(stage_plan(scope, plan, account_ids, Mode::Model)))
         }
+        registry::TASK_RUN => {
+            let args: TaskRunArgs = match registry::parse_args(def, &call.arguments) {
+                Ok(args) => args,
+                Err(e) => return ToolRun::Refused(e),
+            };
+            let task = match find_task(snap, &args.task_ref) {
+                Ok(task) => task,
+                Err(e) => return ToolRun::Refused(e),
+            };
+            let plan = plan_for_run(snap, task, &args);
+            ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
+        }
+        registry::TASK_UPDATE => {
+            let args: TaskUpdateArgs = match registry::parse_args(def, &call.arguments) {
+                Ok(args) => args,
+                Err(e) => return ToolRun::Refused(e),
+            };
+            let task = match find_task(snap, &args.task_ref) {
+                Ok(task) => task,
+                Err(e) => return ToolRun::Refused(e),
+            };
+            let plan = plan_for_update(snap, task, &args);
+            ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
+        }
         _ => ToolRun::Refused(format!("{name} 还不能通过这里执行")),
     }
 }
@@ -1125,7 +1181,13 @@ fn planned_turn(
     let ready = plan.missing.is_empty() && plan.issues.is_empty();
     let reply = match reply.map(str::trim).filter(|text| !text.is_empty()) {
         Some(text) => text.to_string(),
-        None if ready => "我整理好了一份计划，请检查后再确认。确认前不会创建任务。".into(),
+        None if ready => match plan.tool.as_str() {
+            registry::TASK_RUN => {
+                "我整理好了立即执行的计划，请检查后再确认。确认前不会运行任务。".into()
+            }
+            registry::TASK_UPDATE => "我整理好了修改计划，请检查后再确认。确认前不会保存。".into(),
+            _ => "我整理好了一份计划，请检查后再确认。确认前不会创建任务。".into(),
+        },
         None => local_rules::ask_for(&plan.missing, &plan.issues),
     };
     AgentTurn {
@@ -1141,6 +1203,7 @@ fn planned_turn(
         plan: Some(plan),
         progress: Vec::new(),
         notice: None,
+        quota: None,
     }
 }
 
@@ -1377,10 +1440,252 @@ fn plan_from_args(
             missing,
             issues,
             impact: format!("确认后在本机新增 {count} 项刷步任务并进入现有调度；确认前不会保存。"),
-            args: args.clone(),
+            args: serde_json::to_value(args).unwrap_or(Value::Null),
         },
         account_ids,
     )
+}
+
+/// 立即执行一项任务的操作计划：只做校验并展示影响，确认前不会运行。
+fn plan_for_run(snap: &Snapshot, task: &TaskView, args: &TaskRunArgs) -> AgentPlan {
+    let mut issues = Vec::new();
+    if !task.enabled {
+        issues.push("任务已暂停，需要先在任务卡恢复才能执行".into());
+    }
+    if task.location == "云端" {
+        issues.push("这个任务由云端执行，本机不能立即执行".into());
+    }
+    // 刷步任务的账号必须还能用：与新建任务同一套检查，不让计划放行注定失败的执行
+    if task.kind == "zepp-step" {
+        match task.account.as_deref().and_then(|reference| {
+            snap.accounts
+                .iter()
+                .find(|item| item.reference == reference)
+        }) {
+            Some(account) if !account.enabled => {
+                issues.push(format!(
+                    "绑定的账号 {} 已停用，请先启用或改绑",
+                    account.label
+                ));
+            }
+            Some(account) if !account.has_password => {
+                issues.push(format!("绑定的账号 {} 缺少密码，请先补上", account.label));
+            }
+            Some(_) => {}
+            None => issues.push("这项刷步任务还没有绑定可用账号".into()),
+        }
+    }
+    let object = match &task.account {
+        Some(account) => format!("{} · {}", task.name, account),
+        None => task.name.clone(),
+    };
+    let mut stored = args.clone();
+    stored.task_id = Some(task.id.clone());
+    AgentPlan {
+        id: String::new(),
+        tool: registry::TASK_RUN.into(),
+        risk: Risk::External,
+        goal: format!("立即执行一次「{}」", task.name),
+        target: task.name.clone(),
+        location: task.location.clone(),
+        changes: vec![AgentChange {
+            field: "run".into(),
+            label: "操作对象".into(),
+            before: None,
+            after: object,
+            source: FieldSource::User,
+        }],
+        missing: Vec::new(),
+        issues,
+        impact: format!(
+            "在{}立即运行 1 次，新增一条执行记录；定时计划和账号配置不变。",
+            task.location
+        ),
+        args: serde_json::to_value(&stored).unwrap_or(Value::Null),
+    }
+}
+
+/// 修改现有任务的预览计划：只列变更前后并校验，确认前不会保存。
+fn plan_for_update(snap: &Snapshot, task: &TaskView, args: &TaskUpdateArgs) -> AgentPlan {
+    let mut issues: Vec<String> = Vec::new();
+    let mut changes: Vec<AgentChange> = Vec::new();
+    let source = |field: &str| {
+        if args
+            .inferred
+            .iter()
+            .any(|inferred| same_field(inferred, field))
+        {
+            FieldSource::Inferred
+        } else {
+            FieldSource::User
+        }
+    };
+    if task.location == "云端" {
+        issues.push("这个任务由云端执行，请先在云端页面修改；这里只能改本机任务".into());
+    }
+
+    if let Some(name) = &args.name {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            issues.push("任务名称不能为空".into());
+        } else if let Err(e) = validate_task_name(trimmed) {
+            issues.push(e);
+        } else if trimmed != task.name {
+            changes.push(AgentChange {
+                field: "name".into(),
+                label: "任务名称".into(),
+                before: Some(task.name.clone()),
+                after: trimmed.to_string(),
+                source: source("name"),
+            });
+        }
+    }
+
+    // 时间与星期一起校验：只改一项时另一项沿用现有值
+    let mut next_times = task.times.clone();
+    let mut times_changed = false;
+    if let Some(times) = &args.times {
+        let mut normalized: Vec<String> = times
+            .iter()
+            .map(|time| time.trim().to_string())
+            .filter(|time| !time.is_empty())
+            .collect();
+        normalized.sort();
+        normalized.dedup();
+        if normalized != task.times {
+            next_times = normalized;
+            times_changed = true;
+        }
+    }
+    let mut next_weekdays = task.weekdays.clone();
+    let mut weekdays_changed = false;
+    if let Some(weekdays) = &args.weekdays {
+        let mut normalized = weekdays.clone();
+        normalized.sort_unstable();
+        normalized.dedup();
+        if normalized != task.weekdays {
+            next_weekdays = normalized;
+            weekdays_changed = true;
+        }
+    }
+    let next_jitter = args.jitter_mins.unwrap_or(task.jitter_mins);
+    if (times_changed
+        || weekdays_changed
+        || args.jitter_mins.is_some() && next_jitter != task.jitter_mins)
+        && let Err(e) = validate_schedule(&Schedule {
+            times: next_times.clone(),
+            weekdays: next_weekdays.clone(),
+            jitter_mins: next_jitter,
+        })
+    {
+        issues.push(e);
+    }
+    if times_changed {
+        changes.push(AgentChange {
+            field: "times".into(),
+            label: "执行时间".into(),
+            before: Some(task.times.join(" / ")),
+            after: next_times.join(" / "),
+            source: source("times"),
+        });
+    }
+    if weekdays_changed {
+        changes.push(AgentChange {
+            field: "weekdays".into(),
+            label: "重复".into(),
+            before: Some(week_label(&task.weekdays)),
+            after: week_label(&next_weekdays),
+            source: source("weekdays"),
+        });
+    }
+    if let Some(jitter) = args.jitter_mins
+        && jitter != task.jitter_mins
+    {
+        if jitter > config::MAX_JITTER_MINS {
+            issues.push(format!("随机延迟不能超过 {} 分钟", config::MAX_JITTER_MINS));
+        } else {
+            changes.push(AgentChange {
+                field: "jitter_mins".into(),
+                label: "随机延迟".into(),
+                before: Some(format!("往后 0–{} 分钟", task.jitter_mins)),
+                after: format!("往后 0–{jitter} 分钟"),
+                source: source("jitter_mins"),
+            });
+        }
+    }
+    if let Some(refs) = &args.account_refs {
+        if task.kind != "zepp-step" {
+            issues.push("只有刷步任务可以改绑账号".into());
+        } else {
+            let mut chosen: Vec<&context::AccountView> = Vec::new();
+            for reference in refs {
+                let reference = reference.trim();
+                match snap
+                    .accounts
+                    .iter()
+                    .find(|account| account.reference == reference)
+                {
+                    Some(account) => {
+                        if !account.enabled {
+                            issues.push(format!("账号 {reference} 已停用，不能绑定"));
+                        } else if !account.has_password {
+                            issues.push(format!("账号 {reference} 缺少密码，请先补上"));
+                        } else if !chosen.iter().any(|known| known.reference == reference) {
+                            chosen.push(account);
+                        }
+                    }
+                    None => {
+                        issues.push(format!("账号「{reference}」不存在，请从账号列表里选"));
+                    }
+                }
+            }
+            if refs.iter().all(|reference| reference.trim().is_empty()) {
+                issues.push("请至少选择一个要绑定的账号".into());
+            }
+            if chosen.len() > 1 {
+                issues.push("刷步任务一次只能绑定一个账号，请只保留一个别名".into());
+            }
+            let after: Vec<String> = chosen.iter().map(|a| a.reference.clone()).collect();
+            let before = task.account.clone();
+            if chosen.len() == 1 && before.as_deref() != Some(after[0].as_str()) {
+                changes.push(AgentChange {
+                    field: "account_refs".into(),
+                    label: "绑定账号".into(),
+                    before,
+                    after: after[0].clone(),
+                    source: source("account_refs"),
+                });
+            }
+        }
+    }
+    if changes.is_empty() && issues.is_empty() {
+        issues.push(
+            "没有说明要改哪一项，或者新设置和现在一样。可以改时间、星期、随机延迟、名称或绑定账号"
+                .into(),
+        );
+    }
+    let mut stored = args.clone();
+    stored.task_id = Some(task.id.clone());
+    AgentPlan {
+        id: String::new(),
+        tool: registry::TASK_UPDATE.into(),
+        risk: Risk::Reversible,
+        goal: format!("修改「{}」", task.name),
+        target: task.name.clone(),
+        location: task.location.clone(),
+        changes,
+        missing: Vec::new(),
+        issues,
+        impact: format!(
+            "只改这项任务，下一次按新设置执行；账号和其他任务不变{}。",
+            if task.enabled {
+                ""
+            } else {
+                "（任务现在是暂停状态，改完仍然暂停）"
+            }
+        ),
+        args: serde_json::to_value(&stored).unwrap_or(Value::Null),
+    }
 }
 
 /// 用户在计划卡上改了字段：重新校验，更新同一份计划。不产生任何副作用。
@@ -1391,6 +1696,9 @@ pub fn preview(
     mut args: TaskCreateArgs,
 ) -> Result<AgentPlan, String> {
     let pending = mem.open(plan_id)?;
+    if pending.plan.tool != registry::TASK_CREATE {
+        return Err("只有创建任务的计划可以在这里修改字段".into());
+    }
     // 用户亲手核对过的字段都算用户确认
     args.inferred.clear();
     let mention = mem.mention("", &pending.plan.goal);
@@ -1411,7 +1719,20 @@ fn step(key: &str, title: &str, detail: Option<&str>, state: StepState) -> Agent
 
 /// 执行一份已确认的计划。只能执行一次；写完重新读取配置核对，核对不上就报「不确定」，
 /// 不自动重试——重复创建比留下一项要人核对的任务更糟。
+///
+/// `run_task` 负责真正触发一次任务执行（正式应用里走与手动「立即执行」相同的入口）；
+/// 运行后用执行日志核对结果，不凭触发返回值宣称成功。
 pub fn confirm(state: &AppState, mem: &AgentState, plan_id: &str) -> Result<AgentTurn, String> {
+    confirm_with_runner(state, mem, plan_id, &|_| {})
+}
+
+/// 同 [`confirm`]，并注入真正触发任务执行的动作。只有 `task.run` 会用到它。
+pub fn confirm_with_runner(
+    state: &AppState,
+    mem: &AgentState,
+    plan_id: &str,
+    run_task: &dyn Fn(&str),
+) -> Result<AgentTurn, String> {
     let pending = mem.begin(plan_id)?;
     record(
         state,
@@ -1420,7 +1741,41 @@ pub fn confirm(state: &AppState, mem: &AgentState, plan_id: &str) -> Result<Agen
         &pending.plan,
         "",
     );
-    let args = pending.plan.args.clone();
+    let turn = match pending.plan.tool.as_str() {
+        registry::TASK_CREATE => confirm_create(state, &pending),
+        registry::TASK_RUN => confirm_run(state, &pending, run_task),
+        registry::TASK_UPDATE => confirm_update(state, &pending),
+        other => failed_plan_turn(
+            &pending,
+            format!("暂不支持执行「{other}」计划，没有做任何改动。"),
+        ),
+    };
+    mem.finish(plan_id);
+    Ok(turn)
+}
+
+fn failed_plan_turn(pending: &Pending, reply: String) -> AgentTurn {
+    AgentTurn {
+        mode: pending.mode,
+        model: pending.model.clone(),
+        outcome: Outcome::Failed,
+        reply: Some(reply),
+        results: Vec::new(),
+        plan: Some(pending.plan.clone()),
+        progress: Vec::new(),
+        notice: None,
+        quota: None,
+    }
+}
+
+/// 创建任务的确认执行：写配置并回读核对。
+fn confirm_create(state: &AppState, pending: &Pending) -> AgentTurn {
+    let args: TaskCreateArgs = match serde_json::from_value(pending.plan.args.clone()) {
+        Ok(args) => args,
+        Err(_) => {
+            return failed_plan_turn(pending, "这份计划已经失效，请让玥玥重新整理。".into());
+        }
+    };
     let jitter = args
         .jitter_mins
         .unwrap_or_else(|| Schedule::default().jitter_mins);
@@ -1470,8 +1825,9 @@ pub fn confirm(state: &AppState, mem: &AgentState, plan_id: &str) -> Result<Agen
         plan: Some(pending.plan.clone()),
         progress: Vec::new(),
         notice: None,
+        quota: None,
     };
-    let turn = match saved {
+    match saved {
         Ok(ids) => {
             progress[2].state = StepState::Done;
             progress[2].detail = Some(format!("已写入 {} 项", ids.len()));
@@ -1602,9 +1958,607 @@ pub fn confirm(state: &AppState, mem: &AgentState, plan_id: &str) -> Result<Agen
                 }
             }
         }
+    }
+}
+
+/// 立即执行任务的确认：触发真实执行，再用执行日志核对结果。
+fn confirm_run(state: &AppState, pending: &Pending, run_task: &dyn Fn(&str)) -> AgentTurn {
+    let args: TaskRunArgs = match serde_json::from_value(pending.plan.args.clone()) {
+        Ok(args) => args,
+        Err(_) => {
+            return failed_plan_turn(pending, "这份计划已经失效，请让玥玥重新整理。".into());
+        }
     };
-    mem.finish(plan_id);
-    Ok(turn)
+    let base = AgentTurn {
+        mode: pending.mode,
+        model: pending.model.clone(),
+        outcome: Outcome::Failed,
+        reply: None,
+        results: Vec::new(),
+        plan: Some(pending.plan.clone()),
+        progress: Vec::new(),
+        notice: None,
+        quota: None,
+    };
+    let mut progress = vec![
+        step(
+            "read",
+            "读取任务配置与执行权限",
+            Some("已读取当前工作区"),
+            StepState::Done,
+        ),
+        step(
+            "validate",
+            "通过字段和调度校验",
+            Some("账号与执行位置可用"),
+            StepState::Done,
+        ),
+        step(
+            "run",
+            "本机执行一次",
+            Some("正在运行，请稍候"),
+            StepState::Active,
+        ),
+        step("verify", "重新读取并核对结果", None, StepState::Pending),
+    ];
+    let (cfg, _) = loaded(state);
+    let task = args
+        .task_id
+        .as_deref()
+        .and_then(|id| cfg.tasks.iter().find(|task| task.id == id));
+    let Some(task) = task else {
+        progress[1].state = StepState::Failed;
+        progress[1].detail = Some("找不到要执行的任务".into());
+        progress[2].state = StepState::Pending;
+        progress[2].detail = None;
+        record(
+            state,
+            audit_time(),
+            audit::Event::Failed,
+            &pending.plan,
+            "找不到任务",
+        );
+        return AgentTurn {
+            outcome: Outcome::Failed,
+            reply: Some("找不到要执行的任务，这次没有运行。定时计划和其他任务都没有变化。".into()),
+            progress,
+            ..base
+        };
+    };
+    if !task.enabled || task.cloud {
+        let why = if task.cloud {
+            "这个任务由云端执行，本机不能立即执行"
+        } else {
+            "任务处于暂停状态，需要先恢复才能执行"
+        };
+        progress[1].state = StepState::Failed;
+        progress[1].detail = Some(why.into());
+        progress[2].state = StepState::Pending;
+        progress[2].detail = None;
+        record(
+            state,
+            audit_time(),
+            audit::Event::Failed,
+            &pending.plan,
+            why,
+        );
+        return AgentTurn {
+            outcome: Outcome::Failed,
+            reply: Some(format!(
+                "这次没有执行：{why}。定时计划和其他任务都没有变化。"
+            )),
+            progress,
+            ..base
+        };
+    }
+    let task_id = task.id.clone();
+    let before: HashSet<String> = crate::run_log::load(&state.data_dir)
+        .into_iter()
+        .map(|record| record.id)
+        .collect();
+    run_task(&task_id);
+    let records = crate::run_log::load(&state.data_dir);
+    let fresh = records
+        .iter()
+        .rev()
+        .find(|record| record.task_id == task_id && !before.contains(&record.id));
+    progress[2].state = StepState::Done;
+    progress[3].state = StepState::Active;
+    let Some(run_record) = fresh else {
+        progress[3].state = StepState::Failed;
+        progress[3].detail = Some("没有读到新的执行记录".into());
+        record(
+            state,
+            audit_time(),
+            audit::Event::Uncertain,
+            &pending.plan,
+            "没有读到执行记录",
+        );
+        return AgentTurn {
+            outcome: Outcome::Failed,
+            reply: Some(
+                "执行没有返回可用结果，我在执行记录里也没有读到这次运行。我停在这里，没有自动重试，避免重复产生记录。".into(),
+            ),
+            notice: Some("可以先看任务详情和授权状态，再决定是否重试。".into()),
+            progress,
+            ..base
+        };
+    };
+    let checkin_success = run_record
+        .checkin
+        .as_ref()
+        .is_some_and(|checkin| checkin.outcome.is_success());
+    let succeeded = run_record.failed == 0 && (run_record.success > 0 || checkin_success);
+    progress[3].state = if succeeded {
+        StepState::Done
+    } else {
+        StepState::Failed
+    };
+    progress[3].detail = Some(if succeeded {
+        format!(
+            "已新增 1 条记录：成功 {} · 失败 {}",
+            run_record.success, run_record.failed
+        )
+    } else {
+        format!(
+            "记录里成功 {} · 失败 {}",
+            run_record.success, run_record.failed
+        )
+    });
+    let (_, next_runs) = loaded(state);
+    let view = cfg
+        .tasks
+        .iter()
+        .position(|item| item.id == task_id)
+        .map(|index| context::task_view(&cfg, index, &next_runs))
+        .unwrap_or_else(|| context::task_view(&cfg, 0, &next_runs));
+    if succeeded {
+        record(
+            state,
+            audit_time(),
+            audit::Event::Executed,
+            &pending.plan,
+            &format!("成功 {} 项", run_record.success),
+        );
+        let rows = vec![
+            row(
+                Some(view.id.clone()),
+                view.name.clone(),
+                Some(format!("{} · {}", view.label, view.location)),
+                Some("执行完成".into()),
+                Some(Tone::Ok),
+            ),
+            row(
+                None,
+                "执行结果".into(),
+                None,
+                Some(format!(
+                    "成功 {} · 失败 {}",
+                    run_record.success, run_record.failed
+                )),
+                Some(Tone::Ok),
+            ),
+            row(
+                None,
+                "记录时间".into(),
+                None,
+                Some(run_record.time.clone()),
+                None,
+            ),
+            row(
+                None,
+                "原定时计划".into(),
+                None,
+                Some("保持不变".into()),
+                None,
+            ),
+        ];
+        AgentTurn {
+            outcome: Outcome::Success,
+            reply: Some(format!(
+                "「{}」已在本机立即执行，我重新读取执行记录并核对：成功 {} 项、失败 {} 项，定时计划不变。",
+                view.name, run_record.success, run_record.failed
+            )),
+            results: vec![card(registry::TASK_RUN, "执行结果", rows)],
+            progress,
+            ..base
+        }
+    } else {
+        let why = run_record
+            .checkin
+            .as_ref()
+            .map(|checkin| format!("{} · {}", checkin.outcome.label(), checkin.outcome.detail()))
+            .or_else(|| {
+                run_record
+                    .results
+                    .iter()
+                    .find(|result| !result.success)
+                    .map(|result| clip(&result.message, 80))
+            })
+            .unwrap_or_else(|| "任务没有返回可用结果".into());
+        record(
+            state,
+            audit_time(),
+            audit::Event::Failed,
+            &pending.plan,
+            &why,
+        );
+        let rows = vec![row(
+            Some(view.id.clone()),
+            view.name.clone(),
+            Some(format!("{}执行", view.location)),
+            Some(why.clone()),
+            Some(Tone::Danger),
+        )];
+        AgentTurn {
+            outcome: Outcome::Failed,
+            reply: Some(format!(
+                "执行没有完成：{why}。我停在这里，没有自动重试，避免重复产生记录。可以先看任务详情，再决定怎么处理。"
+            )),
+            results: vec![card(registry::RUN_LIST, "错误摘要", rows)],
+            notice: Some("为避免重复产生副作用，这次没有自动重试。".into()),
+            progress,
+            ..base
+        }
+    }
+}
+
+/// 修改任务的确认：写入配置并回读核对，核对不上报「不确定」。
+fn confirm_update(state: &AppState, pending: &Pending) -> AgentTurn {
+    let args: TaskUpdateArgs = match serde_json::from_value(pending.plan.args.clone()) {
+        Ok(args) => args,
+        Err(_) => {
+            return failed_plan_turn(pending, "这份计划已经失效，请让玥玥重新整理。".into());
+        }
+    };
+    let base = AgentTurn {
+        mode: pending.mode,
+        model: pending.model.clone(),
+        outcome: Outcome::Failed,
+        reply: None,
+        results: Vec::new(),
+        plan: Some(pending.plan.clone()),
+        progress: Vec::new(),
+        notice: None,
+        quota: None,
+    };
+    let mut progress = vec![
+        step("read", "读取任务当前设置", Some("已读取"), StepState::Done),
+        step(
+            "validate",
+            "通过业务校验",
+            Some("时间表与执行位置可用"),
+            StepState::Done,
+        ),
+        step(
+            "save",
+            "保存修改",
+            Some("正在写入本机任务计划"),
+            StepState::Active,
+        ),
+        step("verify", "重新读取并核对", None, StepState::Pending),
+    ];
+    let fail = |progress: Vec<AgentStep>, why: String| -> AgentTurn {
+        AgentTurn {
+            outcome: Outcome::Failed,
+            reply: Some(why),
+            progress,
+            ..base.clone()
+        }
+    };
+    let (cfg, next_runs) = loaded(state);
+    let snapshot_before = snapshot(state, "plan", "");
+    let Some(view_before) = args.task_id.as_deref().and_then(|id| {
+        cfg.tasks
+            .iter()
+            .position(|task| task.id == id)
+            .map(|index| context::task_view(&cfg, index, &next_runs))
+    }) else {
+        progress[1].state = StepState::Failed;
+        progress[1].detail = Some("找不到要修改的任务".into());
+        progress[2].state = StepState::Pending;
+        progress[2].detail = None;
+        record(
+            state,
+            audit_time(),
+            audit::Event::Failed,
+            &pending.plan,
+            "找不到任务",
+        );
+        return fail(progress, "找不到要修改的任务，没有保存任何改动。".into());
+    };
+    if view_before.location == "云端" {
+        progress[1].state = StepState::Failed;
+        progress[1].detail = Some("云端任务不能在本地修改".into());
+        progress[2].state = StepState::Pending;
+        progress[2].detail = None;
+        record(
+            state,
+            audit_time(),
+            audit::Event::Failed,
+            &pending.plan,
+            "云端任务",
+        );
+        return fail(
+            progress,
+            "这个任务由云端执行，没有保存任何改动。请先在云端页面修改。".into(),
+        );
+    }
+    let _ = &snapshot_before;
+    let mut next_cfg = cfg.clone();
+    let Some(index) = next_cfg
+        .tasks
+        .iter()
+        .position(|task| task.id == view_before.id)
+    else {
+        return fail(progress, "找不到要修改的任务，没有保存任何改动。".into());
+    };
+    if let Some(name) = args.name.as_deref() {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            progress[1].state = StepState::Failed;
+            progress[2].state = StepState::Pending;
+            progress[2].detail = None;
+            return fail(progress, "任务名称不能为空，没有保存任何改动。".into());
+        }
+        next_cfg.tasks[index].name = trimmed.to_string();
+    }
+    if let Some(times) = &args.times {
+        let mut normalized: Vec<String> = times
+            .iter()
+            .map(|time| time.trim().to_string())
+            .filter(|time| !time.is_empty())
+            .collect();
+        normalized.sort();
+        normalized.dedup();
+        next_cfg.tasks[index].schedule.times = normalized;
+    }
+    if let Some(weekdays) = &args.weekdays {
+        let mut normalized = weekdays.clone();
+        normalized.sort_unstable();
+        normalized.dedup();
+        next_cfg.tasks[index].schedule.weekdays = normalized;
+    }
+    if let Some(jitter) = args.jitter_mins {
+        next_cfg.tasks[index].schedule.jitter_mins = jitter;
+    }
+    let mut next_account_alias: Option<String> = None;
+    if let Some(refs) = &args.account_refs {
+        let mut chosen: Vec<String> = Vec::new();
+        for reference in refs {
+            let reference = reference.trim();
+            if reference.is_empty() {
+                continue;
+            }
+            let Some(alias) = snapshot_before
+                .1
+                .accounts
+                .iter()
+                .find(|account| account.reference == reference)
+            else {
+                progress[1].state = StepState::Failed;
+                progress[2].state = StepState::Pending;
+                progress[2].detail = None;
+                return fail(
+                    progress,
+                    format!("账号「{reference}」不存在，没有保存任何改动。"),
+                );
+            };
+            if !alias.enabled || !alias.has_password {
+                progress[1].state = StepState::Failed;
+                progress[2].state = StepState::Pending;
+                progress[2].detail = None;
+                return fail(
+                    progress,
+                    format!("账号「{reference}」不可用，没有保存任何改动。"),
+                );
+            }
+            if let Some(id) = snapshot_before.1.account_id(reference) {
+                chosen.push(id.to_string());
+                next_account_alias = Some(reference.to_string());
+            }
+        }
+        if chosen.len() != 1 {
+            progress[1].state = StepState::Failed;
+            progress[2].state = StepState::Pending;
+            progress[2].detail = None;
+            return fail(
+                progress,
+                "刷步任务一次只能绑定一个账号，没有保存任何改动。".into(),
+            );
+        }
+        if let config::TaskSpec::ZeppStep { account_id, .. } = &mut next_cfg.tasks[index].spec {
+            *account_id = chosen[0].clone();
+        } else {
+            progress[1].state = StepState::Failed;
+            progress[2].state = StepState::Pending;
+            progress[2].detail = None;
+            return fail(
+                progress,
+                "只有刷步任务可以改绑账号，没有保存任何改动。".into(),
+            );
+        }
+    }
+    let saved = crate::commands::save_config_core(state, next_cfg);
+    let (cfg_after, next_runs_after) = loaded(state);
+    let after_view = cfg_after
+        .tasks
+        .iter()
+        .position(|task| task.id == view_before.id)
+        .map(|index| context::task_view(&cfg_after, index, &next_runs_after));
+    let Some(after_view) = after_view else {
+        progress[2].state = StepState::Failed;
+        progress[3].state = StepState::Failed;
+        progress[3].detail = Some("回读时找不到这项任务".into());
+        record(
+            state,
+            audit_time(),
+            audit::Event::Uncertain,
+            &pending.plan,
+            "回读找不到任务",
+        );
+        return AgentTurn {
+            outcome: Outcome::Uncertain,
+            reply: Some(
+                "修改已提交，但重新读取时找不到这项任务。我没有重复保存，请打开任务计划核对。"
+                    .into(),
+            ),
+            notice: Some("为避免重复修改，我没有自动重试。".into()),
+            progress,
+            ..base
+        };
+    };
+    let mut matches = true;
+    if args.name.is_some() && after_view.name != pending_change_after(&pending.plan, "name") {
+        matches = false;
+    }
+    if args.times.is_some()
+        && after_view.times.join(" / ") != pending_change_after(&pending.plan, "times")
+    {
+        matches = false;
+    }
+    if args.weekdays.is_some()
+        && week_label(&after_view.weekdays) != pending_change_after(&pending.plan, "weekdays")
+    {
+        matches = false;
+    }
+    if args.jitter_mins.is_some()
+        && format!("往后 0–{} 分钟", after_view.jitter_mins)
+            != pending_change_after(&pending.plan, "jitter_mins")
+    {
+        matches = false;
+    }
+    if let Some(alias) = &next_account_alias
+        && after_view.account.as_deref() != Some(alias.as_str())
+    {
+        matches = false;
+    }
+    progress[2].state = if saved.is_ok() {
+        StepState::Done
+    } else {
+        StepState::Failed
+    };
+    if let Err(e) = &saved {
+        progress[2].detail = Some(clip(e, 80));
+    }
+    progress[3].state = StepState::Active;
+    let rows = pending
+        .plan
+        .changes
+        .iter()
+        .map(|change| {
+            row(
+                Some(after_view.id.clone()),
+                change.label.clone(),
+                None,
+                Some(format!(
+                    "{} → {}",
+                    change.before.as_deref().unwrap_or("（空）"),
+                    change.after
+                )),
+                if matches {
+                    Some(Tone::Ok)
+                } else {
+                    Some(Tone::Danger)
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    if saved.is_ok() && matches {
+        progress[3].state = StepState::Done;
+        progress[3].detail = Some("读到的任务与计划一致".into());
+        let summary = pending
+            .plan
+            .changes
+            .iter()
+            .map(|change| {
+                format!(
+                    "{} {} → {}",
+                    change.label,
+                    change.before.as_deref().unwrap_or("（空）"),
+                    change.after
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("；");
+        record(
+            state,
+            audit_time(),
+            audit::Event::Executed,
+            &pending.plan,
+            &summary,
+        );
+        AgentTurn {
+            outcome: Outcome::Success,
+            reply: Some(format!(
+                "「{}」已按计划改好并重新读取核对：{summary}。只改了这项任务，其他计划不变；不满意可以让我撤销。",
+                after_view.name
+            )),
+            results: vec![card(registry::TASK_UPDATE, "修改结果", rows)],
+            progress,
+            ..base
+        }
+    } else {
+        let new_after = serde_json::to_value(&after_view).ok();
+        let current = new_after
+            .as_ref()
+            .and_then(|value| value.get("times"))
+            .and_then(Value::as_array)
+            .map(|times| {
+                times
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            })
+            .unwrap_or_default();
+        let changed =
+            args.times.is_some() && current == pending_change_after(&pending.plan, "times");
+        progress[3].state = StepState::Failed;
+        progress[3].detail = Some("回读与计划不一致".into());
+        record(
+            state,
+            audit_time(),
+            if changed {
+                audit::Event::Uncertain
+            } else {
+                audit::Event::Failed
+            },
+            &pending.plan,
+            saved
+                .as_ref()
+                .err()
+                .map(String::as_str)
+                .unwrap_or("回读与计划不一致"),
+        );
+        AgentTurn {
+            outcome: if changed {
+                Outcome::Uncertain
+            } else {
+                Outcome::Failed
+            },
+            reply: Some(if changed {
+                "修改可能已保存，但重新读取时发现和计划不完全一致。为避免重复修改，我没有自动重试，请先打开任务计划核对。".into()
+            } else {
+                format!(
+                    "保存修改时出了问题：{}。我重新读取过，任务设置没有变化，请稍后再试。",
+                    saved.err().unwrap_or_else(|| "回读与计划不一致".into())
+                )
+            }),
+            results: vec![card(registry::TASK_UPDATE, "修改核对", rows)],
+            notice: Some("为避免重复修改，我没有自动重试。请打开任务卡核对。".into()),
+            progress,
+            ..base
+        }
+    }
+}
+
+fn pending_change_after(plan: &AgentPlan, field: &str) -> String {
+    plan.changes
+        .iter()
+        .find(|change| change.field == field)
+        .map(|change| change.after.clone())
+        .unwrap_or_default()
 }
 
 fn loaded(state: &AppState) -> (AppConfig, Vec<(String, Option<i64>)>) {
@@ -1760,6 +2714,7 @@ fn patch_turn(
         plan: Some(pending.plan.clone()),
         progress: Vec::new(),
         notice: None,
+        quota: None,
     };
     let patch = local_rules::parse_draft(text);
     if let Some(why) = patch.unsupported {
@@ -1777,12 +2732,23 @@ fn patch_turn(
             ..base
         };
     }
-    let mut args = pending.plan.args.clone();
+    let mut args: TaskCreateArgs = match serde_json::from_value(pending.plan.args.clone()) {
+        Ok(args) => args,
+        Err(_) => {
+            return AgentTurn {
+                reply: Some("这份计划已经处理过，请重新整理一份。".into()),
+                ..planned_turn(
+                    pending.mode,
+                    pending.model.clone(),
+                    pending.plan.clone(),
+                    None,
+                )
+            };
+        }
+    };
     if !patch.times.is_empty() {
         // 这一句只补了钟点、没说时段时，沿用计划里原来的时段（「晚上十点」→「改成十一点」）
-        let carry = pending
-            .plan
-            .args
+        let carry = args
             .times
             .iter()
             .filter_map(|time| time.split(':').next())

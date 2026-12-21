@@ -110,6 +110,36 @@ fn task_create_schema() -> Value {
     })
 }
 
+fn task_run_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "生成立即执行一项已启用本机任务的计划，等用户确认后才会真正运行。",
+        "properties": {
+            "taskRef": { "type": "string", "minLength": 1, "description": "任务的短引用（如 t1）、任务 id 或名称" }
+        },
+        "required": ["taskRef"],
+        "additionalProperties": false
+    })
+}
+
+fn task_update_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "生成修改现有任务设置的预览计划，等用户确认后才会保存。只传需要改的字段；改不了执行位置、启用状态和任务类型。",
+        "properties": {
+            "taskRef": { "type": "string", "minLength": 1, "description": "任务的短引用（如 t1）、任务 id 或名称" },
+            "name": { "type": "string", "description": "新的任务名称" },
+            "times": { "type": "array", "items": { "type": "string" }, "description": "新的执行时点，24 小时制 HH:MM，传了就整体替换" },
+            "weekdays": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 }, "description": "新的每周执行星期，0 是周日，传了就整体替换" },
+            "jitterMins": { "type": "integer", "minimum": 0, "maximum": 120, "description": "新的随机延后最大分钟数" },
+            "accountRefs": { "type": "array", "items": { "type": "string" }, "description": "刷步任务要改绑的账号别名，如 [\"账号1\"]；只对刷步任务有效" },
+            "inferred": { "type": "array", "items": { "type": "string" }, "description": "你推断出来、用户没有明说的字段名" }
+        },
+        "required": ["taskRef"],
+        "additionalProperties": false
+    })
+}
+
 /// 工具名。对外稳定，前端 `src/api/agent.ts` 里是同一份。
 pub const TASK_LIST: &str = "task.list";
 pub const TASK_GET: &str = "task.get";
@@ -118,8 +148,10 @@ pub const APP_STATUS: &str = "app.status";
 pub const CLOUD_STATUS: &str = "cloud.status";
 pub const ACCOUNT_LIST: &str = "account.list";
 pub const TASK_CREATE: &str = "task.create";
+pub const TASK_RUN: &str = "task.run";
+pub const TASK_UPDATE: &str = "task.update";
 
-static TOOLS: [ToolDef; 7] = [
+static TOOLS: [ToolDef; 9] = [
     ToolDef {
         name: TASK_LIST,
         version: 1,
@@ -194,6 +226,28 @@ static TOOLS: [ToolDef; 7] = [
         risk: Risk::Write,
         confirmation: Confirm::Required,
         reads: &["accounts"],
+        writes: &["tasks"],
+        external_side_effect: false,
+    },
+    ToolDef {
+        name: TASK_RUN,
+        version: 1,
+        description: "生成立即执行一项已启用本机任务的计划。只生成计划，必须等用户确认后才会真正运行；会新增一条执行记录。",
+        parameters: task_run_schema,
+        risk: Risk::External,
+        confirmation: Confirm::Required,
+        reads: &["task", "accounts"],
+        writes: &["runs"],
+        external_side_effect: true,
+    },
+    ToolDef {
+        name: TASK_UPDATE,
+        version: 1,
+        description: "生成修改现有任务设置的预览计划（名称、执行时间、星期、随机延迟或刷步绑定账号）。只生成计划，等用户确认后才会保存。",
+        parameters: task_update_schema,
+        risk: Risk::Reversible,
+        confirmation: Confirm::Required,
+        reads: &["task", "accounts"],
         writes: &["tasks"],
         external_side_effect: false,
     },
@@ -290,7 +344,13 @@ mod tests {
                 Risk::Readonly => assert_eq!(tool.confirmation, Confirm::Never),
                 _ => assert_eq!(tool.confirmation, Confirm::Required, "{}", tool.name),
             }
-            assert!(!tool.external_side_effect, "首批工具都不该有外部副作用");
+            // 只有立即执行会真正触达外部（跑账号脚本），其余写操作只改本机配置
+            assert_eq!(
+                tool.external_side_effect,
+                tool.name == TASK_RUN,
+                "{}",
+                tool.name
+            );
         }
     }
 
@@ -307,8 +367,13 @@ mod tests {
         let create = find("task.create").unwrap();
         let err = parse_args::<TaskCreateArgs>(create, &json!({ "runNow": true })).unwrap_err();
         assert!(err.contains("task.create"), "{err}");
-        // 工具描述里明说只生成计划；真要「立即执行」也没有这个工具
-        assert!(find("task.run").is_none());
+        // 立即执行走单独的 task.run，不在创建参数里混「顺便跑一次」
+        assert!(find("task.delete").is_none());
+        let run = find("task.run").unwrap();
+        let err = parse_args::<crate::agent::types::TaskRunArgs>(run, &json!({})).unwrap_err();
+        assert!(err.contains("task.run"), "{err}");
+        assert_eq!(find("task.run").unwrap().risk, Risk::External);
+        assert_eq!(find("task.update").unwrap().risk, Risk::Reversible);
     }
 
     #[test]

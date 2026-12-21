@@ -45,6 +45,8 @@ reqwest = { version = "0.12", default-features = false, features = [
     # 连页面里的 arg1 都找不出来，只会被判成「返回了网页」。
     "gzip",
 ] }
+# AI 流式转发：按行拆分上游 SSE 并做密钥脱敏。
+futures-util = "0.3"
 chrono-tz = "0.10"
 url = "2"
 aes = "0.8"

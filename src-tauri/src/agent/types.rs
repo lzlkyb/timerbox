@@ -1,6 +1,7 @@
 //! AI 管家与前端交换的数据结构，与 `src/api/agent.ts` 一一对应，字段统一 camelCase。
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// 风险等级，决定确认方式：只读直接执行，其余一律先出计划再确认。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,7 +56,50 @@ pub struct TaskCreateArgs {
     pub inferred: Vec<String>,
 }
 
+/// `task.run` 的参数：立即执行一项已启用的本机任务。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TaskRunArgs {
+    /// 任务短引用（t1）、任务 id 或名称
+    pub task_ref: String,
+    /// 生成计划时解析出的真实任务 id，供计划卡定位；模型传了也会被重算覆盖
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+/// `task.update` 的参数：只改任务本身的设置，没传的字段保持原值。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TaskUpdateArgs {
+    /// 任务短引用（t1）、任务 id 或名称
+    pub task_ref: String,
+    /// 新的任务名称；不传不改
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 新的执行时点；不传不改
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub times: Option<Vec<String>>,
+    /// 新的重复星期（0 是周日）；不传不改
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weekdays: Option<Vec<u32>>,
+    /// 新的随机延迟上限；不传不改
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jitter_mins: Option<u32>,
+    /// 绑定账号别名；只对刷步任务有效
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_refs: Option<Vec<String>>,
+    /// 你推断出来、用户没有明说的字段名
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inferred: Vec<String>,
+    /// 生成计划时解析出的真实任务 id，供计划卡定位；模型传了也会被重算覆盖
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
 /// 一份等待确认的操作计划。确认前不产生任何副作用。
+///
+/// `args` 按 `tool` 取对应形状：`task.create` 是 [`TaskCreateArgs`]、
+/// `task.run` 是 [`TaskRunArgs`]、`task.update` 是 [`TaskUpdateArgs`]。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPlan {
@@ -74,7 +118,7 @@ pub struct AgentPlan {
     /// 后端校验发现的问题；非空时不能执行
     pub issues: Vec<String>,
     pub impact: String,
-    pub args: TaskCreateArgs,
+    pub args: Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +212,19 @@ pub enum AgentProgress {
     Local,
     /// 模型出了问题，这一轮改由本地规则处理
     Fallback { reason: String },
+    /// 模型正在逐段吐出回复文字，界面据此先显示，最终内容以整轮返回为准
+    Delta { text: String },
+}
+
+/// 云端官方 AI 服务给这台设备的今日请求额度。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentQuota {
+    /// 每个账号每天的请求上限；0 表示不限
+    pub limit: u32,
+    /// 今天还剩多少次；不限时为 `None`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u32>,
 }
 
 /// 一轮对话的返回：模式、结果、回复，以及要进时间线的卡片。
@@ -189,6 +246,9 @@ pub struct AgentTurn {
     /// 面向用户的说明：为什么降级到本地规则、为什么不可用
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// 走云端官方 AI 时带回的今日额度；其余情况为空
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<AgentQuota>,
 }
 
 impl AgentTurn {
@@ -202,6 +262,7 @@ impl AgentTurn {
             plan: None,
             progress: Vec::new(),
             notice: None,
+            quota: None,
         }
     }
 }

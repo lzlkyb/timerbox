@@ -1,0 +1,50 @@
+import PetStage from "./PetStage";
+import { usePetVisual } from "./petStore";
+import { PET_STATE_LABEL, type PetState } from "../api/agent";
+
+/** 角色旁常驻的短状态语：待机时按当前页面说，其它状态按状态说 */
+export function petStatus(visual: { state: PetState; cue: string | null }, view: string): string {
+  if (visual.cue) return "陪你等一会儿";
+  if (visual.state === "idle") {
+    return (
+      ({ plan: "我在看今天的安排", accounts: "我在看账号状态", logs: "我在看执行记录" } as Record<string, string>)[view] ??
+      "告诉我想做什么"
+    );
+  }
+  return PET_STATE_LABEL[visual.state];
+}
+
+/** 只有需要用户注意时才出现的气泡：一次性结果动作优先，其次是首页待处理事项 */
+export function petSpeech(visual: { state: PetState }, pending: string[] = []) {
+  if (visual.state === "success") return "耶，完成啦！";
+  if (visual.state === "concern") return "我来帮你看看";
+  if (pending.length === 0) return null;
+  if (pending.length === 1) return pending[0] + "，点我看看";
+  return `有 ${pending.length} 项待处理，点我看看`;
+}
+
+/**
+ * 跟着状态机走的舞台。只有它订阅玥玥的状态：换动作时重绘的是这一小块，
+ * 任务列表、编辑器这些不跟着重画。
+ */
+export default function PetStageLive({ view, floating = false, pending = [], onGreet, onOpen }: {
+  view: string;
+  floating?: boolean;
+  /** 首页当前需要用户处理的事项；有内容时角色旁出现气泡 */
+  pending?: string[];
+  onGreet: () => void;
+  onOpen: () => void;
+}) {
+  const visual = usePetVisual();
+  return (
+    <PetStage
+      state={visual.state}
+      cue={visual.cue}
+      status={petStatus(visual, view)}
+      speech={petSpeech(visual, pending)}
+      floating={floating}
+      onGreet={onGreet}
+      onOpen={onOpen}
+    />
+  );
+}

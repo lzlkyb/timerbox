@@ -28,14 +28,14 @@ export type PetGreeting = "greet" | "bye";
 /** 一组动作素材。`loop` 为循环动作；否则播一次，`frames` 含首尾帧。 */
 export interface PetClip { sheet: string; frames: number; loop: boolean; }
 
-/** 状态 → 素材。executing、speaking、notice 暂时借用现有素材，对应的 working-loop、talk-loop、notice-card 出图后替换。 */
+/** 状态 → 素材。执行、说话、提醒任务卡分别有专门动作，其余用现有素材。 */
 export const PET_STATE_CLIP: Record<PetState, PetClip> = {
   idle: { sheet: "idle-loop", frames: 6, loop: true },
-  notice: { sheet: "point-guide", frames: 6, loop: false },
+  notice: { sheet: "notice-card", frames: 6, loop: false },
   listening: { sheet: "listen", frames: 6, loop: true },
   thinking: { sheet: "think-read", frames: 6, loop: true },
-  executing: { sheet: "think-read", frames: 6, loop: true },
-  speaking: { sheet: "listen", frames: 6, loop: true },
+  executing: { sheet: "working-loop", frames: 6, loop: true },
+  speaking: { sheet: "talk-loop", frames: 6, loop: true },
   waitConfirm: { sheet: "wait-confirm", frames: 6, loop: true },
   success: { sheet: "celebrate", frames: 6, loop: false },
   concern: { sheet: "concerned", frames: 6, loop: false },
@@ -90,6 +90,8 @@ export const AGENT_TOOLS: readonly AgentToolInfo[] = [
   { name: "cloud.status", risk: "readonly", label: "云端状态" },
   { name: "account.list", risk: "readonly", label: "账号状态" },
   { name: "task.create", risk: "write", label: "创建刷步任务" },
+  { name: "task.run", risk: "external", label: "立即执行任务" },
+  { name: "task.update", risk: "reversible", label: "修改任务" },
 ];
 
 /** 字段来源：用户明确说明、现有值、默认值、AI 推断、待确认。 */
@@ -119,6 +121,25 @@ export interface TaskCreateArgs {
   inferred?: string[];
 }
 
+/** `task.run` 的参数：立即执行一项已启用的本机任务。 */
+export interface TaskRunArgs {
+  taskRef: string;
+  /** 生成计划时后端解析出的真实任务 id，供计划卡定位 */
+  taskId?: string;
+}
+
+/** `task.update` 的参数：只传需要改的字段，没传的保持原值。 */
+export interface TaskUpdateArgs {
+  taskRef: string;
+  name?: string;
+  times?: string[];
+  weekdays?: number[];
+  jitterMins?: number;
+  accountRefs?: string[];
+  inferred?: string[];
+  taskId?: string;
+}
+
 interface AgentPlanBase {
   id: string;
   risk: AgentRisk;
@@ -135,7 +156,11 @@ interface AgentPlanBase {
   impact: string;
 }
 
-export type AgentPlan = AgentPlanBase & ({ tool: "task.create"; args: TaskCreateArgs });
+export type AgentPlan = AgentPlanBase & (
+  | { tool: "task.create"; args: TaskCreateArgs }
+  | { tool: "task.run"; args: TaskRunArgs }
+  | { tool: "task.update"; args: TaskUpdateArgs }
+);
 
 export type AgentStepState = "done" | "active" | "pending" | "failed";
 
@@ -176,6 +201,16 @@ export interface AgentTurn {
   progress?: AgentStep[];
   /** 面向用户的说明：为什么降级到本地规则、为什么不可用 */
   notice?: string;
+  /** 走云端官方 AI 时带回的今日额度 */
+  quota?: AgentQuota;
+}
+
+/** 云端官方 AI 服务给这台设备的今日请求额度。 */
+export interface AgentQuota {
+  /** 每个账号每天的请求上限；0 表示不限 */
+  limit: number;
+  /** 今天还剩多少次；不限时省略 */
+  remaining?: number;
 }
 
 /**
@@ -187,7 +222,9 @@ export type AgentProgress =
   | { step: "reading"; tool: string }
   | { step: "planning" }
   | { step: "local" }
-  | { step: "fallback"; reason: string };
+  | { step: "fallback"; reason: string }
+  /** 模型正在逐段吐出回复文字（流式输出），界面先显示，最终以 send 返回为准 */
+  | { step: "delta"; text: string };
 
 /** 后端推送过程事件的频道名，与 `commands::agent_cmds::AGENT_PROGRESS_EVENT` 一致。 */
 export const AGENT_PROGRESS_EVENT = "agent-progress";
@@ -263,6 +300,9 @@ export interface AgentRuntimeClient {
   /** 让正在跑的这轮在下一个检查点停下；已经读到的结果仍会返回 */
   stop?(sessionId: string): Promise<void>;
   preview(planId: string, args: TaskCreateArgs): Promise<AgentPlan>;
-  confirm(planId: string): Promise<AgentTurn>;
+  /** 执行已确认的计划；`onProgress` 在每一步状态变化时收到当前步骤（真实运行时在结束时补齐） */
+  confirm(planId: string, onProgress?: (steps: AgentStep[]) => void, tool?: string): Promise<AgentTurn>;
   cancel(planId: string): Promise<void>;
+  /** 订阅后端推送的过程事件（可选）；返回取消订阅函数 */
+  subscribe?(listener: (progress: AgentProgress) => void): () => void;
 }

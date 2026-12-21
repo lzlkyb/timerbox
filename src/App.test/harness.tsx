@@ -4,9 +4,11 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
   Account,
   AgentCloudAi,
+  AgentPlan,
   AgentSettingsPatch,
   AgentSettingsView,
   AgentTestResult,
+  AgentTurn,
   AdminBillingOrder,
   AdminCodeBatchDetail,
   AdminMembershipCode,
@@ -244,6 +246,18 @@ export interface Backend {
   aiKeyError?: string;
   /** 保存 AI 设置被后端拒绝时给的原因：有值就拒绝 */
   aiPatchError?: string;
+  /** AI 管家一轮对话的返回；不给就是本地规则回一条带结果卡的答复 */
+  aiTurn?: AgentTurn;
+  /** 覆盖 agent_send：传一个还没落定的 promise，模拟「正在理解」时推送过程事件 */
+  aiSend?: Promise<AgentTurn>;
+  /** agent_send 失败时给的原因：有值就抛错 */
+  aiSendError?: string;
+  /** 确认执行返回的一轮；不给就是成功 */
+  aiConfirmTurn?: AgentTurn;
+  /** 确认执行失败时给的原因：有值就抛错 */
+  aiConfirmError?: string;
+  /** 计划卡重新校验后的计划；不给就原样回传传入的参数 */
+  aiPreview?: AgentPlan;
 }
 
 /** AI 管家设置的默认视图：没填密钥，也没连接云端，只用本地规则。 */
@@ -1362,6 +1376,57 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       if (result.ok && result.toolMode) backend.ai = { ...view, toolMode: result.toolMode };
       return result;
     }
+    case "agent_send":
+      if (backend.aiSendError) throw backend.aiSendError;
+      if (backend.aiSend) return backend.aiSend;
+      return backend.aiTurn ?? {
+        mode: "local",
+        outcome: "answered",
+        reply: "当前有 1 项任务。",
+        results: [{
+          tool: "task.list",
+          title: "今天的任务",
+          fetchedAt: "09:00",
+          rows: [{ id: zepp.id, title: zepp.name, value: "08:30", subtitle: "每天" }],
+        }],
+      };
+    case "agent_stop":
+      return null;
+    case "agent_preview":
+      return backend.aiPreview ?? {
+        id: String(args.planId),
+        tool: "task.create",
+        risk: "write",
+        goal: "创建一个刷步任务",
+        target: "",
+        location: "本机",
+        changes: [],
+        missing: [],
+        issues: [],
+        impact: "会新增一项任务，并在设定的时间执行",
+        args: args.args,
+      };
+    case "agent_confirm":
+      if (backend.aiConfirmError) throw backend.aiConfirmError;
+      return backend.aiConfirmTurn ?? {
+        mode: "local",
+        outcome: "success",
+        reply: "已创建并启用任务。",
+        progress: [
+          { key: "read", title: "读取任务配置与账号", state: "done" },
+          { key: "validate", title: "通过字段和调度校验", state: "done" },
+          { key: "save", title: "保存任务", state: "done" },
+          { key: "verify", title: "重新读取并核对结果", state: "done" },
+        ],
+        results: [{
+          tool: "task.create",
+          title: "任务已创建",
+          fetchedAt: "09:00",
+          rows: [{ id: zepp.id, title: "新任务", value: "已启用", subtitle: "每天 09:00" }],
+        }],
+      };
+    case "agent_cancel":
+      return null;
     default:
       return null;
   }

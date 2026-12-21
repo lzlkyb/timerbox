@@ -40,5 +40,6 @@ pub use zepp_cmds::*;
 
 // AI 管家复用的只读内核与校验：和界面走同一份逻辑，不在别处再抄一遍。
 pub(crate) use cloud_cmds::cloud_view;
+pub(crate) use config_cmds::save_config_core;
 pub(crate) use status_cmds::status_snapshot;
 pub(crate) use task_cmds::{resolve_accounts, validate_schedule, validate_task_name};

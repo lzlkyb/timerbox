@@ -18,12 +18,10 @@ import { previewSchedule } from '../../src/timeEditor';
 import { defaultStepSettings } from '../../src/zeppPlan';
 import Editor from './Editor';
 import AgentPanel from './AgentPanel';
-import './agent.css';
-import './agent-upgrade.css';
 import PetStageLive from './PetStageLive';
 import { dispatch as petEvent } from './petStore';
 import type { PetState } from '../../src/api/agent';
-import type { MockWorld } from './mockRuntime';
+import { createMockRuntime, type MockWorld } from './mockRuntime';
 
 const KEY = 'timerbox.design.current-ui.v1';
 const days = [0,1,2,3,4,5,6];
@@ -204,6 +202,8 @@ export function PreviewApp() {
         : { ...task, ...(patch.times ? { schedule: { ...task.schedule, times: patch.times } } : {}), ...(patch.cloud !== undefined ? { cloud: patch.cloud } : {}) }));
     },
   }), []);
+  // 设计稿的运行时：内存实现，接口与正式应用的 Tauri 运行时一致
+  const runtime = useMemo(() => createMockRuntime(world), [world]);
   const status: Status = { next_run: tasks.filter(t => t.enabled).map(timeStatus)[0]?.next_run || '', tasks: tasks.map(timeStatus), last: null, binding: null, running: null, unverified: [], config_notes: [], config_readonly: false };
   const filters = [['all','全部'],['local','本地'],['cloud','云端'],['paused','已暂停'],['problem','需处理']];
   function include(t: TaskConfig, f: string) { return f === 'all' || f === 'local' && !t.cloud || f === 'cloud' && t.cloud || f === 'paused' && !t.enabled; }
@@ -247,8 +247,9 @@ export function PreviewApp() {
       <span className="prototype-meta">交互设计稿 · 演示数据</span><button className="footer-button" onClick={() => setReset(true)}><RotateCcw size={14}/>重置演示</button><button className="footer-button" onClick={() => setView('logs')}><FileText size={14}/>日志文件</button></div></div></footer>
     {creating && <TaskCreateModal accounts={accounts} tasks={tasks} templates={templates} onTemplates={() => {}} newCheckin={newCheckin} onNewCheckin={setNewCheckin} onAddTask={addTask} onReload={async () => {}} onCreateCheckin={async plan => { await addTask('site-checkin', undefined, undefined, plan); }} onClose={closeCreate} onNotify={notify} checkinForm={checkinForm}/>}
     {view !== 'plan' && <PetStageLive floating view={view} onGreet={() => petEvent({ type: 'greet', greeting: 'greet', now: Date.now() })} onOpen={openAgent}/>}
-    <AgentPanel open={agentOpen} page={view === 'plan' || view === 'accounts' || view === 'logs' || view === 'settings' ? view : 'plan'} world={world} onClose={closeAgent}
-      onOpenTask={id => { closeAgent(); if (id) openTask(id); }} onOpenLogs={() => { closeAgent(); setView('logs'); }} onNotify={notify}/>
+    <AgentPanel open={agentOpen} page={view === 'plan' || view === 'accounts' || view === 'logs' || view === 'settings' ? view : 'plan'} source="demo" runtime={runtime}
+      accounts={accounts} taskCount={tasks.length} enabledTaskCount={tasks.filter(t => t.enabled).length} accountCount={accounts.filter(a => a.enabled).length}
+      onClose={closeAgent} onOpenTask={id => { closeAgent(); if (id) openTask(id); }} onOpenLogs={() => { closeAgent(); setView('logs'); }} onNotify={notify}/>
     {selected && <Editor key={selected.id} task={selected} accounts={accounts} close={() => setEditing(null)} save={async value => { await persist(taskRef.current.map(t => t.id === value.id ? value : t)); notify('已保存，新的计划已生效'); }} remove={() => { void persist(taskRef.current.filter(t => t.id !== selected.id)).then(() => { setEditing(null); notify('任务已删除'); }).catch(() => notify('删除失败，请重试','error')); }}/ >}
     {note && <BaseDialog className="prototype-confirm" aria-label="设计稿范围" onDismiss={() => setNote('')}><h2>交互设计稿</h2><p>{note}</p><div className="modal-actions"><button className="btn btn-primary" onClick={() => setNote('')}>知道了</button></div></BaseDialog>}
     {reset && <BaseDialog className="prototype-confirm" aria-label="重置演示" onDismiss={() => setReset(false)}><h2>恢复初始演示数据？</h2><p>此设计稿中保存的任务修改会被清除。</p><div className="modal-actions"><button className="btn btn-ghost" onClick={() => setReset(false)}>取消</button><button className="btn btn-primary" onClick={() => { void persist(structuredClone(initial)).then(() => { setReset(false); setAccounts(sampleAccounts); setLogs([]); setFilter('all'); setQuery(''); notify('已恢复初始演示数据'); }).catch(() => notify('重置失败，请重试', 'error')); }}>恢复初始数据</button></div></BaseDialog>}

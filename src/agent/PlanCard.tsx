@@ -1,0 +1,132 @@
+import { useEffect, useRef, useState } from "react";
+import { Check, CircleAlert, Loader2, Play, Plus, RotateCcw, Settings2, Sparkles, X } from "lucide-react";
+import { maskUser, type Account } from "../api";
+import type { AgentChange, AgentStep, TaskCreateArgs } from "../api/agent";
+import { previewSchedule } from "../timeEditor";
+import type { PlanLike, RuntimeLike } from "./types";
+
+/** 计划卡现在处于哪一步 */
+export type PlanPhase = "open" | "running" | "succeeded" | "failed" | "uncertain" | "cancelled";
+
+const SOURCE: Record<AgentChange["source"], string> = { user: "来自你的说明", existing: "现有值", default: "默认值", inferred: "AI 推断", pending: "待确认" };
+const RISK: Record<PlanLike["risk"], string> = { readonly: "只读", reversible: "可撤销", write: "写入", external: "有副作用", high: "高风险" };
+const TOOL: Record<string, { label: string; goal: string; confirm: string; cancel: string }> = {
+  "task.create": { label: "操作计划", goal: "我理解的目标", confirm: "确认并启用", cancel: "先不创建" },
+  "task.run": { label: "执行计划", goal: "这次要做的", confirm: "确认执行", cancel: "再想想" },
+  "task.update": { label: "修改计划", goal: "这次要改的", confirm: "确认修改", cancel: "再想想" },
+};
+const weekdayLabels = ["日", "一", "二", "三", "四", "五", "六"];
+/** 和运行时校验时的整理方式一致：时间去重排序，星期排序 */
+const sameArgs = (a: TaskCreateArgs, b: TaskCreateArgs) => JSON.stringify([a.name.trim(), a.accountRefs, [...new Set(a.times.map(time => time.trim()))].sort(), [...a.weekdays].sort(), a.jitterMins])
+  === JSON.stringify([b.name.trim(), b.accountRefs, [...new Set(b.times.map(time => time.trim()))].sort(), [...b.weekdays].sort(), b.jitterMins]);
+
+/**
+ * 时间线里的计划卡：目标、将改变的内容、每个字段的来源，确认区固定在卡片底部。
+ * 创建任务时字段可以直接改，每改一次都重新校验；其它计划只展示变更前后。
+ * 确认后卡片自己变成进度卡，走完四步，读到结果才算完成。
+ */
+export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan, onConfirm, onCancel, onLocate }: {
+  plan: PlanLike;
+  phase: PlanPhase;
+  steps?: AgentStep[];
+  accounts: Account[];
+  runtime: Pick<RuntimeLike, "preview">;
+  onPlan: (plan: PlanLike) => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+  onLocate: (taskId: string) => void;
+}) {
+  const tool = TOOL[plan.tool] ?? { label: "操作计划", goal: "我理解的目标", confirm: "确认", cancel: "取消" };
+  const creating = plan.tool === "task.create";
+  const taskId = creating ? "" : String((plan.args as { taskId?: string }).taskId ?? "");
+  // 卡片上正在改的字段，确认前以它为准
+  const [args, setArgs] = useState<TaskCreateArgs>(() => creating ? plan.args as TaskCreateArgs : { name: "", accountRefs: [], times: [], weekdays: [] });
+  // 卡片上刚改出去、运行时还没回话的字段。比它早回来的计划不覆盖它，免得连点两下丢一次
+  const optimistic = useRef<TaskCreateArgs | null>(null);
+  useEffect(() => {
+    if (plan.tool !== "task.create") return;
+    const incoming = plan.args as TaskCreateArgs;
+    if (optimistic.current && !sameArgs(optimistic.current, incoming)) return;
+    optimistic.current = null;
+    setArgs(prev => prev === incoming ? prev : incoming);
+  }, [plan]);
+  // 随机延迟以计划里的值为准：用户没说就是运行时给的默认值
+  const jitter = args.jitterMins ?? 10;
+  const schedule = { times: args.times.filter(Boolean), weekdays: args.weekdays, jitter_mins: jitter };
+  const next = args.times.length ? previewSchedule(schedule, new Date()) : null;
+  const sourceOf = (field: string) => plan.changes.find(change => change.field === field)?.source ?? "default";
+  const tag = (field: string) => <small className={"agent-source is-" + sourceOf(field)}>{SOURCE[sourceOf(field)]}</small>;
+
+  function edit(patch: Partial<TaskCreateArgs>) {
+    const updated = { ...args, ...patch };
+    optimistic.current = updated;
+    setArgs(updated);
+    runtime.preview(plan.id, updated).then(onPlan, () => { if (optimistic.current === updated) optimistic.current = null; });
+  }
+  const toggleDay = (day: number) => edit({ weekdays: args.weekdays.includes(day) ? args.weekdays.filter(value => value !== day) : [...args.weekdays, day].sort() });
+
+  const Icon = plan.tool === "task.run" ? Play : plan.tool === "task.update" ? Settings2 : Sparkles;
+  const closed = phase === "succeeded" ? "is-resolved" : phase === "failed" || phase === "uncertain" ? "is-alert" : phase === "cancelled" ? "is-resolved" : "";
+  const riskLabel = phase === "open" ? RISK[plan.risk] + (creating ? " · 尚未保存" : " · 等你确认") : phase === "cancelled" ? "已取消" : phase === "succeeded" ? "已执行并核对" : phase === "failed" ? "没有确认成功" : phase === "uncertain" ? "结果待核对" : "执行中";
+  const blocked = plan.missing.length > 0 || plan.issues.length > 0;
+
+  return <div className={"agent-action-card agent-plan-card " + closed + (phase === "open" ? " is-open" : "")} data-phase={phase}>
+    <div className="agent-card-label"><span><Icon size={14}/>{tool.label} · {plan.tool}</span><span className={"agent-risk " + (plan.risk === "write" || plan.risk === "external" ? "medium" : phase === "cancelled" || phase === "succeeded" ? "neutral" : "low")}>{riskLabel}</span></div>
+    <strong>{plan.goal}</strong>
+
+    {phase === "running" || phase === "succeeded" || phase === "failed" || phase === "uncertain"
+      ? steps && <ol className="agent-stepper" aria-label="执行进度">
+        {steps.map(step => <li key={step.key} className={"is-" + step.state}>
+          <span className="agent-step-marker">{step.state === "done" ? <Check size={11}/> : step.state === "failed" ? <X size={11}/> : step.state === "active" ? <Loader2 size={11} className="agent-spin"/> : null}</span>
+          <span><b>{step.title}</b>{step.detail && <small>{step.detail}</small>}</span>
+        </li>)}
+      </ol>
+      : phase === "cancelled"
+        ? <p className="agent-resolved-note"><Check size={14}/>已取消。这次不会保存、不会执行，现有计划没有变化。</p>
+        : <>
+          <p>{plan.impact}。执行位置：{plan.location}。</p>
+
+          {creating ? <div className="agent-plan-fields">
+            <label className="agent-field"><span>任务名称</span><input aria-label="任务名称" value={args.name} onChange={event => edit({ name: event.target.value })}/>{tag("name")}</label>
+            {/* 账号可以多选：说「主账号和备用账号」时两个都算 */}
+            <div className="agent-field"><span>Zepp Life 账号</span><span className="agent-field-accounts">
+              {accounts.map((account, index) => {
+                const ref = "账号" + (index + 1);
+                const picked = args.accountRefs.includes(ref);
+                return <label key={account.id} className={"agent-account-option" + (picked ? " is-picked" : "") + (account.enabled ? "" : " is-disabled")}>
+                  <input type="checkbox" checked={picked} disabled={!account.enabled} aria-label={(index === 0 ? "主账号" : "备用账号") + " " + maskUser(account.user)} onChange={() => edit({ accountRefs: picked ? args.accountRefs.filter(item => item !== ref) : [...args.accountRefs, ref] })}/>
+                  <span>{index === 0 ? "主账号" : "备用账号"} · {maskUser(account.user)}{account.enabled ? "" : "（已停用）"}</span>
+                </label>;
+              })}
+            </span>{tag("account_refs")}</div>
+            {/* 时间可以有多个：一天刷几次就是几个时点 */}
+            <div className="agent-field"><span>执行时间</span><span className="agent-field-times">
+              {args.times.map((time, index) => <span className="agent-field-time" key={index}>
+                <input aria-label={"执行时间 " + (index + 1)} type="time" value={time} onChange={event => edit({ times: args.times.map((item, at) => at === index ? event.target.value : item).filter(Boolean) })}/>
+                <button type="button" className="agent-text-button" aria-label={"删除第 " + (index + 1) + " 个时间"} onClick={() => edit({ times: args.times.filter((_, at) => at !== index) })}>移除</button>
+              </span>)}
+              {args.times.length < 4 && <button type="button" className="btn btn-ghost btn-sm" onClick={() => edit({ times: [...args.times, "09:00"] })}><Plus size={13}/>加一个时间</button>}
+              {next && <small>下次 {next.day} {next.time}</small>}
+            </span>{tag("times")}</div>
+            <div className="agent-field"><span>重复</span><span className="agent-field-days">{weekdayLabels.map((label, day) => <button key={day} type="button" aria-label={"周" + label} aria-pressed={args.weekdays.includes(day)} onClick={() => toggleDay(day)}>{label}</button>)}</span>{tag("weekdays")}</div>
+            <div className="agent-field"><span>执行位置</span><span className="agent-field-static">{plan.location} · 随机延后 0–{jitter} 分钟</span><small className={"agent-source is-" + (args.jitterMins === undefined ? "default" : "user")}>{args.jitterMins === undefined ? "默认值" : "来自你的说明"}</small></div>
+          </div>
+          : <dl className="agent-change-summary">
+            {plan.changes.map(change => <div key={change.field}><dt>{change.label}</dt><dd>{change.before ? change.before + " → " : ""}{change.after}<small className={"agent-source is-" + change.source}>{SOURCE[change.source]}</small></dd></div>)}
+            {plan.target && <div><dt>操作对象</dt><dd><button type="button" className="agent-text-button" onClick={() => onLocate(taskId)}>{plan.target}</button></dd></div>}
+          </dl>}
+
+          <div className="agent-plan-foot">
+            <div className="agent-plan-notes">
+              {plan.missing.length > 0 && <span><CircleAlert size={13}/>还缺：{plan.missing.join("、")}</span>}
+              {plan.issues.map(issue => <span key={issue} className="is-issue"><CircleAlert size={13}/>{issue}</span>)}
+              {plan.tool === "task.create" && <small>确认后任务才会进入校验和调度流程。</small>}
+            </div>
+            <div className="agent-inline-actions agent-plan-actions">
+              <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel}><RotateCcw size={13}/>{tool.cancel}</button>
+              <button type="button" className="btn btn-primary btn-sm" disabled={blocked} onClick={onConfirm}><Check size={13}/>{tool.confirm}</button>
+            </div>
+          </div>
+        </>}
+  </div>;
+}

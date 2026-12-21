@@ -8,9 +8,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::types::{AgentPlan, Risk, TaskCreateArgs};
+use super::types::{AgentPlan, Risk};
 
 pub fn data_file(data_dir: &Path) -> PathBuf {
     data_dir.join("agent-audit.jsonl")
@@ -150,7 +151,7 @@ pub fn mask(text: &str) -> String {
 }
 
 /// 参数摘要：规范化 JSON 的 SHA-256，取前 16 位十六进制。摘要不可逆，对不上原文。
-fn digest(args: &TaskCreateArgs) -> String {
+fn digest(args: &Value) -> String {
     let canonical = serde_json::to_string(args).unwrap_or_default();
     Sha256::digest(canonical.as_bytes())
         .iter()
@@ -161,6 +162,7 @@ fn digest(args: &TaskCreateArgs) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::TaskCreateArgs;
     use super::*;
 
     fn plan(id: &str, goal: &str) -> AgentPlan {
@@ -175,14 +177,15 @@ mod tests {
             missing: Vec::new(),
             issues: Vec::new(),
             impact: String::new(),
-            args: TaskCreateArgs {
+            args: serde_json::to_value(TaskCreateArgs {
                 name: "工作日刷步".into(),
                 account_refs: vec!["账号1".into()],
                 times: vec!["09:00".into()],
                 weekdays: vec![1, 2, 3, 4, 5],
                 jitter_mins: None,
                 inferred: Vec::new(),
-            },
+            })
+            .unwrap(),
         }
     }
 
@@ -224,7 +227,7 @@ mod tests {
         let same = plan("p", "另一个目标").args;
         assert_eq!(digest(&base), digest(&same), "摘要只看参数，不看目标描述");
         let mut other = base.clone();
-        other.times = vec!["10:00".into()];
+        other["times"] = serde_json::json!(["10:00"]);
         assert_ne!(digest(&base), digest(&other));
     }
 

@@ -573,6 +573,8 @@ export const api = {
   /** 一轮对话。只读工具直接执行；写工具只返回计划，等确认 */
   agentSend: (input: { sessionId: string; text: string; page: AgentPage }) =>
     invoke<AgentTurn>("agent_send", input),
+  /** 让正在跑的这轮在下一个检查点停下；已经读到的结果仍会返回 */
+  agentStop: (sessionId: string) => invoke<void>("agent_stop", { sessionId }),
   /** 用户在计划卡上改了字段：重新校验并更新计划，不产生副作用 */
   agentPreview: (planId: string, args: TaskCreateArgs) =>
     invoke<AgentPlan>("agent_preview", { planId, args }),

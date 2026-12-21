@@ -27,6 +27,8 @@ interface Props {
   cloud: CloudCtl;
   /** 导航上点了「有更新」的红点：展开并滚到更新历史 */
   aboutFocus: number;
+  /** 会话面板里的「模型设置」：递增一次，滚到 AI 管家分区 */
+  aiFocus?: number;
   update: UpdateController;
 }
 
@@ -40,6 +42,7 @@ export default function SettingsView({
   onGapBlur,
   cloud,
   aboutFocus,
+  aiFocus = 0,
   update,
 }: Props) {
   const state = cloud.cloud;
@@ -156,7 +159,7 @@ export default function SettingsView({
         </div>
       </div>
 
-      <AiSettings active={active} />
+      <AiSettings active={active} focusSignal={aiFocus} />
 
       <div className="panel settings-list cloud-panel" aria-labelledby="cloud-heading">
         <div className="setting-row">
