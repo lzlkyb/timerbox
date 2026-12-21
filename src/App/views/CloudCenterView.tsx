@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./secondary.css";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { cloudLabel, cloudProgress, nextCloudTime, snapshots, taskKey, type CloudTask } from "../../planState";
@@ -45,9 +45,11 @@ interface Props {
   onReturnTask?: () => void;
   /** 会员中心操作结果的全局提示（成功/失败） */
   onNotify?: (msg: string, tone?: "info" | "error") => void;
+  /** 递增信号：顶栏「云端」入口要求回到概览并定位会员卡 */
+  focusSignal?: number;
 }
 
-export default function CloudCenterView({ active, cloud, onViewCloudTasks, returnTask, onReturnTask, onNotify }: Props) {
+export default function CloudCenterView({ active, cloud, onViewCloudTasks, returnTask, onReturnTask, onNotify, focusSignal = 0 }: Props) {
   const state = cloud.cloud;
   const dashboard = state?.account_email && cloud.dashboard?.email !== state.account_email ? null : cloud.dashboard;
   const adminReady = dashboard?.is_admin === true && dashboard.admin_api === true;
@@ -62,6 +64,13 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, retur
   const error = signOutError || cloud.dashboardError;
   const needsLogin = /登录|会话|401/i.test(cloud.dashboardError ?? "");
   const panelRef = useRef<HTMLDivElement>(null);
+
+  // 从顶栏点「云端」进来：用户上次可能停在执行记录、云端作业或管理，会员卡不在眼前；
+  // 这里统一回到概览，会员卡渲染出来后由 MembershipPart 负责滚到可见处并聚焦
+  useEffect(() => {
+    if (!focusSignal) return;
+    setSection("overview");
+  }, [focusSignal]);
 
   function selectSection(next: Section, issues = false, device: number | null = null) {
     setIssuesOnly(issues);
@@ -215,6 +224,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, retur
               {dashboard.membership && (
                 <MembershipPart
                   accountEmail={dashboard.email}
+                  focusSignal={focusSignal}
                   onChanged={async () => {
                     await cloud.refreshDashboard();
                   }}

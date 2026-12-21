@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, Clock3, FileText, Cloud } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
 import { api, type DailySite } from "./api";
 import type { AgentPage, PetState } from "./api/agent";
 import AgentPanel from "./agent/AgentPanel";
@@ -29,7 +30,7 @@ import SettingsView from "./App/views/SettingsView";
 import CloudCenterView from "./App/views/CloudCenterView";
 import MembershipUpgradeDialog from "./App/views/MembershipUpgradeDialog";
 import { CloudTierBadge } from "./App/views/TierBadge";
-import { membershipBadge } from "./App/views/membershipModel";
+import { expiryReminder, membershipBadge } from "./App/views/membershipModel";
 import type { TaskCreatePreset } from "./App/views/TaskCreateModal";
 import "./App.css";
 
@@ -48,8 +49,11 @@ export default function App() {
   const [focusTask, setFocusTask] = useState<{ id?: string; cloud?: boolean } | null>(null);
   // 从任务卡超额引导跳到云端中心时记下原任务：付款/兑换到账后回到它继续操作
   const [returnTask, setReturnTask] = useState<{ id: string; name: string } | null>(null);
-  // 会员升级弹框：任务卡超额引导带原任务（到账后回到它），新建任务里的入口不带
-  const [upgrade, setUpgrade] = useState<{ task?: { id: string; name: string } } | null>(null);
+  // 会员升级弹框：任务卡超额引导带原任务（到账后回到它），新建任务里的入口不带；
+  // 点顶栏档位徽章直接开会员卡概览（tab = overview），其余入口默认落在套餐比较
+  const [upgrade, setUpgrade] = useState<{ task?: { id: string; name: string }; tab?: "overview" | "plans" } | null>(null);
+  // 递增一次 = 顶栏「云端」入口要求云端中心回到概览并定位到会员卡
+  const [cloudFocus, setCloudFocus] = useState(0);
   const [focusRun, setFocusRun] = useState<{ id: string } | null>(null);
   function viewTask(id: string) { navigate("plan"); setFocusTask({ id }); }
   const [view, setView] = useState<View | "cloud">("plan");
@@ -239,6 +243,40 @@ export default function App() {
   // 顶栏云端入口的档位徽章：只看 dashboard 内嵌的会员状态（旧服务端缺字段 / 未登录 → null，不额外请求）
   const tierBadge = membershipBadge(cloud.dashboard?.membership);
 
+  // 点顶栏「云端」：进云端中心并回到概览、定位会员卡（用户可能上次停在执行记录等分区）
+  function openCloud() {
+    navigate("cloud");
+    setCloudFocus((value) => value + 1);
+  }
+
+  // 会员到期前 3 天发一次系统通知（按账号 + 到期时间去重，本地记录已提醒过的时间戳）
+  const expiryNoticeSent = useRef("");
+  const expiryMembership = cloud.dashboard?.membership ?? null;
+  const expiryEmail = cloud.dashboard?.email ?? cloud.cloud?.account_email ?? "";
+  useEffect(() => {
+    if (!expiryMembership) return;
+    const reminder = expiryReminder(expiryMembership);
+    if (!reminder) return;
+    const key = `timerbox.expiryNotice.${expiryEmail}`;
+    const seenKey = `${key}|${reminder.stamp}`;
+    if (expiryNoticeSent.current === seenKey) return;
+    try {
+      if (localStorage.getItem(key) === reminder.stamp) {
+        expiryNoticeSent.current = seenKey;
+        return;
+      }
+      localStorage.setItem(key, reminder.stamp);
+    } catch {
+      // 本地存储不可用时只按内存去重，本次会话仍只提醒一次
+    }
+    expiryNoticeSent.current = seenKey;
+    void invoke("plugin:notification|notify", {
+      options: { title: reminder.title, body: reminder.body },
+    }).catch(() => {
+      // 系统关掉通知权限时不影响主流程
+    });
+  }, [expiryMembership, expiryEmail]);
+
   return (
     <div className="app">
       {/* 无边框窗口：这一行同时是标题栏。data-tauri-drag-region="false" 关掉
@@ -282,13 +320,11 @@ export default function App() {
               aria-controls="view-cloud"
               title={tierBadge?.title ?? "云端"}
               aria-label={tierBadge ? `云端，${tierBadge.title}` : undefined}
-              onClick={() => navigate("cloud")}
+              onClick={openCloud}
             >
-              {tierBadge ? <CloudTierBadge badge={tierBadge} /> : (
-                <>
-                  <Cloud size={15} aria-hidden="true" />云端
-                </>
-              )}
+              <Cloud size={15} aria-hidden="true" />
+              <span className="cloud-entry-label">云端</span>
+              {tierBadge ? <span className="cloud-entry-short">{tierBadge.label}</span> : null}
               {cloud.dashboard && (cloud.dashboard.unread_notices ?? 0) > 0 ? (
                 <span
                   className="membership-unread"
@@ -299,6 +335,17 @@ export default function App() {
                 </span>
               ) : null}
             </button>
+            {tierBadge ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm cloud-tier-entry"
+                title={tierBadge.title}
+                aria-label={`会员中心：${tierBadge.title}`}
+                onClick={() => setUpgrade({ tab: "overview" })}
+              >
+                <CloudTierBadge badge={tierBadge} />
+              </button>
+            ) : null}
             <div className="theme-switch" role="group" aria-label="界面主题">
               {THEME_MODES.map((m) => {
                 const Icon = THEME_ICONS[m];
@@ -541,6 +588,7 @@ export default function App() {
 
           <CloudCenterView onViewCloudTasks={() => { navigate("plan"); setFocusTask({ cloud: true }); }}
             active={view === "cloud"}
+            focusSignal={cloudFocus}
             cloud={cloud}
             returnTask={returnTask}
             onReturnTask={() => {
@@ -589,6 +637,7 @@ export default function App() {
       {upgrade && (
         <MembershipUpgradeDialog
           cloud={cloud}
+          initialTab={upgrade.tab ?? "plans"}
           returnTask={upgrade.task ?? null}
           onReturnTask={upgrade.task ? () => {
             const back = upgrade.task!;

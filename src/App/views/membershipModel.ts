@@ -330,6 +330,78 @@ export function firstEligible(status: MembershipStatus | null | undefined, month
   return !!status && !status.first_purchase_used && months === 1;
 }
 
+/** 某套餐指定周期的应付金额（分）：符合首购时取首购价，否则牌价；未配置该周期返回 null。 */
+export function periodPriceCents(
+  plan: MembershipPlan | undefined,
+  months: number,
+  firstOk: boolean,
+): number | null {
+  const p = plan?.periods.find((x) => x.months === months);
+  if (!p) return null;
+  return (firstOk ? p.first_price_cents : null) ?? p.price_cents;
+}
+
+/** 多周期相比按月付牌价省下的金额（分）；月付、未配置该周期或没有优惠时为 0。 */
+export function savingVsMonthly(plan: MembershipPlan, months: number): number {
+  if (months <= 1 || plan.monthly_price_cents <= 0) return 0;
+  const p = plan.periods.find((x) => x.months === months);
+  if (!p || p.price_cents <= 0) return 0;
+  return Math.max(0, plan.monthly_price_cents * months - p.price_cents);
+}
+
+/**
+ * 套餐卡上的「比当前」差异文案：按云端任务 / 云端账号 / 每日执行三项对比当前档位。
+ * 各项都不低于当前时写「多」，都不高于时写「少」，互有增减时用带正负号的逐项对比。
+ */
+export function planDelta(plan: MembershipPlan, current: MembershipPlan | undefined): string {
+  if (!current || plan.tier === current.tier) return "";
+  const tasks = plan.max_tasks - current.max_tasks;
+  const accounts = plan.max_accounts - current.max_accounts;
+  const runs = plan.daily_runs - current.daily_runs;
+  if (tasks === 0 && accounts === 0 && runs === 0) return "";
+  const parts = [
+    tasks !== 0 ? `${Math.abs(tasks)} 个任务` : null,
+    accounts !== 0 ? `${Math.abs(accounts)} 个账号` : null,
+    runs !== 0 ? `每日 ${Math.abs(runs)} 次` : null,
+  ].filter(Boolean) as string[];
+  if (tasks >= 0 && accounts >= 0 && runs >= 0) return `比当前多 ${parts.join("、")}`;
+  if (tasks <= 0 && accounts <= 0 && runs <= 0) return `比当前少 ${parts.join("、")}`;
+  const signed = [
+    tasks !== 0 ? `任务 ${tasks > 0 ? "+" : ""}${tasks}` : null,
+    accounts !== 0 ? `账号 ${accounts > 0 ? "+" : ""}${accounts}` : null,
+    runs !== 0 ? `每日 ${runs > 0 ? "+" : ""}${runs}` : null,
+  ].filter(Boolean) as string[];
+  return `比当前 ${signed.join("、")}`;
+}
+
+export interface ExpiryReminder {
+  /** 去重键：同一账号同一到期时间只提醒一次 */
+  stamp: string;
+  title: string;
+  body: string;
+}
+
+/**
+ * 会员到期前 3 天起的系统通知内容（在售付费档、未暂停、距到期 ≤3 天）。
+ * Free / 历史档（长期有效）/ 已暂停 / 已过期 / 旧服务端返回 null。
+ */
+export function expiryReminder(
+  status: MembershipStatus | null | undefined,
+  nowSec = Date.now() / 1000,
+): ExpiryReminder | null {
+  if (!status || !membershipActive(status, nowSec)) return null;
+  if (isLegacyTier(status.tier) || !status.current_period_end) return null;
+  const left = daysLeft(status.current_period_end, nowSec);
+  if (left > 3) return null;
+  const name = `${tierName(status.tier)}（${tierSub(status.tier)}）`;
+  const when = left === 0 ? "今天到期" : `还剩 ${left} 天到期`;
+  return {
+    stamp: `${status.tier}|${status.current_period_end}`,
+    title: `TimerBox · ${tierName(status.tier)} 会员${left === 0 ? "今天到期" : `还剩 ${left} 天到期`}`,
+    body: `你的 ${name}会员${when}（${fmtDate(status.current_period_end)}）。到期后按 Free 执行，不自动扣款；打开 TimerBox 到「云端 → 会员中心」即可续费。`,
+  };
+}
+
 /** 六位以内可读的“剩余 mm:ss”。 */
 export function clock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));

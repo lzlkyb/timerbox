@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+// 窄窗降级、720px 一档收紧与折叠区只存在于 CSS：jsdom 不计算媒体查询，
+// 这里直接读真实源码断言，避免样式被改回或只存在于设计稿里。
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const badgeCss = readFileSync(path.join(root, "src/App/views/tier-badge.css"), "utf8");
+const membershipCss = readFileSync(path.join(root, "src/App/views/membership.css"), "utf8");
+
+function mediaBlock(css, width) {
+  const start = css.indexOf(`@media (max-width: ${width}px) {`);
+  assert.ok(start >= 0, `缺少 @media (max-width: ${width}px)`);
+  let depth = 0;
+  for (let i = css.indexOf("{", start); i < css.length; i += 1) {
+    if (css[i] === "{") depth += 1;
+    else if (css[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return css.slice(start, i + 1);
+    }
+  }
+  throw new Error("媒体查询块未闭合");
+}
+
+test("窄窗 < 980px：独立徽章按钮收起，云端按钮里换成档位短名", () => {
+  const block = mediaBlock(badgeCss, 979);
+  assert.match(block, /\.cloud-entry \.cloud-entry-label \{ display: none; \}/);
+  assert.match(block, /\.cloud-entry \.cloud-entry-short \{ display: inline;/);
+  assert.match(block, /\.cloud-tier-entry \{ display: none; \}/);
+  // 短名默认隐藏（宽窗由独立徽章按钮承担），避免宽窗同时出现「云端 Plus」和徽章
+  assert.match(badgeCss, /\.cloud-entry-short \{ display: none; \}/);
+});
+
+test("720px 一档：导航与云端入口各收 1px 横向内边距、短名字号 11px", () => {
+  const block = mediaBlock(badgeCss, 760);
+  assert.match(block, /\.workspace-nav button \{ padding: 0 6px; gap: 4px; \}/);
+  assert.match(block, /\.cloud-entry \{ padding: 4px 6px; \}/);
+  assert.match(block, /\.cloud-entry-short \{ font-size: 11px; \}/);
+});
+
+test("会员卡权益详情折叠与套餐差异样式存在", () => {
+  assert.match(membershipCss, /\.membership-details > summary \{/);
+  assert.match(membershipCss, /\.membership-plan-delta \{/);
+  assert.match(membershipCss, /\.membership-qr-zoom \{/);
+  assert.match(membershipCss, /\.membership-section-anchor \{/);
+});

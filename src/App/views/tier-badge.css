@@ -81,14 +81,7 @@
   --tier-line: #514c42;
 }
 
-/* 顶栏云端按钮上的档位胶囊 */
-.cloud-entry-icon {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
+/* 档位胶囊：顶栏独立徽章按钮、套餐比较小胶囊、会员卡标题共用同一套变量 */
 .cloud-tier {
   display: inline-flex;
   align-items: center;
@@ -109,30 +102,35 @@
   white-space: nowrap;
 }
 .cloud-tier svg { flex: none; }
-/* 当前停在云端页时按钮底色是 accent-soft：平涂档改用 surface-1 底才分得开 */
-.cloud-entry[aria-current="page"] .cloud-tier[data-tier="starter"],
-.cloud-entry[aria-current="page"] .cloud-tier[data-tier="plus"] {
-  --tier-bg: var(--surface-1);
-}
 
-/* 窄窗口（< 980px）降级成零宽度的图标角标：不占顶栏布局宽度，不挤导航 */
-.cloud-tier-dot {
-  display: none;
-  position: absolute;
-  top: -4px;
-  right: -6px;
-  width: 11px;
-  height: 11px;
-  place-items: center;
-  border: 1.5px solid var(--tier-line, transparent);
-  border-radius: 50%;
-  background: var(--tier-bg, transparent);
-  color: var(--tier-ink, var(--text-2));
-  line-height: 1;
+/* 顶栏档位胶囊是独立按钮：点它直开会员中心，点左边「云端」才进云端中心 */
+.cloud-tier-entry {
+  min-height: 30px;
+  padding: 4px 7px 4px 4px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  transition: background var(--t-fast), transform var(--t-fast);
 }
+.cloud-tier-entry:hover { background: var(--surface-3); }
+.cloud-tier-entry:active { transform: scale(.97); }
+.cloud-tier-entry .cloud-tier { margin-left: 0; }
+
+/* 窄窗口（< 980px）：独立的徽章按钮收起，改在「云端」按钮里用档位短名替换「云端」二字
+   （Starter / Plus / 邀请版 / 已暂停）——宽度与原来一个按钮基本一致，顶栏导航不换行，
+   档位短名仍然可见；点击进入云端中心概览，首屏就是会员卡 */
+.cloud-entry-short { display: none; }
 @media (max-width: 979px) {
-  .cloud-entry .cloud-tier { display: none; }
-  .cloud-entry .cloud-tier-dot { display: inline-grid; }
+  .cloud-entry .cloud-entry-label { display: none; }
+  .cloud-entry .cloud-entry-short { display: inline; font-weight: 650; }
+  .cloud-tier-entry { display: none; }
+}
+/* 最小窗口 720px 一档：导航按钮与云端入口各收 1px 横向内边距，给「邀请版」这类最长短名
+   留出余量，顶栏保持单行（≥761px 仍用原内边距，实测 740–979px 全部单行） */
+@media (max-width: 760px) {
+  .workspace-nav button { padding: 0 6px; gap: 4px; }
+  .cloud-entry { padding: 4px 6px; }
+  .cloud-entry-short { font-size: 11px; }
 }
 
 /* 会员卡等大尺寸场景共用的档位徽章方块 */

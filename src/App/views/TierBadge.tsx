@@ -21,26 +21,17 @@ interface Props {
 }
 
 /**
- * 顶栏「云端」按钮里的档位徽章：图标外层套 .cloud-entry-icon 承载窄窗角标，
- * 按钮正文之后放 .cloud-tier 胶囊；未读红点仍由调用方排在徽章之后。
- * 窄窗口（< 980px）的胶囊降级成角标由 tier-badge.css 的媒体查询完成，不占布局宽度。
+ * 顶栏的档位胶囊：单独放在一个按钮里，点击直开会员中心（不跳云端中心）。
+ * 窄窗口（< 980px）由 tier-badge.css 收起图标、只留短名，与左边只剩云图标的
+ * 「云端」入口并排，仍能一眼看到档位。
  */
 export function CloudTierBadge({ badge }: Props) {
   const stroke = badge.tier === "max" ? 2.5 : 2.7;
   return (
-    <>
-      <span className="cloud-entry-icon">
-        <Cloud size={15} aria-hidden="true" />
-        <span className="cloud-tier-dot" data-tier={badge.tier} aria-hidden="true">
-          {badge.icon ? <BadgeIconGlyph name={badge.icon} size={7} strokeWidth={2.8} /> : null}
-        </span>
-      </span>
-      云端
-      <span className="cloud-tier" data-tier={badge.tier}>
-        {badge.icon ? <BadgeIconGlyph name={badge.icon} size={10} strokeWidth={stroke} /> : null}
-        {badge.label}
-      </span>
-    </>
+    <span className="cloud-tier" data-tier={badge.tier}>
+      {badge.icon ? <BadgeIconGlyph name={badge.icon} size={10} strokeWidth={stroke} /> : null}
+      {badge.label}
+    </span>
   );
 }
 

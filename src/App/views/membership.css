@@ -85,6 +85,44 @@
 .membership-achievements .membership-metrics { padding-top: 0; border-top: 0; }
 .membership-card .membership-gift-source { color: var(--accent-ink); }
 
+/* ── 权益详情（来源 / 赠送 / 待生效区间 / 累计成果 / 支持说明收在折叠里，首屏只留档位与占用） ── */
+.membership-details { padding-top: 2px; }
+.membership-details > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  padding: 6px 0 2px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.membership-details > summary::-webkit-details-marker { display: none; }
+.membership-details > summary::before { content: "\25B8"; color: var(--text-3); font-size: 10px; transition: transform var(--t-fast); }
+.membership-details[open] > summary::before { transform: rotate(90deg); }
+.membership-details > summary > span { color: var(--text-3); font-weight: 400; }
+.membership-details-body { display: grid; gap: 2px; padding-top: 4px; }
+.membership-details-body .membership-achievements { margin-top: 6px; }
+.membership-card-notes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 8px 0 0 !important;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-subtle);
+  color: var(--text-3) !important;
+  font-size: var(--fs-xs) !important;
+}
+.membership-card-notes > span { display: inline-flex; align-items: center; gap: 5px; }
+.membership-card-notes svg { color: var(--ok); }
+
+/* 套餐 / 订单 / 推荐区块的滚动锚点：点击入口后滚到眼前并聚焦 */
+.membership-section-anchor { display: block; }
+.membership-section-anchor:focus { outline: none; }
+
 .membership-card-foot {
   display: flex;
   align-items: center;
@@ -157,6 +195,7 @@
 .membership-plan header h3 { margin: 0; color: var(--text-strong); font-size: var(--fs-base); font-weight: 650; letter-spacing: -.01em; }
 .membership-plan header h3 small { color: var(--text-3); font-size: 11px; font-weight: 500; }
 .membership-plan header p { margin: 3px 0 0; min-height: 30px; color: var(--text-3); font-size: 11px; line-height: 1.4; }
+.membership-plan-delta { margin: 0 0 6px; color: var(--accent-ink); font-size: 11px; line-height: 1.4; }
 .membership-price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 4px; margin-top: 6px; }
 .membership-price strong { color: var(--text-strong); font-size: 22px; font-weight: 650; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .membership-price span { color: var(--text-3); font-size: 11px; }
@@ -256,13 +295,37 @@
 .membership-pay-qr {
   display: grid;
   place-items: center;
+  justify-items: center;
+  gap: 4px;
   align-self: start;
   width: 204px;
-  height: 204px;
+  min-height: 204px;
+  padding: 6px 6px 5px;
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   background: #fff;
 }
+.membership-qr-btn {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: zoom-in;
+}
+.membership-qr-btn img { display: block; }
+.membership-qr-hint { color: #6b6b6b; font-size: 10.5px; line-height: 1.3; text-align: center; }
+.membership-qr-zoom {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 12px 18px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+}
+.membership-qr-zoom img { border: 1px solid var(--border); border-radius: var(--r-md); background: #fff; }
+.membership-qr-zoom p { margin: 0; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.5; text-align: center; }
 .membership-pay-info { display: grid; align-content: start; gap: 9px; min-width: 0; }
 .membership-amount {
   display: flex;
@@ -509,6 +572,10 @@
 .membership-upgrade-head p { margin: 3px 0 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
 .membership-upgrade-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 20px 18px; }
 .membership-upgrade-body .membership-card { margin-top: 12px; }
+/* 云端中心里会员卡的锚点：点顶栏「云端」滚到这里 */
+.cloud-membership-anchor { scroll-margin-top: 12px; }
+.membership-card:focus { outline: none; }
+.membership-card:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
 @media (max-width: 720px) {
   .location-dialog.membership-upgrade-dialog[open] { width: calc(100vw - 16px); max-height: 92vh; }
   .membership-upgrade-head { padding: 13px 14px 10px; }

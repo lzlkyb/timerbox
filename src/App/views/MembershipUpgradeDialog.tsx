@@ -5,6 +5,8 @@ import MembershipPart from "./MembershipPart";
 
 interface Props {
   cloud: CloudCtl;
+  /** 打开时落在哪个分区：顶栏徽章开会员卡概览，升级入口默认落在套餐比较 */
+  initialTab?: "overview" | "plans";
   /** 从任务卡超额引导来：付款到账后由调用方关弹框并回到那张卡 */
   returnTask?: { id: string; name: string } | null;
   onReturnTask?: () => void;
@@ -16,7 +18,7 @@ interface Props {
  * 会员升级弹框：在任务卡、新建任务弹窗里就地看会员卡与套餐比较、下单支付，
  * 不用整页跳到云端中心再找一次入口。内容复用会员中心本体，打开即展开套餐比较。
  */
-export default function MembershipUpgradeDialog({ cloud, returnTask, onReturnTask, onClose, onNotify }: Props) {
+export default function MembershipUpgradeDialog({ cloud, initialTab = "plans", returnTask, onReturnTask, onClose, onNotify }: Props) {
   const accountEmail = cloud.dashboard?.email ?? cloud.cloud?.account_email ?? "";
   return (
     <BaseDialog
@@ -39,7 +41,7 @@ export default function MembershipUpgradeDialog({ cloud, returnTask, onReturnTas
       </div>
       <div className="membership-upgrade-body">
         <MembershipPart
-          initialTab="plans"
+          initialTab={initialTab}
           accountEmail={accountEmail}
           onChanged={async () => {
             await cloud.refreshDashboard();

@@ -31,7 +31,11 @@
 .ladder-meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .ladder-meta .tag { font-size: 10.5px; padding: 2px 6px; }
 .ladder-desc { margin: 0; color: var(--text-2); font-size: 11.5px; line-height: 1.55; }
-.ladder-stage .cloud-entry { pointer-events: none; }
+.ladder-stage .cloud-entry,
+.ladder-stage .cloud-tier-entry { pointer-events: none; }
+/* 阶梯卡舞台里两个按钮并排：云端入口 + 档位徽章，居中一行 */
+.ladder-stage.ladder-stage-pair { display: flex; align-items: center; justify-content: center; gap: 3px; }
+.ladder-stage.ladder-stage-pair .cloud-entry { padding: 4px 9px; }
 .ladder-tools { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin-top: 12px; color: var(--text-3); font-size: 12px; }
 .ladder-tools label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-2); }
 .ladder-tools input { accent-color: var(--accent-ink); }
@@ -70,9 +74,14 @@
 .proto-narrow .theme-switch button span { display: none; }
 .proto-narrow .theme-switch button { padding: 5px 5px; }
 .proto-narrow .window-controls .win-btn { cursor: default; }
-/* 复刻 max-width: 959px 的徽章降级（媒体查询看的是页面视口，不是这个 720px 小框） */
-.proto-narrow .cloud-entry .cloud-tier { display: none; }
-.proto-narrow .cloud-entry .cloud-tier-dot { display: inline-grid; }
+/* 复刻 max-width: 979px 的徽章降级（媒体查询看的是页面视口，不是这个 720px 小框）：
+   云端按钮只留云图标，档位徽章按钮收起图标只留短名 */
+.proto-narrow .cloud-entry .cloud-entry-label { display: none; }
+.proto-narrow .cloud-entry .cloud-entry-short { display: inline; }
+.proto-narrow .cloud-tier-entry { display: none; }
+.proto-narrow .workspace-nav button { padding: 0 6px; gap: 4px; }
+.proto-narrow .cloud-entry { padding: 4px 6px; }
+.proto-narrow .cloud-entry-short { font-size: 11px; }
 .proto-narrow-cap { display: flex; align-items: center; gap: 8px; margin: 14px 0 0; color: var(--text-3); font-size: 12px; }
 .proto-narrow-cap span:first-child { color: var(--text-2); font-weight: 600; }
 .proto-measure { margin: 8px 0 0; color: var(--text-2); font-size: 12.5px; line-height: 1.6; }
@@ -111,7 +120,7 @@
     <div>
       <p class="proto-kicker">TimerBox · 桌面端设计稿</p>
       <h1>云端入口 · 会员等级徽章</h1>
-      <p class="proto-lede">在售档位用不同的颜色、材质和图标表达尊贵程度，从冷调平涂一路递进到黑金石墨；两个历史档不参与阶梯，统一中性灰置灰，徽标去掉 Legacy 前缀显示 Pro / 邀请版（中文与在售档的「轻享 / 个人 / 畅享 / 专业版」一致，比 Invite 更好懂）。档位徽章同时用在顶栏「云端」按钮、会员卡徽章方块与套餐比较里，形成同一套语言。点场景切状态，右上角切深色。</p>
+      <p class="proto-lede">在售档位用不同的颜色、材质和图标表达尊贵程度，从冷调平涂一路递进到黑金石墨；两个历史档不参与阶梯，统一中性灰置灰，徽标去掉 Legacy 前缀显示 Pro / 邀请版（中文与在售档的「轻享 / 个人 / 畅享 / 专业版」一致，比 Invite 更好懂）。档位徽章同时用在顶栏「云端」按钮右边的独立徽章按钮、会员卡徽章方块与套餐比较里，形成同一套语言。点「云端」进云端中心并定位会员卡，点徽章直开会员中心。点场景切状态，右上角切深色。</p>
     </div>
     <div class="proto-theme" role="group" aria-label="主题">
       <button type="button" data-theme-btn="light" aria-pressed="true">浅色</button>
@@ -122,7 +131,7 @@
   <section class="proto-section" aria-labelledby="ladder-title" style="border-top:0;margin-top:18px;padding-top:0">
     <div class="proto-section-head">
       <h2 id="ladder-title">A · 档位阶梯：每档一套颜色、材质与图标</h2>
-      <p>六个档位一张图看全：Starter 冷钢蓝平涂 → Plus 琥珀平涂加皇冠 → Pro 金橙渐变换宝石 → Max 黑金石墨加星芒；历史档 Legacy Pro / Legacy Invite 统一中性灰置灰、不参与阶梯，徽标分别显示 Pro / 邀请版。每张卡上面是缩到顶栏尺寸的云端按钮，下面是 36px 会员卡徽章方块与档位名。</p>
+      <p>六个档位一张图看全：Starter 冷钢蓝平涂 → Plus 琥珀平涂加皇冠 → Pro 金橙渐变换宝石 → Max 黑金石墨加星芒；历史档 Legacy Pro / Legacy Invite 统一中性灰置灰、不参与阶梯，徽标分别显示 Pro / 邀请版。每张卡上面是缩到顶栏尺寸的两个按钮（「云端」+ 徽章），下面是 36px 会员卡徽章方块与档位名。</p>
     </div>
     <div class="ladder" id="ladder"></div>
     <div class="ladder-tools">
@@ -135,7 +144,7 @@
   <section class="proto-section" aria-labelledby="live-title">
     <div class="proto-section-head">
       <h2 id="live-title">B · 实时顶栏预览</h2>
-      <p>徽章不可单独点击，整个「云端」按钮照旧进入云端中心；未读红点保留在最右。窗口宽度低于 980px 时，胶囊自动降级为叠在云图标右上角的角标（零宽占用），保证顶栏导航不被挤成两行。</p>
+      <p>徽章是「云端」右边独立的按钮：点「云端」进云端中心并回到概览、定位会员卡；点徽章直接打开会员中心概览（查看等级 / 到期 / 续费）。未读红点仍留在「云端」入口上。窗口宽度低于 980px 时，独立徽章按钮收起，改在「云端」按钮里用档位短名（Starter / Plus / 邀请版 / 已暂停）替换「云端」二字，宽度与原来一个按钮基本一致；最窄的 720px 一档再把导航与云端入口各收 1px 横向内边距，顶栏导航保持单行。</p>
     </div>
     <div class="proto-scenarios" id="scenarios" role="group" aria-label="演示场景"></div>
     <div class="proto-toggles">
@@ -169,7 +178,10 @@
           </nav>
           <div class="topbar-right">
             <button type="button" class="btn btn-ghost btn-sm cloud-entry" id="live-cloud-entry" aria-controls="view-cloud" title="云端">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>云端
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg><span class="cloud-entry-label">云端</span><span class="cloud-entry-short"></span>
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm cloud-tier-entry" id="live-tier-entry" hidden>
+              <span class="cloud-tier" data-tier="plus"></span>
             </button>
             <div class="theme-switch" role="group" aria-label="界面主题" aria-hidden="true">
               <button type="button" aria-pressed="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg><span>跟随</span></button>
@@ -193,7 +205,7 @@
             <p class="proto-state-meta" id="state-meta">—</p>
           </div>
         </div>
-        <p class="proto-skip">（下方云端中心页面内容略——点「云端」始终进入云端中心，概览首屏就是会员卡。）</p>
+        <p class="proto-skip">（下方云端中心页面内容略——点「云端」始终进入云端中心并定位会员卡；点右侧档位徽章直接打开会员中心概览。）</p>
       </div>
     </div>
   </section>
@@ -213,9 +225,9 @@
   <section class="proto-section" aria-labelledby="narrow-title">
     <div class="proto-section-head">
       <h2 id="narrow-title">D · 最小窗口 720px 压测</h2>
-      <p>窗口最小宽度 720px（<code>tauri.conf.json</code> 的 <code>minWidth</code>）。实现在 <code>max-width: 979px</code> 把胶囊降级成角标，因此这里仍是单行。历史档显示为 Pro / 邀请版后不再是最宽关键词，最宽组合（Starter / Pro / Max / 邀请版 等带未读 + 云端页）也不会挤换行。</p>
+      <p>窗口最小宽度 720px（<code>tauri.conf.json</code> 的 <code>minWidth</code>）。实现在 <code>max-width: 979px</code> 收起独立徽章按钮、在「云端」按钮里换成档位短名，最窄一档（<code>max-width: 760px</code>）再把导航与云端入口各收 1px 横向内边距，因此这里仍是单行。历史档显示为 Pro / 邀请版后不再是最宽关键词，最宽组合（邀请版 + 未读 + 云端页）也不会挤换行。</p>
     </div>
-    <p class="proto-narrow-cap"><span>720px 窗口（角标降级）</span><span>·</span><span>最宽档位：邀请版（原 Legacy Invite）+ 当前停在云端页（未读红点不叠加）</span></p>
+    <p class="proto-narrow-cap"><span>720px 窗口（云端按钮内替换为档位短名）</span><span>·</span><span>最宽档位：邀请版（原 Legacy Invite）+ 当前停在云端页（未读红点不叠加）</span></p>
     <div class="proto-scroll">
       <div class="proto-frame proto-narrow" id="narrow-frame">
         <header class="topbar">
@@ -232,6 +244,7 @@
             </nav>
             <div class="topbar-right">
               <button type="button" class="btn btn-ghost btn-sm cloud-entry" id="narrow-cloud-entry" title="云端"></button>
+              <button type="button" class="btn btn-ghost btn-sm cloud-tier-entry" id="narrow-tier-entry" title="云端"></button>
               <div class="theme-switch" role="group" aria-hidden="true">
                 <button type="button" aria-pressed="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg><span>跟随</span></button>
                 <button type="button" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><span>浅色</span></button>
@@ -246,7 +259,7 @@
           </div>
         </header>
         <div class="proto-window-body">
-          <p class="proto-skip" style="margin-top:0">场景：邀请版（原 Legacy Invite）生效中 + 当前停在云端页。角标零宽占用，顶栏保持单行。</p>
+          <p class="proto-skip" style="margin-top:0">场景：邀请版（原 Legacy Invite）生效中 + 当前停在云端页。徽章按钮收起，「云端」按钮里显示短名「邀请版」，顶栏保持单行。</p>
         </div>
       </div>
     </div>
@@ -260,7 +273,7 @@
     </div>
     <div class="proto-table-scroll">
       <table class="proto-rules">
-        <thead><tr><th>状态</th><th>顶栏显示（≥980px）</th><th>视觉</th><th>title / aria-label</th></tr></thead>
+        <thead><tr><th>状态</th><th>顶栏徽章（≥980px）</th><th>视觉</th><th>title / aria-label</th></tr></thead>
         <tbody id="rules-body"></tbody>
       </table>
     </div>
@@ -287,8 +300,9 @@
     <ul class="proto-notes">
       <li><strong>单一真相</strong>：抽纯函数 <code>membershipBadge(status, now)</code> 放在 <code>membershipModel.ts</code>，返回 <code>{ tier, label, icon, title }</code>；顶栏、会员卡徽章方块、套餐比较共用。在售档位按云端 <code>Tier::rank</code> 排：Starter &lt; Plus &lt; Pro &lt; Max。</li>
       <li><strong>历史档只置灰</strong>：<code>legacy_pro</code> / <code>legacy_invite</code> 不参与尊贵阶梯，徽标文字去掉 Legacy 前缀显示 <code>Pro</code> / <code>邀请版</code>（与在售档的「轻享 / 个人 / 畅享 / 专业版」同一中文口径，用户一眼能懂），视觉统一中性灰（<code>--tier-bg: surface-2</code>、<code>--tier-ink: text-3</code>、无渐变无高光）且<b>不带图标</b>，会员卡与 title / aria-label 仍保留「历史 Pro / 历史邀请档」全称。</li>
-      <li><strong>窄窗口降级是实测算出来的</strong>：整胶囊入场时，Plus/Pro/Max 在 720–900px 都会把导航挤成两行（实测 900px 时右侧整组 412px，导航没有余量）；Legacy 档带未读时直到 970px 仍会换行。<code>max-width: 979px</code> 切零宽角标后，各档不再增加换行；≥980px 才显示文字胶囊。</li>
-      <li><strong>可访问性</strong>：档位靠文字 + 图标 + 颜色三重表达，不只靠颜色；有徽标时 <code>aria-label</code> 写全（含中文副名与到期日，到期 ≤7 天补「还剩 N 天」），角标降级时信息在 title / aria-label 里不丢。</li>
+      <li><strong>徽章是独立按钮</strong>：点「云端」进云端中心并回到概览、定位会员卡（不再受上次停在哪个分区影响）；点右侧档位徽章直接打开会员中心概览。未读红点留在「云端」入口上。</li>
+      <li><strong>窄窗口降级是实测算出来的</strong>：整胶囊入场时，Plus/Pro/Max 在 720–900px 都会把导航挤成两行（实测 900px 时右侧整组 412px，导航没有余量）；Legacy 档带未读时直到 970px 仍会换行。<code>max-width: 979px</code> 下独立徽章按钮收起、云端按钮里用档位短名替换「云端」二字，740–979px 各档全部单行；<code>max-width: 760px</code> 一档再把导航与云端入口各收 1px 横向内边距，720px 最小窗口下「邀请版」+ 未读 + 当前页也保持单行（实测 979 / 900 / 740 / 720 全部单行）；≥980px 才显示带图标的完整胶囊。</li>
+      <li><strong>可访问性</strong>：档位靠文字 + 图标 + 颜色三重表达，不只靠颜色；徽章按钮的 title / aria-label 写全（含中文副名与到期日，到期 ≤7 天补「还剩 N 天」），窄窗收起图标时信息在 title / aria-label 里不丢。</li>
       <li><strong>对比度</strong>：浅 / 深两套主题里每档文字对底色最差 5.16:1（深色 Pro 的渐变亮端）；历史档灰色标签用 <code>text-3</code> 对 <code>surface-2</code>，浅色 5.50:1、深色 6.92:1，均 ≥ WCAG AA 4.5:1。</li>
       <li><strong>不改数据口径</strong>：只用 <code>cloud.dashboard?.membership</code>，旧服务端缺字段或未登录时不显示，不额外请求。</li>
       <li><strong>不打扰</strong>：Free / 到期 / 未登录一律无徽标；顶栏不是广告位，升级引导留在限额现场（任务卡满额弹框、批量创建提示）与会员中心。</li>
@@ -333,28 +347,31 @@
 
   var current = SCENES.find(function (s) { return s.id === "plus"; });
 
-  function renderEntry(btn, view, opts) {
+  // 顶栏两个按钮：btn 是「云端」入口（只放云图标 + 文案 + 未读红点），tierBtn 是档位徽章按钮
+  function renderEntry(btn, tierBtn, view, opts) {
     opts = opts || {};
-    var html;
-    if (view.tier) {
-      var dotIcon = view.icon ? icon(view.icon, 7, 2.8) : "";
-      var badgeIcon = view.icon ? icon(view.icon, 10, view.id === "max" ? 2.5 : 2.7) : "";
-      html = '<span class="cloud-entry-icon">' + CLOUD_ICON +
-        '<span class="cloud-tier-dot" data-tier="' + view.tier + '" aria-hidden="true">' + dotIcon + '</span>' +
-        '</span>云端' +
-        '<span class="cloud-tier" data-tier="' + view.tier + '">' + badgeIcon + view.badge + '</span>';
-    } else {
-      html = CLOUD_ICON + "云端";
-    }
+    var html = CLOUD_ICON + '<span class="cloud-entry-label">云端</span>' +
+      '<span class="cloud-entry-short">' + (view.tier ? view.badge : "") + '</span>';
     if (opts.unread) {
       html += '<span class="membership-unread" aria-label="1 条未读通知" title="1 条未读通知">1</span>';
     }
     btn.innerHTML = html;
-    btn.title = view.tier ? view.title : "云端";
-    if (view.tier) btn.setAttribute("aria-label", "云端，" + view.title);
-    else btn.removeAttribute("aria-label");
+    btn.title = "云端";
+    btn.removeAttribute("aria-label");
     if (opts.current) btn.setAttribute("aria-current", "page");
     else btn.removeAttribute("aria-current");
+    if (view.tier) {
+      var badgeIcon = view.icon ? icon(view.icon, 10, view.id === "max" ? 2.5 : 2.7) : "";
+      tierBtn.hidden = false;
+      tierBtn.innerHTML = '<span class="cloud-tier" data-tier="' + view.tier + '">' + badgeIcon + view.badge + '</span>';
+      tierBtn.title = view.title;
+      tierBtn.setAttribute("aria-label", "会员中心：" + view.title);
+    } else {
+      tierBtn.hidden = true;
+      tierBtn.innerHTML = "";
+      tierBtn.removeAttribute("title");
+      tierBtn.removeAttribute("aria-label");
+    }
   }
 
   // ── A 档位阶梯 ──
@@ -373,7 +390,14 @@
     btn.tabIndex = -1;
     btn.setAttribute("aria-hidden", "true");
     stage.appendChild(btn);
-    ladderEntries.push(btn);
+    var tierBtn = document.createElement("button");
+    tierBtn.type = "button";
+    tierBtn.className = "btn btn-ghost btn-sm cloud-tier-entry";
+    tierBtn.tabIndex = -1;
+    tierBtn.setAttribute("aria-hidden", "true");
+    stage.appendChild(tierBtn);
+    stage.classList.add("ladder-stage-pair");
+    ladderEntries.push({ entry: btn, tier: tierBtn });
 
     var top = document.createElement("div");
     top.className = "ladder-top";
@@ -412,7 +436,7 @@
   });
   function renderLadder() {
     var unread = ladderUnread.checked, cur = ladderCurrent.checked;
-    TIERS.forEach(function (t, i) { renderEntry(ladderEntries[i], t, { unread: unread, current: cur }); });
+    TIERS.forEach(function (t, i) { renderEntry(ladderEntries[i].entry, ladderEntries[i].tier, t, { unread: unread, current: cur, inLadder: true }); });
   }
   ladderUnread.addEventListener("change", renderLadder);
   ladderCurrent.addEventListener("change", renderLadder);
@@ -429,26 +453,30 @@
     scenariosEl.appendChild(b);
   });
   var liveEntry = document.getElementById("live-cloud-entry");
+  var liveTierEntry = document.getElementById("live-tier-entry");
   var unreadEl = document.getElementById("toggle-unread");
   var currentEl = document.getElementById("toggle-current");
 
   function renderLive() {
     var unread = unreadEl.checked, isCurrent = currentEl.checked;
-    renderEntry(liveEntry, current.view, { unread: unread, current: isCurrent });
+    renderEntry(liveEntry, liveTierEntry, current.view, { unread: unread, current: isCurrent });
     document.getElementById("state-title").textContent =
       current.label + (unread ? " · 有未读通知" : "") + (isCurrent ? " · 当前在云端页" : "");
     document.getElementById("state-desc").textContent = current.desc || current.view.desc;
     var v = current.view;
     document.getElementById("state-meta").textContent =
-      (v.tier ? 'title="' + v.title + '" · aria-label="云端，' + v.title + '"' : 'title="云端" · aria-label 无（读屏读作「云端」）') +
-      (isCurrent ? ' · aria-current="page"' : "");
+      (v.tier
+        ? '「云端」title="云端" · 徽章按钮 title="' + v.title + '" · aria-label="会员中心：' + v.title + '"'
+        : 'title="云端" · 无徽章按钮 · aria-label 无（读屏读作「云端」）') +
+      (isCurrent ? ' · 云端按钮 aria-current="page"' : "");
     Array.prototype.forEach.call(scenariosEl.querySelectorAll("button"), function (b) {
       b.setAttribute("aria-pressed", b.dataset.scene === current.id ? "true" : "false");
     });
   }
   unreadEl.addEventListener("change", renderLive);
   currentEl.addEventListener("change", renderLive);
-  liveEntry.addEventListener("click", function () { showToast("设计稿：点击将进入云端中心（概览首屏是会员卡）"); });
+  liveEntry.addEventListener("click", function () { showToast("设计稿：点「云端」进入云端中心，回到概览并定位会员卡"); });
+  liveTierEntry.addEventListener("click", function () { showToast("设计稿：点档位徽章直开会员中心概览（查看等级 / 到期 / 续费）"); });
 
   // ── C 会员卡演示 ──
   var demo = document.getElementById("membership-demo");
@@ -509,14 +537,16 @@
   ruleRow("Max", tierChip(TIERS[4]), "黑金石墨渐变 + 内高光 + 星芒，最高购买档做材质", "会员方案：Max（专业版），有效期至 …");
   ruleRow("Legacy Invite（显示 邀请版）", tierChip(TIERS[5]), "中性灰置灰 + 无图标，徽标显示「邀请版」；不参与尊贵阶梯", "会员方案：Legacy Invite（历史邀请档），有效期至 …");
   ruleRow("已暂停", '<span class="cloud-tier" data-tier="suspended">已暂停</span>', "警示色胶囊，状态优先于档位", "会员已暂停：Plus（个人版），剩余有效期保留至 …");
-  ruleRow("Free / 到期 / 未登录 / 旧服务端", "", "按钮保持现状", "云端（不加 aria-label）", true);
-  ruleRow("有未读通知", '<span style="color:var(--text-2)">徽标后保留现有红点</span>', "沿用 .membership-unread", "红点自身保持「N 条未读通知」");
-  ruleRow("窗口 < 980px", '<span style="color:var(--text-2)">零宽角标（叠在云图标右上角）</span>', "沿用档位配色与图标；Starter 无图标用圆点", "同档位 title / aria-label，信息不丢");
+  ruleRow("Free / 到期 / 未登录 / 旧服务端", "", "不渲染徽章按钮，只剩「云端」", "云端（不加 aria-label）", true);
+  ruleRow("有未读通知", '<span style="color:var(--text-2)">红点留在「云端」按钮上</span>', "沿用 .membership-unread，排在徽章按钮之前", "红点自身保持「N 条未读通知」");
+  ruleRow("窗口 < 980px", '<span style="color:var(--text-2)">独立徽章按钮收起，云端按钮里显示档位短名</span>', "与原来一个按钮同宽；720px 一档再各收 1px 横向内边距，短名仍可见", "按钮 title / aria-label 不变，信息不丢");
 
   // ── D 720px 压测 ──
   var narrowEntry = document.getElementById("narrow-cloud-entry");
-  renderEntry(narrowEntry, TIERS[5], { unread: false, current: true });
-  narrowEntry.addEventListener("click", function () { showToast("设计稿：点击将进入云端中心"); });
+  var narrowTierEntry = document.getElementById("narrow-tier-entry");
+  renderEntry(narrowEntry, narrowTierEntry, TIERS[5], { unread: false, current: true });
+  narrowEntry.addEventListener("click", function () { showToast("设计稿：点「云端」进入云端中心"); });
+  narrowTierEntry.addEventListener("click", function () { showToast("设计稿：点档位徽章直开会员中心"); });
 
   function measureNarrow() {
     var frame = document.getElementById("narrow-frame");

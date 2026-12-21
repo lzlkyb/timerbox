@@ -29,7 +29,10 @@ import {
   periodOf,
   PERIODS,
   planBlurb,
+  planDelta,
+  periodPriceCents,
   projectedEnd,
+  savingVsMonthly,
   sourceLabel,
   tierName,
   tierRank,
@@ -55,6 +58,8 @@ interface Props {
   notify: (text: string) => void;
   /** 初始展开的分区：弹框升级入口直接落在套餐比较 */
   initialTab?: Tab;
+  /** 递增信号：顶栏点「云端」进来时滚到会员卡并聚焦（等会员卡渲染出来再执行） */
+  focusSignal?: number;
 }
 
 type Tab = "overview" | "plans" | "orders" | "referral";
@@ -67,7 +72,7 @@ function idemKey(): string {
 }
 
 /** 会员中心：通知横幅、会员卡、套餐比较、订单记录、额度用量与支付/兑换/通知弹窗。 */
-export default function MembershipPart({ accountEmail, onChanged, returnTaskName, onReturnTask, notify, initialTab = "overview" }: Props) {
+export default function MembershipPart({ accountEmail, onChanged, returnTaskName, onReturnTask, notify, initialTab = "overview", focusSignal = 0 }: Props) {
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [status, setStatus] = useState<MembershipStatus | null>(null);
   const [downgrade, setDowngrade] = useState<MembershipDowngrade | null>(null);
@@ -90,6 +95,12 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
   const msgTimer = useRef<number | undefined>(undefined);
   const seq = useRef(0);
   const alive = useRef(true);
+  const cardRef = useRef<HTMLElement>(null);
+  const plansRef = useRef<HTMLDivElement>(null);
+  const ordersRef = useRef<HTMLDivElement>(null);
+  const referralRef = useRef<HTMLDivElement>(null);
+  const lastTabRef = useRef<Tab>(initialTab);
+  const handledFocusRef = useRef(0);
 
   const show = useCallback((text: string) => {
     setMsg(text);
@@ -164,9 +175,40 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
     setDismissed(false);
     // 账号切换或首次加载时回到入口指定的分区：页面默认概览，弹框升级入口直接落到套餐比较
     setTab(initialTab);
+    lastTabRef.current = initialTab;
     setDialog(null);
     void loadLocal(true);
   }, [accountEmail, loadLocal, initialTab]);
+
+  // 顶栏点「云端」进来：会员卡加载完成后滚到可见处并聚焦（每个信号只处理一次；
+  // 首次加载时会员卡还没渲染，必须先等 status 到位）
+  useEffect(() => {
+    if (!focusSignal || !status || handledFocusRef.current === focusSignal) return;
+    const card = cardRef.current;
+    if (!card) return;
+    handledFocusRef.current = focusSignal;
+    const scroller = card.closest<HTMLElement>(".app-main");
+    if (scroller) {
+      const top = scroller.scrollTop + card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
+      scroller.scrollTop = Math.max(0, top);
+    }
+    card.focus?.({ preventScroll: true });
+  }, [focusSignal, status]);
+
+  // 入口在会员卡，套餐 / 订单 / 推荐区块渲染在下方：点入口后把区块滚到眼前并聚焦，
+  // 否则内容已经出现但还在视口外，看起来像点了没反应
+  useEffect(() => {
+    if (tab === lastTabRef.current) return;
+    lastTabRef.current = tab;
+    const target =
+      tab === "orders" ? ordersRef.current
+      : tab === "referral" ? referralRef.current
+      : tab === "plans" ? plansRef.current
+      : null;
+    if (!target) return;
+    target.scrollIntoView?.({ block: "start" });
+    target.focus?.();
+  }, [tab]);
 
   async function afterChange() {
     await loadLocal(false);
@@ -251,6 +293,17 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
     } finally {
       setBusyKey("");
     }
+  }
+
+  // 到期提醒条上的「续费 1 个月」：直接按当前档位月付价下单，不再让用户自己去套餐页找
+  async function renewQuick() {
+    if (busyKey) return;
+    const plan = plans.find((p) => p.tier === effTier);
+    if (!plan) {
+      setTab("plans");
+      return;
+    }
+    await buy(plan, 1);
   }
 
   async function cancelOrder(orderNo: string, close = false) {
@@ -345,6 +398,9 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
       : summaryLine(1, 3, 30);
   // 队列里的待生效区间（方案 §3.13）：与当前到期日分开展示
   const pendingPeriods = (status.periods ?? []).filter((p) => p.pending);
+  // 到期提醒条的一键续费：当前档位 1 个月应付价（首购期内取首购价）
+  const renewPlan = plans.find((p) => p.tier === effTier);
+  const renewCents = periodPriceCents(renewPlan, 1, firstEligible(status, 1));
 
   return (
     <>
@@ -372,7 +428,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
         </div>
       )}
 
-      <section className="membership-card panel" aria-label="当前会员">
+      <section ref={cardRef} className="membership-card panel" aria-label="当前会员" tabIndex={-1}>
         <div className="membership-card-main">
           <div className="membership-tier">
             <TierEmblem badge={cardEmblem} />
@@ -389,28 +445,6 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
                     ? "历史权益长期有效 · 不自动扣款"
                     : `Free 免费版 · ${summaryLine(ent.cloud_tasks, ent.cloud_accounts, ent.daily_cloud_runs)}`}
               </p>
-              {pendingPeriods.length > 0 && (
-                <p className="membership-source membership-pending-periods">
-                  待生效区间：
-                  {pendingPeriods
-                    .map((p) => `${p.tier_name}（${fmtDate(p.starts_at)} 至 ${fmtDate(p.ends_at)}）`)
-                    .join("；")}
-                </p>
-              )}
-              {source !== "free" && (
-                <p className="membership-source">
-                  来源：{sourceLabel(source)}{source === "purchase" || source === "code" ? "（不延长首购资格）" : ""}
-                </p>
-              )}
-              {gift && gift.granted && (
-                <p className="membership-source membership-gift-source">
-                  注册赠送：已赠送 {gift.months} 个月 {gift.tier_name} 会员（{gift.tier_subtitle}），有效期至 {fmtDate(gift.end_at)}
-                  {gift.active ? "" : "（已结束）"}；到期后按 Free 执行，不自动扣款。
-                </p>
-              )}
-              {!status.membership_enabled && (
-                <p className="membership-source">会员功能灰度准备中；开关打开前，Free 仍按现有免费版额度执行。</p>
-              )}
             </div>
           </div>
           <div className="membership-card-actions">
@@ -448,7 +482,17 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
                 : ""}。
             </span>
             <div className="membership-expiring-actions">
-              <button className="btn btn-ghost btn-sm" type="button" onClick={() => setTab("plans")}>续费</button>
+              {renewCents != null && (
+                <button
+                  className="btn btn-primary btn-sm"
+                  type="button"
+                  disabled={!status.membership_enabled || !!busyKey}
+                  onClick={() => void renewQuick()}
+                >
+                  {busyKey === "buy-" + effTier + "-1" ? "下单中…" : `续费 1 个月 ${yuan(renewCents)}`}
+                </button>
+              )}
+              <button className="btn btn-ghost btn-sm" type="button" onClick={() => setTab("plans")}>比较其他套餐</button>
             </div>
           </div>
         )}
@@ -473,25 +517,58 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
           <Metric label="绑定设备" value={`${usage.devices} / ${ent.devices}`} />
           <Metric label="今日执行" value={`${usage.daily_cloud_runs.used} / ${ent.daily_cloud_runs}`} />
         </div>
-        {achievements && (
-          <div className="membership-achievements" aria-label="累计成果">
-            <div className="membership-achievements-head">
-              <strong>累计成果</strong>
-              <span>只统计真实的云端执行记录，不换算虚构时长</span>
-            </div>
-            <div className="membership-metrics">
-              <Metric label="今日云端完成" value={`${achievements.today_done}`} />
-              <Metric label="累计成功" value={`${achievements.total_success}`} />
-              <Metric label="托管任务" value={`${achievements.hosted_tasks}`} />
-              <Metric label="连续正常运行" value={`${achievements.streak_days} 天`} />
-            </div>
+        <details className="membership-details">
+          <summary>
+            权益详情
+            <span>来源、赠送、待生效区间、累计成果与支持说明</span>
+          </summary>
+          <div className="membership-details-body">
+            {pendingPeriods.length > 0 && (
+              <p className="membership-source membership-pending-periods">
+                待生效区间：
+                {pendingPeriods
+                  .map((p) => `${p.tier_name}（${fmtDate(p.starts_at)} 至 ${fmtDate(p.ends_at)}）`)
+                  .join("；")}
+              </p>
+            )}
+            {source !== "free" && (
+              <p className="membership-source">
+                来源：{sourceLabel(source)}{source === "purchase" || source === "code" ? "（不延长首购资格）" : ""}
+              </p>
+            )}
+            {gift && gift.granted && (
+              <p className="membership-source membership-gift-source">
+                注册赠送：已赠送 {gift.months} 个月 {gift.tier_name} 会员（{gift.tier_subtitle}），有效期至 {fmtDate(gift.end_at)}
+                {gift.active ? "" : "（已结束）"}；到期后按 Free 执行，不自动扣款。
+              </p>
+            )}
+            {!status.membership_enabled && (
+              <p className="membership-source">会员功能灰度准备中；开关打开前，Free 仍按现有免费版额度执行。</p>
+            )}
+            {achievements && (
+              <div className="membership-achievements" aria-label="累计成果">
+                <div className="membership-achievements-head">
+                  <strong>累计成果</strong>
+                  <span>只统计真实的云端执行记录，不换算虚构时长</span>
+                </div>
+                <div className="membership-metrics">
+                  <Metric label="今日云端完成" value={`${achievements.today_done}`} />
+                  <Metric label="累计成功" value={`${achievements.total_success}`} />
+                  <Metric label="托管任务" value={`${achievements.hosted_tasks}`} />
+                  <Metric label="连续正常运行" value={`${achievements.streak_days} 天`} />
+                </div>
+              </div>
+            )}
+            <p className="membership-card-notes">
+              <BadgeCheck size={14} aria-hidden="true" />
+              <span>本地功能始终免费，不受会员影响</span>
+              {ent.support_hours > 0 && (
+                <span className="membership-support">人工支持：工作日 {ent.support_hours} 小时内响应</span>
+              )}
+            </p>
           </div>
-        )}
+        </details>
         <div className="membership-card-foot">
-          <span><BadgeCheck size={14} aria-hidden="true" />本地功能始终免费，不受会员影响</span>
-          {ent.support_hours > 0 && (
-            <span className="membership-support">人工支持：工作日 {ent.support_hours} 小时内响应</span>
-          )}
           <div className="membership-card-links">
             <button className="secondary-link" type="button" onClick={() => setTab("orders")}>订单记录</button>
             <button className="secondary-link" type="button" onClick={() => setTab("referral")}>推荐有礼</button>
@@ -517,19 +594,21 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
       )}
 
       {tab === "plans" && (
-        <PlanCompare
-          plans={plans}
-          status={status}
-          currentTier={effTier}
-          active={active}
-          busyKey={busyKey}
-          onBuy={(p, months) => void buy(p, months)}
-          onRedeem={() => setDialog({ kind: "redeem" })}
-          onClose={() => setTab("overview")}
-        />
+        <div ref={plansRef} className="membership-section-anchor" tabIndex={-1}>
+          <PlanCompare
+            plans={plans}
+            status={status}
+            currentTier={effTier}
+            active={active}
+            busyKey={busyKey}
+            onBuy={(p, months) => void buy(p, months)}
+            onRedeem={() => setDialog({ kind: "redeem" })}
+            onClose={() => setTab("overview")}
+          />
+        </div>
       )}
       {tab === "orders" && (
-        <>
+        <div ref={ordersRef} className="membership-section-anchor" tabIndex={-1}>
           <OrdersTable
             orders={orders}
             appeals={appeals}
@@ -540,10 +619,12 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
             onClose={() => setTab("overview")}
           />
           <AppealsList appeals={appeals} onAppeal={(appeal) => setDialog({ kind: "appeal", appeal })} />
-        </>
+        </div>
       )}
       {tab === "referral" && (
-        <MembershipReferral onClose={() => setTab("overview")} notify={notify} />
+        <div ref={referralRef} className="membership-section-anchor" tabIndex={-1}>
+          <MembershipReferral onClose={() => setTab("overview")} notify={notify} />
+        </div>
       )}
 
       <UsageCard status={status} onUpgrade={() => setTab("plans")} />
@@ -723,6 +804,9 @@ function PlanCompare({
   const period = periodOf(months);
   const firstOk = firstEligible(status, months);
   const ordered = useMemo(() => [...plans].sort((a, b) => a.sort_order - b.sort_order), [plans]);
+  const currentPlan = ordered.find((p) => p.tier === currentTier);
+  // 历史档来自 tenants.plan、不可购买：不让它落入「比当前档高/低」的购买比较
+  const legacyCurrent = isLegacyTier(currentTier);
 
   return (
     <section className="panel membership-plans" id="membership-plans-anchor" aria-label="套餐比较">
@@ -749,11 +833,18 @@ function PlanCompare({
           const price = p?.price_cents ?? 0;
           const first = firstOk ? (p?.first_price_cents ?? null) : null;
           const perMonth = months > 1 ? Math.round(price / months) : plan.monthly_price_cents;
-          const higher = tierRank(plan.tier) <= tierRank(currentTier);
+          // 当前档必须还能续费：只有严格低于当前档的套餐才禁用；历史档不可购买
+          const higher = legacyCurrent || tierRank(plan.tier) < tierRank(currentTier);
           const featured = plan.tier === "plus";
           const disabled = !status.membership_enabled || higher || busyKey === "buy-" + plan.tier + "-" + months;
+          const delta = planDelta(plan, currentPlan);
+          const saving = savingVsMonthly(plan, months);
           return (
-            <article key={plan.tier} className={"membership-plan" + (featured ? " is-featured" : "") + (isCurrent ? " is-current" : "")}>
+            <article
+              key={plan.tier}
+              data-tier={plan.tier}
+              className={"membership-plan" + (featured ? " is-featured" : "") + (isCurrent ? " is-current" : "")}
+            >
               {featured && <span className="membership-plan-flag">主流推荐</span>}
               {isCurrent && <span className="membership-plan-flag is-current">当前</span>}
               <header>
@@ -782,10 +873,11 @@ function PlanCompare({
                     : first != null
                       ? "首购特价 · 首单月付"
                       : months > 1
-                        ? `约 ${yuan(perMonth)} / 月${period.discount ? ` · ${period.discount}` : ""}`
+                        ? `约 ${yuan(perMonth)} / 月${period.discount ? ` · ${period.discount}` : ""}${saving > 0 ? ` · 比月付省 ${yuan(saving)}` : ""}`
                         : "月付原价"
                   : "永久免费"}
               </p>
+              {delta && <p className="membership-plan-delta">{delta}</p>}
               <ul>
                 <li><Check size={14} aria-hidden="true" />{plan.max_tasks} 个云端托管任务</li>
                 <li><Check size={14} aria-hidden="true" />{plan.max_accounts} 个云端账号</li>
@@ -798,7 +890,7 @@ function PlanCompare({
               </ul>
               {paid ? (
                 <button
-                  className={"btn btn-sm " + (!isCurrent && featured ? "btn-primary" : "btn-ghost")}
+                  className={"btn btn-sm " + (featured || isCurrent ? "btn-primary" : "btn-ghost")}
                   type="button"
                   disabled={disabled}
                   title={!status.membership_enabled ? "会员功能尚未开放" : undefined}
@@ -808,11 +900,13 @@ function PlanCompare({
                     ? "暂未开放"
                     : busyKey === "buy-" + plan.tier + "-" + months
                       ? "下单中…"
-                      : higher
-                        ? "当前档位更高"
-                        : isCurrent
-                          ? "续费此档"
-                          : `订阅 ${plan.name}`}
+                      : legacyCurrent
+                        ? "历史权益无需购买"
+                        : higher
+                          ? "当前档位更高"
+                          : isCurrent
+                            ? "续费此档"
+                            : `订阅 ${plan.name}`}
                 </button>
               ) : (
                 <button className="btn btn-ghost btn-sm" type="button" disabled>
@@ -1227,6 +1321,7 @@ function PayDialog({
   const [claimError, setClaimError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState("");
+  const [qrZoom, setQrZoom] = useState(false);
   const done = useRef(false);
   const expiredHandled = useRef(false);
   // 父组件每次重渲染都会传新的内联回调；放进 ref 里，轮询定时器只跟订单号绑定，
@@ -1462,7 +1557,18 @@ function PayDialog({
         <div className="membership-pay-body">
           <div className="membership-pay-qr">
             {qr ? (
-              <img src={qr} alt="支付宝收款码" width={188} height={188} style={{ borderRadius: 8 }} />
+              <>
+                <button
+                  type="button"
+                  className="membership-qr-btn"
+                  aria-label="放大收款码"
+                  title="点击放大收款码"
+                  onClick={() => setQrZoom(true)}
+                >
+                  <img src={qr} alt="支付宝收款码" width={188} height={188} style={{ borderRadius: 8 }} />
+                </button>
+                <span className="membership-qr-hint">点击放大 · 手机端可长按保存</span>
+              </>
             ) : (
               <div className="membership-qr-missing" role="note">
                 <Info size={18} aria-hidden="true" />
@@ -1633,9 +1739,9 @@ function PayDialog({
             ) : timedOut || ["expired", "cancelled", "refunded"].includes(fresh.status) ? (
               <><CircleAlert size={15} aria-hidden="true" /><span>{claimable ? "订单已过期，如已误付可认领误付款" : "订单已过期，请重新下单或提交申诉"}</span></>
             ) : waited < 3 ? (
-              <><Clock3 size={15} aria-hidden="true" /><span>正在确认付款… 请用支付宝扫码支付，付款后自动到账 {yuan(fresh.pay_cents)}</span></>
+              <><Clock3 size={15} aria-hidden="true" /><span>正在确认付款… 请用支付宝扫码支付，付款后自动到账 {yuan(fresh.pay_cents)}，窗口保持打开即可</span></>
             ) : (
-              <><RefreshCw size={15} aria-hidden="true" className="membership-spin" /><span>正在确认付款… 已等待 {waited} 秒，通常 1–2 分钟到账；订单 10 分钟内有效，超时请勿重复支付</span></>
+              <><RefreshCw size={15} aria-hidden="true" className="membership-spin" /><span>正在确认付款… 已等待 {waited} 秒，通常 1–2 分钟自动到账，无需重复确认；订单 10 分钟内有效，超时请勿重复支付</span></>
             )}
           </div>
           <span className="membership-pay-timer">
@@ -1672,7 +1778,7 @@ function PayDialog({
               {busy ? "关闭中…" : "关闭订单"}
             </button>
             <button
-              className={partialQuoteExpired && !windowOver && !partialDeadlineOver ? "btn btn-ghost" : "btn btn-primary"}
+              className="btn btn-ghost"
               type="button"
               onClick={() => void checkNow()}
               disabled={checking || !payable || timedOut || partialQuoteExpired || windowOver || partialDeadlineOver}
@@ -1684,6 +1790,15 @@ function PayDialog({
             </button>
           </div>
         </footer>
+        {qr && qrZoom && (
+          <div className="membership-qr-zoom" role="region" aria-label="收款码大图">
+            <img src={qr} alt="支付宝收款码大图" width={300} height={300} />
+            <p>用支付宝扫一扫；手机端可长按或右键保存图片后再扫。</p>
+            <button className="btn btn-ghost btn-sm" type="button" onClick={() => setQrZoom(false)}>
+              关闭大图
+            </button>
+          </div>
+        )}
       </div>
     </BaseDialog>
   );
