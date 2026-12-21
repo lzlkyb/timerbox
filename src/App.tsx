@@ -27,6 +27,9 @@ import LogsView from "./App/views/LogsView";
 import PlanView from "./App/views/PlanView";
 import SettingsView from "./App/views/SettingsView";
 import CloudCenterView from "./App/views/CloudCenterView";
+import MembershipUpgradeDialog from "./App/views/MembershipUpgradeDialog";
+import { CloudTierBadge } from "./App/views/TierBadge";
+import { membershipBadge } from "./App/views/membershipModel";
 import type { TaskCreatePreset } from "./App/views/TaskCreateModal";
 import "./App.css";
 
@@ -45,6 +48,8 @@ export default function App() {
   const [focusTask, setFocusTask] = useState<{ id?: string; cloud?: boolean } | null>(null);
   // 从任务卡超额引导跳到云端中心时记下原任务：付款/兑换到账后回到它继续操作
   const [returnTask, setReturnTask] = useState<{ id: string; name: string } | null>(null);
+  // 会员升级弹框：任务卡超额引导带原任务（到账后回到它），新建任务里的入口不带
+  const [upgrade, setUpgrade] = useState<{ task?: { id: string; name: string } } | null>(null);
   const [focusRun, setFocusRun] = useState<{ id: string } | null>(null);
   function viewTask(id: string) { navigate("plan"); setFocusTask({ id }); }
   const [view, setView] = useState<View | "cloud">("plan");
@@ -231,6 +236,8 @@ export default function App() {
   const petPending = view === "plan"
     ? [...planPending, ...unverified.map(day => `${day.site} 有一次签到待核对`)]
     : [];
+  // 顶栏云端入口的档位徽章：只看 dashboard 内嵌的会员状态（旧服务端缺字段 / 未登录 → null，不额外请求）
+  const tierBadge = membershipBadge(cloud.dashboard?.membership);
 
   return (
     <div className="app">
@@ -273,9 +280,15 @@ export default function App() {
               className="btn btn-ghost btn-sm cloud-entry"
               aria-current={view === "cloud" ? "page" : undefined}
               aria-controls="view-cloud"
+              title={tierBadge?.title ?? "云端"}
+              aria-label={tierBadge ? `云端，${tierBadge.title}` : undefined}
               onClick={() => navigate("cloud")}
             >
-              <Cloud size={15} aria-hidden="true" />云端
+              {tierBadge ? <CloudTierBadge badge={tierBadge} /> : (
+                <>
+                  <Cloud size={15} aria-hidden="true" />云端
+                </>
+              )}
               {cloud.dashboard && (cloud.dashboard.unread_notices ?? 0) > 0 ? (
                 <span
                   className="membership-unread"
@@ -433,6 +446,8 @@ export default function App() {
               setReturnTask({ id: task.id, name: task.name });
               navigate("cloud");
             }}
+            onUpgradeMember={(task) => setUpgrade({ task: task ? { id: task.id, name: task.name } : undefined })}
+            upgrading={upgrade != null}
             cloud={cloud}
             confirmRemove={tasks.confirmRemove}
             confirmOrphan={site.confirmRemoveConnection}
@@ -569,6 +584,25 @@ export default function App() {
       {/* 计划页的角色在概览卡右上；其它页面固定在右上角，随手能叫出玥玥 */}
       {data.ready && view !== "plan" && (
         <PetStageLive floating view={view} pending={petPending} onGreet={greet} onOpen={openAgent} />
+      )}
+
+      {upgrade && (
+        <MembershipUpgradeDialog
+          cloud={cloud}
+          returnTask={upgrade.task ?? null}
+          onReturnTask={upgrade.task ? () => {
+            const back = upgrade.task!;
+            setUpgrade(null);
+            setFocusTask({ id: back.id });
+            notify(`会员权益已到账，已回到「${back.name}」继续操作`);
+          } : undefined}
+          onClose={() => {
+            setUpgrade(null);
+            // 弹框里可能刚付完款或改了订阅：关掉后让云端中心的会员卡跟上
+            void cloud.refreshDashboard().catch(() => {});
+          }}
+          onNotify={notify}
+        />
       )}
 
       <AgentPanel

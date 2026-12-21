@@ -6,7 +6,6 @@ import {
   CircleAlert,
   Clock3,
   Copy,
-  Crown,
   Info,
   RefreshCw,
   Ticket,
@@ -35,9 +34,14 @@ import {
   tierName,
   tierRank,
   tierSub,
+  isLegacyTier,
+  membershipActive,
+  membershipBadge,
+  tierArt,
   yuan,
 } from "./membershipModel";
 import MembershipReferral from "./MembershipReferral";
+import { TierChip, TierEmblem } from "./TierBadge";
 import "./secondary.css";
 import "./membership.css";
 
@@ -49,6 +53,8 @@ interface Props {
   returnTaskName?: string | null;
   onReturnTask?: () => void;
   notify: (text: string) => void;
+  /** 初始展开的分区：弹框升级入口直接落在套餐比较 */
+  initialTab?: Tab;
 }
 
 type Tab = "overview" | "plans" | "orders" | "referral";
@@ -61,7 +67,7 @@ function idemKey(): string {
 }
 
 /** 会员中心：通知横幅、会员卡、套餐比较、订单记录、额度用量与支付/兑换/通知弹窗。 */
-export default function MembershipPart({ accountEmail, onChanged, returnTaskName, onReturnTask, notify }: Props) {
+export default function MembershipPart({ accountEmail, onChanged, returnTaskName, onReturnTask, notify, initialTab = "overview" }: Props) {
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [status, setStatus] = useState<MembershipStatus | null>(null);
   const [downgrade, setDowngrade] = useState<MembershipDowngrade | null>(null);
@@ -76,7 +82,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
   const [compensations, setCompensations] = useState<MyCompensation[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>(initialTab);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [dismissed, setDismissed] = useState(false);
   const [msg, setMsg] = useState("");
@@ -156,10 +162,11 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
 
   useEffect(() => {
     setDismissed(false);
-    setTab("overview");
+    // 账号切换或首次加载时回到入口指定的分区：页面默认概览，弹框升级入口直接落到套餐比较
+    setTab(initialTab);
     setDialog(null);
     void loadLocal(true);
-  }, [accountEmail, loadLocal]);
+  }, [accountEmail, loadLocal, initialTab]);
 
   async function afterChange() {
     await loadLocal(false);
@@ -175,8 +182,16 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
     }
   }
 
-  const active = !!status && status.tier !== "free" && status.current_period_end != null && status.current_period_end > Date.now() / 1000;
+  const active = membershipActive(status);
   const effTier = active && status ? status.tier : "free";
+  // 会员卡左侧 36px 徽章方块：与顶栏徽标同源（suspended 优先于档位；Free/到期回落为中性灰档）
+  const cardEmblem = membershipBadge(status) ?? {
+    tier: effTier,
+    label: "",
+    icon: null,
+    emblem: tierArt(effTier).emblem,
+    title: "",
+  };
   const left = active && status?.current_period_end ? daysLeft(status.current_period_end) : null;
   const expiring = active && left !== null && left <= 7;
   const unreadList = useMemo(() => notices.filter((n) => n.read_at == null), [notices]);
@@ -313,7 +328,8 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
   const achievements = status.achievements ?? null;
   const expiredWithoutSub = !active && status.current_period_end != null && status.current_period_end <= Date.now() / 1000;
   // 会员到期提示：旧服务端只靠 current_period_end；新服务端还会在降级状态里给出 expired_at / keep_until
-  const expiredHint = !active && (expiredWithoutSub || downgrade?.expired_at != null);
+  // 历史档来自 tenants.plan、没有到期时间，不算「到期回落」
+  const expiredHint = !active && !isLegacyTier(status.tier) && (expiredWithoutSub || downgrade?.expired_at != null);
   const suspended = status.suspended === true;
   // 暂停说明由管理员自由填写，过长时截断展示、悬浮看全文，避免撑破提示条
   const suspendNote = (status.suspended_note ?? "").trim();
@@ -359,7 +375,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
       <section className="membership-card panel" aria-label="当前会员">
         <div className="membership-card-main">
           <div className="membership-tier">
-            <span className="membership-tier-badge"><Crown size={18} aria-hidden="true" /></span>
+            <TierEmblem badge={cardEmblem} />
             <div>
               <div className="membership-tier-line">
                 <strong>{tierName(effTier)}</strong>
@@ -369,7 +385,9 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
               <p>
                 {active && status.current_period_end
                   ? `到期时间 ${fmtDate(status.current_period_end)}${left !== null ? ` · 还剩 ${left} 天` : ""} · 到期不自动扣款`
-                  : `Free 免费版 · ${summaryLine(ent.cloud_tasks, ent.cloud_accounts, ent.daily_cloud_runs)}`}
+                  : active
+                    ? "历史权益长期有效 · 不自动扣款"
+                    : `Free 免费版 · ${summaryLine(ent.cloud_tasks, ent.cloud_accounts, ent.daily_cloud_runs)}`}
               </p>
               {pendingPeriods.length > 0 && (
                 <p className="membership-source membership-pending-periods">
@@ -739,7 +757,7 @@ function PlanCompare({
               {featured && <span className="membership-plan-flag">主流推荐</span>}
               {isCurrent && <span className="membership-plan-flag is-current">当前</span>}
               <header>
-                <h3>{plan.name} <small>{plan.subtitle}</small></h3>
+                <h3><TierChip tier={plan.tier} />{plan.name} <small>{plan.subtitle}</small></h3>
                 <p>{planBlurb(plan.tier)}</p>
               </header>
               <div className="membership-price">

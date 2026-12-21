@@ -68,8 +68,12 @@ interface Props {
   onBind: (task: SiteCheckinTask, mode: "bind" | "reauth") => void;
   onUnbind: (task: SiteCheckinTask) => void;
   onSetCloud: (task: TaskConfig, enabled: boolean) => Promise<void>;
-  /** 超额引导里的「管理名额 / 升级会员」跳到云端中心（带上原任务，付款后回到它） */
+  /** 超额引导里的「管理名额」跳到云端中心（带上原任务，付款后回到它） */
   onViewCloud?: (task: TaskConfig) => void;
+  /** 「升级会员」就地弹出会员升级弹框（传入原任务时到账后回到它；不传用于新建任务弹窗里的入口） */
+  onUpgradeMember?: (task?: TaskConfig) => void;
+  /** 会员升级弹框是否正开着：新建任务弹窗要暂停自己的 Esc 监听，免得一次关闭两层 */
+  upgrading?: boolean;
   cloud: CloudCtl;
   confirmRemove: string | null;
   confirmOrphan: string | null;
@@ -119,6 +123,8 @@ export default function PlanView({
   onUnbind,
   onSetCloud,
   onViewCloud,
+  onUpgradeMember,
+  upgrading = false,
   cloud,
   confirmRemove,
   confirmOrphan,
@@ -349,6 +355,7 @@ export default function PlanView({
               }}
               cloud={cloud}
               onViewCloud={onViewCloud}
+              onUpgrade={onUpgradeMember}
               removeArmed={confirmRemove === task.id}
               onNotify={onNotify}
             />
@@ -427,6 +434,8 @@ export default function PlanView({
           checkinForm={checkinForm}
           preset={taskPreset}
           batchCreate={cloud.dashboard?.membership?.entitlements.batch_create ?? true}
+          onUpgrade={onUpgradeMember ? () => onUpgradeMember() : undefined}
+          upgrading={upgrading}
         />
       )}
     </section>

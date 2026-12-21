@@ -201,6 +201,65 @@ describe("带步数设置新建刷步任务", () => {
     expect(host.querySelector('input[aria-label="多账号错峰分钟数"]')).toBeNull();
   });
 
+  it("批量创建门控：提示里的「升级会员」就地弹出会员中心，不丢新建任务草稿", async () => {
+    const freeMembership = {
+      tier: "free", name: "Free", subtitle: "免费版", status: "free", current_period_end: null,
+      membership_enabled: true, alipay_qr: null,
+      entitlements: { cloud_tasks: 1, cloud_accounts: 3, devices: 1, daily_cloud_runs: 30, log_retention_days: 7, webhook: false, batch_create: false, support_hours: 0 },
+      usage: { cloud_tasks: 0, cloud_accounts: 0, devices: 1, daily_cloud_runs: { used: 0, limit: 30, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 } },
+    };
+    backend.config = config({
+      accounts: [
+        { id: "acc-1", user: "13800001111", password: "pw", enabled: true },
+        { id: "acc-2", user: "13900002222", password: "pw", enabled: true },
+      ],
+      tasks: [],
+    });
+    backend.cloud = cloudState({ paired: true, logged_in: true, account_email: "lin@example.com", device_id: 1 });
+    backend.cloudDashboard = {
+      email: "lin@example.com", is_admin: false, admin_api: true, tasks: [], devices: [], runs: [], jobs: [],
+      membership: freeMembership,
+    };
+    backend.membershipStatus = freeMembership;
+    backend.membershipPlans = [];
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await mount();
+    await click("新建任务");
+    const create = host.querySelector<HTMLElement>('[role="dialog"][aria-labelledby="task-create-title"]')!;
+    const gate = create.querySelector<HTMLElement>(".create-batch-gate")!;
+    expect(gate.textContent).not.toContain("可到「云端中心 → 会员」升级");
+    await type(input(".create-name input"), "待创建任务");
+    const upgradeButton = [...gate.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "升级会员")!;
+    expect(upgradeButton).toBeDefined();
+    // 守卫验证：去掉 TaskCreateModal 里 useModalFocus 的 !upgrading 暂停（改回只判 !confirmLeave），
+    // 本用例在「Esc 后不弹未保存确认」处变红；把提示改回没有按钮的纯文字则在 upgradeButton 处变红。
+    await act(async () => { upgradeButton.click(); });
+    await settle();
+    // 就地弹会员中心，不切到云端页；新建任务弹窗留在下面，草稿没丢
+    expect(host.querySelector("#view-cloud")!.hasAttribute("hidden")).toBe(true);
+    const membership = host.querySelector<HTMLElement>('dialog[aria-label="会员中心"]')!;
+    expect(membership).not.toBeNull();
+    expect(membership.textContent).toContain("选择套餐");
+    expect(create.isConnected).toBe(true);
+    expect(input(".create-name input").value).toBe("待创建任务");
+    // Esc 只关最上层会员弹框：下面的新建任务弹窗不该被一起关掉，也不该弹未保存确认
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await settle();
+    expect(host.querySelector(".task-unsaved-dialog")).toBeNull();
+    expect(host.querySelector('[role="dialog"][aria-labelledby="task-create-title"]')).not.toBeNull();
+    // 关闭会员弹框回到新建任务弹窗
+    const closeButton = membership.querySelector<HTMLButtonElement>('button[aria-label="关闭会员中心"]')!;
+    expect(closeButton).not.toBeNull();
+    await act(async () => { closeButton.click(); });
+    await settle();
+    expect(host.querySelector('dialog[aria-label="会员中心"]')).toBeNull();
+    expect(host.querySelector('[role="dialog"][aria-labelledby="task-create-title"]')).not.toBeNull();
+    expect(input(".create-name input").value).toBe("待创建任务");
+  });
+
   it("批量创建门控：Plus 档可以多选并显示错峰设置", async () => {
     backend.config = config({
       accounts: [

@@ -1,0 +1,54 @@
+import { X } from "lucide-react";
+import BaseDialog from "../../BaseDialog";
+import type { CloudCtl } from "../useCloud";
+import MembershipPart from "./MembershipPart";
+
+interface Props {
+  cloud: CloudCtl;
+  /** 从任务卡超额引导来：付款到账后由调用方关弹框并回到那张卡 */
+  returnTask?: { id: string; name: string } | null;
+  onReturnTask?: () => void;
+  onClose: () => void;
+  onNotify: (text: string) => void;
+}
+
+/**
+ * 会员升级弹框：在任务卡、新建任务弹窗里就地看会员卡与套餐比较、下单支付，
+ * 不用整页跳到云端中心再找一次入口。内容复用会员中心本体，打开即展开套餐比较。
+ */
+export default function MembershipUpgradeDialog({ cloud, returnTask, onReturnTask, onClose, onNotify }: Props) {
+  const accountEmail = cloud.dashboard?.email ?? cloud.cloud?.account_email ?? "";
+  return (
+    <BaseDialog
+      className="location-dialog membership-upgrade-dialog"
+      aria-label="会员中心"
+      onDismiss={onClose}
+    >
+      <div className="membership-upgrade-head">
+        <div>
+          <h2>会员中心</h2>
+          <p>
+            {returnTask
+              ? `升级会员后，回到「${returnTask.name}」继续设置云端执行。`
+              : "预付到期不自动扣款，权益由服务端判定。"}
+          </p>
+        </div>
+        <button className="icon-btn" type="button" aria-label="关闭会员中心" onClick={onClose}>
+          <X size={18} aria-hidden="true" />
+        </button>
+      </div>
+      <div className="membership-upgrade-body">
+        <MembershipPart
+          initialTab="plans"
+          accountEmail={accountEmail}
+          onChanged={async () => {
+            await cloud.refreshDashboard();
+          }}
+          returnTaskName={returnTask?.name ?? null}
+          onReturnTask={onReturnTask}
+          notify={onNotify}
+        />
+      </div>
+    </BaseDialog>
+  );
+}

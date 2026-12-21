@@ -49,6 +49,108 @@ export function tierRank(tier: string): number {
   return ["free", "starter", "plus", "pro", "max"].indexOf(tier);
 }
 
+/** 徽标图标名：组件层映射到 lucide 图标，纯函数里只存名字，便于单测。 */
+export type BadgeIcon = "cloud" | "crown" | "gem" | "sparkles" | "alert";
+
+/**
+ * 档位徽章的短名与图标：顶栏胶囊、窄窗角标、会员卡 36px 方块与套餐比较共用。
+ * - 历史档不参与尊贵阶梯，统一中性灰（见 tier-badge.css）且不带图标，短名去掉 Legacy 前缀：
+ *   legacy_pro → Pro、legacy_invite → 邀请版（与在售档的「轻享 / 个人 / 畅享 / 专业版」同一中文口径）；
+ * - 会员卡方块与胶囊同源：胶囊 icon 可为空（Starter / 历史档），方块 emblem 始终有图标。
+ */
+const TIER_ART: Record<string, { label: string; icon: BadgeIcon | null; emblem: BadgeIcon }> = {
+  free: { label: "Free", icon: null, emblem: "cloud" },
+  starter: { label: "Starter", icon: null, emblem: "cloud" },
+  plus: { label: "Plus", icon: "crown", emblem: "crown" },
+  pro: { label: "Pro", icon: "gem", emblem: "gem" },
+  max: { label: "Max", icon: "sparkles", emblem: "sparkles" },
+  legacy_pro: { label: "Pro", icon: null, emblem: "cloud" },
+  legacy_invite: { label: "邀请版", icon: null, emblem: "cloud" },
+};
+
+const FALLBACK_ART = { label: "", icon: null as BadgeIcon | null, emblem: "cloud" as BadgeIcon };
+
+/** 档位对应的徽标短名与图标；未知档位回落为无图标的中性徽标。 */
+export function tierArt(tier: string): { label: string; icon: BadgeIcon | null; emblem: BadgeIcon } {
+  return TIER_ART[tier] ?? { ...FALLBACK_ART, label: tier };
+}
+
+/** 历史档来自 tenants.plan，没有订阅到期时间，权益长期有效（方案 §3.10）。 */
+export function isLegacyTier(tier: string): boolean {
+  return tier === "legacy_pro" || tier === "legacy_invite";
+}
+
+/**
+ * 会员是否生效中（会员卡「生效中」、徽标显示与套餐比较共用同一口径）：
+ * 非 Free 且有效期未过；历史档没有订阅到期时间，来自 tenants.plan，长期有效。
+ */
+export function membershipActive(
+  status: MembershipStatus | null | undefined,
+  nowSec = Date.now() / 1000,
+): boolean {
+  if (!status || status.tier === "free" || status.suspended === true) return false;
+  if (isLegacyTier(status.tier)) return true;
+  return status.current_period_end != null && status.current_period_end > nowSec;
+}
+
+export interface MembershipBadge {
+  /** data-tier 取值：档位标识，或 "suspended" */
+  tier: string;
+  /** 胶囊里显示的短名：Starter / Plus / Pro / Max / 邀请版 / 已暂停 */
+  label: string;
+  /** 胶囊与窄窗角标里的图标；null 表示无图标（Starter / 历史档 / 已暂停） */
+  icon: BadgeIcon | null;
+  /** 会员卡 36px 方块的图标 */
+  emblem: BadgeIcon;
+  /** title / aria-label：含中文副名、到期日，到期 ≤7 天补「还剩 N 天」 */
+  title: string;
+}
+
+/**
+ * 顶栏云端入口的会员等级徽标（设计稿 cloud-badge 的单一真相）。
+ * 判定与会员卡 active 同口径：tier !== "free" 且 current_period_end > now；
+ * 历史档来自 tenants.plan、没有到期时间（current_period_end 为 null），权益长期有效，照常显示灰色徽标；
+ * suspended 优先于档位：被暂停时显示警示色「已暂停」；未登录 / Free / 已到期 / 旧服务端返回 null。
+ */
+export function membershipBadge(
+  status: MembershipStatus | null | undefined,
+  nowSec = Date.now() / 1000,
+): MembershipBadge | null {
+  if (!status) return null;
+  if (status.suspended === true) {
+    const prev = status.suspended_tier && TIER_ART[status.suspended_tier]
+      ? `${tierName(status.suspended_tier)}（${tierSub(status.suspended_tier)}）`
+      : "";
+    const title = [
+      `会员已暂停${prev ? `：${prev}` : ""}`,
+      status.suspended_until
+        ? `剩余有效期保留至 ${fmtDate(status.suspended_until)}，恢复后继续生效`
+        : "恢复后继续生效",
+    ].join("，");
+    return { tier: "suspended", label: "已暂停", icon: null, emblem: "alert", title };
+  }
+  if (status.tier === "free") return null;
+  const art = tierArt(status.tier);
+  if (isLegacyTier(status.tier)) {
+    return {
+      tier: status.tier,
+      label: art.label,
+      icon: art.icon,
+      emblem: art.emblem,
+      title: `会员方案：${tierName(status.tier)}（${tierSub(status.tier)}），历史权益长期有效`,
+    };
+  }
+  if (!status.current_period_end || status.current_period_end <= nowSec) return null;
+  const left = daysLeft(status.current_period_end, nowSec);
+  return {
+    tier: status.tier,
+    label: art.label,
+    icon: art.icon,
+    emblem: art.emblem,
+    title: `会员方案：${tierName(status.tier)}（${tierSub(status.tier)}），有效期至 ${fmtDate(status.current_period_end)}${left <= 7 ? `，还剩 ${left} 天` : ""}`,
+  };
+}
+
 export interface PeriodOption {
   months: number;
   label: string;

@@ -1,0 +1,155 @@
+/* 会员等级徽章：顶栏云端入口 / 会员卡 / 套餐比较共用的档位视觉语言。
+   阶梯原则（参考主流会员体系）：
+   - Starter 冷钢蓝平涂、无图标：入门档做减法，不抢戏；
+   - Plus 品牌琥珀平涂 + 皇冠描边：单色暖调，一眼是会员；
+   - Pro 金橙渐变 + 顶部内高光 + 宝石：双色起才有镀金感；
+   - Max 黑金石墨材质 + 星芒：最高购买档做材质不做加法；
+   - Legacy Pro / Legacy Invite 历史档：不参与尊贵阶梯，统一中性灰置灰，
+     徽标名称去掉 Legacy 前缀显示 Pro / 邀请版，只靠置灰区分；
+   - suspended 警示色「已暂停」：状态优先于档位。
+   每档用同一套变量（--tier-ink / --tier-bg / --tier-line / --tier-glow），
+   胶囊与 36px 徽章共用，换主题只覆盖变量。 */
+
+[data-tier="starter"] {
+  --tier-ink: #2c5d8c;
+  --tier-bg: #edf4fb;
+  --tier-line: #bcd0e6;
+  --tier-glow: none;
+}
+[data-tier="plus"] {
+  --tier-ink: var(--accent-ink);
+  --tier-bg: var(--accent-soft);
+  --tier-line: var(--accent-line);
+  --tier-glow: none;
+}
+[data-tier="pro"] {
+  --tier-ink: #45260a;
+  --tier-bg: linear-gradient(135deg, #ffedc4 0%, #f9c465 58%, #f2ae45 100%);
+  --tier-line: #c98a3f;
+  --tier-glow: inset 0 1px 0 rgba(255, 255, 255, 0.58);
+}
+[data-tier="max"] {
+  --tier-ink: #ffe0a3;
+  --tier-bg: linear-gradient(135deg, #46331d 0%, #1f1710 52%, #3a2b1b 100%);
+  --tier-line: #c9a35c;
+  --tier-glow: inset 0 1px 0 rgba(255, 226, 170, 0.24);
+}
+/* 历史档统一中性灰：不参与尊贵阶梯，只靠置灰与在售档位区分；Free 会员卡方块也用这套中性底 */
+[data-tier="legacy_pro"],
+[data-tier="legacy_invite"],
+[data-tier="free"] {
+  --tier-ink: var(--text-3);
+  --tier-bg: var(--surface-2);
+  --tier-line: #c9cdc6;
+  --tier-glow: none;
+}
+[data-tier="suspended"] {
+  --tier-ink: var(--warn);
+  --tier-bg: var(--warn-soft);
+  --tier-line: var(--warn-line);
+  --tier-glow: none;
+}
+
+:root[data-theme="dark"] [data-tier="starter"] {
+  --tier-ink: #a9cdf5;
+  --tier-bg: #223245;
+  --tier-line: #3a5576;
+}
+:root[data-theme="dark"] [data-tier="plus"] {
+  --tier-ink: #ffd391;
+  --tier-bg: #493720;
+  --tier-line: #886339;
+}
+:root[data-theme="dark"] [data-tier="pro"] {
+  --tier-ink: #fff0d0;
+  --tier-bg: linear-gradient(135deg, #8a5b28 0%, #6b4620 60%, #5a3a1a 100%);
+  --tier-line: #c1904c;
+  --tier-glow: inset 0 1px 0 rgba(255, 235, 200, 0.18);
+}
+:root[data-theme="dark"] [data-tier="max"] {
+  --tier-ink: #ffe3a8;
+  --tier-bg: linear-gradient(135deg, #4a3418 0%, #1f1710 55%, #33251a 100%);
+  --tier-line: #d4ae6a;
+  --tier-glow: inset 0 1px 0 rgba(255, 226, 170, 0.2);
+}
+
+:root[data-theme="dark"] [data-tier="legacy_pro"],
+:root[data-theme="dark"] [data-tier="legacy_invite"],
+:root[data-theme="dark"] [data-tier="free"] {
+  --tier-ink: var(--text-3);
+  --tier-bg: var(--surface-2);
+  --tier-line: #514c42;
+}
+
+/* 顶栏云端按钮上的档位胶囊 */
+.cloud-entry-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.cloud-tier {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  margin-left: 1px;
+  border: 1px solid var(--tier-line, transparent);
+  border-radius: var(--r-pill);
+  background: var(--tier-bg, transparent);
+  color: var(--tier-ink, var(--text-2));
+  box-shadow: var(--tier-glow, none);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .01em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.cloud-tier svg { flex: none; }
+/* 当前停在云端页时按钮底色是 accent-soft：平涂档改用 surface-1 底才分得开 */
+.cloud-entry[aria-current="page"] .cloud-tier[data-tier="starter"],
+.cloud-entry[aria-current="page"] .cloud-tier[data-tier="plus"] {
+  --tier-bg: var(--surface-1);
+}
+
+/* 窄窗口（< 980px）降级成零宽度的图标角标：不占顶栏布局宽度，不挤导航 */
+.cloud-tier-dot {
+  display: none;
+  position: absolute;
+  top: -4px;
+  right: -6px;
+  width: 11px;
+  height: 11px;
+  place-items: center;
+  border: 1.5px solid var(--tier-line, transparent);
+  border-radius: 50%;
+  background: var(--tier-bg, transparent);
+  color: var(--tier-ink, var(--text-2));
+  line-height: 1;
+}
+@media (max-width: 979px) {
+  .cloud-entry .cloud-tier { display: none; }
+  .cloud-entry .cloud-tier-dot { display: inline-grid; }
+}
+
+/* 会员卡等大尺寸场景共用的档位徽章方块 */
+.tier-emblem {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--tier-line, transparent);
+  border-radius: 11px;
+  background: var(--tier-bg, var(--accent-soft));
+  color: var(--tier-ink, var(--accent-ink));
+  box-shadow: var(--tier-glow, none);
+}
+
+/* 套餐比较：档位标题旁挂同款小胶囊（与顶栏同一套变量，换尺寸不换语言） */
+.membership-plan header h3 { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.membership-plan-tier { margin-left: 0; height: 17px; padding: 0 5px; }
+

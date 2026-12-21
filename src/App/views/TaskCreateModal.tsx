@@ -71,6 +71,10 @@ interface Props {
   preset?: TaskCreatePreset | null;
   /** 多账号批量创建与错峰权限（方案 §3.2）：当前档位不允许时为 false；未提供按允许处理 */
   batchCreate?: boolean;
+  /** 「升级会员」：就地弹出会员升级弹框（不改当前筛选、草稿保留） */
+  onUpgrade?: () => void;
+  /** 会员升级弹框正开着：暂停本弹窗的 Esc 关闭，避免一次关掉两层 */
+  upgrading?: boolean;
 }
 
 /** 模板健康度提示：只有 `pending` 以上才说话，已验证的站点不需要解释 */
@@ -123,6 +127,8 @@ export default function TaskCreateModal({
   tasks, accounts = [], templates, onTemplates, newCheckin, onNewCheckin,
   onAddTask, onReload, onCreateCheckin, onClose, onNotify, checkinForm, preset,
   batchCreate = true,
+  onUpgrade,
+  upgrading = false,
 }: Props) {
   const [kind, setKind] = useState<TaskKind>(newCheckin ? "site-checkin" : preset?.kind ?? "zepp-step");
   const [drafts, setDrafts] = useState<Partial<Record<TaskKind, ReturnType<typeof initialDraft>>>>({});
@@ -189,7 +195,7 @@ export default function TaskCreateModal({
     if (isDirty()) setConfirmLeave(true);
     else onClose();
   }
-  useModalFocus(cardRef, requestClose, busy, !confirmLeave);
+  useModalFocus(cardRef, requestClose, busy, !confirmLeave && !upgrading);
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => {
       if (!isDirty()) return;
@@ -371,7 +377,10 @@ export default function TaskCreateModal({
                   </div>
                   {!batchCreate && enabledZepp.length > 1 && (
                     <p className="hint create-batch-gate" role="note">
-                      多账号批量创建与错峰需要 Plus 或更高档位；当前一次只能为一个账号创建任务，可到「云端中心 → 会员」升级。
+                      多账号批量创建与错峰需要 Plus 或更高档位；当前一次只能为一个账号创建任务。
+                      {onUpgrade && (
+                        <button type="button" className="secondary-link" onClick={onUpgrade}>升级会员</button>
+                      )}
                     </p>
                   )}
                   {picked.length > 1 && (

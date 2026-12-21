@@ -1,0 +1,2099 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TimerBox · 会员等级徽章设计稿</title>
+<style>:root[data-panel-paused] *,
+:root[data-panel-paused] *::before,
+:root[data-panel-paused] *::after {
+  animation-play-state: paused !important;
+}
+
+/* Theme roles are shared by the workbench, its editors, and update dialogs. */
+:root {
+  color-scheme: light;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, monospace;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 14px;
+  --fs-lg: 17px;
+  --fs-xl: 24px;
+  --r-sm: 8px;
+  --r-md: 11px;
+  --r-lg: 14px;
+  --r-pill: 999px;
+  --control-height: 38px;
+  --footer-height: 38px;
+  --gutter: 20px;
+  --t-fast: 140ms;
+  --t-base: 200ms;
+  --ease-out: cubic-bezier(.2, .75, .25, 1);
+
+  --bg: #f6f6f3;
+  --cloud-text: #316ba7;
+  --cloud-bg: #ebf4ff;
+  --chrome: #ffffff;
+  --surface-1: #ffffff;
+  --surface-2: #f7f8f5;
+  --surface-3: #edf0ea;
+  --surface-elevated: #fffdf8;
+  --border-subtle: #e5e7e1;
+  --border: #e0e3dd;
+  --border-strong: #aa9a83;
+
+  --text: #232621;
+  --text-strong: #1e1a15;
+  --text-2: #453b30;
+  --text-3: #5e675f;
+  --accent: #ffbf62;
+  --accent-hover: #ffcd7f;
+  --on-accent: #30200d;
+  --accent-ink: #784705;
+  --accent-soft: #fff1d7;
+  --accent-line: #d5a961;
+  --focus: #8a530b;
+  --track: #85796a;
+  --track-on: #8a530b;
+  --knob: #ffffff;
+  --scrollbar: #b9ad9c;
+
+  --ok: #296749;
+  --ok-soft: #e8f1e8;
+  --warn: #854609;
+  --warn-soft: #faebda;
+  --warn-line: #d5a877;
+  --danger: #a43630;
+  --danger-soft: #f8e8e4;
+  --danger-line: #dcb0aa;
+  /* 自绘窗口的关闭按钮 hover：取 Windows 原生标题栏那个红，不跟主题变 */
+  --close-hover: #c42b1c;
+  --overlay: rgba(30, 25, 20, 0.47);
+  --overlay-hard: rgba(25, 21, 17, 0.86);
+  --shadow-panel: 0 1px 2px rgba(54, 40, 21, .04), 0 5px 22px rgba(57, 49, 12, .02);
+  --shadow-float: 0 16px 42px rgba(37, 28, 17, 0.16);
+
+  --stage: #fffaf1;
+  --stage-edge: var(--border);
+  --stage-rule: var(--border);
+  --stage-track: #9a8467;
+  --stage-tick: var(--stage-track);
+  --stage-elapsed: #a36e30;
+  --stage-text: var(--text-strong);
+  --stage-muted: var(--text-3);
+  --stage-accent: var(--accent-ink);
+  --stage-ok: var(--ok);
+  --stage-warn: var(--warn);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --cloud-text: #9fcaff;
+  --cloud-bg: #243549;
+  --bg: #191817;
+  --chrome: #20201e;
+  --surface-1: #23221f;
+  --surface-2: #2a2824;
+  --surface-3: #343029;
+  --surface-elevated: #2b2823;
+  --border-subtle: #38332b;
+  --border: #474035;
+  --border-strong: #817361;
+
+  --text: #f0e9de;
+  --text-strong: #fff4e6;
+  --text-2: #e0d4c5;
+  --text-3: #bdb0a0;
+  --accent: #ffc46a;
+  --accent-hover: #ffd493;
+  --accent-ink: #ffd391;
+  --accent-soft: #493720;
+  --accent-line: #886339;
+  --focus: #ffca7a;
+  --track: #84786b;
+  --track-on: #ffc46a;
+  --knob: #fff4e6;
+  --scrollbar: #665d50;
+
+  --ok: #a4d5b7;
+  --ok-soft: #273b2e;
+  --warn: #f4c188;
+  --warn-soft: #432f1e;
+  --warn-line: #775839;
+  --danger: #ffb3a8;
+  --danger-soft: #482c28;
+  --danger-line: #805248;
+  --close-hover: #c42b1c;
+  --overlay: rgba(7, 6, 5, 0.65);
+  --overlay-hard: rgba(7, 6, 5, 0.9);
+  --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.36);
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, .16), 0 12px 30px rgba(0, 0, 0, .12);
+
+  --stage: #211e1a;
+  --stage-edge: #544434;
+  --stage-rule: #625245;
+  --stage-track: #766653;
+  --stage-tick: var(--stage-rule);
+  --stage-elapsed: #9a7442;
+  --stage-text: #fff4e3;
+  --stage-muted: #d2c1aa;
+  --stage-accent: #ffc46a;
+  --stage-ok: #a8ddbc;
+  --stage-warn: #ffcb8a;
+}
+
+
+/* base.css：从 App.css 拆出来的同一份样式，顺序即层叠顺序 */
+
+* { box-sizing: border-box; }
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  color: var(--text);
+  background: var(--bg);
+  font: var(--fs-base)/1.45 var(--font-ui);
+  font-feature-settings: "ss01";
+}
+body, .app-main, .update-card, .update-gate-card {
+  scrollbar-color: var(--scrollbar) transparent;
+  scrollbar-width: thin;
+}
+::selection { background: var(--accent-soft); color: var(--text-strong); }
+button, input, select, textarea { font: inherit; }
+/* 按输入类型提供默认样式，避免新表单遗漏 .field 后退回系统原生外观。 */
+:where(input:not([type]), input[type="text"], input[type="email"], input[type="password"], input[type="url"], input[type="tel"], input[type="search"], input[type="number"], input[type="date"], input[type="time"], textarea, select) {
+  min-width: 0;
+  width: 100%;
+  min-height: var(--control-height);
+  padding: 5px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  background: var(--surface-1);
+  caret-color: var(--accent-ink);
+}
+input::placeholder, textarea::placeholder { color: var(--text-3); opacity: 1; }
+button { cursor: pointer; }
+:where(button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+svg { vertical-align: middle; }
+
+.app {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100%;
+}
+.app-main { overflow: auto; scrollbar-gutter: stable both-edges; scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) {
+  .app-main { scroll-behavior: auto; }
+}
+.shell-width {
+  width: min(100%, 1180px);
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+.workspace { padding-block: 20px 30px; }
+
+.topbar, .app-footer { background: color-mix(in srgb, var(--chrome) 94%, transparent); }
+/* 顶栏就是标题栏：拖动区不能选中文字，否则拖一下会留下半截蓝色选区 */
+.topbar {
+  border-bottom: 1px solid var(--border-subtle);
+  box-shadow: 0 1px 0 color-mix(in srgb, var(--surface-1) 80%, transparent);
+  user-select: none;
+}
+.topbar-inner {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+}
+.brand { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+.brand-mark { width: 31px; height: 31px; flex: none; }
+.workspace-nav { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+.workspace-nav button, .theme-switch button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: var(--text-3);
+  background: transparent;
+  white-space: nowrap;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+.workspace-nav button { padding: 0 11px; min-height: 35px; font-size: var(--fs-sm); font-weight: 550; }
+.workspace-nav button:hover, .theme-switch button:hover { color: var(--text); background: var(--surface-3); }
+.workspace-nav button[aria-current="page"] { color: var(--accent-ink); background: var(--accent-soft); }
+.workspace-nav button:active, .theme-switch button:active { transform: scale(.97); }
+/* 右侧一组：主题切换 + 窗口按钮。窗口按钮贴着顶栏右缘，视觉上接住系统标题栏的位置 */
+.topbar-right {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* 不能被 grid 压窄：主题切换和窗口按钮挤到一起时，文字会叠到导航上。
+   * 空间不够时由下面的窄窗口断点缩密度，而不是让这一组变形。 */
+  min-width: max-content;
+}
+.theme-switch {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.theme-switch button { padding: 5px 7px; min-height: 30px; font-size: var(--fs-xs); }
+.theme-switch button[aria-pressed="true"] { color: var(--text); background: var(--surface-3); font-weight: 650; }
+
+/* 窗口按钮：无边框窗口自己画最小化 / 最大化 / 关闭。
+ * 30×30 比系统标题栏的 46×32 小一点，因为它落在应用顶栏里，不是系统标题栏。 */
+.window-controls { display: flex; align-items: center; gap: 2px; }
+.window-controls .win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-3);
+  transition: background var(--t-fast), color var(--t-fast);
+}
+.window-controls .win-btn:hover { background: var(--surface-3); color: var(--text); }
+/* 全屏进出期间（mac 的 Space 切换）动作要排队，按钮先置灰，避免用户连点。
+   禁用时也不能有 hover 反馈，否则看起来仍然可点。 */
+.window-controls .win-btn:disabled {
+  opacity: .45;
+  cursor: default;
+  background: transparent;
+  color: inherit;
+}
+/* 关闭是全窗口唯一带破坏性的按钮，hover 用系统级红 */
+.window-controls .win-close:hover { background: var(--close-hover); color: #fff; }
+.window-controls .win-close:disabled:hover { background: transparent; color: inherit; }
+
+.app-footer { border-top: 1px solid var(--border); }
+.footer-inner, .footer-status, .footer-actions, .footer-button, .update-badge {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.footer-inner { min-height: var(--footer-height); justify-content: space-between; }
+.footer-status { color: var(--text-3); font-size: var(--fs-xs); }
+.footer-actions { gap: 3px; justify-content: flex-end; }
+.footer-button, .update-badge {
+  flex: none;
+  padding: 5px 9px;
+  /* 28px 在 125% 缩放下实际渲染接近 26px，鼠标精度差的用户不好点。
+     30px 是可点击性与页脚紧凑度之间的折中。 */
+  min-height: 30px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.footer-button:hover { background: var(--surface-3); color: var(--text); }
+
+/* 更新入口不能长得跟「日志文件」一样：那是个灰色次级按钮，用户找不到。
+ * 常态给一圈细边框做「可点」暗示；有更新时整块染成强调色，成为页脚最亮的元素。 */
+.update-badge {
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-weight: 500;
+}
+.update-badge:hover { border-color: var(--border-strong); background: var(--surface-3); color: var(--text); }
+.update-badge:is([data-phase="available"], [data-phase="staged"], [data-phase="error"]) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.update-badge:is([data-phase="available"], [data-phase="staged"], [data-phase="error"]):hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+.update-badge[data-phase="downloading"],
+.update-badge[data-phase="checking"] { color: var(--accent-ink); }
+
+.page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  min-height: 40px;
+  margin-bottom: 18px;
+}
+.page-head h1 { margin: 0; color: var(--text-strong); font-size: var(--fs-xl); font-weight: 650; letter-spacing: -.025em; }
+.workspace > section:not([hidden]) { animation: page-arrive var(--t-base) var(--ease-out) both; }
+@keyframes page-arrive { from { opacity: .72; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+.page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.btn, .icon-btn, .week-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: var(--control-height);
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out), box-shadow var(--t-fast) var(--ease-out);
+}
+.btn svg, .icon-btn svg { flex: none; }
+.btn { color: var(--text-2); background: var(--surface-2); border-color: var(--border); }
+.btn:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border-strong); }
+.btn:disabled { cursor: not-allowed; opacity: .52; }
+.btn-primary { color: var(--on-accent); background: var(--accent); border-color: transparent; }
+.btn-primary:hover:not(:disabled) { background: var(--accent-hover); box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 28%, transparent); transform: translateY(-1px); }
+.btn-primary:active:not(:disabled) { border-color: var(--accent-ink); transform: translateY(0) scale(.985); }
+.btn-ghost { color: var(--text-2); background: var(--surface-1); border-color: var(--border); }
+.btn-ghost:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border-strong); transform: translateY(-1px); }
+.btn-ghost:active:not(:disabled) { transform: translateY(0) scale(.985); }
+.btn-sm { min-height: 30px; padding: 4px 9px; gap: 4px; }
+.icon-btn { width: 32px; min-height: 32px; padding: 0; background: transparent; color: var(--text-3); }
+.icon-btn:hover { background: var(--surface-3); color: var(--text); }
+.icon-danger:hover { background: var(--danger-soft); color: var(--danger); }
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin .7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(1turn); } }
+
+.muted, .hint { color: var(--text-3); }
+.hint { margin: 7px 0 0; font-size: var(--fs-xs); }
+.ok { color: var(--ok); }
+.warn { color: var(--warn); }
+
+/* 720（窗口最小宽度）那一档要同时容下：品牌 + 4 个导航 + 3 个主题按钮 + 3 个窗口按钮。
+ * 两步：先把主题切换压成纯图标，再收紧留白。实测 720 下不收紧会挤到「设置」上。 */
+@media (max-width: 880px) {
+  .theme-switch button span { display: none; }
+  .theme-switch button { padding: 5px 9px; }
+}
+@media (max-width: 800px) {
+  :root { --gutter: 16px; }
+  .topbar-inner { gap: 10px; }
+  .workspace-nav button { padding: 0 8px; gap: 5px; }
+}
+
+
+/* pages.css：从 App.css 拆出来的同一份样式，顺序即层叠顺序 */
+
+
+.add-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 12px;
+  padding: 17px 18px;
+  background: var(--surface-2);
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+}
+.account {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(175px, .85fr) auto;
+  align-items: center;
+  gap: 14px;
+  min-height: 66px;
+  padding: 12px 18px;
+}
+.account + .account, .add-form + .account { border-top: 1px solid var(--border-subtle); }
+.account-identity { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--text-2); }
+.account-identity svg { color: var(--text-3); flex: none; }
+.account-identity strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+.inline-pwd { font-size: var(--fs-sm); }
+.account-controls { gap: 9px; }
+.info-line { display: flex; align-items: flex-start; gap: 8px; margin: 14px 0 0; color: var(--text-3); font-size: var(--fs-sm); }
+.info-line svg { flex: none; margin-top: 2px; }
+
+.log-item { padding: 14px 18px; }
+.log-item + .log-item { border-top: 1px solid var(--border); }
+.log-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 9px 12px;
+  margin-block-end: 9px;
+  font-size: var(--fs-sm);
+}
+.log-head h2 { margin: 0; font-size: var(--fs-base); font-weight: 650; overflow-wrap: anywhere; }
+.log-status { padding: 3px 7px; border-radius: var(--r-sm); font-size: var(--fs-xs); white-space: nowrap; }
+.log-status.ok { background: var(--ok-soft); }
+.log-status.warn { background: var(--warn-soft); }
+.log-status.muted { background: var(--surface-3); }
+.log-count { min-width: 40px; text-align: end; font-family: var(--font-mono); }
+.log-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, .34fr) minmax(0, 1fr) 42px;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.log-user, .log-msg { overflow-wrap: anywhere; }
+.log-user { color: var(--text-3); }
+.log-note { display: block; color: var(--text); font-variant-numeric: tabular-nums; }
+.log-item:focus { background: var(--accent-soft); outline: 2px solid var(--accent-line); outline-offset: -2px; }
+
+.cloud-panel .cloud-input { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cloud-panel .cloud-input input { min-width: 0; }
+.cloud-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+.cloud-badge.ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+.cloud-line { display: block; font-weight: 600; }
+.cloud-error { margin: 4px 18px 12px; color: var(--danger); font-size: var(--fs-sm); }
+/* 错误提示 + 补救按钮同一行：原因可能很长，按钮不能被挤成两行 */
+.cloud-error-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cloud-error-row > span { min-width: 0; flex: 1 1 auto; }
+.cloud-notice { margin: 4px 18px 12px; color: var(--warn); font-size: var(--fs-sm); }
+/* 明文 http 云端地址警告：必须有边框和底色，不能只是普通提示文字 */
+.cloud-insecure {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+.cloud-panel .cloud-insecure { margin: 0 18px 12px; }
+.cloud-login-card .cloud-insecure { margin: 10px 0 0; }
+.cloud-msg { margin: 4px 18px 12px; padding: 8px 12px; border: 1px solid transparent; border-radius: var(--r-sm); font-size: var(--fs-sm); }
+.cloud-msg-success { border-color: color-mix(in srgb, var(--ok) 24%, transparent); background: color-mix(in srgb, var(--ok) 9%, transparent); color: var(--ok); }
+.cloud-msg-error { border-color: color-mix(in srgb, var(--danger) 26%, transparent); background: color-mix(in srgb, var(--danger) 9%, transparent); color: var(--danger); }
+.cloud-note { margin: 0 18px 14px; color: var(--text-3); font-size: var(--fs-sm); }
+.log-row > .tag { justify-self: end; }
+
+/* 云端中心：登录是按需入口，内容用同一套面板和状态色承接网页能力 */
+.cloud-entry[aria-current="page"] { color: var(--accent-ink); background: var(--accent-soft); }
+.cloud-center-head { align-items: flex-start; }
+.cloud-center-head p { margin: 4px 0 0; color: var(--text-3); font-size: var(--fs-sm); }
+.cloud-center-actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.cloud-login-card {
+  width: min(470px, 100%);
+  margin: 34px auto 0;
+  padding: 28px;
+  text-align: center;
+  box-shadow: var(--shadow-panel);
+}
+.cloud-login-mark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 12px;
+  border-radius: 14px;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+.cloud-login-card h2 { margin: 0; font-size: var(--fs-lg); }
+.cloud-login-card > p { margin: 6px 0 20px; color: var(--text-3); font-size: var(--fs-sm); }
+.cloud-login-card form { display: grid; gap: 12px; text-align: start; }
+.cloud-login-field { display: grid; gap: 5px; color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; }
+.cloud-login-field input { width: 100%; }
+.cloud-login-card .hint { margin: 17px 0 0; text-align: start; }
+.cloud-server { display: block; overflow-wrap: anywhere; font-size: var(--fs-xs); }
+.cloud-access-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.cloud-access-actions .btn-primary { flex: 1; }
+.location-dialog {
+  width: min(480px, calc(100vw - 30px));
+  max-height: min(90vh, 720px);
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+  color: var(--text);
+  box-shadow: var(--shadow-panel);
+}
+.location-dialog::backdrop { background: rgba(18, 20, 24, .48); backdrop-filter: blur(2px); }
+.location-dialog .cloud-login-card { width: 100%; margin: 0; border: 0; box-shadow: none; }
+.location-dialog .cloud-login-card > p { line-height: 1.65; overflow-wrap: anywhere; }
+.location-dialog .cloud-error { margin: 0; }
+.confirm-dialog .cloud-login-card { text-align: start; }
+.confirm-dialog .cloud-login-card > p { margin: 6px 0 12px; }
+.confirm-list { display: grid; gap: 6px; margin: 6px 0 20px; padding-inline-start: 18px; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.55; }
+.quota-dialog .cloud-login-card > p { margin-bottom: 12px; }
+.quota-usage { display: grid; gap: 6px; margin: 0 0 14px; }
+.quota-usage span { color: var(--text-2); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.quota-usage strong { color: var(--text); }
+.quota-bar { height: 8px; overflow: hidden; border-radius: 999px; background: var(--surface-2); }
+.quota-bar i { display: block; height: 100%; border-radius: inherit; background: var(--warn, #d97706); }
+@media (prefers-reduced-motion: no-preference) {
+  .location-dialog[open] { animation: location-in 160ms var(--ease-out); }
+  @keyframes location-in { from { opacity: 0; transform: translateY(6px); } }
+}
+.cloud-account-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 15px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.cloud-account-strip > div { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-weight: 650; }
+.cloud-account-strip > span:not(.tag) { color: var(--text-3); }
+.cloud-account-strip .tag { margin-inline-start: auto; }
+.cloud-online-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.cloud-section-nav { display: flex; gap: 4px; margin: 18px 0 12px; overflow-x: auto; }
+.cloud-section-nav button {
+  padding: 7px 11px;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: var(--text-3);
+  background: transparent;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+.cloud-section-nav button:hover { color: var(--text); background: var(--surface-3); }
+.cloud-section-nav button[aria-selected="true"] { color: var(--accent-ink); background: var(--accent-soft); font-weight: 650; }
+.cloud-tab-panel:focus-visible { outline-offset: 4px; border-radius: var(--r-sm); }
+.cloud-stat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.cloud-stat { display: grid; gap: 5px; padding: 17px; }
+.cloud-stat > span { color: var(--text-3); font-size: var(--fs-sm); }
+.cloud-stat strong { color: var(--text); font-size: 28px; line-height: 1; font-variant-numeric: tabular-nums; }
+.cloud-stat small, .cloud-list-row small { color: var(--text-3); font-size: var(--fs-xs); }
+.cloud-list { overflow: hidden; box-shadow: var(--shadow-panel); }
+.cloud-list h2 { margin: 0; padding: 15px 17px 11px; font-size: var(--fs-base); }
+.cloud-list-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 62px; padding: 10px 17px; border-top: 1px solid var(--border-subtle); }
+.cloud-list-row > div { display: grid; gap: 3px; min-width: 0; }
+.cloud-list-row strong { overflow: hidden; color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+.tag-cloud, .tag-online { color: var(--ok); background: var(--ok-soft); }
+.cloud-center-empty { padding: 21px 17px; color: var(--text-3); font-size: var(--fs-sm); }
+.cloud-admin-note { display: flex; gap: 8px; align-items: center; margin-top: 12px; padding: 12px 15px; color: var(--text-3); font-size: var(--fs-sm); }
+.cloud-admin-note svg { flex: none; color: var(--accent-ink); }
+.cloud-admin-note .btn { margin-inline-start: auto; flex: none; }
+.cloud-admin { display: grid; gap: 12px; }
+.cloud-admin .cloud-msg { margin: 0; }
+.cloud-admin-panel { margin: 0; }
+.cloud-admin-nav { display: flex; gap: 4px; padding: 4px; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); }
+.cloud-admin-nav button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 7px; min-height: 34px; padding: 7px 12px; border: 0; border-radius: var(--r-sm); color: var(--text-3); background: transparent; font: inherit; font-size: var(--fs-sm); font-weight: 650; cursor: pointer; }
+.cloud-admin-nav button:hover { color: var(--text); background: var(--surface-1); }
+.cloud-admin-nav button[aria-selected="true"] { color: var(--accent-ink); background: var(--surface-1); box-shadow: var(--shadow-sm); }
+.cloud-admin-nav button span { display: inline-grid; min-width: 19px; height: 19px; place-items: center; padding: 0 5px; border-radius: 99px; color: var(--text-3); background: var(--surface-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.cloud-admin-section-head,.cloud-admin-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.cloud-admin-section-head { padding: 3px 2px 1px; }
+.cloud-admin-section-head h2,.cloud-admin-panel-head h2 { margin: 0; color: var(--text); font-size: clamp(19px, 2.2vw, 25px); letter-spacing: -.02em; }
+.cloud-admin-section-head p:last-child,.cloud-admin-panel-head p:last-child { margin: 5px 0 0; color: var(--text-3); font-size: var(--fs-sm); }
+.cloud-admin-eyebrow { margin: 0 0 4px; color: var(--accent-ink); font-size: 11px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; }
+.cloud-admin-panel-head { padding: 15px 17px 11px; }
+.cloud-admin-panel-head .btn { flex: none; margin-top: 2px; }
+.cloud-admin-subhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.cloud-admin-subhead h3 { margin-bottom: 3px; }
+.cloud-admin-subhead p { margin: 0; }
+.cloud-admin-subhead > b { color: var(--accent-ink); font-size: var(--fs-sm); white-space: nowrap; }
+.cloud-admin-subhead > b small { color: var(--text-3); font-size: var(--fs-xs); font-weight: 500; }
+.cloud-admin-list-tools { display: flex; align-items: end; justify-content: space-between; gap: 12px; padding: 2px 17px 12px; flex-wrap: wrap; }
+.cloud-admin-search { display: grid; gap: 4px; width: min(100%, 340px); color: var(--text-3); font-size: var(--fs-xs); font-weight: 650; }
+.cloud-admin-search input { width: 100%; }
+.cloud-admin-count { padding-bottom: 8px; color: var(--text-3); font-size: var(--fs-xs); white-space: nowrap; }
+.cloud-admin-platform { display: grid; gap: 12px; }
+.cloud-admin-platform > .cloud-admin-panel { margin: 0; }
+.cloud-admin-kpis article.is-primary { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-soft); }
+.cloud-admin-kpis article.is-danger { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); background: var(--danger-soft); }
+.cloud-admin-kpis article.is-quiet { background: var(--surface-2); }
+.cloud-admin-overview { display: grid; gap: 12px; }
+.cloud-admin-kpis { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; }
+.cloud-admin-kpis article { display: grid; gap: 5px; min-width: 0; padding: 13px 15px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-1); }
+.cloud-admin-kpis strong { overflow: hidden; color: var(--text); font-size: clamp(19px,2vw,26px); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.cloud-admin-kpis span { color: var(--text-3); font-size: var(--fs-xs); }
+.cloud-admin-trends { display: grid; grid-template-columns: minmax(0,1.2fr) minmax(220px,.8fr); gap: 12px; }
+.cloud-admin-trends > section,.cloud-admin-trends > aside { min-width: 0; padding: 15px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-1); }
+.cloud-admin-trends h3 { margin: 0 0 10px; font-size: var(--fs-sm); }
+.cloud-admin-trends p { margin: 7px 0; color: var(--text-2); font-size: var(--fs-sm); }
+.cloud-admin-trends small { color: var(--text-3); font-size: var(--fs-xs); }
+.cloud-admin-trend-row { display: grid; grid-template-columns: 42px minmax(20px,1fr) 28px; align-items: center; gap: 8px; min-height: 18px; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.cloud-admin-trend-row i { display: block; overflow: hidden; height: 7px; border-radius: 9px; background: var(--surface-2); }
+.cloud-admin-trend-row b { display: block; min-width: 2px; height: 100%; border-radius: inherit; background: var(--accent); }
+.cloud-admin-workers { padding: 14px 15px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-1); }
+.cloud-admin-workers h3 { margin: 0 0 8px; font-size: var(--fs-sm); }
+.cloud-admin-workers > div { display: grid; grid-template-columns: 9px 1fr auto; align-items: center; gap: 5px 9px; padding: 7px 0; border-top: 1px solid var(--border-subtle); font-size: var(--fs-sm); }
+.cloud-admin-workers > div:first-of-type { border-top: 0; }
+.cloud-admin-workers small { grid-column: 2/-1; color: var(--text-3); font-size: var(--fs-xs); }
+.cloud-worker-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+.cloud-worker-dot.is-up { background: var(--ok); }
+@media (max-width:640px) {
+  .cloud-admin-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .cloud-admin-trends { grid-template-columns: minmax(0,1fr); }
+}
+.cloud-admin-invite { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 0 17px 14px; }
+.cloud-admin-code { display: grid; gap: 4px; min-width: 0; flex: 1 1 260px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: var(--r-sm); background: var(--surface-2); }
+.cloud-admin-code strong { font-family: var(--font-mono); font-size: 18px; letter-spacing: 1px; }
+.cloud-admin-code code { color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.cloud-admin-code .btn { justify-self: start; }
+.cloud-admin-hint { margin: 0; padding: 0 17px 10px; color: var(--text-3); font-size: var(--fs-sm); }
+.cloud-admin-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; padding: 12px 17px 14px; border-top: 1px solid var(--border-subtle); }
+.cloud-admin-panel > .cloud-admin-hint + .cloud-admin-form { border-top: 0; padding-top: 4px; }
+.cloud-admin-form label { display: grid; gap: 4px; flex: 1 1 150px; min-width: 0; color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; }
+.cloud-admin-form input, .cloud-admin-form select { width: 100%; min-width: 0; }
+.cloud-admin-form > .btn { flex: none; }
+@media (max-width: 650px) {
+  .cloud-admin { gap: 10px; }
+  .cloud-admin-form label { flex-basis: 100%; }
+}
+
+@media (max-width: 650px) {
+  .cloud-login-card { margin-top: 20px; padding: 21px; }
+  .cloud-account-strip { align-items: flex-start; flex-wrap: wrap; }
+  .cloud-account-strip .tag { margin-inline-start: 0; }
+  .cloud-stat-grid { grid-template-columns: 1fr; }
+}
+
+.setting-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 15px;
+  min-height: 75px;
+  padding: 14px 18px;
+}
+.setting-row + .setting-row { border-top: 1px solid var(--border-subtle); }
+.setting-row label { color: var(--text); font-weight: 650; }
+.setting-row p { margin: 3px 0 0; color: var(--text-3); font-size: var(--fs-sm); }
+.setting-unit { display: flex; align-items: center; gap: 7px; color: var(--text-3); font-size: var(--fs-sm); }
+.setting-unit input { width: 84px; font-variant-numeric: tabular-nums; }
+
+.toast {
+  position: fixed;
+  right: 20px;
+  bottom: calc(var(--footer-height) + 12px);
+  /* 压在更新弹窗（900）与更新遮罩（1000）之上：更新出错时提示条得看得见 */
+  z-index: 1200;
+  max-width: min(470px, calc(100% - 40px));
+  padding: 9px 13px;
+  border-radius: var(--r-md);
+  background: var(--surface-elevated);
+  color: var(--text);
+  box-shadow: var(--shadow-float);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+/* 失败提示：暖色边框 + 左侧色条，和普通提示区分开 */
+.toast.toast-error {
+  border: 1px solid var(--danger-line);
+  border-left: 3px solid var(--danger);
+  background: color-mix(in srgb, var(--danger-soft) 45%, var(--surface-elevated));
+}
+.app-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 180px;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+
+.crash-screen { min-height: 100%; display: grid; place-items: center; padding: 24px; }
+.crash-card { width: min(560px, 100%); padding: 23px; border-radius: var(--r-lg); background: var(--surface-elevated); border: 1px solid var(--border); }
+.crash-card h1 { margin: 0 0 10px; font-size: var(--fs-xl); }
+.crash-lead, .crash-hint { color: var(--text-3); }
+.crash-detail {
+  font: var(--fs-sm)/1.6 var(--font-mono);
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-line);
+  border-radius: var(--r-md);
+  max-height: 180px;
+  padding: 10px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.crash-actions { display: flex; gap: 8px; }
+
+.btn-danger { background: var(--danger-soft); border-color: var(--danger-line); color: var(--danger); }
+.btn-danger:hover { border-color: var(--danger); }
+.link-btn { border: 0; padding: 0; background: transparent; color: var(--accent-ink); text-decoration: underline; }
+
+@media (max-width: 800px) {
+  :root { --gutter: 20px; }
+  .topbar-inner { gap: 8px; }
+  .workspace-nav button { padding-inline: 7px; }
+  .theme-switch button { padding-inline: 5px; }
+}
+
+@media (max-height: 640px) {
+  .topbar-inner { min-height: 50px; }
+  .workspace { padding-block-start: 15px; }
+  .page-head { margin-bottom: 12px; }
+  .list-section { margin-top: 16px; }
+  .task-head { min-height: 62px; padding-block: 7px; }
+}
+
+@media (max-width: 660px) {
+  :root { --gutter: 15px; }
+  .topbar-inner { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; padding-block: 7px 4px; }
+  .theme-switch { grid-column: 2; grid-row: 1; }
+  .workspace-nav { grid-column: 1 / -1; }
+  .workspace { padding-block-start: 18px; }
+  .task-head { grid-template-columns: minmax(0, 1fr) auto; row-gap: 7px; }
+  .task-column-head { display: none; }
+  .task-actions { grid-column: 2; grid-row: 1; }
+  .task-body { grid-template-columns: minmax(0, 1fr); }
+  .task-kind-picker, .checkin-form { grid-template-columns: minmax(0, 1fr); }
+  .account { grid-template-columns: minmax(0, 1fr) auto; row-gap: 8px; }
+  .account-controls { grid-column: 2; grid-row: 1; }
+  .account .inline-pwd { grid-column: 1 / -1; }
+  .log-head { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .log-head .muted { grid-column: 1 / 3; grid-row: 2; }
+  .log-head .log-user { grid-column: 1 / 3; grid-row: 2; }
+}
+
+@media (max-width: 480px) {
+  .page-head { flex-wrap: wrap; }
+  .add-form { grid-template-columns: minmax(0, 1fr); }
+  .footer-inner { flex-wrap: wrap; gap: 0; padding-block: 4px; }
+  .log-row { grid-template-columns: 16px minmax(0, 1fr) auto; }
+  .log-msg { grid-column: 2 / 4; grid-row: 2; }
+}
+
+/* ── 更新历史（设置页「关于」与更新弹框共用一套渲染） ── */
+
+/* 有没看过的更新说明时，导航项后缀一个小点。跟着文字走而不是绝对定位：
+   顶栏窄窗口会换行、按钮宽度也会变，角标贴边很容易被挤到字上 */
+.nav-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--danger);
+}
+
+.changelog { display: flex; flex-direction: column; gap: 10px; }
+.cl-entry {
+  padding: 11px 13px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+  line-height: 1.62;
+}
+.cl-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.cl-version {
+  padding: 1px 7px;
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+}
+.cl-date { color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.cl-latest {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: var(--r-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+.cl-summary { margin: 0 0 8px; color: var(--text-2); }
+.cl-group + .cl-group { margin-top: 8px; }
+.cl-group-title { margin: 0; color: var(--accent-ink); font-size: var(--fs-xs); font-weight: 650; }
+.cl-group ul { margin: 3px 0 0; padding-inline-start: 18px; }
+.cl-group li + li { margin-top: 3px; }
+.cl-more { align-self: flex-start; }
+.cl-empty { margin: 0; font-size: var(--fs-sm); }
+/* 设置页展开后自己滚，别把整页撑成一条长历史 */
+.cl-wrap { max-height: 340px; overflow: auto; padding: 0 18px 14px; }
+
+.about-toggle { display: inline-flex; align-items: center; gap: 5px; }
+.about-chevron { transition: transform var(--t-fast); }
+.about-chevron.is-open { transform: rotate(180deg); }
+
+/* 「关于」里的更新状态：药丸 + 检查更新。颜色只取现有语义色，
+   与更新弹框里的提示同一套口径（ok / warn / danger）。 */
+.about-update { display: inline-flex; align-items: center; gap: 10px; margin-top: 6px; }
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  line-height: 1.7;
+}
+button.status-pill { cursor: pointer; transition: border-color var(--t-fast), background var(--t-fast); }
+button.status-pill:hover { border-color: var(--border-strong); }
+.status-pill.tone-ok { border-color: var(--ok); background: var(--ok-soft); color: var(--ok); }
+.status-pill.tone-warn { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn); }
+.status-pill.tone-danger { border-color: var(--danger-line); background: var(--danger-soft); color: var(--danger); }
+.status-pill.tone-progress { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); }
+.status-pill.tone-muted { color: var(--text-3); }
+
+/* 更新弹框里：跨版本时，被跳过的那几个版本接在本次说明下面 */
+.release-notes { margin-bottom: 12px; }
+.release-notes-more { margin: 12px 0 6px; color: var(--text-3); font-size: var(--fs-xs); }
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner, .update-bar.indeterminate { animation: none; }
+  .update-bar.indeterminate { width: 65%; opacity: .65; }
+  .workspace > section:not([hidden]) { animation: none; }
+  .btn, .icon-btn, .workspace-nav button, .theme-switch button, .track, .track::before, .update-bar, .task-kind-choice { transition: none; }
+}
+
+
+/* 会员中心样式：与设计稿 design-prototype/membership-flow/membership.css 同源，
+   已去掉设计稿演示条与占位样式；只用 src/tokens.css 的语义变量。 */
+
+/* 顶栏云端入口的未读角标 */
+.cloud-entry { position: relative; }
+.membership-unread {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: var(--r-pill);
+  background: var(--danger);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* 首发福利 / 通知横幅：在 notice-banner 的两列网格里把操作区放到第三列 */
+.notice-banner.membership-notice {
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: start;
+  margin: 0 0 12px;
+}
+.membership-notice .cloud-center-actions { align-self: start; flex-wrap: wrap; }
+.notice-banner.membership-notice .notice-banner-text > span { color: var(--text-2); line-height: 1.55; }
+
+/* ── 会员卡片 ── */
+.membership-card {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 15px 18px 13px;
+}
+.membership-card-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+}
+.membership-tier { display: flex; align-items: flex-start; gap: 11px; min-width: 0; }
+/* 36px 档位徽章方块由 tier-badge.css 的 .tier-emblem 提供（随档位换色换图标） */
+.membership-tier-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.membership-tier-line strong { color: var(--text-strong); font-size: var(--fs-lg); font-weight: 650; letter-spacing: -.01em; }
+.membership-tier-line > span:not(.secondary-badge) { color: var(--text-3); font-size: var(--fs-sm); }
+.membership-card p { margin: 3px 0 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+.membership-card .membership-source { color: var(--text-3); font-size: var(--fs-xs); }
+.membership-card-actions { display: flex; flex-wrap: wrap; gap: 7px; flex: none; }
+
+.membership-expiring {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.membership-expiring svg { flex: none; }
+.membership-expiring > span { flex: 1 1 240px; min-width: 0; color: var(--text-2); }
+.membership-expiring > .btn { flex: none; }
+
+.membership-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.membership-metric { display: grid; gap: 3px; min-width: 0; }
+.membership-metric span { color: var(--text-3); font-size: var(--fs-xs); }
+.membership-metric strong { color: var(--text); font-size: var(--fs-base); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+/* ── 累计成果（方案 §9.3） ── */
+.membership-achievements { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
+.membership-achievements-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.membership-achievements-head strong { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.membership-achievements-head span { color: var(--text-3); font-size: var(--fs-xs); }
+.membership-achievements .membership-metrics { padding-top: 0; border-top: 0; }
+.membership-card .membership-gift-source { color: var(--accent-ink); }
+
+.membership-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.membership-card-foot > span { display: inline-flex; align-items: center; gap: 5px; }
+.membership-card-foot svg { color: var(--ok); }
+.membership-card-links { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.membership-card-links .secondary-link { font-size: var(--fs-xs); }
+
+/* ── 套餐比较 ── */
+.membership-plans { margin-top: 12px; padding: 15px 18px 14px; }
+.membership-plans-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 18px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.membership-plans-head h2 { margin: 0; color: var(--text); font-size: var(--fs-base); font-weight: 650; }
+.membership-plans-head p { margin: 4px 0 0; color: var(--text-3); font-size: var(--fs-sm); line-height: 1.5; }
+.membership-plans-head .secondary-options small { font-size: 11px; font-weight: 500; color: inherit; opacity: .8; }
+
+.membership-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 9px;
+}
+.membership-plan {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 13px 11px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+}
+.membership-plan.is-featured {
+  border-color: var(--accent-line);
+  background: var(--surface-elevated);
+  box-shadow: 0 1px 2px rgba(54, 40, 21, .04);
+}
+.membership-plan.is-current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.membership-plan-flag {
+  position: absolute;
+  top: -9px;
+  right: 8px;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.membership-plan-flag.is-current { background: var(--accent-ink); color: var(--surface-1); }
+.membership-plan header h3 { margin: 0; color: var(--text-strong); font-size: var(--fs-base); font-weight: 650; letter-spacing: -.01em; }
+.membership-plan header h3 small { color: var(--text-3); font-size: 11px; font-weight: 500; }
+.membership-plan header p { margin: 3px 0 0; min-height: 30px; color: var(--text-3); font-size: 11px; line-height: 1.4; }
+.membership-price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 4px; margin-top: 6px; }
+.membership-price strong { color: var(--text-strong); font-size: 22px; font-weight: 650; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.membership-price span { color: var(--text-3); font-size: 11px; }
+.membership-price del { color: var(--text-3); font-size: 11px; }
+.membership-price-note { margin: 2px 0 8px; min-height: 16px; color: var(--text-3); font-size: 11px; }
+.membership-plan ul { display: grid; gap: 4px; margin: 0 0 11px; padding: 8px 0 0; border-top: 1px solid var(--border-subtle); list-style: none; }
+.membership-plan li { display: flex; align-items: flex-start; gap: 5px; color: var(--text-2); font-size: 11.5px; line-height: 1.45; }
+.membership-plan li svg { flex: none; margin-top: 1px; color: var(--ok); }
+.membership-plan > .btn { margin-top: auto; width: 100%; }
+
+.membership-plans-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 11px;
+  padding-top: 11px;
+  border-top: 1px solid var(--border-subtle);
+}
+.membership-plans-foot p { margin: 0; color: var(--text-3); font-size: var(--fs-xs); }
+.membership-plans-foot .secondary-link { font-size: var(--fs-xs); margin-inline-start: 6px; }
+.membership-faq { display: grid; gap: 9px; margin: 11px 0 0; padding: 11px 12px; border-radius: var(--r-md); background: var(--surface-2); }
+.membership-faq > div { display: grid; gap: 2px; }
+.membership-faq dt { color: var(--text); font-size: var(--fs-sm); font-weight: 600; }
+.membership-faq dd { margin: 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.55; }
+
+/* ── 额度用量 ── */
+.membership-usage { margin-top: 12px; padding: 14px 18px; }
+.membership-usage-head h2 { margin: 0; color: var(--text); font-size: var(--fs-base); font-weight: 650; }
+.membership-usage-head p { margin: 4px 0 10px; color: var(--text-3); font-size: var(--fs-sm); line-height: 1.5; }
+.membership-usage-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 22px; }
+.membership-usage-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(60px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.membership-usage-row > span { overflow-wrap: anywhere; }
+.membership-usage-row strong { color: var(--text); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.membership-usage-row strong.is-warn { color: var(--warn); }
+.membership-bar { height: 6px; border-radius: var(--r-pill); background: var(--surface-3); overflow: hidden; }
+.membership-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.membership-bar i.is-warn { background: var(--warn); }
+
+/* ── 订单表 ── */
+.membership-orders { margin-top: 12px; }
+.membership-orders .cloud-center-empty { padding: 0 17px 15px; }
+.membership-table-wrap { overflow-x: auto; padding: 0 17px 13px; }
+.membership-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.membership-table th {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-align: start;
+  white-space: nowrap;
+}
+.membership-table td { padding: 9px 8px; border-top: 1px solid var(--border-subtle); color: var(--text-2); vertical-align: middle; }
+.membership-table td:first-child { white-space: nowrap; }
+.membership-table code { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--text-2); }
+.membership-table .tag { margin-inline-start: 6px; }
+.membership-row-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.membership-orders-note { margin: 0; padding: 0 17px 13px; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.55; }
+
+/* ── 升级提示条 ── */
+.membership-upgrade-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 13px 18px;
+}
+.membership-upgrade-hint strong { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.membership-upgrade-hint p { margin: 3px 0 0; color: var(--text-3); font-size: var(--fs-sm); line-height: 1.5; }
+.membership-upgrade-hint > div { min-width: 0; }
+
+/* ── 支付弹窗 ── */
+.membership-pay-dialog { width: min(640px, calc(100vw - 30px)); }
+.membership-pay { display: grid; }
+.membership-pay-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 18px 11px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.membership-pay-head h2 { margin: 0; color: var(--text-strong); font-size: var(--fs-lg); font-weight: 650; }
+.membership-pay-head p { margin: 3px 0 0; color: var(--text-3); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.membership-pay-body { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; padding: 15px 18px; }
+.membership-pay-qr {
+  display: grid;
+  place-items: center;
+  align-self: start;
+  width: 204px;
+  height: 204px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: #fff;
+}
+.membership-pay-info { display: grid; align-content: start; gap: 9px; min-width: 0; }
+.membership-amount {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+}
+.membership-amount > span { color: var(--text-2); font-size: var(--fs-xs); }
+.membership-amount strong { color: var(--text-strong); font-size: 27px; font-weight: 700; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.membership-amount .btn { margin-inline-start: auto; align-self: center; }
+.membership-pay-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.membership-pay-warn svg { flex: none; margin-top: 1px; color: var(--warn); }
+.membership-pay-info dl { display: grid; gap: 3px; margin: 0; }
+.membership-pay-info dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: var(--fs-xs); }
+.membership-pay-info dt { flex: none; color: var(--text-3); }
+.membership-pay-info dd { margin: 0; min-width: 0; color: var(--text-2); text-align: end; overflow-wrap: anywhere; }
+.membership-pay-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.membership-pay-status > div { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.membership-pay-status svg { flex: none; color: var(--accent-ink); }
+.membership-pay-timer { color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.membership-spin { animation: spin .9s linear infinite; }
+.membership-pay-foot { display: grid; gap: 9px; padding: 11px 18px 15px; border-top: 1px solid var(--border-subtle); }
+.membership-pay-foot p { margin: 0; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.5; }
+.membership-pay-foot .cloud-access-actions { margin-top: 0; }
+.membership-pay-claimed { margin: 0; color: var(--text-2); font-size: var(--fs-xs); line-height: 1.5; }
+.membership-pay-claimed strong { color: var(--text-strong); }
+.membership-claim-entry { justify-self: start; padding: 0; font-size: var(--fs-xs); }
+.membership-claim-panel {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+.membership-claim-head { display: grid; gap: 2px; }
+.membership-claim-head strong { color: var(--text-strong); font-size: var(--fs-sm); }
+.membership-claim-head span { color: var(--text-3); font-size: var(--fs-xs); line-height: 1.45; }
+.membership-claim-empty { margin: 0; color: var(--text-3); font-size: var(--fs-xs); }
+.membership-claim-empty svg { vertical-align: -2px; }
+.membership-claim-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.membership-claim-list label {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  cursor: pointer;
+}
+.membership-claim-list input { margin-top: 2px; }
+.membership-claim-credential {
+  display: grid;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.membership-claim-credential span { color: var(--text-strong); font-size: var(--fs-xs); }
+.membership-claim-credential input {
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  font-family: inherit;
+}
+.membership-claim-credential small { color: var(--text-3); font-size: var(--fs-xs); line-height: 1.45; }
+.membership-claim-note {
+  margin: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: var(--fs-xs);
+}
+
+
+/* ── 兑换弹窗 ── */
+.membership-redeem-dialog .cloud-login-card { text-align: start; }
+.membership-redeem-dialog .cloud-login-card > p { margin: 6px 0 14px; color: var(--text-2); line-height: 1.6; }
+.membership-redeem-dialog .cloud-login-card form { gap: 10px; }
+.membership-redeem-dialog .cloud-error { margin: 0; }
+.membership-redeem-dialog .hint { margin: 0; line-height: 1.5; }
+.membership-redeem-preview { display: grid; gap: 1px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--border-subtle); overflow: hidden; }
+.membership-redeem-preview > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 9px 12px; background: var(--surface-1); }
+.membership-redeem-preview span { color: var(--text-3); font-size: var(--fs-xs); flex: none; }
+.membership-redeem-preview strong { color: var(--text); font-size: var(--fs-sm); font-weight: 600; text-align: end; overflow-wrap: anywhere; }
+.membership-redeem-preview > div:last-child strong { color: var(--accent-ink); }
+
+/* ── 通知记录弹窗 ── */
+.membership-notices-dialog { width: min(560px, calc(100vw - 30px)); }
+.membership-notice-card { text-align: start; }
+.membership-notice-card h2 { margin: 0; }
+.membership-notice-card > p:first-of-type { margin: 5px 0 13px; color: var(--text-3); font-size: var(--fs-sm); line-height: 1.55; }
+.membership-notice-list { display: grid; gap: 8px; max-height: min(46vh, 380px); margin: 0 0 14px; padding: 0; overflow: auto; list-style: none; }
+.membership-notice-list li { display: grid; gap: 4px; padding: 10px 11px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-1); }
+.membership-notice-list li.is-unread { border-color: var(--accent-line); background: var(--accent-soft); }
+.membership-notice-list li > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.membership-notice-list strong { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.membership-notice-list li > div span { color: var(--text-3); font-size: var(--fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.membership-notice-list p { margin: 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.55; }
+.membership-notice-card h3 { margin: 14px 0 7px; color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.membership-notice-card .membership-notice-list { max-height: min(24vh, 200px); }
+
+/* ── 到期保留项选择 ── */
+.membership-keep-list { display: grid; gap: 6px; margin: 0 0 14px; }
+.membership-keep-list label { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--r-sm); color: var(--text-2); font-size: var(--fs-sm); cursor: pointer; }
+.membership-keep-list input { width: auto; min-height: 0; }
+.membership-keep-list label:has(input:checked) { border-color: var(--accent-line); background: var(--accent-soft); }
+
+/* ── 管理端：会员 / 订单 / 兑换码 ── */
+.membership-admin-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
+.membership-admin-kpis > div { display: grid; gap: 2px; padding: 9px 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-1); }
+.membership-admin-kpis span { color: var(--text-3); font-size: var(--fs-xs); }
+.membership-admin-kpis strong { color: var(--text); font-size: var(--fs-base); font-weight: 650; font-variant-numeric: tabular-nums; }
+.membership-admin-note { margin: 0; padding: 0 17px 13px; color: var(--text-3); font-size: var(--fs-xs); line-height: 1.55; }
+.membership-unmatched { flex-wrap: wrap; }
+.membership-unmatched > div:first-child { flex: 1 1 260px; }
+.membership-unmatched-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: 0 1 auto; }
+.membership-inline-input { width: 150px; min-height: 30px; padding: 3px 8px; font-family: var(--font-mono); font-size: var(--fs-xs); }
+.membership-codes-box { margin: 0 17px 12px; padding: 11px 12px; border: 1px solid var(--accent-line); border-radius: var(--r-md); background: var(--accent-soft); }
+.membership-codes-box strong { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
+.membership-code-grid { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 6px; }
+.membership-code-grid code { padding: 3px 7px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-1); color: var(--text); font-family: var(--font-mono); font-size: var(--fs-sm); letter-spacing: .04em; }
+.membership-codes-box .hint { margin: 0; color: var(--text-2); }
+
+/* ── 窄窗口 ── */
+@media (max-width: 980px) {
+  .membership-plan-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .membership-plan-flag { top: -9px; }
+}
+@media (max-width: 800px) {
+  .membership-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .membership-usage-grid { grid-template-columns: minmax(0, 1fr); }
+  .membership-admin-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .notice-banner.membership-notice { grid-template-columns: 16px minmax(0, 1fr); }
+  .notice-banner.membership-notice .cloud-center-actions { grid-column: 2; }
+}
+@media (max-width: 720px) {
+  .membership-plan-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .membership-pay-body { grid-template-columns: minmax(0, 1fr); }
+  .membership-pay-qr { justify-self: center; }
+  .membership-card-actions { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .membership-spin { animation: none; }
+}
+
+.membership-expiring-actions { display: flex; flex-wrap: wrap; gap: 4px; flex: none; }
+.membership-usage-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warn-line);
+  border-radius: var(--r-sm);
+  background: var(--warn-soft);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.membership-usage-warn svg { flex: none; margin-top: 1px; color: var(--warn); }
+
+/* 会员信息未就绪 / 旧服务不支持时的占位 */
+.membership-placeholder {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 17px 18px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.membership-placeholder svg { flex: none; margin-top: 2px; color: var(--accent-ink); }
+
+/* 收款码图片未配置时的支付弹窗占位 */
+.membership-qr-missing {
+  display: grid;
+  place-items: center;
+  gap: 8px;
+  padding: 14px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+
+/* ── 到期降级与保留项 ── */
+.membership-downgrade .membership-keep-list { margin-bottom: 12px; }
+.membership-downgrade .membership-keep-list label[data-paused="1"] { color: var(--text-3); }
+.membership-downgrade .membership-usage-warn { margin-top: 10px; }
+
+/* ── 会员升级弹框（任务卡 / 新建任务里就地打开） ── */
+.location-dialog.membership-upgrade-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(920px, calc(100vw - 32px));
+  max-height: min(90vh, 840px);
+  overflow: hidden;
+}
+.membership-upgrade-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.membership-upgrade-head h2 { margin: 0; color: var(--text-strong); font-size: var(--fs-lg); font-weight: 650; }
+.membership-upgrade-head p { margin: 3px 0 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+.membership-upgrade-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 20px 18px; }
+.membership-upgrade-body .membership-card { margin-top: 12px; }
+@media (max-width: 720px) {
+  .location-dialog.membership-upgrade-dialog[open] { width: calc(100vw - 16px); max-height: 92vh; }
+  .membership-upgrade-head { padding: 13px 14px 10px; }
+  .membership-upgrade-body { padding: 0 12px 14px; }
+}
+
+
+/* 会员等级徽章：顶栏云端入口 / 会员卡 / 套餐比较共用的档位视觉语言。
+   阶梯原则（参考主流会员体系）：
+   - Starter 冷钢蓝平涂、无图标：入门档做减法，不抢戏；
+   - Plus 品牌琥珀平涂 + 皇冠描边：单色暖调，一眼是会员；
+   - Pro 金橙渐变 + 顶部内高光 + 宝石：双色起才有镀金感；
+   - Max 黑金石墨材质 + 星芒：最高购买档做材质不做加法；
+   - Legacy Pro / Legacy Invite 历史档：不参与尊贵阶梯，统一中性灰置灰，
+     徽标名称去掉 Legacy 前缀显示 Pro / 邀请版，只靠置灰区分；
+   - suspended 警示色「已暂停」：状态优先于档位。
+   每档用同一套变量（--tier-ink / --tier-bg / --tier-line / --tier-glow），
+   胶囊与 36px 徽章共用，换主题只覆盖变量。 */
+
+[data-tier="starter"] {
+  --tier-ink: #2c5d8c;
+  --tier-bg: #edf4fb;
+  --tier-line: #bcd0e6;
+  --tier-glow: none;
+}
+[data-tier="plus"] {
+  --tier-ink: var(--accent-ink);
+  --tier-bg: var(--accent-soft);
+  --tier-line: var(--accent-line);
+  --tier-glow: none;
+}
+[data-tier="pro"] {
+  --tier-ink: #45260a;
+  --tier-bg: linear-gradient(135deg, #ffedc4 0%, #f9c465 58%, #f2ae45 100%);
+  --tier-line: #c98a3f;
+  --tier-glow: inset 0 1px 0 rgba(255, 255, 255, 0.58);
+}
+[data-tier="max"] {
+  --tier-ink: #ffe0a3;
+  --tier-bg: linear-gradient(135deg, #46331d 0%, #1f1710 52%, #3a2b1b 100%);
+  --tier-line: #c9a35c;
+  --tier-glow: inset 0 1px 0 rgba(255, 226, 170, 0.24);
+}
+/* 历史档统一中性灰：不参与尊贵阶梯，只靠置灰与在售档位区分；Free 会员卡方块也用这套中性底 */
+[data-tier="legacy_pro"],
+[data-tier="legacy_invite"],
+[data-tier="free"] {
+  --tier-ink: var(--text-3);
+  --tier-bg: var(--surface-2);
+  --tier-line: #c9cdc6;
+  --tier-glow: none;
+}
+[data-tier="suspended"] {
+  --tier-ink: var(--warn);
+  --tier-bg: var(--warn-soft);
+  --tier-line: var(--warn-line);
+  --tier-glow: none;
+}
+
+:root[data-theme="dark"] [data-tier="starter"] {
+  --tier-ink: #a9cdf5;
+  --tier-bg: #223245;
+  --tier-line: #3a5576;
+}
+:root[data-theme="dark"] [data-tier="plus"] {
+  --tier-ink: #ffd391;
+  --tier-bg: #493720;
+  --tier-line: #886339;
+}
+:root[data-theme="dark"] [data-tier="pro"] {
+  --tier-ink: #fff0d0;
+  --tier-bg: linear-gradient(135deg, #8a5b28 0%, #6b4620 60%, #5a3a1a 100%);
+  --tier-line: #c1904c;
+  --tier-glow: inset 0 1px 0 rgba(255, 235, 200, 0.18);
+}
+:root[data-theme="dark"] [data-tier="max"] {
+  --tier-ink: #ffe3a8;
+  --tier-bg: linear-gradient(135deg, #4a3418 0%, #1f1710 55%, #33251a 100%);
+  --tier-line: #d4ae6a;
+  --tier-glow: inset 0 1px 0 rgba(255, 226, 170, 0.2);
+}
+
+:root[data-theme="dark"] [data-tier="legacy_pro"],
+:root[data-theme="dark"] [data-tier="legacy_invite"],
+:root[data-theme="dark"] [data-tier="free"] {
+  --tier-ink: var(--text-3);
+  --tier-bg: var(--surface-2);
+  --tier-line: #514c42;
+}
+
+/* 顶栏云端按钮上的档位胶囊 */
+.cloud-entry-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.cloud-tier {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  margin-left: 1px;
+  border: 1px solid var(--tier-line, transparent);
+  border-radius: var(--r-pill);
+  background: var(--tier-bg, transparent);
+  color: var(--tier-ink, var(--text-2));
+  box-shadow: var(--tier-glow, none);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .01em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.cloud-tier svg { flex: none; }
+/* 当前停在云端页时按钮底色是 accent-soft：平涂档改用 surface-1 底才分得开 */
+.cloud-entry[aria-current="page"] .cloud-tier[data-tier="starter"],
+.cloud-entry[aria-current="page"] .cloud-tier[data-tier="plus"] {
+  --tier-bg: var(--surface-1);
+}
+
+/* 窄窗口（< 980px）降级成零宽度的图标角标：不占顶栏布局宽度，不挤导航 */
+.cloud-tier-dot {
+  display: none;
+  position: absolute;
+  top: -4px;
+  right: -6px;
+  width: 11px;
+  height: 11px;
+  place-items: center;
+  border: 1.5px solid var(--tier-line, transparent);
+  border-radius: 50%;
+  background: var(--tier-bg, transparent);
+  color: var(--tier-ink, var(--text-2));
+  line-height: 1;
+}
+@media (max-width: 979px) {
+  .cloud-entry .cloud-tier { display: none; }
+  .cloud-entry .cloud-tier-dot { display: inline-grid; }
+}
+
+/* 会员卡等大尺寸场景共用的档位徽章方块 */
+.tier-emblem {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--tier-line, transparent);
+  border-radius: 11px;
+  background: var(--tier-bg, var(--accent-soft));
+  color: var(--tier-ink, var(--accent-ink));
+  box-shadow: var(--tier-glow, none);
+}
+
+/* 套餐比较：档位标题旁挂同款小胶囊（与顶栏同一套变量，换尺寸不换语言） */
+.membership-plan header h3 { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.membership-plan-tier { margin-left: 0; height: 17px; padding: 0 5px; }
+
+</style>
+<style>
+/* ── 仅设计稿使用的演示外壳，接入真实 UI 时不带 ── */
+.proto-page { max-width: 1180px; margin: 0 auto; padding: 34px 28px 72px; }
+.proto-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; margin-bottom: 6px; }
+.proto-kicker { margin: 0 0 6px; color: var(--accent-ink); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
+.proto-head h1 { margin: 0; color: var(--text-strong); font-size: 27px; font-weight: 680; letter-spacing: -.025em; line-height: 1.2; }
+.proto-lede { margin: 10px 0 0; max-width: 680px; color: var(--text-2); font-size: 14px; line-height: 1.65; }
+.proto-theme { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); flex: none; }
+.proto-theme button { min-height: 30px; padding: 4px 11px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-3); font-size: 12px; font-weight: 600; }
+.proto-theme button[aria-pressed="true"] { background: var(--surface-1); color: var(--text-strong); box-shadow: 0 1px 3px rgba(0, 0, 0, .08); }
+.proto-section { margin-top: 30px; padding-top: 24px; border-top: 1px solid var(--border-subtle); }
+.proto-section-head h2 { margin: 0; color: var(--text-strong); font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+.proto-section-head p { margin: 5px 0 0; color: var(--text-3); font-size: 13px; line-height: 1.6; max-width: 780px; }
+.proto-section-head code, .proto-lede code, .proto-notes code, .proto-rules code { font-family: var(--font-mono); font-size: .92em; color: var(--text-2); background: var(--surface-2); padding: 1px 5px; border-radius: 5px; }
+
+/* 档位阶梯 */
+.ladder { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
+.ladder-card { display: flex; flex-direction: column; gap: 10px; padding: 13px 12px 12px; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--surface-1); min-width: 0; }
+.ladder-stage { display: grid; place-items: center; height: 66px; border-radius: var(--r-sm); background: var(--chrome); border: 1px solid var(--border-subtle); }
+.ladder-top { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.ladder-name { min-width: 0; }
+.ladder-name strong { display: block; color: var(--text-strong); font-size: 13px; font-weight: 650; line-height: 1.25; }
+.ladder-name span { display: block; color: var(--text-3); font-size: 11.5px; line-height: 1.4; margin-top: 1px; }
+.ladder-meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.ladder-meta .tag { font-size: 10.5px; padding: 2px 6px; }
+.ladder-desc { margin: 0; color: var(--text-2); font-size: 11.5px; line-height: 1.55; }
+.ladder-stage .cloud-entry { pointer-events: none; }
+.ladder-tools { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin-top: 12px; color: var(--text-3); font-size: 12px; }
+.ladder-tools label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-2); }
+.ladder-tools input { accent-color: var(--accent-ink); }
+
+/* 场景与窗口 */
+.proto-scenarios { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.proto-scenarios button { min-height: 30px; padding: 4px 11px; border: 1px dashed var(--border-strong); border-radius: var(--r-pill); background: var(--surface-1); color: var(--text-2); font-size: 12px; font-weight: 600; transition: border-color var(--t-fast), background var(--t-fast), color var(--t-fast); }
+.proto-scenarios button:hover { border-color: var(--accent-line); color: var(--text-strong); }
+.proto-scenarios button[aria-pressed="true"] { border-style: solid; border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); }
+.proto-toggles { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0 14px; color: var(--text-2); font-size: 12px; }
+.proto-toggles label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.proto-toggles input { accent-color: var(--accent-ink); }
+.proto-window { border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--bg); box-shadow: var(--shadow-panel); }
+.proto-window-body { padding: 18px 20px 20px; }
+.proto-state { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--surface-1); }
+.proto-state-index { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-ink); font-size: 11px; font-weight: 700; }
+.proto-state strong { display: block; color: var(--text-strong); font-size: 13px; }
+.proto-state p { margin: 3px 0 0; color: var(--text-2); font-size: 12.5px; line-height: 1.6; }
+.proto-state-meta { margin: 7px 0 0; padding-top: 7px; border-top: 1px dashed var(--border-subtle); color: var(--text-3); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.proto-skip { margin: 12px 0 0; color: var(--text-3); font-size: 12px; }
+.proto-window .window-controls .win-btn { cursor: default; }
+
+/* 会员卡演示 */
+.membership-demo { display: grid; gap: 12px; margin-top: 14px; }
+.membership-demo .membership-card { margin-top: 0; }
+.membership-demo .membership-card-main { align-items: center; }
+
+/* 窄窗口 */
+.proto-scroll { overflow-x: auto; padding-bottom: 6px; margin-top: 14px; }
+.proto-frame { border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--bg); box-shadow: var(--shadow-panel); }
+/* 框宽 722：1px 边框两侧吃掉 2px，让内部可视宽度正好等于真实 720px 窗口 */
+.proto-narrow { width: 722px; }
+/* 复刻真实窗口 720px 宽时命中的媒体查询（base.css @880/@800 与 pages.css @800） */
+.proto-narrow .topbar-inner { gap: 8px; padding-inline: 20px; }
+.proto-narrow .workspace-nav button { padding: 0 7px; gap: 5px; }
+.proto-narrow .theme-switch button span { display: none; }
+.proto-narrow .theme-switch button { padding: 5px 5px; }
+.proto-narrow .window-controls .win-btn { cursor: default; }
+/* 复刻 max-width: 959px 的徽章降级（媒体查询看的是页面视口，不是这个 720px 小框） */
+.proto-narrow .cloud-entry .cloud-tier { display: none; }
+.proto-narrow .cloud-entry .cloud-tier-dot { display: inline-grid; }
+.proto-narrow-cap { display: flex; align-items: center; gap: 8px; margin: 14px 0 0; color: var(--text-3); font-size: 12px; }
+.proto-narrow-cap span:first-child { color: var(--text-2); font-weight: 600; }
+.proto-measure { margin: 8px 0 0; color: var(--text-2); font-size: 12.5px; line-height: 1.6; }
+.proto-measure[data-ok="false"] { color: var(--danger); font-weight: 600; }
+
+/* 规则表 */
+.proto-table-scroll { overflow-x: auto; margin-top: 14px; }
+.proto-rules { width: 100%; min-width: 720px; border-collapse: collapse; margin-top: 0; font-size: 12.5px; }
+.proto-rules th, .proto-rules td { padding: 9px 10px; border-bottom: 1px solid var(--border-subtle); text-align: left; vertical-align: middle; line-height: 1.55; }
+.proto-rules th { color: var(--text-3); font-size: 11.5px; font-weight: 650; white-space: nowrap; }
+.proto-rules td { color: var(--text-2); }
+.proto-rules td:first-child { color: var(--text-strong); font-weight: 550; white-space: nowrap; }
+.proto-rules td:nth-child(2) { white-space: nowrap; }
+
+/* 参考案例 */
+.proto-refs { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; margin-top: 14px; }
+.proto-ref { padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--surface-1); }
+.proto-ref strong { display: block; color: var(--text-strong); font-size: 12.5px; font-weight: 650; }
+.proto-ref p { margin: 4px 0 0; color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.proto-ref em { font-style: normal; color: var(--accent-ink); font-weight: 600; }
+
+.proto-notes { margin: 14px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; line-height: 1.75; }
+.proto-notes li + li { margin-top: 4px; }
+.proto-notes strong { color: var(--text-strong); font-weight: 600; }
+
+.proto-toast { position: fixed; left: 50%; bottom: 26px; z-index: 20; padding: 8px 14px; border-radius: var(--r-pill); background: var(--text-strong); color: var(--bg); font-size: 12.5px; font-weight: 600; box-shadow: var(--shadow-float); opacity: 0; pointer-events: none; transform: translate(-50%, 8px); transition: opacity var(--t-fast), transform var(--t-fast); }
+.proto-toast[data-show="true"] { opacity: 1; transform: translate(-50%, 0); }
+
+@media (max-width: 900px) { .ladder { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .ladder { grid-template-columns: minmax(0, 1fr); } .proto-page { padding: 22px 16px 44px; } .proto-head { flex-direction: column; } }
+</style>
+</head>
+<body class="proto-body">
+<div class="proto-page">
+  <header class="proto-head">
+    <div>
+      <p class="proto-kicker">TimerBox · 桌面端设计稿</p>
+      <h1>云端入口 · 会员等级徽章</h1>
+      <p class="proto-lede">在售档位用不同的颜色、材质和图标表达尊贵程度，从冷调平涂一路递进到黑金石墨；两个历史档不参与阶梯，统一中性灰置灰，徽标去掉 Legacy 前缀显示 Pro / 邀请版（中文与在售档的「轻享 / 个人 / 畅享 / 专业版」一致，比 Invite 更好懂）。档位徽章同时用在顶栏「云端」按钮、会员卡徽章方块与套餐比较里，形成同一套语言。点场景切状态，右上角切深色。</p>
+    </div>
+    <div class="proto-theme" role="group" aria-label="主题">
+      <button type="button" data-theme-btn="light" aria-pressed="true">浅色</button>
+      <button type="button" data-theme-btn="dark" aria-pressed="false">深色</button>
+    </div>
+  </header>
+
+  <section class="proto-section" aria-labelledby="ladder-title" style="border-top:0;margin-top:18px;padding-top:0">
+    <div class="proto-section-head">
+      <h2 id="ladder-title">A · 档位阶梯：每档一套颜色、材质与图标</h2>
+      <p>六个档位一张图看全：Starter 冷钢蓝平涂 → Plus 琥珀平涂加皇冠 → Pro 金橙渐变换宝石 → Max 黑金石墨加星芒；历史档 Legacy Pro / Legacy Invite 统一中性灰置灰、不参与阶梯，徽标分别显示 Pro / 邀请版。每张卡上面是缩到顶栏尺寸的云端按钮，下面是 36px 会员卡徽章方块与档位名。</p>
+    </div>
+    <div class="ladder" id="ladder"></div>
+    <div class="ladder-tools">
+      <label><input type="checkbox" id="ladder-unread"> 带未读红点</label>
+      <label><input type="checkbox" id="ladder-current"> 当前停在云端页</label>
+      <span>静态预览：这里不响应点击，按钮形态与下方实时顶栏一致。</span>
+    </div>
+  </section>
+
+  <section class="proto-section" aria-labelledby="live-title">
+    <div class="proto-section-head">
+      <h2 id="live-title">B · 实时顶栏预览</h2>
+      <p>徽章不可单独点击，整个「云端」按钮照旧进入云端中心；未读红点保留在最右。窗口宽度低于 980px 时，胶囊自动降级为叠在云图标右上角的角标（零宽占用），保证顶栏导航不被挤成两行。</p>
+    </div>
+    <div class="proto-scenarios" id="scenarios" role="group" aria-label="演示场景"></div>
+    <div class="proto-toggles">
+      <label><input type="checkbox" id="toggle-unread"> 有未读通知（红点）</label>
+      <label><input type="checkbox" id="toggle-current"> 当前正停在「云端」页</label>
+    </div>
+    <div class="proto-window" id="live-window">
+      <header class="topbar">
+        <div class="topbar-inner shell-width">
+          <div class="brand">
+            <img class="brand-mark" src="timerbox.svg" alt="">
+            <span>TimerBox</span>
+          </div>
+          <nav class="workspace-nav" aria-label="工作区">
+            <button type="button" aria-controls="view-plan">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><circle cx="16" cy="16" r="5"/><path d="M16 14v2l1.5 1.5"/></svg>
+              计划
+            </button>
+            <button type="button" aria-controls="view-accounts">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 21a8 8 0 0 0-16 0"/><circle cx="10" cy="8" r="5"/><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3"/></svg>
+              账号
+            </button>
+            <button type="button" aria-controls="view-logs">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+              执行日志
+            </button>
+            <button type="button" aria-controls="view-settings">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>
+              设置
+            </button>
+          </nav>
+          <div class="topbar-right">
+            <button type="button" class="btn btn-ghost btn-sm cloud-entry" id="live-cloud-entry" aria-controls="view-cloud" title="云端">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>云端
+            </button>
+            <div class="theme-switch" role="group" aria-label="界面主题" aria-hidden="true">
+              <button type="button" aria-pressed="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg><span>跟随</span></button>
+              <button type="button" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><span>浅色</span></button>
+              <button type="button" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg><span>深色</span></button>
+            </div>
+            <div class="window-controls" aria-hidden="true">
+              <span class="win-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></span>
+              <span class="win-btn"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/></svg></span>
+              <span class="win-btn win-close"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>
+            </div>
+          </div>
+        </div>
+      </header>
+      <div class="proto-window-body">
+        <div class="proto-state">
+          <span class="proto-state-index" id="state-index">1</span>
+          <div>
+            <strong id="state-title">—</strong>
+            <p id="state-desc">—</p>
+            <p class="proto-state-meta" id="state-meta">—</p>
+          </div>
+        </div>
+        <p class="proto-skip">（下方云端中心页面内容略——点「云端」始终进入云端中心，概览首屏就是会员卡。）</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="proto-section" aria-labelledby="card-title">
+    <div class="proto-section-head">
+      <h2 id="card-title">C · 延伸到会员卡与套餐比较</h2>
+      <p>同一套档位变量换尺寸即复用：会员卡左侧 36px 徽章方块随档位换色换图标（原来是所有档统一用强调色皇冠）；历史档统一中性灰置灰，卡内名称仍写全称「Legacy Pro（历史 Pro）」，只有顶栏徽标简写为 Pro / 邀请版。套餐比较里各档标题也挂同款小胶囊，用户上下对照时颜色和图标能直接对上。</p>
+    </div>
+    <div class="proto-toggles" style="margin-bottom:0">
+      <label><input type="checkbox" id="card-pro" checked> 演示 Pro 档的会员卡</label>
+      <label><input type="checkbox" id="card-legacy"> 再加一张历史 Pro 的会员卡</label>
+    </div>
+    <div class="membership-demo" id="membership-demo"></div>
+  </section>
+
+  <section class="proto-section" aria-labelledby="narrow-title">
+    <div class="proto-section-head">
+      <h2 id="narrow-title">D · 最小窗口 720px 压测</h2>
+      <p>窗口最小宽度 720px（<code>tauri.conf.json</code> 的 <code>minWidth</code>）。实现在 <code>max-width: 979px</code> 把胶囊降级成角标，因此这里仍是单行。历史档显示为 Pro / 邀请版后不再是最宽关键词，最宽组合（Starter / Pro / Max / 邀请版 等带未读 + 云端页）也不会挤换行。</p>
+    </div>
+    <p class="proto-narrow-cap"><span>720px 窗口（角标降级）</span><span>·</span><span>最宽档位：邀请版（原 Legacy Invite）+ 当前停在云端页（未读红点不叠加）</span></p>
+    <div class="proto-scroll">
+      <div class="proto-frame proto-narrow" id="narrow-frame">
+        <header class="topbar">
+          <div class="topbar-inner">
+            <div class="brand">
+              <img class="brand-mark" src="timerbox.svg" alt="">
+              <span>TimerBox</span>
+            </div>
+            <nav class="workspace-nav" aria-label="工作区（720px 演示）">
+              <button type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><circle cx="16" cy="16" r="5"/><path d="M16 14v2l1.5 1.5"/></svg>计划</button>
+              <button type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 21a8 8 0 0 0-16 0"/><circle cx="10" cy="8" r="5"/><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3"/></svg>账号</button>
+              <button type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>执行日志</button>
+              <button type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>设置</button>
+            </nav>
+            <div class="topbar-right">
+              <button type="button" class="btn btn-ghost btn-sm cloud-entry" id="narrow-cloud-entry" title="云端"></button>
+              <div class="theme-switch" role="group" aria-hidden="true">
+                <button type="button" aria-pressed="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg><span>跟随</span></button>
+                <button type="button" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><span>浅色</span></button>
+                <button type="button" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg><span>深色</span></button>
+              </div>
+              <div class="window-controls" aria-hidden="true">
+                <span class="win-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></span>
+                <span class="win-btn"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/></svg></span>
+                <span class="win-btn win-close"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>
+              </div>
+            </div>
+          </div>
+        </header>
+        <div class="proto-window-body">
+          <p class="proto-skip" style="margin-top:0">场景：邀请版（原 Legacy Invite）生效中 + 当前停在云端页。角标零宽占用，顶栏保持单行。</p>
+        </div>
+      </div>
+    </div>
+    <p class="proto-measure" id="narrow-measure">正在测量布局…</p>
+  </section>
+
+  <section class="proto-section" aria-labelledby="rules-title">
+    <div class="proto-section-head">
+      <h2 id="rules-title">E · 规则速查</h2>
+      <p>判定口径与会员卡 <code>MembershipPart</code> 的 <code>active</code> 一致：<code>tier !== "free" &amp;&amp; current_period_end &gt; now</code>；<code>suspended</code> 优先于档位。未登录、Free、已到期回落、旧服务端：不显示徽标。</p>
+    </div>
+    <div class="proto-table-scroll">
+      <table class="proto-rules">
+        <thead><tr><th>状态</th><th>顶栏显示（≥980px）</th><th>视觉</th><th>title / aria-label</th></tr></thead>
+        <tbody id="rules-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="proto-section" aria-labelledby="refs-title">
+    <div class="proto-section-head">
+      <h2 id="refs-title">F · 参考了什么</h2>
+      <p>主流会员体系设计等级感的通用手法：色相由冷到暖、饱和度与层次由少到多、造型由简到繁、质感由平涂到材质。TimerBox 是暖琥珀品牌，所以在售档位的高等级不再换花色，而是用金属 / 石墨这类“材质色”往上走；历史档不参与这套阶梯，一律中性灰置灰。</p>
+    </div>
+    <div class="proto-refs">
+      <div class="proto-ref"><strong>QQ 会员 / 大会员</strong><p>等级靠外显与铭牌设计区分：较低档用单色系（黄 / 红），最高档用 <em>炫彩渐变 + 皇冠 + 黑企鹅剪影</em>，并叠加动效再拉高一层。</p></div>
+      <div class="proto-ref"><strong>网易云音乐 黑胶 VIP / SVIP</strong><p>普通 VIP 与 SVIP 共用一套黑胶红，SVIP 靠 <em>专属勋章、专属装扮</em>区分，不靠把低档做灰。</p></div>
+      <div class="proto-ref"><strong>等级徽章设计三要素</strong><p>优设总结：颜色（冷→暖、低饱和→高饱和、单色→渐变）、造型（三角→多边形→加层次）、质感（平涂→渐变→金属 / 水晶）。</p></div>
+      <div class="proto-ref"><strong>Lockup 徽章体系</strong><p>差分用<em>点缀面积与形态递进</em>，不用灰色底板降级；最高档做材质不做加法，强调色只留一线，框退背景。</p></div>
+      <div class="proto-ref"><strong>会员卡片案例</strong><p>金 / 银 / 黑金 / 主色是会员常用色域；渐变模拟金属光影，金属卡加内高光与描边做厚度感。</p></div>
+    </div>
+  </section>
+
+  <section class="proto-section" aria-labelledby="notes-title">
+    <div class="proto-section-head">
+      <h2 id="notes-title">G · 实现口径与取舍</h2>
+    </div>
+    <ul class="proto-notes">
+      <li><strong>单一真相</strong>：抽纯函数 <code>membershipBadge(status, now)</code> 放在 <code>membershipModel.ts</code>，返回 <code>{ tier, label, icon, title }</code>；顶栏、会员卡徽章方块、套餐比较共用。在售档位按云端 <code>Tier::rank</code> 排：Starter &lt; Plus &lt; Pro &lt; Max。</li>
+      <li><strong>历史档只置灰</strong>：<code>legacy_pro</code> / <code>legacy_invite</code> 不参与尊贵阶梯，徽标文字去掉 Legacy 前缀显示 <code>Pro</code> / <code>邀请版</code>（与在售档的「轻享 / 个人 / 畅享 / 专业版」同一中文口径，用户一眼能懂），视觉统一中性灰（<code>--tier-bg: surface-2</code>、<code>--tier-ink: text-3</code>、无渐变无高光）且<b>不带图标</b>，会员卡与 title / aria-label 仍保留「历史 Pro / 历史邀请档」全称。</li>
+      <li><strong>窄窗口降级是实测算出来的</strong>：整胶囊入场时，Plus/Pro/Max 在 720–900px 都会把导航挤成两行（实测 900px 时右侧整组 412px，导航没有余量）；Legacy 档带未读时直到 970px 仍会换行。<code>max-width: 979px</code> 切零宽角标后，各档不再增加换行；≥980px 才显示文字胶囊。</li>
+      <li><strong>可访问性</strong>：档位靠文字 + 图标 + 颜色三重表达，不只靠颜色；有徽标时 <code>aria-label</code> 写全（含中文副名与到期日，到期 ≤7 天补「还剩 N 天」），角标降级时信息在 title / aria-label 里不丢。</li>
+      <li><strong>对比度</strong>：浅 / 深两套主题里每档文字对底色最差 5.16:1（深色 Pro 的渐变亮端）；历史档灰色标签用 <code>text-3</code> 对 <code>surface-2</code>，浅色 5.50:1、深色 6.92:1，均 ≥ WCAG AA 4.5:1。</li>
+      <li><strong>不改数据口径</strong>：只用 <code>cloud.dashboard?.membership</code>，旧服务端缺字段或未登录时不显示，不额外请求。</li>
+      <li><strong>不打扰</strong>：Free / 到期 / 未登录一律无徽标；顶栏不是广告位，升级引导留在限额现场（任务卡满额弹框、批量创建提示）与会员中心。</li>
+    </ul>
+  </section>
+</div>
+
+<div class="proto-toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  var ICN = {"crown":"<path d=\"M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z\"/><path d=\"M5 21h14\"/>","gem":"<path d=\"M10.5 3 8 9l4 13 4-13-2.5-6\"/><path d=\"M17 3a2 2 0 0 1 1.6.8l3 4a2 2 0 0 1 .013 2.382l-7.99 10.986a2 2 0 0 1-3.247 0l-7.99-10.986A2 2 0 0 1 2.4 7.8l2.998-3.997A2 2 0 0 1 7 3z\"/><path d=\"M2 9h20\"/>","sparkles":"<path d=\"M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z\"/><path d=\"M20 2v4\"/><path d=\"M22 4h-4\"/><circle cx=\"4\" cy=\"20\" r=\"2\"/>","shield":"<path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\"/>","cloud":"<path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z\"/>"};
+  var CLOUD_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICN.cloud + '</svg>';
+
+  function icon(name, size, sw) {
+    return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + (sw || 2.4) +
+      '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICN[name] + '</svg>';
+  }
+
+  // 档位阶梯：与云端 Tier::rank 对齐（Starter 1 < Plus 2 < Pro 3 < Legacy Pro 4 < Max 5 < Legacy Invite 6）
+  var TIERS = [
+    { id: "starter", tier: "starter", badge: "Starter", sub: "轻享版", icon: null, emblemIcon: "cloud", title: "会员方案：Starter（轻享版），有效期至 2027-01-20", desc: "冷钢蓝平涂、无图标：入门档做减法，不抢戏。" },
+    { id: "plus", tier: "plus", badge: "Plus", sub: "个人版", icon: "crown", emblemIcon: "crown", title: "会员方案：Plus（个人版），有效期至 2027-01-05", desc: "品牌琥珀平涂 + 皇冠描边：单色暖调，一眼是会员。" },
+    { id: "pro", tier: "pro", badge: "Pro", sub: "畅享版", icon: "gem", emblemIcon: "gem", title: "会员方案：Pro（畅享版），有效期至 2027-02-18", desc: "金橙渐变 + 顶部内高光 + 宝石：双色起才有镀金感。" },
+    { id: "legacy_pro", tier: "legacy_pro", badge: "Pro", sub: "历史 Pro", icon: null, emblemIcon: "cloud", title: "会员方案：Legacy Pro（历史 Pro），有效期至 2027-03-01", desc: "灰色标签显示 Pro（原 Legacy Pro）：不参与尊贵阶梯，去掉专属材质与图标，只置灰。" },
+    { id: "max", tier: "max", badge: "Max", sub: "专业版", icon: "sparkles", emblemIcon: "sparkles", title: "会员方案：Max（专业版），有效期至 2027-03-01", desc: "黑金石墨渐变 + 内高光 + 星芒：最高购买档做材质不做加法。" },
+    { id: "legacy_invite", tier: "legacy_invite", badge: "邀请版", sub: "历史邀请档", icon: null, emblemIcon: "cloud", title: "会员方案：Legacy Invite（历史邀请档），有效期至 2027-03-01", desc: "灰色标签显示「邀请版」（原 Legacy Invite）：不参与尊贵阶梯，去掉专属材质与图标，只置灰。" }
+  ];
+  var SUSPENDED = { id: "suspended", tier: "suspended", badge: "已暂停", sub: "", icon: null, title: "会员已暂停：Plus（个人版），剩余有效期保留至 2027-01-20，恢复后继续生效", desc: "暂停优先于档位：警示色「已暂停」，恢复后回到档位胶囊。" };
+  var NONE = { id: "none", tier: null, badge: null, icon: null, title: "云端", desc: "" };
+
+  var SCENES = [
+    { id: "anon", label: "未登录 / 旧服务端", view: NONE, desc: "没有会员数据：不显示徽标，按钮保持现状（云端未连接、旧服务端没有 membership 字段、或 dashboard 还没加载回来）。" },
+    { id: "free", label: "Free 免费版", view: NONE, desc: "免费用户不显示任何徽标：不把顶栏做成常驻广告位。升级引导留在云端中心会员卡和限额现场（任务卡名额已满弹框、新建任务批量创建提示）。" },
+    { id: "expired", label: "已到期回落 Free", view: NONE, desc: "到期后按 Free 处理，徽标消失；到期日与保留任务说明在云端中心会员卡里展示，不在顶栏重复提醒。" }
+  ];
+  TIERS.forEach(function (t) {
+    var isLegacy = t.id.indexOf("legacy_") === 0;
+    SCENES.push({ id: t.id, label: isLegacy ? (t.id === "legacy_pro" ? "Legacy Pro" : "Legacy Invite") + " · 显示 " + t.badge : t.badge + " " + t.sub, view: t, desc: t.desc });
+  });
+  SCENES.push({ id: "suspended", label: "会员已暂停", view: SUSPENDED, desc: SUSPENDED.desc });
+
+  var current = SCENES.find(function (s) { return s.id === "plus"; });
+
+  function renderEntry(btn, view, opts) {
+    opts = opts || {};
+    var html;
+    if (view.tier) {
+      var dotIcon = view.icon ? icon(view.icon, 7, 2.8) : "";
+      var badgeIcon = view.icon ? icon(view.icon, 10, view.id === "max" ? 2.5 : 2.7) : "";
+      html = '<span class="cloud-entry-icon">' + CLOUD_ICON +
+        '<span class="cloud-tier-dot" data-tier="' + view.tier + '" aria-hidden="true">' + dotIcon + '</span>' +
+        '</span>云端' +
+        '<span class="cloud-tier" data-tier="' + view.tier + '">' + badgeIcon + view.badge + '</span>';
+    } else {
+      html = CLOUD_ICON + "云端";
+    }
+    if (opts.unread) {
+      html += '<span class="membership-unread" aria-label="1 条未读通知" title="1 条未读通知">1</span>';
+    }
+    btn.innerHTML = html;
+    btn.title = view.tier ? view.title : "云端";
+    if (view.tier) btn.setAttribute("aria-label", "云端，" + view.title);
+    else btn.removeAttribute("aria-label");
+    if (opts.current) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  }
+
+  // ── A 档位阶梯 ──
+  var ladderEl = document.getElementById("ladder");
+  var ladderUnread = document.getElementById("ladder-unread");
+  var ladderCurrent = document.getElementById("ladder-current");
+  var ladderEntries = [];
+  TIERS.forEach(function (t) {
+    var card = document.createElement("div");
+    card.className = "ladder-card";
+    var stage = document.createElement("div");
+    stage.className = "ladder-stage";
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-ghost btn-sm cloud-entry";
+    btn.tabIndex = -1;
+    btn.setAttribute("aria-hidden", "true");
+    stage.appendChild(btn);
+    ladderEntries.push(btn);
+
+    var top = document.createElement("div");
+    top.className = "ladder-top";
+    var emblem = document.createElement("span");
+    emblem.className = "tier-emblem";
+    emblem.dataset.tier = t.tier;
+    emblem.innerHTML = icon(t.emblemIcon, 18, 2);
+    var name = document.createElement("div");
+    name.className = "ladder-name";
+    var strong = document.createElement("strong");
+    strong.textContent = t.badge;
+    var sub = document.createElement("span");
+    sub.textContent = t.sub;
+    name.appendChild(strong);
+    name.appendChild(sub);
+    top.appendChild(emblem);
+    top.appendChild(name);
+
+    var meta = document.createElement("div");
+    meta.className = "ladder-meta";
+    var chip = document.createElement("span");
+    chip.className = "cloud-tier";
+    chip.dataset.tier = t.tier;
+    chip.innerHTML = (t.icon ? icon(t.icon, 10, t.id === "max" ? 2.5 : 2.7) : "") + t.badge;
+    meta.appendChild(chip);
+
+    var desc = document.createElement("p");
+    desc.className = "ladder-desc";
+    desc.textContent = t.desc;
+
+    card.appendChild(stage);
+    card.appendChild(top);
+    card.appendChild(meta);
+    card.appendChild(desc);
+    ladderEl.appendChild(card);
+  });
+  function renderLadder() {
+    var unread = ladderUnread.checked, cur = ladderCurrent.checked;
+    TIERS.forEach(function (t, i) { renderEntry(ladderEntries[i], t, { unread: unread, current: cur }); });
+  }
+  ladderUnread.addEventListener("change", renderLadder);
+  ladderCurrent.addEventListener("change", renderLadder);
+
+  // ── B 场景 ──
+  var scenariosEl = document.getElementById("scenarios");
+  SCENES.forEach(function (s) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.textContent = s.label;
+    b.dataset.scene = s.id;
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", function () { current = s; renderLive(); });
+    scenariosEl.appendChild(b);
+  });
+  var liveEntry = document.getElementById("live-cloud-entry");
+  var unreadEl = document.getElementById("toggle-unread");
+  var currentEl = document.getElementById("toggle-current");
+
+  function renderLive() {
+    var unread = unreadEl.checked, isCurrent = currentEl.checked;
+    renderEntry(liveEntry, current.view, { unread: unread, current: isCurrent });
+    document.getElementById("state-title").textContent =
+      current.label + (unread ? " · 有未读通知" : "") + (isCurrent ? " · 当前在云端页" : "");
+    document.getElementById("state-desc").textContent = current.desc || current.view.desc;
+    var v = current.view;
+    document.getElementById("state-meta").textContent =
+      (v.tier ? 'title="' + v.title + '" · aria-label="云端，' + v.title + '"' : 'title="云端" · aria-label 无（读屏读作「云端」）') +
+      (isCurrent ? ' · aria-current="page"' : "");
+    Array.prototype.forEach.call(scenariosEl.querySelectorAll("button"), function (b) {
+      b.setAttribute("aria-pressed", b.dataset.scene === current.id ? "true" : "false");
+    });
+  }
+  unreadEl.addEventListener("change", renderLive);
+  currentEl.addEventListener("change", renderLive);
+  liveEntry.addEventListener("click", function () { showToast("设计稿：点击将进入云端中心（概览首屏是会员卡）"); });
+
+  // ── C 会员卡演示 ──
+  var demo = document.getElementById("membership-demo");
+  var cardPro = document.getElementById("card-pro");
+  var cardLegacy = document.getElementById("card-legacy");
+  function cardHtml(t) {
+    return '<section class="membership-card panel" aria-label="当前会员（设计稿演示）">' +
+        '<div class="membership-card-main">' +
+          '<div class="membership-tier">' +
+            '<span class="tier-emblem" data-tier="' + t.tier + '" aria-hidden="true">' + icon(t.emblemIcon, 18, 2) + '</span>' +
+            '<div>' +
+              '<div class="membership-tier-line">' +
+                '<strong>' + (t.id === "legacy_pro" ? "Legacy Pro" : t.badge) + '</strong>' +
+                '<span>' + t.sub + '</span>' +
+                '<span class="secondary-badge ok">生效中</span>' +
+              '</div>' +
+              '<p>到期时间 2027-02-18 · 还剩 59 天 · 到期不自动扣款</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="membership-card-actions">' +
+            '<span class="btn btn-ghost btn-sm" role="presentation">续费 / 升级</span>' +
+          '</div>' +
+        '</div>' +
+      '</section>';
+  }
+  function renderCardDemo() {
+    var list = [];
+    if (cardPro.checked) list.push(TIERS[2]);
+    if (cardLegacy.checked) list.push(TIERS[3]);
+    demo.innerHTML = list.map(cardHtml).join("");
+  }
+  cardPro.addEventListener("change", renderCardDemo);
+  cardLegacy.addEventListener("change", renderCardDemo);
+  renderCardDemo();
+
+  // ── E 规则表（用数据生成，避免手写图标占位出错） ──
+  var rulesBody = document.getElementById("rules-body");
+  function ruleRow(name, chipHtml, visual, aria, noneChip) {
+    var tr = document.createElement("tr");
+    var td1 = document.createElement("td");
+    td1.textContent = name;
+    var td2 = document.createElement("td");
+    td2.innerHTML = noneChip ? '<span style="color:var(--text-3)">无徽标</span>' : chipHtml;
+    var td3 = document.createElement("td");
+    td3.textContent = visual;
+    var td4 = document.createElement("td");
+    td4.innerHTML = "<code>" + aria + "</code>";
+    tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3); tr.appendChild(td4);
+    rulesBody.appendChild(tr);
+  }
+  function tierChip(t) {
+    return '<span class="cloud-tier" data-tier="' + t.tier + '">' + (t.icon ? icon(t.icon, 10, t.id === "max" ? 2.5 : 2.7) : "") + t.badge + '</span>';
+  }
+  ruleRow("Starter", tierChip(TIERS[0]), "冷钢蓝平涂，无图标：入门档做减法", "会员方案：Starter（轻享版），有效期至 …");
+  ruleRow("Plus", tierChip(TIERS[1]), "品牌琥珀平涂 + 皇冠描边", "会员方案：Plus（个人版），有效期至 …");
+  ruleRow("Pro", tierChip(TIERS[2]), "金橙渐变 + 顶部内高光 + 宝石", "会员方案：Pro（畅享版），有效期至 …");
+  ruleRow("Legacy Pro（显示 Pro）", tierChip(TIERS[3]), "中性灰置灰 + 无图标，徽标显示 Pro，与在售 Pro 同长；不参与尊贵阶梯", "会员方案：Legacy Pro（历史 Pro），有效期至 …");
+  ruleRow("Max", tierChip(TIERS[4]), "黑金石墨渐变 + 内高光 + 星芒，最高购买档做材质", "会员方案：Max（专业版），有效期至 …");
+  ruleRow("Legacy Invite（显示 邀请版）", tierChip(TIERS[5]), "中性灰置灰 + 无图标，徽标显示「邀请版」；不参与尊贵阶梯", "会员方案：Legacy Invite（历史邀请档），有效期至 …");
+  ruleRow("已暂停", '<span class="cloud-tier" data-tier="suspended">已暂停</span>', "警示色胶囊，状态优先于档位", "会员已暂停：Plus（个人版），剩余有效期保留至 …");
+  ruleRow("Free / 到期 / 未登录 / 旧服务端", "", "按钮保持现状", "云端（不加 aria-label）", true);
+  ruleRow("有未读通知", '<span style="color:var(--text-2)">徽标后保留现有红点</span>', "沿用 .membership-unread", "红点自身保持「N 条未读通知」");
+  ruleRow("窗口 < 980px", '<span style="color:var(--text-2)">零宽角标（叠在云图标右上角）</span>', "沿用档位配色与图标；Starter 无图标用圆点", "同档位 title / aria-label，信息不丢");
+
+  // ── D 720px 压测 ──
+  var narrowEntry = document.getElementById("narrow-cloud-entry");
+  renderEntry(narrowEntry, TIERS[5], { unread: false, current: true });
+  narrowEntry.addEventListener("click", function () { showToast("设计稿：点击将进入云端中心"); });
+
+  function measureNarrow() {
+    var frame = document.getElementById("narrow-frame");
+    var out = document.getElementById("narrow-measure");
+    var brand = frame.querySelector(".brand").getBoundingClientRect();
+    var nav = frame.querySelector(".workspace-nav").getBoundingClientRect();
+    var right = frame.querySelector(".topbar-right").getBoundingClientRect();
+    var fr = frame.getBoundingClientRect();
+    var gapL = Math.round(nav.left - brand.right);
+    var gapR = Math.round(right.left - nav.right);
+    var rows = Math.round(nav.height / 35);
+    var over = Math.max(0, Math.round(right.right - fr.right));
+    var ok = over === 0 && gapL >= 0 && gapR >= 0 && rows === 1;
+    out.dataset.ok = ok ? "true" : "false";
+    out.textContent = (ok ? "✓ 单行不溢出：" : "✗ 有问题：") +
+      "窗口内宽 " + Math.round(fr.width - 2) + "px（外框 722px 含 2px 边框，对齐真实 720 视口） · 品牌与导航间隙 " + gapL + "px · 导航与右侧间隙 " + gapR + "px · 导航行数 " + rows + " · 右侧整组宽 " + Math.round(right.width) + "px" +
+      (over > 0 ? " · 超出右缘 " + over + "px" : "") + "。";
+  }
+  measureNarrow();
+  window.addEventListener("resize", measureNarrow);
+
+  // ── 主题 ──
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    Array.prototype.forEach.call(document.querySelectorAll("[data-theme-btn]"), function (b) {
+      b.setAttribute("aria-pressed", b.dataset.themeBtn === theme ? "true" : "false");
+    });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll("[data-theme-btn]"), function (b) {
+    b.addEventListener("click", function () { setTheme(b.dataset.themeBtn); });
+  });
+
+  // ── toast ──
+  var toastEl = document.getElementById("toast");
+  var toastTimer;
+  function showToast(text) {
+    toastEl.textContent = text;
+    toastEl.dataset.show = "true";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.dataset.show = "false"; }, 1800);
+  }
+
+  renderLadder();
+  renderLive();
+})();
+</script>
+</body>
+</html>

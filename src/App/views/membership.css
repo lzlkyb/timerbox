@@ -41,16 +41,7 @@
   flex-wrap: wrap;
 }
 .membership-tier { display: flex; align-items: flex-start; gap: 11px; min-width: 0; }
-.membership-tier-badge {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-}
+/* 36px 档位徽章方块由 tier-badge.css 的 .tier-emblem 提供（随档位换色换图标） */
 .membership-tier-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
 .membership-tier-line strong { color: var(--text-strong); font-size: var(--fs-lg); font-weight: 650; letter-spacing: -.01em; }
 .membership-tier-line > span:not(.secondary-badge) { color: var(--text-3); font-size: var(--fs-sm); }
@@ -497,3 +488,29 @@
 .membership-downgrade .membership-keep-list { margin-bottom: 12px; }
 .membership-downgrade .membership-keep-list label[data-paused="1"] { color: var(--text-3); }
 .membership-downgrade .membership-usage-warn { margin-top: 10px; }
+
+/* ── 会员升级弹框（任务卡 / 新建任务里就地打开） ── */
+.location-dialog.membership-upgrade-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(920px, calc(100vw - 32px));
+  max-height: min(90vh, 840px);
+  overflow: hidden;
+}
+.membership-upgrade-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.membership-upgrade-head h2 { margin: 0; color: var(--text-strong); font-size: var(--fs-lg); font-weight: 650; }
+.membership-upgrade-head p { margin: 3px 0 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+.membership-upgrade-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 20px 18px; }
+.membership-upgrade-body .membership-card { margin-top: 12px; }
+@media (max-width: 720px) {
+  .location-dialog.membership-upgrade-dialog[open] { width: calc(100vw - 16px); max-height: 92vh; }
+  .membership-upgrade-head { padding: 13px 14px 10px; }
+  .membership-upgrade-body { padding: 0 12px 14px; }
+}

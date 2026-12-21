@@ -90,8 +90,10 @@ interface Props {
    */
   onSetCloud?: (task: TaskConfig, enabled: boolean) => Promise<void>;
   cloud?: CloudCtl;
-  /** 超额引导里跳云端中心（管理名额 / 升级会员） */
+  /** 超额引导里「管理名额」跳云端中心 */
   onViewCloud?: (task: TaskConfig) => void;
+  /** 超额引导里「升级会员」就地弹出会员升级弹框 */
+  onUpgrade?: (task: TaskConfig) => void;
   handingOff?: boolean;
   /** 删除已进入待确认态：按钮要显式变成「确认删除」，否则用户会重复误点 */
   removeArmed?: boolean;
@@ -123,6 +125,7 @@ export default function TaskCard({
   onSetCloud,
   cloud,
   onViewCloud,
+  onUpgrade,
   handingOff = false,
   removeArmed = false,
   onNotify,
@@ -797,6 +800,11 @@ export default function TaskCard({
             setLocationAction(null);
             onViewCloud?.(task);
           }}
+          onUpgrade={onUpgrade ? () => {
+            setQuota(null);
+            setLocationAction(null);
+            onUpgrade(task);
+          } : undefined}
         />
       )}
       {gapBlock && <BaseDialog className="task-gap-dialog" aria-label="距上次执行不足最小间隔" onDismiss={() => setGapBlock(null)} blocked={sending}>

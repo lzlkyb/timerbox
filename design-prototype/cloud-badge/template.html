@@ -1,0 +1,567 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TimerBox · 会员等级徽章设计稿</title>
+<style>/* __APP_CSS__ */</style>
+<style>
+/* ── 仅设计稿使用的演示外壳，接入真实 UI 时不带 ── */
+.proto-page { max-width: 1180px; margin: 0 auto; padding: 34px 28px 72px; }
+.proto-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; margin-bottom: 6px; }
+.proto-kicker { margin: 0 0 6px; color: var(--accent-ink); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
+.proto-head h1 { margin: 0; color: var(--text-strong); font-size: 27px; font-weight: 680; letter-spacing: -.025em; line-height: 1.2; }
+.proto-lede { margin: 10px 0 0; max-width: 680px; color: var(--text-2); font-size: 14px; line-height: 1.65; }
+.proto-theme { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); flex: none; }
+.proto-theme button { min-height: 30px; padding: 4px 11px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text-3); font-size: 12px; font-weight: 600; }
+.proto-theme button[aria-pressed="true"] { background: var(--surface-1); color: var(--text-strong); box-shadow: 0 1px 3px rgba(0, 0, 0, .08); }
+.proto-section { margin-top: 30px; padding-top: 24px; border-top: 1px solid var(--border-subtle); }
+.proto-section-head h2 { margin: 0; color: var(--text-strong); font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
+.proto-section-head p { margin: 5px 0 0; color: var(--text-3); font-size: 13px; line-height: 1.6; max-width: 780px; }
+.proto-section-head code, .proto-lede code, .proto-notes code, .proto-rules code { font-family: var(--font-mono); font-size: .92em; color: var(--text-2); background: var(--surface-2); padding: 1px 5px; border-radius: 5px; }
+
+/* 档位阶梯 */
+.ladder { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
+.ladder-card { display: flex; flex-direction: column; gap: 10px; padding: 13px 12px 12px; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--surface-1); min-width: 0; }
+.ladder-stage { display: grid; place-items: center; height: 66px; border-radius: var(--r-sm); background: var(--chrome); border: 1px solid var(--border-subtle); }
+.ladder-top { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.ladder-name { min-width: 0; }
+.ladder-name strong { display: block; color: var(--text-strong); font-size: 13px; font-weight: 650; line-height: 1.25; }
+.ladder-name span { display: block; color: var(--text-3); font-size: 11.5px; line-height: 1.4; margin-top: 1px; }
+.ladder-meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.ladder-meta .tag { font-size: 10.5px; padding: 2px 6px; }
+.ladder-desc { margin: 0; color: var(--text-2); font-size: 11.5px; line-height: 1.55; }
+.ladder-stage .cloud-entry { pointer-events: none; }
+.ladder-tools { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin-top: 12px; color: var(--text-3); font-size: 12px; }
+.ladder-tools label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--text-2); }
+.ladder-tools input { accent-color: var(--accent-ink); }
+
+/* 场景与窗口 */
+.proto-scenarios { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.proto-scenarios button { min-height: 30px; padding: 4px 11px; border: 1px dashed var(--border-strong); border-radius: var(--r-pill); background: var(--surface-1); color: var(--text-2); font-size: 12px; font-weight: 600; transition: border-color var(--t-fast), background var(--t-fast), color var(--t-fast); }
+.proto-scenarios button:hover { border-color: var(--accent-line); color: var(--text-strong); }
+.proto-scenarios button[aria-pressed="true"] { border-style: solid; border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); }
+.proto-toggles { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0 14px; color: var(--text-2); font-size: 12px; }
+.proto-toggles label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.proto-toggles input { accent-color: var(--accent-ink); }
+.proto-window { border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--bg); box-shadow: var(--shadow-panel); }
+.proto-window-body { padding: 18px 20px 20px; }
+.proto-state { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--surface-1); }
+.proto-state-index { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-ink); font-size: 11px; font-weight: 700; }
+.proto-state strong { display: block; color: var(--text-strong); font-size: 13px; }
+.proto-state p { margin: 3px 0 0; color: var(--text-2); font-size: 12.5px; line-height: 1.6; }
+.proto-state-meta { margin: 7px 0 0; padding-top: 7px; border-top: 1px dashed var(--border-subtle); color: var(--text-3); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.proto-skip { margin: 12px 0 0; color: var(--text-3); font-size: 12px; }
+.proto-window .window-controls .win-btn { cursor: default; }
+
+/* 会员卡演示 */
+.membership-demo { display: grid; gap: 12px; margin-top: 14px; }
+.membership-demo .membership-card { margin-top: 0; }
+.membership-demo .membership-card-main { align-items: center; }
+
+/* 窄窗口 */
+.proto-scroll { overflow-x: auto; padding-bottom: 6px; margin-top: 14px; }
+.proto-frame { border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--bg); box-shadow: var(--shadow-panel); }
+/* 框宽 722：1px 边框两侧吃掉 2px，让内部可视宽度正好等于真实 720px 窗口 */
+.proto-narrow { width: 722px; }
+/* 复刻真实窗口 720px 宽时命中的媒体查询（base.css @880/@800 与 pages.css @800） */
+.proto-narrow .topbar-inner { gap: 8px; padding-inline: 20px; }
+.proto-narrow .workspace-nav button { padding: 0 7px; gap: 5px; }
+.proto-narrow .theme-switch button span { display: none; }
+.proto-narrow .theme-switch button { padding: 5px 5px; }
+.proto-narrow .window-controls .win-btn { cursor: default; }
+/* 复刻 max-width: 959px 的徽章降级（媒体查询看的是页面视口，不是这个 720px 小框） */
+.proto-narrow .cloud-entry .cloud-tier { display: none; }
+.proto-narrow .cloud-entry .cloud-tier-dot { display: inline-grid; }
+.proto-narrow-cap { display: flex; align-items: center; gap: 8px; margin: 14px 0 0; color: var(--text-3); font-size: 12px; }
+.proto-narrow-cap span:first-child { color: var(--text-2); font-weight: 600; }
+.proto-measure { margin: 8px 0 0; color: var(--text-2); font-size: 12.5px; line-height: 1.6; }
+.proto-measure[data-ok="false"] { color: var(--danger); font-weight: 600; }
+
+/* 规则表 */
+.proto-table-scroll { overflow-x: auto; margin-top: 14px; }
+.proto-rules { width: 100%; min-width: 720px; border-collapse: collapse; margin-top: 0; font-size: 12.5px; }
+.proto-rules th, .proto-rules td { padding: 9px 10px; border-bottom: 1px solid var(--border-subtle); text-align: left; vertical-align: middle; line-height: 1.55; }
+.proto-rules th { color: var(--text-3); font-size: 11.5px; font-weight: 650; white-space: nowrap; }
+.proto-rules td { color: var(--text-2); }
+.proto-rules td:first-child { color: var(--text-strong); font-weight: 550; white-space: nowrap; }
+.proto-rules td:nth-child(2) { white-space: nowrap; }
+
+/* 参考案例 */
+.proto-refs { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px; margin-top: 14px; }
+.proto-ref { padding: 12px 14px; border: 1px solid var(--border-subtle); border-radius: var(--r-md); background: var(--surface-1); }
+.proto-ref strong { display: block; color: var(--text-strong); font-size: 12.5px; font-weight: 650; }
+.proto-ref p { margin: 4px 0 0; color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.proto-ref em { font-style: normal; color: var(--accent-ink); font-weight: 600; }
+
+.proto-notes { margin: 14px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; line-height: 1.75; }
+.proto-notes li + li { margin-top: 4px; }
+.proto-notes strong { color: var(--text-strong); font-weight: 600; }
+
+.proto-toast { position: fixed; left: 50%; bottom: 26px; z-index: 20; padding: 8px 14px; border-radius: var(--r-pill); background: var(--text-strong); color: var(--bg); font-size: 12.5px; font-weight: 600; box-shadow: var(--shadow-float); opacity: 0; pointer-events: none; transform: translate(-50%, 8px); transition: opacity var(--t-fast), transform var(--t-fast); }
+.proto-toast[data-show="true"] { opacity: 1; transform: translate(-50%, 0); }
+
+@media (max-width: 900px) { .ladder { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) { .ladder { grid-template-columns: minmax(0, 1fr); } .proto-page { padding: 22px 16px 44px; } .proto-head { flex-direction: column; } }
+</style>
+</head>
+<body class="proto-body">
+<div class="proto-page">
+  <header class="proto-head">
+    <div>
+      <p class="proto-kicker">TimerBox · 桌面端设计稿</p>
+      <h1>云端入口 · 会员等级徽章</h1>
+      <p class="proto-lede">在售档位用不同的颜色、材质和图标表达尊贵程度，从冷调平涂一路递进到黑金石墨；两个历史档不参与阶梯，统一中性灰置灰，徽标去掉 Legacy 前缀显示 Pro / 邀请版（中文与在售档的「轻享 / 个人 / 畅享 / 专业版」一致，比 Invite 更好懂）。档位徽章同时用在顶栏「云端」按钮、会员卡徽章方块与套餐比较里，形成同一套语言。点场景切状态，右上角切深色。</p>
+    </div>
+    <div class="proto-theme" role="group" aria-label="主题">
+      <button type="button" data-theme-btn="light" aria-pressed="true">浅色</button>
+      <button type="button" data-theme-btn="dark" aria-pressed="false">深色</button>
+    </div>
+  </header>
+
+  <section class="proto-section" aria-labelledby="ladder-title" style="border-top:0;margin-top:18px;padding-top:0">
+    <div class="proto-section-head">
+      <h2 id="ladder-title">A · 档位阶梯：每档一套颜色、材质与图标</h2>
+      <p>六个档位一张图看全：Starter 冷钢蓝平涂 → Plus 琥珀平涂加皇冠 → Pro 金橙渐变换宝石 → Max 黑金石墨加星芒；历史档 Legacy Pro / Legacy Invite 统一中性灰置灰、不参与阶梯，徽标分别显示 Pro / 邀请版。每张卡上面是缩到顶栏尺寸的云端按钮，下面是 36px 会员卡徽章方块与档位名。</p>
+    </div>
+    <div class="ladder" id="ladder"></div>
+    <div class="ladder-tools">
+      <label><input type="checkbox" id="ladder-unread"> 带未读红点</label>
+      <label><input type="checkbox" id="ladder-current"> 当前停在云端页</label>
+      <span>静态预览：这里不响应点击，按钮形态与下方实时顶栏一致。</span>
+    </div>
+  </section>
+
+  <section class="proto-section" aria-labelledby="live-title">
+    <div class="proto-section-head">
+      <h2 id="live-title">B · 实时顶栏预览</h2>
+      <p>徽章不可单独点击，整个「云端」按钮照旧进入云端中心；未读红点保留在最右。窗口宽度低于 980px 时，胶囊自动降级为叠在云图标右上角的角标（零宽占用），保证顶栏导航不被挤成两行。</p>
+    </div>
+    <div class="proto-scenarios" id="scenarios" role="group" aria-label="演示场景"></div>
+    <div class="proto-toggles">
+      <label><input type="checkbox" id="toggle-unread"> 有未读通知（红点）</label>
+      <label><input type="checkbox" id="toggle-current"> 当前正停在「云端」页</label>
+    </div>
+    <div class="proto-window" id="live-window">
+      <header class="topbar">
+        <div class="topbar-inner shell-width">
+          <div class="brand">
+            <img class="brand-mark" src="timerbox.svg" alt="">
+            <span>TimerBox</span>
+          </div>
+          <nav class="workspace-nav" aria-label="工作区">
+            <button type="button" aria-controls="view-plan">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><circle cx="16" cy="16" r="5"/><path d="M16 14v2l1.5 1.5"/></svg>
+              计划
+            </button>
+            <button type="button" aria-controls="view-accounts">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 21a8 8 0 0 0-16 0"/><circle cx="10" cy="8" r="5"/><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3"/></svg>
+              账号
+            </button>
+            <button type="button" aria-controls="view-logs">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+              执行日志
+            </button>
+            <button type="button" aria-controls="view-settings">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>
+              设置
+            </button>
+          </nav>
+          <div class="topbar-right">
+            <button type="button" class="btn btn-ghost btn-sm cloud-entry" id="live-cloud-entry" aria-controls="view-cloud" title="云端">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>云端
+            </button>
+            <div class="theme-switch" role="group" aria-label="界面主题" aria-hidden="true">
+              <button type="button" aria-pressed="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg><span>跟随</span></button>
+              <button type="button" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><span>浅色</span></button>
+              <button type="button" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg><span>深色</span></button>
+            </div>
+            <div class="window-controls" aria-hidden="true">
+              <span class="win-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></span>
+              <span class="win-btn"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/></svg></span>
+              <span class="win-btn win-close"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>
+            </div>
+          </div>
+        </div>
+      </header>
+      <div class="proto-window-body">
+        <div class="proto-state">
+          <span class="proto-state-index" id="state-index">1</span>
+          <div>
+            <strong id="state-title">—</strong>
+            <p id="state-desc">—</p>
+            <p class="proto-state-meta" id="state-meta">—</p>
+          </div>
+        </div>
+        <p class="proto-skip">（下方云端中心页面内容略——点「云端」始终进入云端中心，概览首屏就是会员卡。）</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="proto-section" aria-labelledby="card-title">
+    <div class="proto-section-head">
+      <h2 id="card-title">C · 延伸到会员卡与套餐比较</h2>
+      <p>同一套档位变量换尺寸即复用：会员卡左侧 36px 徽章方块随档位换色换图标（原来是所有档统一用强调色皇冠）；历史档统一中性灰置灰，卡内名称仍写全称「Legacy Pro（历史 Pro）」，只有顶栏徽标简写为 Pro / 邀请版。套餐比较里各档标题也挂同款小胶囊，用户上下对照时颜色和图标能直接对上。</p>
+    </div>
+    <div class="proto-toggles" style="margin-bottom:0">
+      <label><input type="checkbox" id="card-pro" checked> 演示 Pro 档的会员卡</label>
+      <label><input type="checkbox" id="card-legacy"> 再加一张历史 Pro 的会员卡</label>
+    </div>
+    <div class="membership-demo" id="membership-demo"></div>
+  </section>
+
+  <section class="proto-section" aria-labelledby="narrow-title">
+    <div class="proto-section-head">
+      <h2 id="narrow-title">D · 最小窗口 720px 压测</h2>
+      <p>窗口最小宽度 720px（<code>tauri.conf.json</code> 的 <code>minWidth</code>）。实现在 <code>max-width: 979px</code> 把胶囊降级成角标，因此这里仍是单行。历史档显示为 Pro / 邀请版后不再是最宽关键词，最宽组合（Starter / Pro / Max / 邀请版 等带未读 + 云端页）也不会挤换行。</p>
+    </div>
+    <p class="proto-narrow-cap"><span>720px 窗口（角标降级）</span><span>·</span><span>最宽档位：邀请版（原 Legacy Invite）+ 当前停在云端页（未读红点不叠加）</span></p>
+    <div class="proto-scroll">
+      <div class="proto-frame proto-narrow" id="narrow-frame">
+        <header class="topbar">
+          <div class="topbar-inner">
+            <div class="brand">
+              <img class="brand-mark" src="timerbox.svg" alt="">
+              <span>TimerBox</span>
+            </div>
+            <nav class="workspace-nav" aria-label="工作区（720px 演示）">
+              <button type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><circle cx="16" cy="16" r="5"/><path d="M16 14v2l1.5 1.5"/></svg>计划</button>
+              <button type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 21a8 8 0 0 0-16 0"/><circle cx="10" cy="8" r="5"/><path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3"/></svg>账号</button>
+              <button type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>执行日志</button>
+              <button type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>设置</button>
+            </nav>
+            <div class="topbar-right">
+              <button type="button" class="btn btn-ghost btn-sm cloud-entry" id="narrow-cloud-entry" title="云端"></button>
+              <div class="theme-switch" role="group" aria-hidden="true">
+                <button type="button" aria-pressed="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg><span>跟随</span></button>
+                <button type="button" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg><span>浅色</span></button>
+                <button type="button" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg><span>深色</span></button>
+              </div>
+              <div class="window-controls" aria-hidden="true">
+                <span class="win-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></span>
+                <span class="win-btn"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/></svg></span>
+                <span class="win-btn win-close"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span>
+              </div>
+            </div>
+          </div>
+        </header>
+        <div class="proto-window-body">
+          <p class="proto-skip" style="margin-top:0">场景：邀请版（原 Legacy Invite）生效中 + 当前停在云端页。角标零宽占用，顶栏保持单行。</p>
+        </div>
+      </div>
+    </div>
+    <p class="proto-measure" id="narrow-measure">正在测量布局…</p>
+  </section>
+
+  <section class="proto-section" aria-labelledby="rules-title">
+    <div class="proto-section-head">
+      <h2 id="rules-title">E · 规则速查</h2>
+      <p>判定口径与会员卡 <code>MembershipPart</code> 的 <code>active</code> 一致：<code>tier !== "free" &amp;&amp; current_period_end &gt; now</code>；<code>suspended</code> 优先于档位。未登录、Free、已到期回落、旧服务端：不显示徽标。</p>
+    </div>
+    <div class="proto-table-scroll">
+      <table class="proto-rules">
+        <thead><tr><th>状态</th><th>顶栏显示（≥980px）</th><th>视觉</th><th>title / aria-label</th></tr></thead>
+        <tbody id="rules-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="proto-section" aria-labelledby="refs-title">
+    <div class="proto-section-head">
+      <h2 id="refs-title">F · 参考了什么</h2>
+      <p>主流会员体系设计等级感的通用手法：色相由冷到暖、饱和度与层次由少到多、造型由简到繁、质感由平涂到材质。TimerBox 是暖琥珀品牌，所以在售档位的高等级不再换花色，而是用金属 / 石墨这类“材质色”往上走；历史档不参与这套阶梯，一律中性灰置灰。</p>
+    </div>
+    <div class="proto-refs">
+      <div class="proto-ref"><strong>QQ 会员 / 大会员</strong><p>等级靠外显与铭牌设计区分：较低档用单色系（黄 / 红），最高档用 <em>炫彩渐变 + 皇冠 + 黑企鹅剪影</em>，并叠加动效再拉高一层。</p></div>
+      <div class="proto-ref"><strong>网易云音乐 黑胶 VIP / SVIP</strong><p>普通 VIP 与 SVIP 共用一套黑胶红，SVIP 靠 <em>专属勋章、专属装扮</em>区分，不靠把低档做灰。</p></div>
+      <div class="proto-ref"><strong>等级徽章设计三要素</strong><p>优设总结：颜色（冷→暖、低饱和→高饱和、单色→渐变）、造型（三角→多边形→加层次）、质感（平涂→渐变→金属 / 水晶）。</p></div>
+      <div class="proto-ref"><strong>Lockup 徽章体系</strong><p>差分用<em>点缀面积与形态递进</em>，不用灰色底板降级；最高档做材质不做加法，强调色只留一线，框退背景。</p></div>
+      <div class="proto-ref"><strong>会员卡片案例</strong><p>金 / 银 / 黑金 / 主色是会员常用色域；渐变模拟金属光影，金属卡加内高光与描边做厚度感。</p></div>
+    </div>
+  </section>
+
+  <section class="proto-section" aria-labelledby="notes-title">
+    <div class="proto-section-head">
+      <h2 id="notes-title">G · 实现口径与取舍</h2>
+    </div>
+    <ul class="proto-notes">
+      <li><strong>单一真相</strong>：抽纯函数 <code>membershipBadge(status, now)</code> 放在 <code>membershipModel.ts</code>，返回 <code>{ tier, label, icon, title }</code>；顶栏、会员卡徽章方块、套餐比较共用。在售档位按云端 <code>Tier::rank</code> 排：Starter &lt; Plus &lt; Pro &lt; Max。</li>
+      <li><strong>历史档只置灰</strong>：<code>legacy_pro</code> / <code>legacy_invite</code> 不参与尊贵阶梯，徽标文字去掉 Legacy 前缀显示 <code>Pro</code> / <code>邀请版</code>（与在售档的「轻享 / 个人 / 畅享 / 专业版」同一中文口径，用户一眼能懂），视觉统一中性灰（<code>--tier-bg: surface-2</code>、<code>--tier-ink: text-3</code>、无渐变无高光）且<b>不带图标</b>，会员卡与 title / aria-label 仍保留「历史 Pro / 历史邀请档」全称。</li>
+      <li><strong>窄窗口降级是实测算出来的</strong>：整胶囊入场时，Plus/Pro/Max 在 720–900px 都会把导航挤成两行（实测 900px 时右侧整组 412px，导航没有余量）；Legacy 档带未读时直到 970px 仍会换行。<code>max-width: 979px</code> 切零宽角标后，各档不再增加换行；≥980px 才显示文字胶囊。</li>
+      <li><strong>可访问性</strong>：档位靠文字 + 图标 + 颜色三重表达，不只靠颜色；有徽标时 <code>aria-label</code> 写全（含中文副名与到期日，到期 ≤7 天补「还剩 N 天」），角标降级时信息在 title / aria-label 里不丢。</li>
+      <li><strong>对比度</strong>：浅 / 深两套主题里每档文字对底色最差 5.16:1（深色 Pro 的渐变亮端）；历史档灰色标签用 <code>text-3</code> 对 <code>surface-2</code>，浅色 5.50:1、深色 6.92:1，均 ≥ WCAG AA 4.5:1。</li>
+      <li><strong>不改数据口径</strong>：只用 <code>cloud.dashboard?.membership</code>，旧服务端缺字段或未登录时不显示，不额外请求。</li>
+      <li><strong>不打扰</strong>：Free / 到期 / 未登录一律无徽标；顶栏不是广告位，升级引导留在限额现场（任务卡满额弹框、批量创建提示）与会员中心。</li>
+    </ul>
+  </section>
+</div>
+
+<div class="proto-toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  var ICN = /* __ICONS_JSON__ */;
+  var CLOUD_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICN.cloud + '</svg>';
+
+  function icon(name, size, sw) {
+    return '<svg width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + (sw || 2.4) +
+      '" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICN[name] + '</svg>';
+  }
+
+  // 档位阶梯：与云端 Tier::rank 对齐（Starter 1 < Plus 2 < Pro 3 < Legacy Pro 4 < Max 5 < Legacy Invite 6）
+  var TIERS = [
+    { id: "starter", tier: "starter", badge: "Starter", sub: "轻享版", icon: null, emblemIcon: "cloud", title: "会员方案：Starter（轻享版），有效期至 2027-01-20", desc: "冷钢蓝平涂、无图标：入门档做减法，不抢戏。" },
+    { id: "plus", tier: "plus", badge: "Plus", sub: "个人版", icon: "crown", emblemIcon: "crown", title: "会员方案：Plus（个人版），有效期至 2027-01-05", desc: "品牌琥珀平涂 + 皇冠描边：单色暖调，一眼是会员。" },
+    { id: "pro", tier: "pro", badge: "Pro", sub: "畅享版", icon: "gem", emblemIcon: "gem", title: "会员方案：Pro（畅享版），有效期至 2027-02-18", desc: "金橙渐变 + 顶部内高光 + 宝石：双色起才有镀金感。" },
+    { id: "legacy_pro", tier: "legacy_pro", badge: "Pro", sub: "历史 Pro", icon: null, emblemIcon: "cloud", title: "会员方案：Legacy Pro（历史 Pro），有效期至 2027-03-01", desc: "灰色标签显示 Pro（原 Legacy Pro）：不参与尊贵阶梯，去掉专属材质与图标，只置灰。" },
+    { id: "max", tier: "max", badge: "Max", sub: "专业版", icon: "sparkles", emblemIcon: "sparkles", title: "会员方案：Max（专业版），有效期至 2027-03-01", desc: "黑金石墨渐变 + 内高光 + 星芒：最高购买档做材质不做加法。" },
+    { id: "legacy_invite", tier: "legacy_invite", badge: "邀请版", sub: "历史邀请档", icon: null, emblemIcon: "cloud", title: "会员方案：Legacy Invite（历史邀请档），有效期至 2027-03-01", desc: "灰色标签显示「邀请版」（原 Legacy Invite）：不参与尊贵阶梯，去掉专属材质与图标，只置灰。" }
+  ];
+  var SUSPENDED = { id: "suspended", tier: "suspended", badge: "已暂停", sub: "", icon: null, title: "会员已暂停：Plus（个人版），剩余有效期保留至 2027-01-20，恢复后继续生效", desc: "暂停优先于档位：警示色「已暂停」，恢复后回到档位胶囊。" };
+  var NONE = { id: "none", tier: null, badge: null, icon: null, title: "云端", desc: "" };
+
+  var SCENES = [
+    { id: "anon", label: "未登录 / 旧服务端", view: NONE, desc: "没有会员数据：不显示徽标，按钮保持现状（云端未连接、旧服务端没有 membership 字段、或 dashboard 还没加载回来）。" },
+    { id: "free", label: "Free 免费版", view: NONE, desc: "免费用户不显示任何徽标：不把顶栏做成常驻广告位。升级引导留在云端中心会员卡和限额现场（任务卡名额已满弹框、新建任务批量创建提示）。" },
+    { id: "expired", label: "已到期回落 Free", view: NONE, desc: "到期后按 Free 处理，徽标消失；到期日与保留任务说明在云端中心会员卡里展示，不在顶栏重复提醒。" }
+  ];
+  TIERS.forEach(function (t) {
+    var isLegacy = t.id.indexOf("legacy_") === 0;
+    SCENES.push({ id: t.id, label: isLegacy ? (t.id === "legacy_pro" ? "Legacy Pro" : "Legacy Invite") + " · 显示 " + t.badge : t.badge + " " + t.sub, view: t, desc: t.desc });
+  });
+  SCENES.push({ id: "suspended", label: "会员已暂停", view: SUSPENDED, desc: SUSPENDED.desc });
+
+  var current = SCENES.find(function (s) { return s.id === "plus"; });
+
+  function renderEntry(btn, view, opts) {
+    opts = opts || {};
+    var html;
+    if (view.tier) {
+      var dotIcon = view.icon ? icon(view.icon, 7, 2.8) : "";
+      var badgeIcon = view.icon ? icon(view.icon, 10, view.id === "max" ? 2.5 : 2.7) : "";
+      html = '<span class="cloud-entry-icon">' + CLOUD_ICON +
+        '<span class="cloud-tier-dot" data-tier="' + view.tier + '" aria-hidden="true">' + dotIcon + '</span>' +
+        '</span>云端' +
+        '<span class="cloud-tier" data-tier="' + view.tier + '">' + badgeIcon + view.badge + '</span>';
+    } else {
+      html = CLOUD_ICON + "云端";
+    }
+    if (opts.unread) {
+      html += '<span class="membership-unread" aria-label="1 条未读通知" title="1 条未读通知">1</span>';
+    }
+    btn.innerHTML = html;
+    btn.title = view.tier ? view.title : "云端";
+    if (view.tier) btn.setAttribute("aria-label", "云端，" + view.title);
+    else btn.removeAttribute("aria-label");
+    if (opts.current) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  }
+
+  // ── A 档位阶梯 ──
+  var ladderEl = document.getElementById("ladder");
+  var ladderUnread = document.getElementById("ladder-unread");
+  var ladderCurrent = document.getElementById("ladder-current");
+  var ladderEntries = [];
+  TIERS.forEach(function (t) {
+    var card = document.createElement("div");
+    card.className = "ladder-card";
+    var stage = document.createElement("div");
+    stage.className = "ladder-stage";
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-ghost btn-sm cloud-entry";
+    btn.tabIndex = -1;
+    btn.setAttribute("aria-hidden", "true");
+    stage.appendChild(btn);
+    ladderEntries.push(btn);
+
+    var top = document.createElement("div");
+    top.className = "ladder-top";
+    var emblem = document.createElement("span");
+    emblem.className = "tier-emblem";
+    emblem.dataset.tier = t.tier;
+    emblem.innerHTML = icon(t.emblemIcon, 18, 2);
+    var name = document.createElement("div");
+    name.className = "ladder-name";
+    var strong = document.createElement("strong");
+    strong.textContent = t.badge;
+    var sub = document.createElement("span");
+    sub.textContent = t.sub;
+    name.appendChild(strong);
+    name.appendChild(sub);
+    top.appendChild(emblem);
+    top.appendChild(name);
+
+    var meta = document.createElement("div");
+    meta.className = "ladder-meta";
+    var chip = document.createElement("span");
+    chip.className = "cloud-tier";
+    chip.dataset.tier = t.tier;
+    chip.innerHTML = (t.icon ? icon(t.icon, 10, t.id === "max" ? 2.5 : 2.7) : "") + t.badge;
+    meta.appendChild(chip);
+
+    var desc = document.createElement("p");
+    desc.className = "ladder-desc";
+    desc.textContent = t.desc;
+
+    card.appendChild(stage);
+    card.appendChild(top);
+    card.appendChild(meta);
+    card.appendChild(desc);
+    ladderEl.appendChild(card);
+  });
+  function renderLadder() {
+    var unread = ladderUnread.checked, cur = ladderCurrent.checked;
+    TIERS.forEach(function (t, i) { renderEntry(ladderEntries[i], t, { unread: unread, current: cur }); });
+  }
+  ladderUnread.addEventListener("change", renderLadder);
+  ladderCurrent.addEventListener("change", renderLadder);
+
+  // ── B 场景 ──
+  var scenariosEl = document.getElementById("scenarios");
+  SCENES.forEach(function (s) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.textContent = s.label;
+    b.dataset.scene = s.id;
+    b.setAttribute("aria-pressed", "false");
+    b.addEventListener("click", function () { current = s; renderLive(); });
+    scenariosEl.appendChild(b);
+  });
+  var liveEntry = document.getElementById("live-cloud-entry");
+  var unreadEl = document.getElementById("toggle-unread");
+  var currentEl = document.getElementById("toggle-current");
+
+  function renderLive() {
+    var unread = unreadEl.checked, isCurrent = currentEl.checked;
+    renderEntry(liveEntry, current.view, { unread: unread, current: isCurrent });
+    document.getElementById("state-title").textContent =
+      current.label + (unread ? " · 有未读通知" : "") + (isCurrent ? " · 当前在云端页" : "");
+    document.getElementById("state-desc").textContent = current.desc || current.view.desc;
+    var v = current.view;
+    document.getElementById("state-meta").textContent =
+      (v.tier ? 'title="' + v.title + '" · aria-label="云端，' + v.title + '"' : 'title="云端" · aria-label 无（读屏读作「云端」）') +
+      (isCurrent ? ' · aria-current="page"' : "");
+    Array.prototype.forEach.call(scenariosEl.querySelectorAll("button"), function (b) {
+      b.setAttribute("aria-pressed", b.dataset.scene === current.id ? "true" : "false");
+    });
+  }
+  unreadEl.addEventListener("change", renderLive);
+  currentEl.addEventListener("change", renderLive);
+  liveEntry.addEventListener("click", function () { showToast("设计稿：点击将进入云端中心（概览首屏是会员卡）"); });
+
+  // ── C 会员卡演示 ──
+  var demo = document.getElementById("membership-demo");
+  var cardPro = document.getElementById("card-pro");
+  var cardLegacy = document.getElementById("card-legacy");
+  function cardHtml(t) {
+    return '<section class="membership-card panel" aria-label="当前会员（设计稿演示）">' +
+        '<div class="membership-card-main">' +
+          '<div class="membership-tier">' +
+            '<span class="tier-emblem" data-tier="' + t.tier + '" aria-hidden="true">' + icon(t.emblemIcon, 18, 2) + '</span>' +
+            '<div>' +
+              '<div class="membership-tier-line">' +
+                '<strong>' + (t.id === "legacy_pro" ? "Legacy Pro" : t.badge) + '</strong>' +
+                '<span>' + t.sub + '</span>' +
+                '<span class="secondary-badge ok">生效中</span>' +
+              '</div>' +
+              '<p>到期时间 2027-02-18 · 还剩 59 天 · 到期不自动扣款</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="membership-card-actions">' +
+            '<span class="btn btn-ghost btn-sm" role="presentation">续费 / 升级</span>' +
+          '</div>' +
+        '</div>' +
+      '</section>';
+  }
+  function renderCardDemo() {
+    var list = [];
+    if (cardPro.checked) list.push(TIERS[2]);
+    if (cardLegacy.checked) list.push(TIERS[3]);
+    demo.innerHTML = list.map(cardHtml).join("");
+  }
+  cardPro.addEventListener("change", renderCardDemo);
+  cardLegacy.addEventListener("change", renderCardDemo);
+  renderCardDemo();
+
+  // ── E 规则表（用数据生成，避免手写图标占位出错） ──
+  var rulesBody = document.getElementById("rules-body");
+  function ruleRow(name, chipHtml, visual, aria, noneChip) {
+    var tr = document.createElement("tr");
+    var td1 = document.createElement("td");
+    td1.textContent = name;
+    var td2 = document.createElement("td");
+    td2.innerHTML = noneChip ? '<span style="color:var(--text-3)">无徽标</span>' : chipHtml;
+    var td3 = document.createElement("td");
+    td3.textContent = visual;
+    var td4 = document.createElement("td");
+    td4.innerHTML = "<code>" + aria + "</code>";
+    tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3); tr.appendChild(td4);
+    rulesBody.appendChild(tr);
+  }
+  function tierChip(t) {
+    return '<span class="cloud-tier" data-tier="' + t.tier + '">' + (t.icon ? icon(t.icon, 10, t.id === "max" ? 2.5 : 2.7) : "") + t.badge + '</span>';
+  }
+  ruleRow("Starter", tierChip(TIERS[0]), "冷钢蓝平涂，无图标：入门档做减法", "会员方案：Starter（轻享版），有效期至 …");
+  ruleRow("Plus", tierChip(TIERS[1]), "品牌琥珀平涂 + 皇冠描边", "会员方案：Plus（个人版），有效期至 …");
+  ruleRow("Pro", tierChip(TIERS[2]), "金橙渐变 + 顶部内高光 + 宝石", "会员方案：Pro（畅享版），有效期至 …");
+  ruleRow("Legacy Pro（显示 Pro）", tierChip(TIERS[3]), "中性灰置灰 + 无图标，徽标显示 Pro，与在售 Pro 同长；不参与尊贵阶梯", "会员方案：Legacy Pro（历史 Pro），有效期至 …");
+  ruleRow("Max", tierChip(TIERS[4]), "黑金石墨渐变 + 内高光 + 星芒，最高购买档做材质", "会员方案：Max（专业版），有效期至 …");
+  ruleRow("Legacy Invite（显示 邀请版）", tierChip(TIERS[5]), "中性灰置灰 + 无图标，徽标显示「邀请版」；不参与尊贵阶梯", "会员方案：Legacy Invite（历史邀请档），有效期至 …");
+  ruleRow("已暂停", '<span class="cloud-tier" data-tier="suspended">已暂停</span>', "警示色胶囊，状态优先于档位", "会员已暂停：Plus（个人版），剩余有效期保留至 …");
+  ruleRow("Free / 到期 / 未登录 / 旧服务端", "", "按钮保持现状", "云端（不加 aria-label）", true);
+  ruleRow("有未读通知", '<span style="color:var(--text-2)">徽标后保留现有红点</span>', "沿用 .membership-unread", "红点自身保持「N 条未读通知」");
+  ruleRow("窗口 < 980px", '<span style="color:var(--text-2)">零宽角标（叠在云图标右上角）</span>', "沿用档位配色与图标；Starter 无图标用圆点", "同档位 title / aria-label，信息不丢");
+
+  // ── D 720px 压测 ──
+  var narrowEntry = document.getElementById("narrow-cloud-entry");
+  renderEntry(narrowEntry, TIERS[5], { unread: false, current: true });
+  narrowEntry.addEventListener("click", function () { showToast("设计稿：点击将进入云端中心"); });
+
+  function measureNarrow() {
+    var frame = document.getElementById("narrow-frame");
+    var out = document.getElementById("narrow-measure");
+    var brand = frame.querySelector(".brand").getBoundingClientRect();
+    var nav = frame.querySelector(".workspace-nav").getBoundingClientRect();
+    var right = frame.querySelector(".topbar-right").getBoundingClientRect();
+    var fr = frame.getBoundingClientRect();
+    var gapL = Math.round(nav.left - brand.right);
+    var gapR = Math.round(right.left - nav.right);
+    var rows = Math.round(nav.height / 35);
+    var over = Math.max(0, Math.round(right.right - fr.right));
+    var ok = over === 0 && gapL >= 0 && gapR >= 0 && rows === 1;
+    out.dataset.ok = ok ? "true" : "false";
+    out.textContent = (ok ? "✓ 单行不溢出：" : "✗ 有问题：") +
+      "窗口内宽 " + Math.round(fr.width - 2) + "px（外框 722px 含 2px 边框，对齐真实 720 视口） · 品牌与导航间隙 " + gapL + "px · 导航与右侧间隙 " + gapR + "px · 导航行数 " + rows + " · 右侧整组宽 " + Math.round(right.width) + "px" +
+      (over > 0 ? " · 超出右缘 " + over + "px" : "") + "。";
+  }
+  measureNarrow();
+  window.addEventListener("resize", measureNarrow);
+
+  // ── 主题 ──
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    Array.prototype.forEach.call(document.querySelectorAll("[data-theme-btn]"), function (b) {
+      b.setAttribute("aria-pressed", b.dataset.themeBtn === theme ? "true" : "false");
+    });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll("[data-theme-btn]"), function (b) {
+    b.addEventListener("click", function () { setTheme(b.dataset.themeBtn); });
+  });
+
+  // ── toast ──
+  var toastEl = document.getElementById("toast");
+  var toastTimer;
+  function showToast(text) {
+    toastEl.textContent = text;
+    toastEl.dataset.show = "true";
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.dataset.show = "false"; }, 1800);
+  }
+
+  renderLadder();
+  renderLive();
+})();
+</script>
+</body>
+</html>

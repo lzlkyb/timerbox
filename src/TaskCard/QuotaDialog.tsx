@@ -6,8 +6,10 @@ interface Props {
   task: TaskConfig;
   quota: CloudQuotaError;
   onClose: () => void;
-  /** 「管理名额 / 升级会员」：跳到云端中心 */
+  /** 「管理名额」：跳到云端中心 */
   onManage: () => void;
+  /** 「升级会员」：就地弹出会员升级弹框；未提供时退回「管理名额」的去向 */
+  onUpgrade?: () => void;
 }
 
 const TIER_LABEL: Record<string, string> = {
@@ -24,7 +26,7 @@ const TIER_LABEL: Record<string, string> = {
  * 把任务切到云端时套餐名额不够（方案 §9.2）：展示当前占用，给出
  * 「管理名额」「升级会员」「继续本地执行」三个选择；任务仍留在本机继续执行，不丢配置。
  */
-export default function QuotaDialog({ task, quota, onClose, onManage }: Props) {
+export default function QuotaDialog({ task, quota, onClose, onManage, onUpgrade }: Props) {
   const isAccount = quota.code === "cloud_account_limit_reached";
   const what = isAccount ? "云端账号" : "云端任务";
   const required = TIER_LABEL[quota.required_tier] ?? quota.required_tier;
@@ -63,7 +65,7 @@ export default function QuotaDialog({ task, quota, onClose, onManage }: Props) {
           <button className="btn btn-ghost" type="button" onClick={onManage}>
             管理名额
           </button>
-          <button className="btn btn-primary" type="button" onClick={onManage}>
+          <button className="btn btn-primary" type="button" onClick={onUpgrade ?? onManage}>
             升级会员
           </button>
         </div>

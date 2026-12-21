@@ -713,7 +713,7 @@ describe("会员中心（云端中心概览）", () => {
     expect(page.textContent).toContain("选择套餐");
   });
 
-  it("从任务卡超额引导跳到云端中心：付款到账后回到原任务并提示", async () => {
+  it("从任务卡超额引导就地弹出会员升级弹框：不切页，付款到账后回到原任务并提示", async () => {
     backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }], tasks: [{ ...zepp }] });
     backend.cloud = cloudState({ paired: true, logged_in: true, account_email: "lin@example.com", device_id: 1 });
     backend.cloudQuota = {
@@ -733,16 +733,28 @@ describe("会员中心（云端中心概览）", () => {
     await act(async () => { input('input[aria-label="由云端执行"]').click(); });
     await settle();
     await clickIn(host, "确认切换到云端");
-    expect(host.textContent).toContain("云端任务名额已满");
-    await clickIn(host, "升级会员");
-    expect(host.querySelector("#view-cloud")).not.toBeNull();
-    // 在云端中心下单并在付款后点「我已完成付款」→ 到账后自动回到原任务
-    await clickIn(host.querySelector("#view-cloud")!, "升级会员");
-    await clickIn(host.querySelector("#view-cloud")!, "订阅 Plus");
-    backend.membershipOrderStatus = "paid";
-    const dialog = [...host.querySelectorAll("dialog[open]")].find((d) => d.textContent?.includes("我已完成付款"))!;
-    await clickIn(dialog, "我已完成付款");
+    const quotaDialog = host.querySelector<HTMLElement>('dialog[aria-label="云端名额已满"]')!;
+    expect(quotaDialog.textContent).toContain("云端任务名额已满");
+    // 守卫验证：把 QuotaDialog 的「升级会员」改回与「管理名额」共用 onManage（整页跳云端中心），
+    // 本用例在「计划页仍可见」处变红；改回就地弹会员中心则回绿。
+    await clickIn(quotaDialog, "升级会员");
+    // 不再整页跳到云端中心：仍停在计划页，当前页弹出会员中心，打开即套餐比较
+    expect(host.querySelector("#view-cloud")!.hasAttribute("hidden")).toBe(true);
+    expect(host.querySelector("#view-plan")!.hasAttribute("hidden")).toBe(false);
+    expect(host.querySelector('dialog[aria-label="云端名额已满"]')).toBeNull();
+    const upgrade = host.querySelector<HTMLElement>('dialog[aria-label="会员中心"]')!;
+    expect(upgrade).not.toBeNull();
+    expect(upgrade.textContent).toContain("升级会员后，回到「刷步」继续设置云端执行");
     await settle();
+    expect(upgrade.textContent).toContain("选择套餐");
+    // 弹框内下单：支付弹窗叠在会员弹框上，付款到账后会员弹框关闭并回到原任务
+    await clickIn(upgrade, "订阅 Plus");
+    backend.membershipOrderStatus = "paid";
+    const pay = [...upgrade.querySelectorAll("dialog[open]")].find((d) => d.textContent?.includes("我已完成付款"))!;
+    expect(pay).toBeDefined();
+    await clickIn(pay, "我已完成付款");
+    await settle();
+    expect(host.querySelector('dialog[aria-label="会员中心"]')).toBeNull();
     const toast = host.querySelector(".toast")?.textContent ?? "";
     expect(toast).toContain("已回到「刷步」继续操作");
   });
@@ -1431,6 +1443,206 @@ describe("管理端会员运营分区", () => {
     await clickIn(host.querySelector("#cloud-admin-codes")!, "停用");
     expect(calls("admin_disable_membership_code")).toHaveLength(1);
     expect(argsOf("admin_disable_membership_code").id).toBe("abcd1234efgh");
+  });
+});
+
+/**
+ * 顶栏云端入口的会员等级徽章（设计稿 design-prototype/cloud-badge）。
+ *
+ * 守卫变红证明（按 guard-test-must-go-red 三步验收过）：
+ * - 把 App.tsx 里 `tierBadge = membershipBadge(...)` 改成恒 null（去掉顶栏徽标判定），
+ *   本组 8 条变红、其余 4 条（Free / 已到期 / 旧服务端不显示、会员卡方块）仍绿；
+ * - 只把 membershipModel.ts 里历史档短名改回 `Legacy Pro` / `Legacy Invite`，
+ *   恰好 2 条历史档断言变红、其余 10 条仍绿；恢复后 12 条全绿。
+ * 断言里的短名、档位名、title 文案全部逐字写死，不从被测的 TIER_ART 表读取。
+ */
+describe("云端入口会员等级徽章", () => {
+  const future = () => Math.floor(Date.now() / 1000) + 20 * 86_400;
+
+  function paidStatus(tier: "starter" | "plus" | "pro" | "max", extra: Partial<MembershipStatus> = {}) {
+    const meta = {
+      starter: { name: "Starter", subtitle: "轻享版" },
+      plus: { name: "Plus", subtitle: "个人版" },
+      pro: { name: "Pro", subtitle: "畅享版" },
+      max: { name: "Max", subtitle: "专业版" },
+    }[tier];
+    return status({
+      tier,
+      ...meta,
+      current_period_end: future(),
+      subscription_tier: tier,
+      subscription_source: "purchase",
+      ...extra,
+    });
+  }
+
+  async function entryBadge() {
+    loggedIn({ membership: paidStatus("plus") });
+    backend.membershipPlans = plans();
+    backend.membershipStatus = paidStatus("plus");
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await mount();
+    return host.querySelector<HTMLButtonElement>(".cloud-entry")!;
+  }
+
+  it("Plus 会员：顶栏云端按钮显示 Plus 胶囊与皇冠图标，title / aria-label 写全", async () => {
+    const entry = await entryBadge();
+    const pill = entry.querySelector<HTMLElement>(".cloud-tier")!;
+    expect(pill).not.toBeNull();
+    expect(pill.dataset.tier).toBe("plus");
+    expect(pill.textContent).toBe("Plus");
+    // 图标是真实挂上的（lucide 渲染成 svg），不只是文字
+    expect(pill.querySelector("svg")).not.toBeNull();
+    expect(entry.title).toContain("会员方案：Plus（个人版），有效期至");
+    expect(entry.getAttribute("aria-label")).toBe(`云端，${entry.title}`);
+  });
+
+  it.each([
+    ["pro", "Pro", true],
+    ["max", "Max", true],
+    ["starter", "Starter", false],
+  ] as const)(
+    "%s 会员：顶栏胶囊短名与图标按档位区分",
+    async (tier, label, hasIcon) => {
+      loggedIn({ membership: paidStatus(tier) });
+      backend.membershipPlans = plans();
+      backend.membershipStatus = paidStatus(tier);
+      backend.membershipOrders = [];
+      backend.membershipNotices = { notices: [], unread: 0 };
+      await mount();
+      const pill = host.querySelector<HTMLElement>(".cloud-entry .cloud-tier")!;
+      expect(pill.dataset.tier).toBe(tier);
+      expect(pill.textContent).toBe(label);
+      expect(pill.querySelector("svg") !== null).toBe(hasIcon);
+    },
+  );
+
+  it.each([
+    ["legacy_pro", "Pro"],
+    ["legacy_invite", "邀请版"],
+  ] as const)(
+    "历史档 %s：统一置灰、不带图标，短名去掉 Legacy 前缀显示 %s",
+    async (tier, label) => {
+      const legacy = status({
+        tier,
+        name: tier === "legacy_pro" ? "Legacy Pro" : "Legacy Invite",
+        subtitle: tier === "legacy_pro" ? "历史 Pro" : "历史邀请档",
+        // 历史档来自 tenants.plan，没有订阅到期时间
+        current_period_end: null,
+        subscription_tier: null,
+        subscription_source: "legacy",
+      });
+      loggedIn({ membership: legacy });
+      backend.membershipPlans = plans();
+      backend.membershipStatus = legacy;
+      backend.membershipOrders = [];
+      backend.membershipNotices = { notices: [], unread: 0 };
+      await mount();
+      const pill = host.querySelector<HTMLElement>(".cloud-entry .cloud-tier")!;
+      expect(pill.dataset.tier).toBe(tier);
+      expect(pill.textContent).toBe(label);
+      expect(pill.querySelector("svg")).toBeNull();
+      expect(host.querySelector<HTMLButtonElement>(".cloud-entry")!.title).toContain("历史权益长期有效");
+    },
+  );
+
+  it("已暂停优先于档位：顶栏显示警示色「已暂停」，title 带原档位与保留有效期", async () => {
+    const until = future();
+    loggedIn({
+      membership: status({
+        tier: "free",
+        suspended: true,
+        suspended_tier: "plus",
+        suspended_until: until,
+        suspended_note: "风控核查",
+      }),
+    });
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await mount();
+    const pill = host.querySelector<HTMLElement>(".cloud-entry .cloud-tier")!;
+    expect(pill.dataset.tier).toBe("suspended");
+    expect(pill.textContent).toBe("已暂停");
+    expect(pill.querySelector("svg")).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>(".cloud-entry")!.title).toContain("会员已暂停：Plus（个人版）");
+    expect(host.querySelector<HTMLButtonElement>(".cloud-entry")!.title).toContain("恢复后继续生效");
+  });
+
+  it("Free 不显示徽标：按钮保持原样（无胶囊、无 aria-label）", async () => {
+    loggedIn({ membership: status() });
+    await mount();
+    expect(host.querySelector(".cloud-entry .cloud-tier")).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>(".cloud-entry")!.getAttribute("aria-label")).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>(".cloud-entry")!.title).toBe("云端");
+  });
+
+  it("已到期回落不显示徽标", async () => {
+    const expired = status({
+      tier: "plus",
+      name: "Plus",
+      subtitle: "个人版",
+      current_period_end: Math.floor(Date.now() / 1000) - 60,
+      subscription_tier: "plus",
+    });
+    loggedIn({ membership: expired });
+    await mount();
+    expect(host.querySelector(".cloud-entry .cloud-tier")).toBeNull();
+  });
+
+  it("旧服务端（dashboard 没有 membership 字段）不显示徽标", async () => {
+    backend.cloud = cloudState({ logged_in: true, paired: true, account_email: "lin@example.com", device_id: 1 });
+    backend.cloudDashboard = {
+      email: "lin@example.com",
+      is_admin: false,
+      admin_api: true,
+      tasks: [],
+      devices: [],
+      runs: [],
+      jobs: [],
+    };
+    await mount();
+    expect(host.querySelector(".cloud-entry .cloud-tier")).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>(".cloud-entry")!.title).toBe("云端");
+  });
+
+  it("未读红点仍排在档位胶囊之后，且自身 aria-label 不受影响", async () => {
+    loggedIn({ membership: paidStatus("plus"), unread: 2 });
+    backend.membershipPlans = plans();
+    backend.membershipStatus = paidStatus("plus");
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 2 };
+    await mount();
+    const entry = host.querySelector<HTMLButtonElement>(".cloud-entry")!;
+    expect(entry.querySelector(".cloud-tier")!.textContent).toBe("Plus");
+    expect(entry.querySelector(".membership-unread")!.textContent).toBe("2");
+    expect(entry.querySelector(".membership-unread")!.getAttribute("aria-label")).toBe("2 条未读通知");
+    // 结构顺序：胶囊在前、红点在后
+    const nodes = [...entry.children].map((e) => e.className);
+    expect(nodes.indexOf("cloud-tier")).toBeLessThan(nodes.indexOf("membership-unread"));
+  });
+
+  it("会员卡 36px 徽章方块与套餐比较胶囊同源：Pro 会员卡为 pro，套餐卡挂对应胶囊", async () => {
+    loggedIn({ membership: paidStatus("pro") });
+    backend.membershipPlans = plans();
+    backend.membershipStatus = paidStatus("pro");
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await openCloud();
+    const card = host.querySelector('[aria-label="当前会员"]')!;
+    expect(card.querySelector(".tier-emblem")!.getAttribute("data-tier")).toBe("pro");
+    const page = host.querySelector("#view-cloud")!;
+    await clickIn(page, "续费 / 升级");
+    const plansEl = page.querySelector('[aria-label="套餐比较"]')!;
+    // Free 不挂胶囊；Starter / Plus 挂各自胶囊
+    expect(plansEl.querySelector('.membership-plan-tier[data-tier="free"]')).toBeNull();
+    expect(plansEl.querySelector('.membership-plan-tier[data-tier="starter"]')!.textContent).toBe("Starter");
+    expect(plansEl.querySelector('.membership-plan-tier[data-tier="plus"]')!.textContent).toBe("Plus");
+    // 会员卡里仍保留生效中与档位全称
+    expect(card.textContent).toContain("Pro");
+    expect(card.textContent).toContain("生效中");
   });
 });
 
