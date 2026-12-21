@@ -6,7 +6,8 @@ import { triggerLabel } from "../../api/labels";
 import { CircleAlert, RefreshCw, ShieldCheck, LogOut } from "lucide-react";
 import CloudAccess from "./CloudAccess";
 import CloudAdminView from "./CloudAdminView";
-import MembershipPart from "./MembershipPart";
+import MembershipSummary from "./MembershipSummary";
+import type { MembershipOpenTarget } from "./membershipModel";
 import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
 
@@ -40,16 +41,15 @@ interface Props {
   active: boolean;
   cloud: CloudCtl;
   onViewCloudTasks?: () => void;
-  /** 从任务卡超额引导跳来的原任务：付款/兑换到账后回到它继续操作 */
-  returnTask?: { id: string; name: string } | null;
-  onReturnTask?: () => void;
-  /** 会员中心操作结果的全局提示（成功/失败） */
+  /** 云端登录/注册结果的全局提示（成功/失败） */
   onNotify?: (msg: string, tone?: "info" | "error") => void;
-  /** 递增信号：顶栏「云端」入口要求回到概览并定位会员卡 */
+  /** 递增信号：顶栏「云端」入口要求回到概览并定位会员摘要卡 */
   focusSignal?: number;
+  /** 打开会员中心弹框：会员操作（套餐、订单、推荐、通知、兑换、续费）统一在弹框里完成 */
+  onOpenMembership: (target: MembershipOpenTarget) => void;
 }
 
-export default function CloudCenterView({ active, cloud, onViewCloudTasks, returnTask, onReturnTask, onNotify, focusSignal = 0 }: Props) {
+export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNotify, focusSignal = 0, onOpenMembership }: Props) {
   const state = cloud.cloud;
   const dashboard = state?.account_email && cloud.dashboard?.email !== state.account_email ? null : cloud.dashboard;
   const adminReady = dashboard?.is_admin === true && dashboard.admin_api === true;
@@ -65,8 +65,8 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, retur
   const needsLogin = /登录|会话|401/i.test(cloud.dashboardError ?? "");
   const panelRef = useRef<HTMLDivElement>(null);
 
-  // 从顶栏点「云端」进来：用户上次可能停在执行记录、云端作业或管理，会员卡不在眼前；
-  // 这里统一回到概览，会员卡渲染出来后由 MembershipPart 负责滚到可见处并聚焦
+  // 从顶栏点「云端」进来：用户上次可能停在执行记录、云端作业或管理，会员摘要卡不在眼前；
+  // 这里统一回到概览，摘要卡渲染出来后由 MembershipSummary 负责滚到可见处并聚焦
   useEffect(() => {
     if (!focusSignal) return;
     setSection("overview");
@@ -222,15 +222,11 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, retur
           {dashboard && current === "overview" && (
             <>
               {dashboard.membership && (
-                <MembershipPart
-                  accountEmail={dashboard.email}
+                <MembershipSummary
+                  status={dashboard.membership}
+                  unread={dashboard.unread_notices ?? 0}
                   focusSignal={focusSignal}
-                  onChanged={async () => {
-                    await cloud.refreshDashboard();
-                  }}
-                  returnTaskName={returnTask?.name ?? null}
-                  onReturnTask={onReturnTask}
-                  notify={(text) => onNotify?.(text)}
+                  onOpen={onOpenMembership}
                 />
               )}
               <div className="cloud-stat-grid">

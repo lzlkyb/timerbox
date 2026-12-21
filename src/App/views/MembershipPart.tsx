@@ -41,6 +41,7 @@ import {
   membershipActive,
   membershipBadge,
   tierArt,
+  usageAlerts,
   yuan,
 } from "./membershipModel";
 import MembershipReferral from "./MembershipReferral";
@@ -58,8 +59,10 @@ interface Props {
   notify: (text: string) => void;
   /** 初始展开的分区：弹框升级入口直接落在套餐比较 */
   initialTab?: Tab;
-  /** 递增信号：顶栏点「云端」进来时滚到会员卡并聚焦（等会员卡渲染出来再执行） */
-  focusSignal?: number;
+  /** 打开时直接弹出内部弹窗：概览链接「兑换会员码」「通知记录」直达 */
+  initialDialog?: "redeem" | "notices";
+  /** 打开后按当前档月付价直接下单（到期提醒条的一键续费；每次打开只执行一次） */
+  autoRenew?: boolean;
 }
 
 type Tab = "overview" | "plans" | "orders" | "referral";
@@ -72,7 +75,7 @@ function idemKey(): string {
 }
 
 /** 会员中心：通知横幅、会员卡、套餐比较、订单记录、额度用量与支付/兑换/通知弹窗。 */
-export default function MembershipPart({ accountEmail, onChanged, returnTaskName, onReturnTask, notify, initialTab = "overview", focusSignal = 0 }: Props) {
+export default function MembershipPart({ accountEmail, onChanged, returnTaskName, onReturnTask, notify, initialTab = "overview", initialDialog, autoRenew = false }: Props) {
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [status, setStatus] = useState<MembershipStatus | null>(null);
   const [downgrade, setDowngrade] = useState<MembershipDowngrade | null>(null);
@@ -100,7 +103,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
   const ordersRef = useRef<HTMLDivElement>(null);
   const referralRef = useRef<HTMLDivElement>(null);
   const lastTabRef = useRef<Tab>(initialTab);
-  const handledFocusRef = useRef(0);
+  const renewRequested = useRef(false);
 
   const show = useCallback((text: string) => {
     setMsg(text);
@@ -180,35 +183,50 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
     void loadLocal(true);
   }, [accountEmail, loadLocal, initialTab]);
 
-  // 顶栏点「云端」进来：会员卡加载完成后滚到可见处并聚焦（每个信号只处理一次；
-  // 首次加载时会员卡还没渲染，必须先等 status 到位）
-  useEffect(() => {
-    if (!focusSignal || !status || handledFocusRef.current === focusSignal) return;
-    const card = cardRef.current;
-    if (!card) return;
-    handledFocusRef.current = focusSignal;
-    const scroller = card.closest<HTMLElement>(".app-main");
-    if (scroller) {
-      const top = scroller.scrollTop + card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
-      scroller.scrollTop = Math.max(0, top);
-    }
-    card.focus?.({ preventScroll: true });
-  }, [focusSignal, status]);
+  function scrollToTab(next: Tab) {
+    const target =
+      next === "orders" ? ordersRef.current
+      : next === "referral" ? referralRef.current
+      : next === "plans" ? plansRef.current
+      : null;
+    if (!target) return;
+    target.scrollIntoView?.({ block: "start" });
+    target.focus?.();
+  }
 
   // 入口在会员卡，套餐 / 订单 / 推荐区块渲染在下方：点入口后把区块滚到眼前并聚焦，
   // 否则内容已经出现但还在视口外，看起来像点了没反应
   useEffect(() => {
     if (tab === lastTabRef.current) return;
     lastTabRef.current = tab;
-    const target =
-      tab === "orders" ? ordersRef.current
-      : tab === "referral" ? referralRef.current
-      : tab === "plans" ? plansRef.current
-      : null;
-    if (!target) return;
-    target.scrollIntoView?.({ block: "start" });
-    target.focus?.();
+    scrollToTab(tab);
   }, [tab]);
+
+  // 已经停在该分区时再点一次入口也要滚回区块：只 setTab 不会有任何变化，看起来像坏了
+  function goTab(next: Tab) {
+    if (next === tab) {
+      scrollToTab(next);
+      return;
+    }
+    setTab(next);
+  }
+
+  // 概览里的「兑换会员码」「通知记录」入口：弹框打开后直接落到对应弹窗
+  const handledDialogRef = useRef("");
+  useEffect(() => {
+    if (!initialDialog || !status) return;
+    const key = `${accountEmail}|${initialDialog}`;
+    if (handledDialogRef.current === key) return;
+    handledDialogRef.current = key;
+    setDialog(initialDialog === "redeem" ? { kind: "redeem" } : { kind: "notices" });
+  }, [initialDialog, status, accountEmail]);
+
+  // 到期提醒条的一键续费：弹框打开后按当前档月付价直接下单（等套餐与会员状态到位）
+  useEffect(() => {
+    if (!autoRenew || !status || !plans.length || renewRequested.current) return;
+    renewRequested.current = true;
+    void renewQuick();
+  }, [autoRenew, status, plans]);
 
   async function afterChange() {
     await loadLocal(false);
@@ -300,7 +318,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
     if (busyKey) return;
     const plan = plans.find((p) => p.tier === effTier);
     if (!plan) {
-      setTab("plans");
+      goTab("plans");
       return;
     }
     await buy(plan, 1);
@@ -448,8 +466,12 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
             </div>
           </div>
           <div className="membership-card-actions">
-            <button className="btn btn-primary btn-sm" type="button" onClick={() => setTab("plans")}>
-              {active ? "续费 / 升级" : "升级会员"}
+            <button
+              className={"btn btn-sm " + (isLegacyTier(effTier) ? "btn-ghost" : "btn-primary")}
+              type="button"
+              onClick={() => goTab("plans")}
+            >
+              {isLegacyTier(effTier) ? "查看套餐对比" : active ? "续费 / 升级" : "升级会员"}
             </button>
             <button className="btn btn-ghost btn-sm" type="button" onClick={() => setDialog({ kind: "redeem" })}>
               <Ticket size={14} aria-hidden="true" />兑换会员码
@@ -492,7 +514,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
                   {busyKey === "buy-" + effTier + "-1" ? "下单中…" : `续费 1 个月 ${yuan(renewCents)}`}
                 </button>
               )}
-              <button className="btn btn-ghost btn-sm" type="button" onClick={() => setTab("plans")}>比较其他套餐</button>
+              <button className="btn btn-ghost btn-sm" type="button" onClick={() => goTab("plans")}>比较其他套餐</button>
             </div>
           </div>
         )}
@@ -507,7 +529,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
                   : "会员已到期。配置与凭据保留 30 天，续费即可恢复；正在按 Free 规则执行。"}
             </span>
             <div className="membership-expiring-actions">
-              <button className="btn btn-ghost btn-sm" type="button" onClick={() => setTab("plans")}>续费</button>
+              <button className="btn btn-ghost btn-sm" type="button" onClick={() => goTab("plans")}>续费</button>
             </div>
           </div>
         )}
@@ -570,8 +592,8 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
         </details>
         <div className="membership-card-foot">
           <div className="membership-card-links">
-            <button className="secondary-link" type="button" onClick={() => setTab("orders")}>订单记录</button>
-            <button className="secondary-link" type="button" onClick={() => setTab("referral")}>推荐有礼</button>
+            <button className="secondary-link" type="button" onClick={() => goTab("orders")}>订单记录</button>
+            <button className="secondary-link" type="button" onClick={() => goTab("referral")}>推荐有礼</button>
             <button className="secondary-link" type="button" onClick={() => void openNotices()}>
               通知记录{unread > 0 ? `（${unread} 未读）` : ""}
             </button>
@@ -589,7 +611,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
           busy={busyKey === "keep"}
           onToggle={toggleKeep}
           onSave={() => void saveKeep()}
-          onPlans={() => setTab("plans")}
+          onPlans={() => goTab("plans")}
         />
       )}
 
@@ -627,7 +649,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
         </div>
       )}
 
-      <UsageCard status={status} onUpgrade={() => setTab("plans")} />
+      <UsageCard status={status} onUpgrade={() => goTab("plans")} />
 
       {effTier === "free" && tab === "overview" && (
         <div className="panel membership-upgrade-hint">
@@ -635,7 +657,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
             <strong>需要更多云端托管任务？</strong>
             <p>Free 可保留 {ent.cloud_tasks} 个云端任务；升级后可同时托管更多任务、账号与设备。到期不自动续费。</p>
           </div>
-          <button className="btn btn-primary btn-sm" type="button" onClick={() => setTab("plans")}>
+          <button className="btn btn-primary btn-sm" type="button" onClick={() => goTab("plans")}>
             查看套餐
           </button>
         </div>
@@ -809,7 +831,7 @@ function PlanCompare({
   const legacyCurrent = isLegacyTier(currentTier);
 
   return (
-    <section className="panel membership-plans" id="membership-plans-anchor" aria-label="套餐比较">
+    <section className="panel membership-plans" aria-label="套餐比较">
       <div className="membership-plans-head">
         <div>
           <h2>选择套餐</h2>
@@ -825,6 +847,11 @@ function PlanCompare({
           <button type="button" onClick={onClose} aria-label="收起套餐比较">收起</button>
         </div>
       </div>
+      {legacyCurrent && (
+        <p className="membership-legacy-note" role="note">
+          当前是{tierName(currentTier)}（{tierSub(currentTier)}），属于早期方案的长期有效权益，无需续费也不能回退；以下各档仅供对比。
+        </p>
+      )}
       <div className="membership-plan-grid">
         {ordered.map((plan) => {
           const paid = plan.tier !== "free";
@@ -952,26 +979,9 @@ function UsageCard({ status, onUpgrade }: { status: MembershipStatus; onUpgrade:
   ];
   const tzText = u.daily_cloud_runs.timezone === "Asia/Shanghai" ? "北京时间" : u.daily_cloud_runs.timezone;
   const resetText = fmtDateTime(u.daily_cloud_runs.reset_at);
-  const full = rows.filter((r) => r.limit > 0 && r.used >= r.limit);
-  const near = rows.filter((r) => r.limit > 0 && r.used < r.limit && r.used / r.limit >= 0.8);
-  const fullText = full.map((r) => {
-    if (r.label === "今日执行") {
-      return `今日执行额度已用完，${tzText} ${resetText} 重置，重置前不再新建云端作业（已排队的不受影响）`;
-    }
-    if (r.label === "云端任务") {
-      return `云端任务已达上限（${r.used}/${r.limit}），新任务无法改由云端执行；可切回本地或删除不用的任务，或升级会员`;
-    }
-    if (r.label === "绑定设备") {
-      return `绑定设备已达上限（${r.used}/${r.limit}），新设备无法连接；可移除不用的设备，或升级会员`;
-    }
-    return `云端账号已达上限（${r.used}/${r.limit}），新凭据无法上传；可删除不用的账号，或升级会员`;
-  });
-  const nearText = near.map((r) => {
-    if (r.label === "今日执行") {
-      return `今日执行额度已用 80% 以上，${tzText}次日 00:00 重置；超出后今日不再新建云端作业，已排队的不受影响。`;
-    }
-    return `${r.label.replace(/（.*）/, "")}已用 80% 以上（${r.used}/${r.limit}），接近上限。`;
-  });
+  const alerts = usageAlerts(status);
+  const full = alerts.full;
+  const near = alerts.near;
   return (
     <section className="panel membership-usage" aria-label="额度用量">
       <div className="membership-usage-head">
@@ -999,7 +1009,7 @@ function UsageCard({ status, onUpgrade }: { status: MembershipStatus; onUpgrade:
         <p className="membership-usage-warn is-full" role="status">
           <Info size={14} aria-hidden="true" />
           <span>
-            已达上限：{fullText.join("；")}。
+            已达上限：{full.join("；")}。
             <button className="secondary-link" type="button" onClick={onUpgrade}>升级会员</button>
           </span>
         </p>
@@ -1007,7 +1017,7 @@ function UsageCard({ status, onUpgrade }: { status: MembershipStatus; onUpgrade:
       {near.length > 0 && (
         <p className="membership-usage-warn" role="status">
           <Info size={14} aria-hidden="true" />
-          <span>{nearText.join(" ")}</span>
+          <span>{near.join(" ")}</span>
         </p>
       )}
     </section>

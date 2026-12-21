@@ -76,6 +76,7 @@
 .membership-metric { display: grid; gap: 3px; min-width: 0; }
 .membership-metric span { color: var(--text-3); font-size: var(--fs-xs); }
 .membership-metric strong { color: var(--text); font-size: var(--fs-base); font-weight: 650; font-variant-numeric: tabular-nums; }
+.membership-metric strong.is-warn { color: var(--warn); }
 
 /* ── 累计成果（方案 §9.3） ── */
 .membership-achievements { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-subtle); }
@@ -580,4 +581,24 @@
   .location-dialog.membership-upgrade-dialog[open] { width: calc(100vw - 16px); max-height: 92vh; }
   .membership-upgrade-head { padding: 13px 14px 10px; }
   .membership-upgrade-body { padding: 0 12px 14px; }
+}
+/* 云端中心概览的只读会员摘要卡：比会员中心里的会员卡少一层细节，入口统一指向弹框 */
+.membership-summary .membership-card-main { align-items: center; }
+.membership-summary-note {
+  margin: 0 !important;
+  color: var(--text-3) !important;
+  font-size: var(--fs-xs) !important;
+  line-height: 1.5;
+}
+
+/* 历史档在套餐比较顶部的只读说明 */
+.membership-legacy-note {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
 }

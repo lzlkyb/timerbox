@@ -46,3 +46,10 @@ test("会员卡权益详情折叠与套餐差异样式存在", () => {
   assert.match(membershipCss, /\.membership-qr-zoom \{/);
   assert.match(membershipCss, /\.membership-section-anchor \{/);
 });
+
+test("云端中心只读摘要卡与历史档只读说明样式存在", () => {
+  assert.match(membershipCss, /\.membership-summary \.membership-card-main \{/);
+  assert.match(membershipCss, /\.membership-summary-note \{/);
+  assert.match(membershipCss, /\.membership-legacy-note \{/);
+  assert.match(membershipCss, /\.membership-metric strong\.is-warn \{/);
+});

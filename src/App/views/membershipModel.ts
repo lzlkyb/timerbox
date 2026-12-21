@@ -4,6 +4,15 @@
  */
 import type { BillingOrder, MembershipPlan, MembershipStatus } from "../../api";
 
+/** 会员中心分区：概览（会员卡 + 用量）/ 套餐比较 / 订单记录 / 推荐有礼 */
+export type MembershipTab = "overview" | "plans" | "orders" | "referral";
+
+/**
+ * 打开会员中心弹框时直接落到哪：
+ * 分区名、直接弹出「兑换会员码」/「通知记录」、或「一键续费」（打开后按当前档月付价下单）。
+ */
+export type MembershipOpenTarget = MembershipTab | "redeem" | "notices" | "renew";
+
 export const TIER_LABELS: Record<string, string> = {
   free: "Free",
   starter: "Starter",
@@ -406,4 +415,49 @@ export function expiryReminder(
 export function clock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
   return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+export interface UsageAlerts {
+  /** 已达上限的项（含恢复 / 处理说明） */
+  full: string[];
+  /** 已达到 80% 的项（温和提示） */
+  near: string[];
+}
+
+/**
+ * 额度用量的已达上限 / 接近上限提示文案：会员中心用量卡与云端中心摘要卡共用同一口径，
+ * 避免两处各写一套文案后口径漂移。
+ */
+export function usageAlerts(status: MembershipStatus): UsageAlerts {
+  const ent = status.entitlements;
+  const u = status.usage;
+  const rows = [
+    { label: "云端任务", used: u.cloud_tasks, limit: ent.cloud_tasks },
+    { label: "云端账号（按凭据条数）", used: u.cloud_accounts, limit: ent.cloud_accounts },
+    { label: "绑定设备", used: u.devices, limit: ent.devices },
+    { label: "今日执行", used: u.daily_cloud_runs.used, limit: ent.daily_cloud_runs },
+  ];
+  const tzText = u.daily_cloud_runs.timezone === "Asia/Shanghai" ? "北京时间" : u.daily_cloud_runs.timezone;
+  const resetText = fmtDateTime(u.daily_cloud_runs.reset_at);
+  const full = rows.filter((r) => r.limit > 0 && r.used >= r.limit);
+  const near = rows.filter((r) => r.limit > 0 && r.used < r.limit && r.used / r.limit >= 0.8);
+  const fullText = full.map((r) => {
+    if (r.label === "今日执行") {
+      return `今日执行额度已用完，${tzText} ${resetText} 重置，重置前不再新建云端作业（已排队的不受影响）`;
+    }
+    if (r.label === "云端任务") {
+      return `云端任务已达上限（${r.used}/${r.limit}），新任务无法改由云端执行；可切回本地或删除不用的任务，或升级会员`;
+    }
+    if (r.label === "绑定设备") {
+      return `绑定设备已达上限（${r.used}/${r.limit}），新设备无法连接；可移除不用的设备，或升级会员`;
+    }
+    return `云端账号已达上限（${r.used}/${r.limit}），新凭据无法上传；可删除不用的账号，或升级会员`;
+  });
+  const nearText = near.map((r) => {
+    if (r.label === "今日执行") {
+      return `今日执行额度已用 80% 以上，${tzText}次日 00:00 重置；超出后今日不再新建云端作业，已排队的不受影响。`;
+    }
+    return `${r.label.replace(/（.*）/, "")}已用 80% 以上（${r.used}/${r.limit}），接近上限。`;
+  });
+  return { full: fullText, near: nearText };
 }

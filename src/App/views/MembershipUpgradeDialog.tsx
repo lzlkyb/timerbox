@@ -2,11 +2,16 @@ import { X } from "lucide-react";
 import BaseDialog from "../../BaseDialog";
 import type { CloudCtl } from "../useCloud";
 import MembershipPart from "./MembershipPart";
+import type { MembershipTab } from "./membershipModel";
 
 interface Props {
   cloud: CloudCtl;
   /** 打开时落在哪个分区：顶栏徽章开会员卡概览，升级入口默认落在套餐比较 */
-  initialTab?: "overview" | "plans";
+  initialTab?: MembershipTab;
+  /** 打开时直接弹出哪个内部弹窗（概览里的「兑换会员码」「通知记录」入口） */
+  initialDialog?: "redeem" | "notices";
+  /** 打开后自动按当前档月付价下单（到期提醒条的一键续费） */
+  autoRenew?: boolean;
   /** 从任务卡超额引导来：付款到账后由调用方关弹框并回到那张卡 */
   returnTask?: { id: string; name: string } | null;
   onReturnTask?: () => void;
@@ -15,10 +20,19 @@ interface Props {
 }
 
 /**
- * 会员升级弹框：在任务卡、新建任务弹窗里就地看会员卡与套餐比较、下单支付，
- * 不用整页跳到云端中心再找一次入口。内容复用会员中心本体，打开即展开套餐比较。
+ * 会员中心弹框：唯一的会员操作界面——会员卡、套餐比较、订单记录、推荐有礼、
+ * 兑换码与支付都在这里完成；云端中心概览只留只读会员摘要卡。
  */
-export default function MembershipUpgradeDialog({ cloud, initialTab = "plans", returnTask, onReturnTask, onClose, onNotify }: Props) {
+export default function MembershipUpgradeDialog({
+  cloud,
+  initialTab = "plans",
+  initialDialog,
+  autoRenew = false,
+  returnTask,
+  onReturnTask,
+  onClose,
+  onNotify,
+}: Props) {
   const accountEmail = cloud.dashboard?.email ?? cloud.cloud?.account_email ?? "";
   return (
     <BaseDialog
@@ -42,6 +56,8 @@ export default function MembershipUpgradeDialog({ cloud, initialTab = "plans", r
       <div className="membership-upgrade-body">
         <MembershipPart
           initialTab={initialTab}
+          initialDialog={initialDialog}
+          autoRenew={autoRenew}
           accountEmail={accountEmail}
           onChanged={async () => {
             await cloud.refreshDashboard();

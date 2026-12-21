@@ -272,7 +272,8 @@ export default function App() {
   const [toast, setToast] = useState<{ text: string; tone?: "error" } | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const [dialog, setDialog] = useState<null | { kind: "pay" } | { kind: "redeem" } | { kind: "notices" } | { kind: "downgrade" }>(null);
-  const [activeTab, setActiveTab] = useState<"overview" | "plans" | "orders">("overview");
+  /** 会员中心弹框：唯一的会员操作界面；云端中心概览只留只读摘要卡 */
+  const [memberTab, setMemberTab] = useState<null | "overview" | "plans" | "orders" | "referral">(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = mode;
@@ -290,7 +291,7 @@ export default function App() {
     setScenario(kind);
     setState(scenarioState(kind));
     setSection("overview");
-    setActiveTab("overview");
+    setMemberTab(null);
     setDialog(null);
   }
 
@@ -342,7 +343,7 @@ export default function App() {
         };
       });
       setDialog(null);
-      setActiveTab("overview");
+      setMemberTab("overview");
       notify("支付成功，会员权益已到账");
     }, 600);
     return () => clearInterval(t);
@@ -386,6 +387,7 @@ export default function App() {
 
   function markPaidNow() {
     setState((s) => (s.pendingPay ? { ...s, pendingPay: { ...s.pendingPay, autoPayAt: now() } } : s));
+    setMemberTab("overview");
   }
 
   function dismissNotice() {
@@ -601,52 +603,12 @@ export default function App() {
                         <small>按北京时间统计 · 次日 00:00 重置</small>
                       </button>
                     </div>
-                    <MembershipCard
+                    <MembershipSummary
                       state={state}
                       active={!!active}
                       left={left}
-                      onOpenPlans={() => setActiveTab("plans")}
-                      onOpenOrders={() => setActiveTab("orders")}
-                      onRedeem={() => setDialog({ kind: "redeem" })}
-                      onNotices={() => setDialog({ kind: "notices" })}
-                      onKeepChoice={() => setDialog({ kind: "downgrade" })}
+                      onOpen={(target) => setMemberTab(target)}
                     />
-                    {activeTab === "plans" && (
-                      <PlanCompare
-                        state={state}
-                        active={!!active}
-                        onBuy={startPurchase}
-                        onRedeem={() => setDialog({ kind: "redeem" })}
-                      />
-                    )}
-                    {activeTab === "orders" && (
-                      <OrdersTable
-                        state={state}
-                        onReopen={() => {
-                          if (state.pendingPay) setDialog({ kind: "pay" });
-                          else notify("没有待支付订单");
-                        }}
-                        onCancel={cancelPending}
-                      />
-                    )}
-                    <UsageCard state={state} limits={limits} />
-                    {state.tier === "free" && (
-                      <div className="panel membership-upgrade-hint">
-                        <div>
-                          <strong>{state.paused > 0 ? `恢复被暂停的 ${state.paused} 个任务` : "需要更多云端托管任务？"}</strong>
-                          <p>{state.paused > 0 ? "升级后立即可用：Starter 5 个 / Plus 15 个云端任务。到期不自动续费。" : "Free 可保留 1 个云端任务；升级后可同时托管更多任务、账号与设备。到期不自动续费。"}</p>
-                        </div>
-                        <button
-                          className="btn btn-primary btn-sm"
-                          onClick={() => {
-                            setActiveTab("plans");
-                            document.getElementById("membership-plans-anchor")?.scrollIntoView({ block: "start" });
-                          }}
-                        >
-                          查看套餐
-                        </button>
-                      </div>
-                    )}
                     <div className="panel cloud-list cloud-issues">
                       <h2>近期异常</h2>
                       <p className="cloud-center-empty">最近的作业和执行记录中暂无异常。</p>
@@ -676,7 +638,62 @@ export default function App() {
         </div>
       </footer>
 
-      {dialog?.kind === "pay" && state.pendingPay && (
+      {memberTab && (
+        <BaseDialog className="location-dialog membership-upgrade-dialog" aria-label="会员中心" onDismiss={() => setMemberTab(null)}>
+          <div className="membership-upgrade-head">
+            <div>
+              <h2>会员中心</h2>
+              <p>预付到期不自动扣款，权益由服务端判定。</p>
+            </div>
+            <button className="icon-btn" type="button" aria-label="关闭会员中心" onClick={() => setMemberTab(null)}>
+              <X size={18} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="membership-upgrade-body">
+            <MembershipCard
+              state={state}
+              active={!!active}
+              left={left}
+              onOpenPlans={() => setMemberTab("plans")}
+              onOpenOrders={() => setMemberTab("orders")}
+              onRedeem={() => setDialog({ kind: "redeem" })}
+              onNotices={() => setDialog({ kind: "notices" })}
+              onKeepChoice={() => setDialog({ kind: "downgrade" })}
+            />
+            {memberTab === "plans" && (
+              <PlanCompare
+                state={state}
+                active={!!active}
+                onBuy={startPurchase}
+                onRedeem={() => setDialog({ kind: "redeem" })}
+              />
+            )}
+            {memberTab === "orders" && (
+              <OrdersTable
+                state={state}
+                onReopen={() => {
+                  if (state.pendingPay) setDialog({ kind: "pay" });
+                  else notify("没有待支付订单");
+                }}
+                onCancel={cancelPending}
+              />
+            )}
+            <UsageCard state={state} limits={limits} />
+            {state.tier === "free" && (
+              <div className="panel membership-upgrade-hint">
+                <div>
+                  <strong>{state.paused > 0 ? `恢复被暂停的 ${state.paused} 个任务` : "需要更多云端托管任务？"}</strong>
+                  <p>{state.paused > 0 ? "升级后立即可用：Starter 5 个 / Plus 15 个云端任务。到期不自动续费。" : "Free 可保留 1 个云端任务；升级后可同时托管更多任务、账号与设备。到期不自动续费。"}</p>
+                </div>
+                <button className="btn btn-primary btn-sm" onClick={() => setMemberTab("plans")}>
+                  查看套餐
+                </button>
+              </div>
+            )}
+          </div>
+        </BaseDialog>
+      )}
+      {memberTab && dialog?.kind === "pay" && state.pendingPay && (
         <PayDialog
           state={state}
           order={state.pendingPay.order}
@@ -720,7 +737,7 @@ export default function App() {
         <DowngradeDialog
           onClose={() => setDialog(null)}
           onExpire={expireDemo}
-          onPlans={() => { setDialog(null); setActiveTab("plans"); }}
+          onPlans={() => { setDialog(null); setMemberTab("plans"); }}
         />
       )}
 
@@ -752,6 +769,101 @@ function PlaceholderView({ view }: { view: View }) {
       <div className="panel membership-placeholder">
         <Info size={16} aria-hidden="true" />
         <span>{page.hint}</span>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * 云端中心概览里的只读会员摘要卡：档位、到期、占用指标与入口链接。
+ * 会员操作（套餐比较、订单、推荐、通知、保留项、兑换、支付）统一收进会员中心弹框，
+ * 避免云端中心与弹框两套会员页面并行（对应真实实现 src/App/views/MembershipSummary.tsx）。
+ */
+function MembershipSummary({
+  state,
+  active,
+  left,
+  onOpen,
+}: {
+  state: DemoState;
+  active: boolean;
+  left: number | null;
+  onOpen: (target: "overview" | "plans" | "orders" | "referral") => void;
+}) {
+  const plan = planOf(active ? state.tier : "free");
+  const expiring = active && left !== null && left <= 7 && left >= 0;
+  const unread = state.notices.filter((n) => n.unread).length;
+  return (
+    <section className="membership-card membership-summary panel" aria-label="会员摘要">
+      <div className="membership-card-main">
+        <div className="membership-tier">
+          <span className="membership-tier-badge"><Crown size={18} aria-hidden="true" /></span>
+          <div>
+            <div className="membership-tier-line">
+              <strong>{plan.name}</strong>
+              <span>{plan.subtitle}</span>
+              {active ? <span className="secondary-badge ok">生效中</span> : <span className="secondary-badge">免费档</span>}
+            </div>
+            <p>
+              {active
+                ? `到期时间 ${fmtDate(state.expiry ?? 0)}${left !== null && left >= 0 ? ` · 还剩 ${left} 天` : ""} · 到期不自动扣款`
+                : "Free 免费版 · 1 个云端任务 / 3 个云端账号 / 30 次/日"}
+            </p>
+          </div>
+        </div>
+        <div className="membership-card-actions">
+          <button className="btn btn-primary btn-sm" onClick={() => onOpen("plans")}>
+            {active ? "续费 / 升级" : "升级会员"}
+          </button>
+          <button className="btn btn-ghost btn-sm" onClick={() => onOpen("overview")}>
+            <Ticket size={14} aria-hidden="true" />兑换会员码
+          </button>
+        </div>
+      </div>
+      {expiring && (
+        <div className="membership-expiring" role="status">
+          <CircleAlert size={15} aria-hidden="true" />
+          <span>
+            {left === 0 ? "会员今天到期" : `会员 ${left} 天后到期`}（{fmtDate(state.expiry ?? 0)}）。到期后回落到 Free：1 个云端任务 / 3 个账号 / 30 次/日，不自动扣款；超出上限的云端任务会暂停（不删除），可提前到会员中心选择保留项。
+          </span>
+          <div className="membership-expiring-actions">
+            <button className="btn btn-primary btn-sm" onClick={() => onOpen("plans")}>续费 1 个月</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => onOpen("plans")}>比较其他套餐</button>
+          </div>
+        </div>
+      )}
+      {state.expiry && left !== null && left <= 0 && !active && (
+        <div className="membership-expiring" role="status">
+          <CircleAlert size={15} aria-hidden="true" />
+          <span>会员已到期。配置与凭据保留 30 天，续费即可恢复；正在按 Free 规则执行。</span>
+          <div className="membership-expiring-actions">
+            <button className="btn btn-primary btn-sm" onClick={() => onOpen("plans")}>选择套餐续费</button>
+          </div>
+        </div>
+      )}
+      {!active && state.paused > 0 && (
+        <div className="membership-expiring" role="status">
+          <CircleAlert size={15} aria-hidden="true" />
+          <span>Free 只能保留 1 个云端任务：「午后步数同步」继续执行，其余 {state.paused} 个已暂停。配置与凭据保留 30 天，续费或升级即可恢复。</span>
+          <div className="membership-expiring-actions">
+            <button className="btn btn-ghost btn-sm" onClick={() => onOpen("overview")}>选择保留任务</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => onOpen("plans")}>比较其他套餐</button>
+          </div>
+        </div>
+      )}
+      <div className="membership-metrics">
+        <Metric label="云端任务" value={`${Math.min(state.tasks, plan.tasks)} / ${plan.tasks}`} warn={state.tasks >= plan.tasks} />
+        <Metric label="云端账号" value={`${Math.min(state.accounts, plan.accounts)} / ${plan.accounts}`} warn={state.accounts >= plan.accounts} />
+        <Metric label="绑定设备" value={`${state.devices} / ${plan.devices}`} warn={state.devices >= plan.devices} />
+        <Metric label="今日执行" value={`${state.runsToday} / ${plan.runs}`} warn={state.runsToday >= plan.runs} />
+      </div>
+      <p className="membership-summary-note">本地功能始终免费，不受会员影响。</p>
+      <div className="membership-card-foot">
+        <div className="membership-card-links">
+          <button className="secondary-link" onClick={() => onOpen("orders")}>订单记录</button>
+          <button className="secondary-link" onClick={() => onOpen("referral")}>推荐有礼</button>
+          <button className="secondary-link" onClick={() => onOpen("overview")}>通知记录{unread > 0 ? `（${unread} 未读）` : ""}</button>
+        </div>
       </div>
     </section>
   );
@@ -862,11 +974,11 @@ function MembershipCard({
   );
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
+function Metric({ label, value, warn = false }: { label: string; value: string; warn?: boolean }) {
   return (
     <div className="membership-metric">
       <span>{label}</span>
-      <strong>{value}</strong>
+      <strong className={warn ? "is-warn" : undefined}>{value}</strong>
     </div>
   );
 }
@@ -911,7 +1023,8 @@ function PlanCompare({
           const price = periodPrice(plan, months);
           const first = firstEligible && plan.first ? plan.first : null;
           const perMonth = months > 1 ? Math.round(price / months) : plan.monthly;
-          const higher = tierRank(plan.tier) <= tierRank(currentTier as Tier);
+          // 当前档必须还能续费：只有严格低于当前档的套餐才禁用（与真实实现 PlanCompare 同口径）
+          const higher = tierRank(plan.tier) < tierRank(currentTier as Tier);
           return (
             <article key={plan.tier} className={"membership-plan" + (plan.featured ? " is-featured" : "") + (isCurrent ? " is-current" : "")}>
               {plan.featured && <span className="membership-plan-flag">主流推荐</span>}
@@ -952,7 +1065,7 @@ function PlanCompare({
               </ul>
               {paid ? (
                 <button
-                  className={"btn btn-sm " + (!isCurrent && plan.featured ? "btn-primary" : "btn-ghost")}
+                  className={"btn btn-sm " + (isCurrent || plan.featured ? "btn-primary" : "btn-ghost")}
                   disabled={higher}
                   onClick={() => onBuy(plan, months, !!first)}
                 >

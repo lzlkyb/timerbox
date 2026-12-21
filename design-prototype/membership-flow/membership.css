@@ -103,6 +103,7 @@
 .membership-metric { display: grid; gap: 3px; min-width: 0; }
 .membership-metric span { color: var(--text-3); font-size: var(--fs-xs); }
 .membership-metric strong { color: var(--text); font-size: var(--fs-base); font-weight: 650; font-variant-numeric: tabular-nums; }
+.membership-metric strong.is-warn { color: var(--warn); }
 
 .membership-card-foot {
   display: flex;
@@ -119,6 +120,51 @@
 .membership-card-foot svg { color: var(--ok); }
 .membership-card-links { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .membership-card-links .secondary-link { font-size: var(--fs-xs); }
+
+/* 云端中心概览的只读会员摘要卡：会员操作统一收进会员中心弹框（与 src/App/views/membership.css 同源） */
+.membership-summary .membership-card-main { align-items: center; }
+.membership-summary-note {
+  margin: 0 !important;
+  color: var(--text-3) !important;
+  font-size: var(--fs-xs) !important;
+  line-height: 1.5;
+}
+.membership-legacy-note {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+
+/* 会员中心弹框：唯一的会员操作界面 */
+.location-dialog.membership-upgrade-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(920px, calc(100vw - 32px));
+  max-height: min(90vh, 840px);
+  overflow: hidden;
+}
+.membership-upgrade-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.membership-upgrade-head h2 { margin: 0; color: var(--text-strong); font-size: var(--fs-lg); font-weight: 650; }
+.membership-upgrade-head p { margin: 3px 0 0; color: var(--text-2); font-size: var(--fs-sm); line-height: 1.5; }
+.membership-upgrade-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 20px 18px; }
+.membership-upgrade-body .membership-card { margin-top: 12px; }
+@media (max-width: 720px) {
+  .location-dialog.membership-upgrade-dialog[open] { width: calc(100vw - 16px); max-height: 92vh; }
+  .membership-upgrade-head { padding: 13px 14px 10px; }
+  .membership-upgrade-body { padding: 0 12px 14px; }
+}
 
 /* ── 套餐比较 ── */
 .membership-plans { margin-top: 12px; padding: 15px 18px 14px; }

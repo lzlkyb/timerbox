@@ -120,7 +120,7 @@
     <div>
       <p class="proto-kicker">TimerBox · 桌面端设计稿</p>
       <h1>云端入口 · 会员等级徽章</h1>
-      <p class="proto-lede">在售档位用不同的颜色、材质和图标表达尊贵程度，从冷调平涂一路递进到黑金石墨；两个历史档不参与阶梯，统一中性灰置灰，徽标去掉 Legacy 前缀显示 Pro / 邀请版（中文与在售档的「轻享 / 个人 / 畅享 / 专业版」一致，比 Invite 更好懂）。档位徽章同时用在顶栏「云端」按钮右边的独立徽章按钮、会员卡徽章方块与套餐比较里，形成同一套语言。点「云端」进云端中心并定位会员卡，点徽章直开会员中心。点场景切状态，右上角切深色。</p>
+      <p class="proto-lede">在售档位用不同的颜色、材质和图标表达尊贵程度，从冷调平涂一路递进到黑金石墨；两个历史档不参与阶梯，统一中性灰置灰，徽标去掉 Legacy 前缀显示 Pro / 邀请版（中文与在售档的「轻享 / 个人 / 畅享 / 专业版」一致，比 Invite 更好懂）。档位徽章同时用在顶栏「云端」按钮右边的独立徽章按钮、会员卡徽章方块与套餐比较里，形成同一套语言。点「云端」进云端中心并定位会员摘要卡，点徽章直开会员中心（唯一的会员操作界面）。点场景切状态，右上角切深色。</p>
     </div>
     <div class="proto-theme" role="group" aria-label="主题">
       <button type="button" data-theme-btn="light" aria-pressed="true">浅色</button>
@@ -144,7 +144,7 @@
   <section class="proto-section" aria-labelledby="live-title">
     <div class="proto-section-head">
       <h2 id="live-title">B · 实时顶栏预览</h2>
-      <p>徽章是「云端」右边独立的按钮：点「云端」进云端中心并回到概览、定位会员卡；点徽章直接打开会员中心概览（查看等级 / 到期 / 续费）。未读红点仍留在「云端」入口上。窗口宽度低于 980px 时，独立徽章按钮收起，改在「云端」按钮里用档位短名（Starter / Plus / 邀请版 / 已暂停）替换「云端」二字，宽度与原来一个按钮基本一致；最窄的 720px 一档再把导航与云端入口各收 1px 横向内边距，顶栏导航保持单行。</p>
+      <p>徽章是「云端」右边独立的按钮：点「云端」进云端中心并回到概览、定位会员摘要卡；点徽章直接打开会员中心概览（查看等级 / 到期 / 续费）。会员操作统一在会员中心弹框里完成，云端中心概览只留只读摘要卡。未读红点仍留在「云端」入口上。窗口宽度低于 980px 时，独立徽章按钮收起，改在「云端」按钮里用档位短名（Starter / Plus / 邀请版 / 已暂停）替换「云端」二字，宽度与原来一个按钮基本一致；最窄的 720px 一档再把导航与云端入口各收 1px 横向内边距，顶栏导航保持单行。</p>
     </div>
     <div class="proto-scenarios" id="scenarios" role="group" aria-label="演示场景"></div>
     <div class="proto-toggles">
@@ -205,7 +205,7 @@
             <p class="proto-state-meta" id="state-meta">—</p>
           </div>
         </div>
-        <p class="proto-skip">（下方云端中心页面内容略——点「云端」始终进入云端中心并定位会员卡；点右侧档位徽章直接打开会员中心概览。）</p>
+        <p class="proto-skip">（下方云端中心页面内容略——点「云端」始终进入云端中心并定位会员摘要卡；点右侧档位徽章直接打开会员中心概览。）</p>
       </div>
     </div>
   </section>
@@ -300,7 +300,7 @@
     <ul class="proto-notes">
       <li><strong>单一真相</strong>：抽纯函数 <code>membershipBadge(status, now)</code> 放在 <code>membershipModel.ts</code>，返回 <code>{ tier, label, icon, title }</code>；顶栏、会员卡徽章方块、套餐比较共用。在售档位按云端 <code>Tier::rank</code> 排：Starter &lt; Plus &lt; Pro &lt; Max。</li>
       <li><strong>历史档只置灰</strong>：<code>legacy_pro</code> / <code>legacy_invite</code> 不参与尊贵阶梯，徽标文字去掉 Legacy 前缀显示 <code>Pro</code> / <code>邀请版</code>（与在售档的「轻享 / 个人 / 畅享 / 专业版」同一中文口径，用户一眼能懂），视觉统一中性灰（<code>--tier-bg: surface-2</code>、<code>--tier-ink: text-3</code>、无渐变无高光）且<b>不带图标</b>，会员卡与 title / aria-label 仍保留「历史 Pro / 历史邀请档」全称。</li>
-      <li><strong>徽章是独立按钮</strong>：点「云端」进云端中心并回到概览、定位会员卡（不再受上次停在哪个分区影响）；点右侧档位徽章直接打开会员中心概览。未读红点留在「云端」入口上。</li>
+      <li><strong>徽章是独立按钮</strong>：点「云端」进云端中心并回到概览、定位会员摘要卡（不再受上次停在哪个分区影响）；点右侧档位徽章直接打开会员中心概览。未读红点留在「云端」入口上。</li>
       <li><strong>窄窗口降级是实测算出来的</strong>：整胶囊入场时，Plus/Pro/Max 在 720–900px 都会把导航挤成两行（实测 900px 时右侧整组 412px，导航没有余量）；Legacy 档带未读时直到 970px 仍会换行。<code>max-width: 979px</code> 下独立徽章按钮收起、云端按钮里用档位短名替换「云端」二字，740–979px 各档全部单行；<code>max-width: 760px</code> 一档再把导航与云端入口各收 1px 横向内边距，720px 最小窗口下「邀请版」+ 未读 + 当前页也保持单行（实测 979 / 900 / 740 / 720 全部单行）；≥980px 才显示带图标的完整胶囊。</li>
       <li><strong>可访问性</strong>：档位靠文字 + 图标 + 颜色三重表达，不只靠颜色；徽章按钮的 title / aria-label 写全（含中文副名与到期日，到期 ≤7 天补「还剩 N 天」），窄窗收起图标时信息在 title / aria-label 里不丢。</li>
       <li><strong>对比度</strong>：浅 / 深两套主题里每档文字对底色最差 5.16:1（深色 Pro 的渐变亮端）；历史档灰色标签用 <code>text-3</code> 对 <code>surface-2</code>，浅色 5.50:1、深色 6.92:1，均 ≥ WCAG AA 4.5:1。</li>
@@ -475,7 +475,7 @@
   }
   unreadEl.addEventListener("change", renderLive);
   currentEl.addEventListener("change", renderLive);
-  liveEntry.addEventListener("click", function () { showToast("设计稿：点「云端」进入云端中心，回到概览并定位会员卡"); });
+  liveEntry.addEventListener("click", function () { showToast("设计稿：点「云端」进入云端中心，回到概览并定位会员摘要卡"); });
   liveTierEntry.addEventListener("click", function () { showToast("设计稿：点档位徽章直开会员中心概览（查看等级 / 到期 / 续费）"); });
 
   // ── C 会员卡演示 ──

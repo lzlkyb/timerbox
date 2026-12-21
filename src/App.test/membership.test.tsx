@@ -126,6 +126,43 @@ async function openCloud() {
   await press(entry, "云端");
 }
 
+/** 云端中心概览的会员摘要卡（只读）：会员操作统一从它的入口进会员中心弹框 */
+function summaryCard(): HTMLElement {
+  const card = host.querySelector<HTMLElement>("#view-cloud [aria-label='会员摘要']");
+  expect(card, "云端中心概览应有会员摘要卡").not.toBeNull();
+  return card!;
+}
+
+function memberDialog(): HTMLElement {
+  const dialog = host.querySelector<HTMLElement>('dialog[aria-label="会员中心"]');
+  expect(dialog, "会员中心弹框应已打开").not.toBeNull();
+  return dialog!;
+}
+
+/** 当前最上层打开的原生弹框（会员中心弹框里还会叠支付 / 兑换 / 通知 / 申诉弹框） */
+function topDialog(): HTMLElement {
+  const dialogs = [...host.querySelectorAll<HTMLElement>("dialog[open]")];
+  expect(dialogs.length, "应至少有一个打开的弹框").toBeGreaterThan(0);
+  return dialogs[dialogs.length - 1];
+}
+
+/** 从摘要卡点某个入口打开会员中心弹框 */
+async function openMembership(entry: string): Promise<HTMLElement> {
+  await clickIn(summaryCard(), entry);
+  return memberDialog();
+}
+
+/** 点摘要卡的主按钮（Free：升级会员；生效中：续费 / 升级；历史档：查看套餐对比），落到套餐比较 */
+async function openPlans(): Promise<HTMLElement> {
+  const summary = summaryCard();
+  const btn = [...summary.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
+    /^(升级会员|续费 \/ 升级|查看套餐对比)$/.test(b.textContent?.trim() ?? ""),
+  );
+  expect(btn, "摘要卡应有一个主操作按钮").toBeDefined();
+  await press(btn, btn!.textContent ?? "");
+  return memberDialog();
+}
+
 function loggedIn(extra: { unread?: number; membership?: MembershipStatus | null } = {}) {
   backend.cloud = cloudState({
     logged_in: true,
@@ -156,9 +193,7 @@ async function clickIn(root: ParentNode, text: string) {
 
 describe("会员中心（云端中心概览）", () => {
   it("展示会员卡、额度用量与套餐比较，首购价只对月付显示", async () => {
-    loggedIn();
-    backend.membershipPlans = plans();
-    backend.membershipStatus = status({
+    const used = status({
       usage: {
         cloud_tasks: 1,
         cloud_accounts: 2,
@@ -166,24 +201,30 @@ describe("会员中心（云端中心概览）", () => {
         daily_cloud_runs: { used: 25, limit: 30, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 },
       },
     });
+    loggedIn({ membership: used });
+    backend.membershipPlans = plans();
+    backend.membershipStatus = used;
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
     const page = host.querySelector("#view-cloud")!;
-    expect(page.querySelector('[aria-label="当前会员"]')).not.toBeNull();
-    expect(page.textContent).toContain("Free");
-    expect(page.textContent).toContain("云端任务");
+    // 云端中心只留只读摘要卡：不再内嵌套餐比较 / 订单 / 推荐等会员操作区块
+    const summary = summaryCard();
+    expect(summary.textContent).toContain("Free");
+    expect(summary.textContent).toContain("云端任务");
     // 用量 25/30 ≥ 80% 时显示提示
-    expect(page.textContent).toContain("今日执行额度已用 80% 以上");
-    // 展开套餐比较
-    await clickIn(page, "升级会员");
-    expect(page.textContent).toContain("选择套餐");
-    expect(page.textContent).toContain("¥12.9");
-    expect(page.textContent).toContain("首购特价");
+    expect(summary.textContent).toContain("今日执行额度已用 80% 以上");
+    expect(page.querySelector('[aria-label="套餐比较"]')).toBeNull();
+    expect(page.querySelector('[aria-label="额度用量"]')).toBeNull();
+    // 点摘要卡主按钮：会员中心弹框落在套餐比较
+    const dialog = await openPlans();
+    expect(dialog.textContent).toContain("选择套餐");
+    expect(dialog.textContent).toContain("¥12.9");
+    expect(dialog.textContent).toContain("首购特价");
     // 切到季付：不再显示首购价
-    await clickIn(page, "季付 · 95 折");
-    expect(page.textContent).toContain("约 ¥18.9 / 月");
-    expect(page.textContent).not.toContain("首购特价 · 首单月付");
+    await clickIn(dialog, "季付 · 95 折");
+    expect(dialog.textContent).toContain("约 ¥18.9 / 月");
+    expect(dialog.textContent).not.toContain("首购特价 · 首单月付");
   });
 
   it("会员卡展示注册赠礼来源与累计成果，通知记录里可查看补偿记录与有效期变化明细", async () => {
@@ -232,8 +273,12 @@ describe("会员中心（云端中心概览）", () => {
       },
     ];
     await openCloud();
-    const page = host.querySelector("#view-cloud")!;
-    const card = page.querySelector('[aria-label="当前会员"]')!;
+    // 摘要卡只显示档位与到期；细节（来源 / 累计成果 / 折叠区）在会员中心弹框的会员卡里
+    expect(summaryCard().textContent).toContain("Starter");
+    expect(summaryCard().textContent).toContain("不自动扣款");
+    const member = await openMembership("会员详情");
+    const card = member.querySelector('[aria-label="当前会员"]')!;
+    expect(card).not.toBeNull();
     // 注册赠礼来源与到期日
     expect(card.textContent).toContain("来源：新用户注册赠送");
     expect(card.textContent).toContain("注册赠送：已赠送 1 个月 Starter 会员（轻享版）");
@@ -246,9 +291,10 @@ describe("会员中心（云端中心概览）", () => {
     expect(ach.textContent).toContain("连续正常运行");
     expect(ach.textContent).toContain("9 天");
     expect(ach.textContent).toContain("128");
-    // 通知记录弹窗：补偿记录 + 有效期变化明细
-    await clickIn(page, "通知记录");
-    const dialog = host.querySelector('dialog[open]')!;
+    // 会员卡底部链接「通知记录」：弹框内直接叠出通知记录弹窗（补偿记录 + 有效期变化明细）
+    await clickIn(card, "通知记录");
+    const dialog = topDialog();
+    expect(dialog.getAttribute("aria-label")).toBe("通知记录");
     expect(dialog.textContent).toContain("补偿记录");
     expect(dialog.textContent).toContain("Step 同步服务中断");
     expect(dialog.textContent).toContain("1 个月 Plus");
@@ -266,9 +312,9 @@ describe("会员中心（云端中心概览）", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    const page = host.querySelector("#view-cloud")!;
-    expect(page.querySelector('[aria-label="累计成果"]')).toBeNull();
-    expect(page.textContent).not.toContain("注册赠送：");
+    const member = await openMembership("会员详情");
+    expect(member.querySelector('[aria-label="累计成果"]')).toBeNull();
+    expect(member.textContent).not.toContain("注册赠送：");
   });
 
   it("下单后展示支付弹窗，查询到账后刷新会员状态", async () => {
@@ -278,20 +324,21 @@ describe("会员中心（云端中心概览）", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    await clickIn(host.querySelector("#view-cloud")!, "升级会员");
-    await clickIn(host.querySelector("#view-cloud")!, "订阅 Plus");
+    const member = await openPlans();
+    await clickIn(member, "订阅 Plus");
     expect(calls("create_membership_order")).toHaveLength(1);
     expect(argsOf("create_membership_order").tier).toBe("plus");
     expect(argsOf("create_membership_order").months).toBe(1);
-    const dialog = host.querySelector('dialog[open]')!;
+    const dialog = topDialog();
+    expect(dialog.getAttribute("aria-label")).toBe("订单支付");
     expect(dialog.textContent).toContain("扫码支付");
     expect(dialog.textContent).toContain("¥12.97");
     expect(dialog.querySelector('img[alt="支付宝收款码"]')).not.toBeNull();
-    // 付款后点「我已完成付款」：服务端返回 paid → 弹窗关闭并重新拉取会员状态
+    // 付款后点「我已完成付款」：服务端返回 paid → 支付弹窗关闭并重新拉取会员状态
     backend.membershipOrderStatus = "paid";
     const before = calls("get_membership_status").length;
     await clickIn(dialog, "我已完成付款");
-    expect(host.querySelector('dialog[open]')).toBeNull();
+    expect(host.querySelector('dialog[aria-label="订单支付"]')).toBeNull();
     expect(calls("get_membership_status").length).toBeGreaterThan(before);
   });
 
@@ -302,9 +349,9 @@ describe("会员中心（云端中心概览）", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    await clickIn(host.querySelector("#view-cloud")!, "升级会员");
-    await clickIn(host.querySelector("#view-cloud")!, "订阅 Plus");
-    const dialog = host.querySelector('dialog[open]')!;
+    const member = await openPlans();
+    await clickIn(member, "订阅 Plus");
+    const dialog = topDialog();
     expect(dialog.querySelector(".membership-qr-missing")).not.toBeNull();
     expect(dialog.textContent).toContain("云端尚未配置收款码图片");
   });
@@ -326,9 +373,9 @@ describe("会员中心（云端中心概览）", () => {
       },
     ];
     await openCloud();
-    await clickIn(host.querySelector("#view-cloud")!, "升级会员");
-    await clickIn(host.querySelector("#view-cloud")!, "订阅 Plus");
-    const dialog = host.querySelector('dialog[open]')!;
+    const member = await openPlans();
+    await clickIn(member, "订阅 Plus");
+    const dialog = topDialog();
     await clickIn(dialog, "金额付错了？认领误付款");
     await settle();
     expect(dialog.textContent).toContain("认领误付流水");
@@ -355,8 +402,9 @@ describe("会员中心（云端中心概览）", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    await clickIn(host.querySelector("#view-cloud")!, "兑换会员码");
-    const dialog = host.querySelector('dialog[open]')!;
+    await clickIn(summaryCard(), "兑换会员码");
+    const dialog = topDialog();
+    expect(dialog.getAttribute("aria-label")).toBe("兑换会员码");
     await type(input('dialog[open] input'), "ab12cd34");
     await clickIn(dialog, "预览");
     expect(calls("preview_redeem_code")).toHaveLength(1);
@@ -368,7 +416,7 @@ describe("会员中心（云端中心概览）", () => {
     const before = calls("get_membership_status").length;
     await clickIn(dialog, "确认兑换");
     expect(calls("redeem_membership_code")).toHaveLength(1);
-    expect(host.querySelector('dialog[open]')).toBeNull();
+    expect(host.querySelector('dialog[aria-label="兑换会员码"]')).toBeNull();
     expect(calls("get_membership_status").length).toBeGreaterThan(before);
   });
 
@@ -397,11 +445,12 @@ describe("会员中心（云端中心概览）", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    const card = host.querySelector("#view-cloud")!;
+    const member = await openMembership("会员详情");
+    const card = member.querySelector('[aria-label="当前会员"]')!;
     expect(card.textContent).toContain("待生效区间");
     expect(card.textContent).toContain("Plus（");
     await clickIn(card, "兑换会员码");
-    const dialog = host.querySelector('dialog[open]')!;
+    const dialog = topDialog();
     await type(input('dialog[open] input'), "pluscode1");
     await clickIn(dialog, "预览");
     expect(dialog.textContent).toContain("开始生效");
@@ -429,15 +478,17 @@ describe("会员中心（云端中心概览）", () => {
       unread: 1,
     };
     await openCloud();
-    // 顶栏未读角标
+    // 顶栏未读角标与摘要卡上的未读提示
     expect(host.querySelector(".cloud-entry .membership-unread")?.textContent).toBe("1");
-    expect(host.querySelector("#view-cloud")?.textContent).toContain("已为你开通 Plus");
-    await clickIn(host.querySelector("#view-cloud")!, "全部通知");
-    const dialog = host.querySelector('dialog[open]')!;
+    expect(summaryCard().textContent).toContain("通知记录（1 未读）");
+    await clickIn(summaryCard(), "通知记录（1 未读）");
+    const dialog = topDialog();
+    expect(dialog.getAttribute("aria-label")).toBe("通知记录");
+    expect(dialog.textContent).toContain("已为你开通 Plus");
     await clickIn(dialog, "全部标为已读");
     expect(calls("mark_all_membership_notices_read")).toHaveLength(1);
-    expect(host.querySelector('dialog[open]')).toBeNull();
-    expect(host.querySelector("#view-cloud")?.textContent).not.toContain("未读）");
+    expect(host.querySelector('dialog[aria-label="通知记录"]')).toBeNull();
+    expect(summaryCard().textContent).not.toContain("未读）");
     expect(host.querySelector(".cloud-entry .membership-unread")).toBeNull();
   });
 
@@ -468,13 +519,13 @@ describe("会员中心（云端中心概览）", () => {
     const page = host.querySelector("#view-cloud")!.textContent ?? "";
     expect(page).toContain("天后到期");
     expect(page).toContain("生效中");
+    // 摘要卡给出到期提醒与影响的档位，详细选择保留项在会员中心弹框里
+    expect(summaryCard().querySelector(".membership-expiring")?.textContent).toContain("到期后回落到 Free（免费版）");
   });
 
   it("到期前提醒显示受影响的任务数与账号数", async () => {
     const soon = Math.floor(Date.now() / 1000) + 3 * 86_400;
-    loggedIn();
-    backend.membershipPlans = plans();
-    backend.membershipStatus = status({
+    const expiring = status({
       tier: "plus",
       name: "Plus",
       subtitle: "个人版",
@@ -488,6 +539,9 @@ describe("会员中心（云端中心概览）", () => {
         daily_cloud_runs: { used: 4, limit: 200, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 },
       },
     });
+    loggedIn({ membership: expiring });
+    backend.membershipPlans = plans();
+    backend.membershipStatus = expiring;
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     backend.membershipDowngrade = {
@@ -514,15 +568,15 @@ describe("会员中心（云端中心概览）", () => {
     expect(text).toContain("到期后回落到 Free（免费版）");
     expect(text).toContain("3 个云端任务，将有 2 个超出上限");
     expect(text).toContain("4 个云端账号中有 1 个超出上限");
-    // 未超出上限时不展示保留项卡片
+    // 未超出上限时不展示保留项卡片（摘要卡不展示，会员中心弹框里也不展示）
     expect(text).not.toContain("到期后保留哪些云端任务？");
+    const member = await openMembership("会员详情");
+    expect(member.textContent).not.toContain("到期后保留哪些云端任务？");
   });
 
   it("会员权益被管理员暂停时会员中心显示原因说明", async () => {
     const until = Math.floor(Date.now() / 1000) + 20 * 86_400;
-    loggedIn();
-    backend.membershipPlans = plans();
-    backend.membershipStatus = status({
+    const suspended = status({
       tier: "free",
       name: "Free",
       subtitle: "免费版",
@@ -531,6 +585,9 @@ describe("会员中心（云端中心概览）", () => {
       suspended_until: until,
       suspended_note: "风控核查",
     });
+    loggedIn({ membership: suspended });
+    backend.membershipPlans = plans();
+    backend.membershipStatus = suspended;
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
@@ -538,6 +595,10 @@ describe("会员中心（云端中心概览）", () => {
     expect(text).toContain("会员权益已被管理员暂停：风控核查");
     expect(text).toContain("恢复后继续生效");
     expect(text).toContain("暂停期间按 Free 档位执行");
+    // 摘要卡徽标同步显示「已暂停」
+    expect(summaryCard().textContent).toContain("已暂停");
+    const member = await openMembership("会员详情");
+    expect(member.textContent).toContain("会员权益已被管理员暂停：风控核查");
   });
 
   it("会员到期降级后展示受影响任务并允许选择保留项", async () => {
@@ -562,7 +623,10 @@ describe("会员中心（云端中心概览）", () => {
       ],
     };
     await openCloud();
-    const page = host.querySelector("#view-cloud")!;
+    // 摘要卡不再铺开保留项：显示「选择保留任务」入口，点进会员中心弹框再选
+    expect(host.querySelector("#view-cloud")!.textContent).not.toContain("到期后保留哪些云端任务？");
+    const member = await openMembership("会员详情");
+    const page = member;
     expect(page.textContent).toContain("到期后保留哪些云端任务？");
     expect(page.textContent).toContain("已暂停 2");
     expect(page.textContent).toContain("午后步数同步");
@@ -634,6 +698,11 @@ describe("会员中心（云端中心概览）", () => {
     expect(text).toContain("配置与凭据保留至");
     expect(text).toContain("还剩 30 天");
     expect(text).toContain("续费即可恢复");
+    // 已到期时摘要卡给出续费入口，点开落在会员中心套餐比较
+    await clickIn(summaryCard(), "选择套餐续费");
+    const member = memberDialog();
+    expect(member.querySelector('[aria-label="套餐比较"]')).not.toBeNull();
+    expect(member.textContent).toContain("会员已到期");
   });
 
   it("会员到期超过 30 天后提示保留期已结束", async () => {
@@ -685,7 +754,9 @@ describe("会员中心（云端中心概览）", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    expect(host.querySelector("#view-cloud")!.textContent).toContain("人工支持：工作日 48 小时内响应");
+    expect(summaryCard().textContent).not.toContain("人工支持");
+    const member = await openMembership("会员详情");
+    expect(member.textContent).toContain("人工支持：工作日 48 小时内响应");
   });
 
   it("额度达到上限：展示恢复时间与处理方式，并可去升级会员", async () => {
@@ -702,18 +773,27 @@ describe("会员中心（云端中心概览）", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    const page = host.querySelector("#view-cloud")!;
-    const warn = page.querySelector(".membership-usage-warn.is-full")?.textContent ?? "";
+    // 摘要卡只给一条「已达上限」提示与详情入口，不铺开完整文案
+    const summary = summaryCard();
+    const summaryWarn = summary.querySelector(".membership-usage-warn.is-full")?.textContent ?? "";
+    expect(summaryWarn).toContain("已达上限");
+    expect(summaryWarn).toContain("查看额度详情");
+    // 点「查看额度详情」进会员中心 → 用量卡给出完整说明与「升级会员」
+    await clickIn(summary.querySelector(".membership-usage-warn.is-full")!, "查看额度详情");
+    const member = memberDialog();
+    const usage = member.querySelector('[aria-label="额度用量"]')!;
+    const warn = usage.querySelector(".membership-usage-warn.is-full")?.textContent ?? "";
     expect(warn).toContain("已达上限");
     expect(warn).toContain("今日执行额度已用完");
     expect(warn).toContain("重置");
     expect(warn).toContain("云端任务已达上限（1/1）");
     expect(warn).toContain("可切回本地或删除不用的任务，或升级会员");
     // 已达到上限的项不再重复计入「80% 以上」温和提示
-    expect(page.querySelectorAll(".membership-usage-warn")).toHaveLength(1);
+    expect(usage.querySelectorAll(".membership-usage-warn")).toHaveLength(1);
     // 点「升级会员」直接切到套餐比较
-    await clickIn(page.querySelector(".membership-usage-warn.is-full")!, "升级会员");
-    expect(page.textContent).toContain("选择套餐");
+    await clickIn(usage.querySelector(".membership-usage-warn.is-full")!, "升级会员");
+    expect(member.querySelector('[aria-label="套餐比较"]')).not.toBeNull();
+    expect(member.textContent).toContain("选择套餐");
   });
 
   it("从任务卡超额引导就地弹出会员升级弹框：不切页，付款到账后回到原任务并提示", async () => {
@@ -769,12 +849,12 @@ describe("会员中心（云端中心概览）", () => {
     backend.membershipOrders = [order({ order_no: "TB000901", status: "paid", paid_at: Math.floor(Date.now() / 1000) - 3600 })];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    const page = host.querySelector("#view-cloud")!;
-    await clickIn(page, "订单记录");
-    const orders = host.querySelector(".membership-orders")!;
+    const member = await openMembership("订单记录");
+    const orders = member.querySelector(".membership-orders")!;
     expect(orders.textContent).toContain("申请退款");
     await clickIn(orders, "申请退款");
-    const dialog = host.querySelector('dialog[open]')!;
+    const dialog = topDialog();
+    expect(dialog.getAttribute("aria-label")).toBe("退款申请");
     expect(dialog.textContent).toContain("退款申请");
     expect(dialog.textContent).toContain("TB000901");
     // 资格预检结果展示
@@ -782,10 +862,10 @@ describe("会员中心（云端中心概览）", () => {
     await clickIn(dialog, "提交退款申请");
     expect(calls("submit_billing_appeal")).toHaveLength(1);
     expect(argsOf("submit_billing_appeal")).toMatchObject({ kind: "refund_request", orderNo: "TB000901" });
-    expect(host.querySelector("dialog[open]")).toBeNull();
+    expect(host.querySelector('dialog[aria-label="退款申请"]')).toBeNull();
     expect(host.textContent).toContain("退款申请已提交");
     // 申诉记录列表与订单上的处理中标记
-    const appeals = host.querySelector(".membership-appeals")!;
+    const appeals = member.querySelector(".membership-appeals")!;
     expect(appeals.textContent).toContain("我的申诉与退款申请");
     expect(appeals.textContent).toContain("待处理");
     expect(host.querySelector(".membership-orders")!.textContent).toContain("退款申请处理中");
@@ -798,9 +878,9 @@ describe("会员中心（云端中心概览）", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    await clickIn(host.querySelector("#view-cloud")!, "订单记录");
-    await clickIn(host.querySelector(".membership-orders")!, "已付款但未到账？");
-    let dialog = host.querySelector('dialog[open]')!;
+    const member = await openMembership("订单记录");
+    await clickIn(member.querySelector(".membership-orders")!, "已付款但未到账？");
+    let dialog = topDialog();
     expect(dialog.textContent).toContain("已付款但未到账");
     // 什么都不填 → 本地拦截
     await clickIn(dialog, "提交申诉");
@@ -840,11 +920,11 @@ describe("会员中心（云端中心概览）", () => {
       },
     ];
     await openCloud();
-    await clickIn(host.querySelector("#view-cloud")!, "订单记录");
-    const orders = host.querySelector(".membership-orders")!;
+    const member = await openMembership("订单记录");
+    const orders = member.querySelector(".membership-orders")!;
     expect(orders.textContent).toContain("重复付款处理");
     await clickIn(orders, "重复付款处理");
-    const dialog = host.querySelector('dialog[open]')!;
+    const dialog = topDialog();
     await clickIn(dialog, "重复付款了？转续费 / 申请退款");
     await settle();
     expect(dialog.textContent).toContain("处理重复付款");
@@ -905,13 +985,13 @@ describe("会员中心（云端中心概览）", () => {
     ];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    await clickIn(host.querySelector("#view-cloud")!, "订单记录");
-    const orders = host.querySelector(".membership-orders")!;
+    const member = await openMembership("订单记录");
+    const orders = member.querySelector(".membership-orders")!;
     expect(orders.textContent).toContain("部分付款已关闭（待退款）");
     expect(orders.textContent).toContain("待退款 ¥10");
     // 补差中的订单展示补差截止倒计时
     await clickIn(orders, "查看 / 补差");
-    const dialog = host.querySelector('dialog[open]')!;
+    const dialog = topDialog();
     expect(dialog.textContent).toContain("补差截止剩余");
     expect(dialog.textContent).toContain("还需补差");
   });
@@ -1642,11 +1722,12 @@ describe("云端入口会员等级徽章", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    const card = host.querySelector('[aria-label="当前会员"]')!;
+    // 云端中心摘要卡与弹框内会员卡都用同一套 36px 方块
+    expect(summaryCard().querySelector(".tier-emblem")!.getAttribute("data-tier")).toBe("pro");
+    const member = await openPlans();
+    const card = member.querySelector('[aria-label="当前会员"]')!;
     expect(card.querySelector(".tier-emblem")!.getAttribute("data-tier")).toBe("pro");
-    const page = host.querySelector("#view-cloud")!;
-    await clickIn(page, "续费 / 升级");
-    const plansEl = page.querySelector('[aria-label="套餐比较"]')!;
+    const plansEl = member.querySelector('[aria-label="套餐比较"]')!;
     // Free 不挂胶囊；Starter / Plus 挂各自胶囊
     expect(plansEl.querySelector('.membership-plan-tier[data-tier="free"]')).toBeNull();
     expect(plansEl.querySelector('.membership-plan-tier[data-tier="starter"]')!.textContent).toBe("Starter");
@@ -1721,8 +1802,8 @@ describe("会员体验优化", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    await clickIn(host.querySelector("#view-cloud")!, "续费 / 升级");
-    const plansEl = host.querySelector('[aria-label="套餐比较"]')!;
+    const member = await openPlans();
+    const plansEl = member.querySelector('[aria-label="套餐比较"]')!;
     const plusBtn = planButton(plansEl, "plus");
     expect(plusBtn.textContent).toBe("续费此档");
     expect(plusBtn.disabled).toBe(false);
@@ -1745,8 +1826,8 @@ describe("会员体验优化", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    await clickIn(host.querySelector("#view-cloud")!, "续费 / 升级");
-    const plansEl = host.querySelector('[aria-label="套餐比较"]')!;
+    const member = await openPlans();
+    const plansEl = member.querySelector('[aria-label="套餐比较"]')!;
     const maxBtn = planButton(plansEl, "max");
     expect(maxBtn.textContent).toBe("续费此档");
     expect(maxBtn.disabled).toBe(false);
@@ -1767,9 +1848,18 @@ describe("会员体验优化", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    const card = host.querySelector('[aria-label="当前会员"]')!;
-    await clickIn(card, "续费 / 升级");
-    const plansEl = host.querySelector('[aria-label="套餐比较"]')!;
+    // 历史档没有「续费 / 升级」可做：摘要卡主按钮改为次级样式的「查看套餐对比」，并说明长期有效
+    const summary = summaryCard();
+    const main = [...summary.querySelectorAll<HTMLButtonElement>(".membership-card-actions button")][0];
+    expect(main.textContent).toBe("查看套餐对比");
+    expect(main.className).not.toContain("btn-primary");
+    expect(summary.textContent).toContain("历史权益长期有效");
+    expect(summary.textContent).toContain("无需续费");
+    await press(main, "查看套餐对比");
+    const member = memberDialog();
+    const plansEl = member.querySelector('[aria-label="套餐比较"]')!;
+    // 套餐比较顶部有只读说明；所有付费档禁用并提示「历史权益无需购买」
+    expect(member.querySelector(".membership-legacy-note")!.textContent).toContain("无需续费也不能回退");
     for (const tier of ["starter", "plus", "pro", "max"]) {
       const btn = planButton(plansEl, tier);
       expect(btn.textContent).toBe("历史权益无需购买");
@@ -1786,11 +1876,11 @@ describe("会员体验优化", () => {
     await openCloud();
     await press(host.querySelector<HTMLButtonElement>("#cloud-tab-runs"), "执行记录");
     expect(host.querySelector("#cloud-tab-runs")!.getAttribute("aria-selected")).toBe("true");
-    expect(host.querySelector('[aria-label="当前会员"]')).toBeNull();
-    // 顶栏「云端」入口：回概览并聚焦会员卡
+    expect(host.querySelector('[aria-label="会员摘要"]')).toBeNull();
+    // 顶栏「云端」入口：回概览并聚焦会员摘要卡
     await press(host.querySelector<HTMLButtonElement>(".cloud-entry"), "云端");
     expect(host.querySelector("#cloud-tab-overview")!.getAttribute("aria-selected")).toBe("true");
-    const card = host.querySelector<HTMLElement>('[aria-label="当前会员"]')!;
+    const card = host.querySelector<HTMLElement>('[aria-label="会员摘要"]')!;
     expect(card).not.toBeNull();
     expect(document.activeElement).toBe(card);
   });
@@ -1828,17 +1918,19 @@ describe("会员体验优化", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    const page = host.querySelector("#view-cloud")!;
-    const warn = page.querySelector(".membership-expiring")!;
+    const summary = summaryCard();
+    const warn = summary.querySelector(".membership-expiring")!;
     expect(warn.textContent).toContain("天后到期");
-    // 首购已用 → 牌价 ¥19.9
+    // 旁边仍保留「比较其他套餐」入口
+    expect([...warn.querySelectorAll("button")].some((b) => b.textContent?.trim() === "比较其他套餐")).toBe(true);
+    // 首购已用 → 牌价 ¥19.9；点摘要卡的一键续费：打开会员中心并自动按当前档月付价下单
     await clickIn(warn, "续费 1 个月 ¥19.9");
     expect(calls("create_membership_order")).toHaveLength(1);
     expect(argsOf("create_membership_order")).toMatchObject({ tier: "plus", months: 1 });
-    const pay = host.querySelector('dialog[aria-label="订单支付"]')!;
+    expect(memberDialog()).not.toBeNull();
+    const pay = topDialog();
+    expect(pay.getAttribute("aria-label")).toBe("订单支付");
     expect(pay.textContent).toContain("扫码支付");
-    // 旁边仍保留「比较其他套餐」入口
-    expect(pay).not.toBeNull();
   });
 
   it("P1-4 套餐卡展示比当前多哪些与多周期省多少", async () => {
@@ -1848,8 +1940,8 @@ describe("会员体验优化", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    await clickIn(host.querySelector("#view-cloud")!, "续费 / 升级");
-    const plansEl = host.querySelector('[aria-label="套餐比较"]')!;
+    const member = await openPlans();
+    const plansEl = member.querySelector('[aria-label="套餐比较"]')!;
     // Starter 当前 5 任务 / 10 账号 / 100 次/日；Plus 15 / 30 / 300
     const plusCard = plansEl.querySelector('.membership-plan[data-tier="plus"]')!;
     expect(plusCard.querySelector(".membership-plan-delta")!.textContent).toBe("比当前多 10 个任务、20 个账号、每日 200 次");
@@ -1871,14 +1963,15 @@ describe("会员体验优化", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    const card = host.querySelector('[aria-label="当前会员"]')!;
+    const member = await openMembership("会员详情");
+    const card = member.querySelector('[aria-label="当前会员"]')!;
     await clickIn(card, "订单记录");
-    const orders = host.querySelector(".membership-orders")!;
+    const orders = member.querySelector(".membership-orders")!;
     expect(orders).not.toBeNull();
     expect(document.activeElement).toBe(orders.parentElement);
-    await clickIn(host.querySelector("#view-cloud")!, "收起");
+    await clickIn(member, "收起");
     await clickIn(card, "推荐有礼");
-    const referral = host.querySelector('[aria-label="推荐有礼"]')!;
+    const referral = member.querySelector('[aria-label="推荐有礼"]')!;
     expect(referral).not.toBeNull();
     expect(document.activeElement).toBe(referral.parentElement);
   });
@@ -1917,7 +2010,10 @@ describe("会员体验优化", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    const card = host.querySelector('[aria-label="当前会员"]')!;
+    // 摘要卡不铺开这些细节
+    expect(summaryCard().textContent).not.toContain("来源：新用户注册赠送");
+    const member = await openMembership("会员详情");
+    const card = member.querySelector('[aria-label="当前会员"]')!;
     // 首屏：档位、到期、占用指标
     expect(card.querySelector(".membership-tier-line")!.textContent).toContain("Starter");
     expect(card.querySelector(".membership-metrics")!.textContent).toContain("云端任务");
@@ -1944,9 +2040,10 @@ describe("会员体验优化", () => {
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    await clickIn(host.querySelector("#view-cloud")!, "续费 / 升级");
-    await clickIn(host.querySelector("#view-cloud")!, "订阅 Plus");
-    const dialog = host.querySelector('dialog[aria-label="订单支付"]')!;
+    const member = await openPlans();
+    await clickIn(member, "订阅 Plus");
+    const dialog = topDialog();
+    expect(dialog.getAttribute("aria-label")).toBe("订单支付");
     // 自动到账提示前置到状态行
     expect(dialog.textContent).toContain("窗口保持打开即可");
     const checkBtn = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "我已完成付款")!;
@@ -1999,6 +2096,181 @@ describe("会员体验优化", () => {
     loggedIn({ membership: paidStatus("plus", { current_period_end: later }) });
     await mount();
     expect(calls("plugin:notification|notify")).toHaveLength(0);
+  });
+});
+
+/**
+ * 会员操作统一进弹框（方案 A）：云端中心概览只留只读会员摘要卡，
+ * 所有会员操作入口（套餐、订单、推荐、通知、兑换、续费、保留项）都从摘要卡进会员中心弹框。
+ *
+ * 守卫变红证明：
+ * - 把 CloudCenterView 的概览改回直接渲染 MembershipPart（两套会员页面并存），
+ *   「云端中心概览只留只读摘要卡」在「不应出现套餐比较 / 订单记录」处变红；
+ * - 把摘要卡历史档按钮改回「续费 / 升级」或去掉次级样式，历史档用例变红；
+ * - 把 MembershipPart 的 goTab 改回直接 setTab（同分区再点不滚动），
+ *   「同一入口再点一次仍回到区块」变红；
+ * - 去掉 MembershipUpgradeDialog 的 initialDialog 透传，「概览入口直达对应弹窗」变红。
+ */
+describe("会员操作统一进弹框", () => {
+  function paid(tier: "starter" | "plus" | "pro" | "max", extra: Partial<MembershipStatus> = {}) {
+    const meta = {
+      starter: { name: "Starter", subtitle: "轻享版" },
+      plus: { name: "Plus", subtitle: "个人版" },
+      pro: { name: "Pro", subtitle: "畅享版" },
+      max: { name: "Max", subtitle: "专业版" },
+    }[tier];
+    return status({
+      tier,
+      ...meta,
+      current_period_end: Math.floor(Date.now() / 1000) + 20 * 86_400,
+      subscription_tier: tier,
+      subscription_source: "purchase",
+      first_purchase_used: true,
+      ...extra,
+    });
+  }
+
+  function mockAll(over: { membership?: MembershipStatus; unread?: number } = {}) {
+    const m = over.membership ?? status();
+    loggedIn({ membership: m, unread: over.unread ?? 0 });
+    backend.membershipPlans = plans();
+    backend.membershipStatus = m;
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: over.unread ?? 0 };
+  }
+
+  it("云端中心概览只留只读摘要卡：不再内嵌套餐比较、订单、推荐与额度详情", async () => {
+    mockAll({ membership: paid("plus") });
+    await openCloud();
+    const page = host.querySelector("#view-cloud")!;
+    const summary = summaryCard();
+    // 摘要卡只有档位、到期、占用指标与入口链接
+    expect(summary.textContent).toContain("Plus");
+    expect(summary.textContent).toContain("续费 / 升级");
+    expect(summary.querySelector(".membership-metrics")).not.toBeNull();
+    // 会员操作区块全部不在页面里
+    expect(page.querySelector('[aria-label="套餐比较"]')).toBeNull();
+    expect(page.querySelector('[aria-label="订单记录"]')).toBeNull();
+    expect(page.querySelector('[aria-label="推荐有礼"]')).toBeNull();
+    expect(page.querySelector('[aria-label="额度用量"]')).toBeNull();
+    expect(page.querySelector('[aria-label="当前会员"]')).toBeNull();
+    // 同一时刻只有一个会员组件实例：摘要卡在页面里，会员中心数据只在打开弹框后才拉
+    expect(calls("get_membership_status")).toHaveLength(0);
+    expect(calls("get_membership_plans")).toHaveLength(0);
+  });
+
+  it("历史档主按钮改为「查看套餐对比」：不加主色、不写续费，并说明长期有效", async () => {
+    const legacy = status({
+      tier: "legacy_invite",
+      name: "Legacy Invite",
+      subtitle: "历史邀请档",
+      current_period_end: null,
+      subscription_tier: null,
+      subscription_source: "legacy",
+    });
+    mockAll({ membership: legacy });
+    await openCloud();
+    const summary = summaryCard();
+    const main = [...summary.querySelectorAll<HTMLButtonElement>(".membership-card-actions button")][0];
+    expect(main.textContent).toBe("查看套餐对比");
+    expect(main.className).not.toContain("btn-primary");
+    expect(summary.textContent).not.toContain("续费 / 升级");
+    expect(summary.textContent).toContain("权益长期有效");
+    expect(summary.textContent).toContain("无需续费");
+    // 点进去是只读对比：有说明，各付费档禁用
+    await press(main, "查看套餐对比");
+    const member = memberDialog();
+    expect(member.querySelector(".membership-legacy-note")!.textContent).toContain("不能回退");
+    for (const tier of ["starter", "plus"]) {
+      const card = member.querySelector(`.membership-plan[data-tier="${tier}"]`)!;
+      const btn = card.querySelector<HTMLButtonElement>("button")!;
+      expect(btn.disabled).toBe(true);
+    }
+  });
+
+  it("概览入口直达对应弹窗：兑换会员码 / 通知记录 / 订单记录 / 推荐有礼 / 会员详情", async () => {
+    mockAll({ membership: paid("plus") });
+    await openCloud();
+    // 兑换会员码：打开会员中心并直接叠出兑换弹窗
+    await clickIn(summaryCard(), "兑换会员码");
+    expect(memberDialog()).not.toBeNull();
+    expect(topDialog().getAttribute("aria-label")).toBe("兑换会员码");
+    // 关闭会员中心弹框（内层弹窗随宿主一起卸载）
+    await press(memberDialog().querySelector<HTMLButtonElement>('button[aria-label="关闭会员中心"]'), "关闭会员中心");
+    expect(host.querySelector('dialog[aria-label="会员中心"]')).toBeNull();
+
+    // 订单记录：落订单 tab；推荐有礼：落推荐 tab；会员详情：落概览
+    const orders = await openMembership("订单记录");
+    expect(orders.querySelector('[aria-label="订单记录"]')).not.toBeNull();
+    expect(orders.querySelector('[aria-label="套餐比较"]')).toBeNull();
+    await press(orders.querySelector<HTMLButtonElement>('button[aria-label="关闭会员中心"]'), "关闭会员中心");
+
+    const referral = await openMembership("推荐有礼");
+    expect(referral.querySelector('[aria-label="推荐有礼"]')).not.toBeNull();
+    expect(referral.querySelector('[aria-label="套餐比较"]')).toBeNull();
+    await press(referral.querySelector<HTMLButtonElement>('button[aria-label="关闭会员中心"]'), "关闭会员中心");
+
+    const overview = await openMembership("会员详情");
+    expect(overview.querySelector('[aria-label="当前会员"]')).not.toBeNull();
+    expect(overview.querySelector('[aria-label="套餐比较"]')).toBeNull();
+  });
+
+  it("同一入口再点一次仍滚回区块并聚焦（原先停在同分区时再点没反应）", async () => {
+    mockAll({ membership: paid("plus") });
+    await openCloud();
+    const member = await openMembership("会员详情");
+    const card = member.querySelector('[aria-label="当前会员"]')!;
+    await clickIn(card, "订单记录");
+    const orders = member.querySelector('[aria-label="订单记录"]')!;
+    expect(document.activeElement).toBe(orders.parentElement);
+    // 已经停在订单分区：再点一次仍要回到区块并获得焦点
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    expect(document.activeElement).not.toBe(orders.parentElement);
+    await clickIn(card, "订单记录");
+    expect(document.activeElement).toBe(orders.parentElement);
+    expect(member.querySelector('[aria-label="订单记录"]')).not.toBeNull();
+  });
+
+  it("到期提醒条一键续费：摘要卡点「续费 1 个月」→ 打开会员中心并直接下当前档 1 个月订单", async () => {
+    const soon = Math.floor(Date.now() / 1000) + 2 * 86_400;
+    const expiring = paid("plus", { current_period_end: soon });
+    mockAll({ membership: expiring });
+    await openCloud();
+    const warn = summaryCard().querySelector(".membership-expiring")!;
+    await clickIn(warn, "续费 1 个月 ¥19.9");
+    expect(calls("create_membership_order")).toHaveLength(1);
+    expect(argsOf("create_membership_order")).toMatchObject({ tier: "plus", months: 1 });
+    expect(memberDialog()).not.toBeNull();
+    expect(topDialog().getAttribute("aria-label")).toBe("订单支付");
+    // 只下这一单：弹框内重渲染不会重复下单
+    await settle();
+    expect(calls("create_membership_order")).toHaveLength(1);
+  });
+
+  it("到期降级且超出上限时，摘要卡给出「选择保留任务」入口，点进会员中心弹框再选", async () => {
+    const expired = Math.floor(Date.now() / 1000) - 3600;
+    const expiredStatus = status({
+      tier: "free", name: "Free", subtitle: "免费版",
+      current_period_end: expired, subscription_tier: null, subscription_source: null,
+    });
+    mockAll({ membership: expiredStatus });
+    backend.membershipDowngrade = {
+      tier: "free", tier_name: "Free（免费版）", limit_tasks: 1, cloud_tasks: 3,
+      will_pause: 2, paused_now: 2, over_limit: true,
+      current_period_end: null, expired_at: expired, keep_until: expired + 30 * 86_400, within_keep_window: true,
+      tasks: [
+        { local_id: "t0", name: "午后步数同步", kind: "zepp-step", device_id: 1, device_name: "桌面电脑", enabled: true, keep: false, paused: false, kept: true },
+        { local_id: "t1", name: "早安打卡", kind: "site-checkin", device_id: 1, device_name: "桌面电脑", enabled: true, keep: false, paused: true, kept: false },
+      ],
+    };
+    await openCloud();
+    const summary = summaryCard();
+    expect(summary.textContent).toContain("选择保留任务");
+    expect(summary.textContent).not.toContain("到期后保留哪些云端任务？");
+    await clickIn(summary, "选择保留任务");
+    const member = memberDialog();
+    expect(member.textContent).toContain("到期后保留哪些云端任务？");
+    expect(member.querySelector('[aria-label="到期降级与保留项"]')).not.toBeNull();
   });
 });
 

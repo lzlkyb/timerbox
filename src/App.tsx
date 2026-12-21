@@ -29,6 +29,7 @@ import PlanView from "./App/views/PlanView";
 import SettingsView from "./App/views/SettingsView";
 import CloudCenterView from "./App/views/CloudCenterView";
 import MembershipUpgradeDialog from "./App/views/MembershipUpgradeDialog";
+import type { MembershipOpenTarget, MembershipTab } from "./App/views/membershipModel";
 import { CloudTierBadge } from "./App/views/TierBadge";
 import { expiryReminder, membershipBadge } from "./App/views/membershipModel";
 import type { TaskCreatePreset } from "./App/views/TaskCreateModal";
@@ -49,9 +50,15 @@ export default function App() {
   const [focusTask, setFocusTask] = useState<{ id?: string; cloud?: boolean } | null>(null);
   // 从任务卡超额引导跳到云端中心时记下原任务：付款/兑换到账后回到它继续操作
   const [returnTask, setReturnTask] = useState<{ id: string; name: string } | null>(null);
-  // 会员升级弹框：任务卡超额引导带原任务（到账后回到它），新建任务里的入口不带；
-  // 点顶栏档位徽章直接开会员卡概览（tab = overview），其余入口默认落在套餐比较
-  const [upgrade, setUpgrade] = useState<{ task?: { id: string; name: string }; tab?: "overview" | "plans" } | null>(null);
+  // 会员中心弹框（唯一会员操作界面）：任务卡超额引导带原任务（到账后回到它），新建任务里的入口不带；
+  // 点顶栏档位徽章直接开会员卡概览（tab = overview），其余入口默认落在套餐比较；
+  // dialog 让概览里的「兑换会员码 / 通知记录」直达对应内部弹窗，renew 用于到期条一键续费
+  const [upgrade, setUpgrade] = useState<{
+    task?: { id: string; name: string };
+    tab?: MembershipTab;
+    dialog?: "redeem" | "notices";
+    renew?: boolean;
+  } | null>(null);
   // 递增一次 = 顶栏「云端」入口要求云端中心回到概览并定位到会员卡
   const [cloudFocus, setCloudFocus] = useState(0);
   const [focusRun, setFocusRun] = useState<{ id: string } | null>(null);
@@ -243,10 +250,24 @@ export default function App() {
   // 顶栏云端入口的档位徽章：只看 dashboard 内嵌的会员状态（旧服务端缺字段 / 未登录 → null，不额外请求）
   const tierBadge = membershipBadge(cloud.dashboard?.membership);
 
-  // 点顶栏「云端」：进云端中心并回到概览、定位会员卡（用户可能上次停在执行记录等分区）
+  // 点顶栏「云端」：进云端中心并回到概览、定位会员摘要卡（用户可能上次停在执行记录等分区）
   function openCloud() {
     navigate("cloud");
     setCloudFocus((value) => value + 1);
+  }
+
+  // 云端中心会员摘要卡的入口：统一打开会员中心弹框并落到对应位置
+  function openMembership(target: MembershipOpenTarget) {
+    const task = returnTask ?? undefined;
+    if (target === "redeem" || target === "notices") {
+      setUpgrade({ tab: "overview", dialog: target, task });
+      return;
+    }
+    if (target === "renew") {
+      setUpgrade({ tab: "overview", renew: true, task });
+      return;
+    }
+    setUpgrade({ tab: target, task });
   }
 
   // 会员到期前 3 天发一次系统通知（按账号 + 到期时间去重，本地记录已提醒过的时间戳）
@@ -590,15 +611,7 @@ export default function App() {
             active={view === "cloud"}
             focusSignal={cloudFocus}
             cloud={cloud}
-            returnTask={returnTask}
-            onReturnTask={() => {
-              if (!returnTask) return;
-              const back = returnTask;
-              setReturnTask(null);
-              navigate("plan");
-              setFocusTask({ id: back.id });
-              notify(`会员权益已到账，已回到「${back.name}」继续操作`);
-            }}
+            onOpenMembership={openMembership}
             onNotify={notify}
           />
             </>
@@ -638,16 +651,21 @@ export default function App() {
         <MembershipUpgradeDialog
           cloud={cloud}
           initialTab={upgrade.tab ?? "plans"}
+          initialDialog={upgrade.dialog}
+          autoRenew={upgrade.renew === true}
           returnTask={upgrade.task ?? null}
           onReturnTask={upgrade.task ? () => {
             const back = upgrade.task!;
             setUpgrade(null);
+            setReturnTask(null);
+            if (view !== "plan") navigate("plan");
             setFocusTask({ id: back.id });
             notify(`会员权益已到账，已回到「${back.name}」继续操作`);
           } : undefined}
           onClose={() => {
             setUpgrade(null);
-            // 弹框里可能刚付完款或改了订阅：关掉后让云端中心的会员卡跟上
+            setReturnTask(null);
+            // 弹框里可能刚付完款或改了订阅：关掉后让云端中心的会员摘要卡跟上
             void cloud.refreshDashboard().catch(() => {});
           }}
           onNotify={notify}
