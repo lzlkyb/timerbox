@@ -19,9 +19,16 @@
   border: 0;
   color: var(--text);
   background: transparent;
-  cursor: pointer;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
+/* 整块舞台只作布局框：透明区域不拦点击。真正接收指针的只有稳定不重建的人物层与状态语；
+   帧层每换一次动作会重建，若让它接收指针，按下和抬起落在两个元素上浏览器就不派发 click */
+.pet-stage { pointer-events: none; }
 .pet-stage:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: var(--r-md); }
+.pet-stage.is-dragging { cursor: grabbing; }
+.pet-stage.is-dragging .pet-speech { opacity: 0; }
 
 /* 常驻的一行短状态语 */
 .pet-status { position: absolute; z-index: 3; top: 82px; left: 0; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 5px 9px; border: 1px solid var(--border-subtle); border-radius: 8px; color: var(--text-2); background: color-mix(in srgb, var(--surface-elevated) 92%, transparent); box-shadow: 0 5px 16px color-mix(in srgb, var(--text) 8%, transparent); font-size: 11px; font-weight: 650; line-height: 1.3; white-space: nowrap; pointer-events: none; }
@@ -31,9 +38,11 @@
 .pet-stage[data-state="sleep"] .pet-status i { background: var(--text-3); box-shadow: 0 0 0 3px var(--surface-3); }
 
 .pet-character { position: absolute; right: 0; bottom: 0; display: block; width: var(--pet-size); height: var(--pet-size); }
-/* 人物和状态语不接收鼠标事件，按下和抬起都落在舞台按钮上。
-   帧层每换一次动作就重建一次；鼠标正压在它上面时按下和抬起会落在两个元素上，浏览器就不派发 click */
-.pet-character, .pet-status { pointer-events: none; }
+/* 热区缩小到「人物 + 状态语」：舞台整块与帧层都不接收指针，透明区不会拦页面点击。
+   人物容器稳定不重建，按下和抬起都落在它上面；帧层只是它的子层，换动作重建也不影响事件目标 */
+.pet-character, .pet-status { pointer-events: auto; }
+.pet-character * , .pet-status * { pointer-events: none; }
+.pet-speech { pointer-events: none; }
 /* 影子在脚底正下方，随呼吸轻缩放，不跟帧横移 */
 .pet-shadow { position: absolute; right: 0; bottom: calc(100% - var(--pet-foot) - 4px); left: 0; display: block; width: 46%; height: 7%; margin: auto; border-radius: 50%; background: color-mix(in srgb, var(--text) 17%, transparent); animation: pet-shadow 2.6s ease-in-out infinite; }
 .pet-breathe { position: absolute; inset: 0; display: block; animation: pet-breathe 2.6s ease-in-out infinite; }
@@ -49,8 +58,8 @@
 
 /* 计划页：舞台固定在概览卡右上，脚底落在底部山丘线上，不碰「今日时间表」 */
 .schedule-pet-anchor > .pet-stage.is-anchored { right: max(277px, calc(50vw - 324px)); bottom: 56px; z-index: 2; }
-/* 其他页面：固定在右上 */
-.pet-stage.is-floating { position: fixed; top: 58px; right: clamp(270px, 31vw, 420px); z-index: 810; }
+/* 悬浮：坐标由 petLayout 算出后写在舞台的 left/top 上（默认右下角，拖过按页记忆） */
+.pet-stage.is-floating { position: fixed; z-index: 810; }
 
 @keyframes pet-frame { from { background-position: 0 0; } to { background-position: 100% 0; } }
 @keyframes pet-breathe { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2px); } }
@@ -67,7 +76,6 @@
   .pet-stage { --pet-size: 94px; width: 150px; height: 122px; }
 
   .schedule-pet-anchor > .pet-stage.is-anchored { right: 14px; bottom: 48px; }
-  .pet-stage.is-floating { top: 76px; right: 4px; }
   .pet-speech { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {

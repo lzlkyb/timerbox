@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type AgentSettingsPatch, type AgentSettingsView } from "../../api";
+import { resetPetSpots, usePetSpots } from "../../agent/petSpots";
+import { customPetPages } from "../../agent/petLayout";
 
 const TIMEOUTS = [15, 30, 60, 120];
 
@@ -35,6 +37,9 @@ export default function AiSettings({ active, focusSignal = 0 }: { active: boolea
   const [busy, setBusy] = useState<"" | "save" | "test">("");
   /** 这次配置测试通过了吗。改了设置或密钥就要重新测 */
   const [connected, setConnected] = useState(false);
+  const spots = usePetSpots();
+  const customPages = customPetPages(spots);
+  const [resetDone, setResetDone] = useState(false);
 
   function apply(next: AgentSettingsView) {
     setView(next);
@@ -273,6 +278,26 @@ export default function AiSettings({ active, focusSignal = 0 }: { active: boolea
               </div>
               <button className="btn btn-ghost btn-sm" disabled={!!busy || view.source === "none"} onClick={() => void test()}>
                 {busy === "test" ? "测试中…" : "测试模型"}
+              </button>
+            </div>
+
+            <div className="setting-row">
+              <div>
+                <strong>盒仔玥玥位置</strong>
+                <p>
+                  角色可以按住拖到任意位置，每个页面分别记住。任务计划页默认在概览卡右上，其它页面默认在右下角。
+                  {customPages > 0 ? `已自定义 ${customPages} 个页面。` : "当前都是默认位置。"}
+                </p>
+              </div>
+              <button
+                className="btn btn-ghost btn-sm"
+                disabled={customPages === 0}
+                onClick={() => {
+                  resetPetSpots();
+                  setResetDone(true);
+                }}
+              >
+                {resetDone && customPages === 0 ? "已恢复默认" : "恢复默认位置"}
               </button>
             </div>
 

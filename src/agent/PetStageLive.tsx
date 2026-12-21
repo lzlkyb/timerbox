@@ -1,6 +1,8 @@
 import PetStage from "./PetStage";
 import { usePetVisual } from "./petStore";
 import { PET_STATE_LABEL, type PetState } from "../api/agent";
+import { savedPetSpot } from "./petLayout";
+import { setPetSpot, usePetSpots } from "./petSpots";
 
 /** 角色旁常驻的短状态语：待机时按当前页面说，其它状态按状态说 */
 export function petStatus(visual: { state: PetState; cue: string | null }, view: string): string {
@@ -26,6 +28,8 @@ export function petSpeech(visual: { state: PetState }, pending: string[] = []) {
 /**
  * 跟着状态机走的舞台。只有它订阅玥玥的状态：换动作时重绘的是这一小块，
  * 任务列表、编辑器这些不跟着重画。
+ *
+ * 位置按页记忆（petSpots）：拖动松手写进 localStorage；计划页没拖过时仍走卡内锚定插槽。
  */
 export default function PetStageLive({ view, floating = false, pending = [], onGreet, onOpen }: {
   view: string;
@@ -36,13 +40,18 @@ export default function PetStageLive({ view, floating = false, pending = [], onG
   onOpen: () => void;
 }) {
   const visual = usePetVisual();
+  const spots = usePetSpots();
+  const spot = savedPetSpot(spots, view);
   return (
     <PetStage
       state={visual.state}
       cue={visual.cue}
       status={petStatus(visual, view)}
       speech={petSpeech(visual, pending)}
-      floating={floating}
+      // 计划页没拖过时走卡内锚定插槽；拖过或其它页面都按坐标悬浮
+      floating={floating || spot !== null}
+      spot={spot}
+      onMove={(next) => setPetSpot(view, next)}
       onGreet={onGreet}
       onOpen={onOpen}
     />

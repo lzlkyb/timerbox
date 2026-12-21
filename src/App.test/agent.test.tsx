@@ -306,3 +306,118 @@ describe("盒仔玥玥接入正式应用", () => {
     expect(panel.querySelectorAll(".agent-undo button")).toHaveLength(1);
   });
 });
+
+describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", () => {
+  /** 真实指针事件：按下 → 平移 → 抬起。window 上冒泡，PetStage 在 window 上监听移动与松手 */
+  async function dragStage(stage: HTMLElement, from: { x: number; y: number }, to: { x: number; y: number }, steps = 3) {
+    const fire = (type: string, x: number, y: number, target: EventTarget) => {
+      const event = new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 7, button: 0, pointerType: "mouse" });
+      target.dispatchEvent(event);
+    };
+    await act(async () => {
+      fire("pointerdown", from.x, from.y, stage);
+      for (let i = 1; i <= steps; i++) {
+        fire("pointermove", from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps, window);
+      }
+      fire("pointerup", to.x, to.y, window);
+    });
+    await settle();
+  }
+
+  it("非计划页默认落在右下角：不再用固定右上方的老位置", async () => {
+    await mount();
+    await click("账号");
+    const stage = host.querySelector<HTMLElement>(".pet-stage.is-floating");
+    expect(stage, "账号页应把角色换成悬浮舞台").not.toBeNull();
+    // jsdom 里视口 1024×768、顶栏/页脚高度为 0：默认点在右下角留 8px
+    const left = parseFloat(stage!.style.left);
+    const top = parseFloat(stage!.style.top);
+    expect(left).toBe(1024 - 8 - 240);
+    expect(top).toBe(768 - 8 - 186);
+    // 悬浮舞台带拖动提示，说明可以按页换位置
+    expect(stage!.getAttribute("title")).toContain("拖动");
+  });
+
+  it("拖过 4px 才算拖动：松手只记位置、不打开会话；没动够仍按点击开面板", async () => {
+    await mount();
+    await click("账号");
+    const stage = host.querySelector<HTMLElement>(".pet-stage.is-floating")!;
+    const before = { left: parseFloat(stage.style.left), top: parseFloat(stage.style.top) };
+
+    // 先动 2px（小于阈值）松手：不算拖动，点击照旧打开面板
+    await dragStage(stage, { x: 600, y: 600 }, { x: 602, y: 600 });
+    expect(stage.style.left).toBe(before.left + "px");
+    expect(localStorage.getItem("timerbox.pet.spot.v1")).toBeNull();
+    await press(stage as HTMLButtonElement, "盒仔玥玥");
+    await wait(480);
+    expect(host.querySelector(".agent-panel"), "没动够阈值的按下仍应打开面板").not.toBeNull();
+    await press(host.querySelector<HTMLButtonElement>('.agent-panel button[aria-label="关闭盒仔玥玥"]'), "关闭盒仔玥玥");
+    await wait(20);
+
+    // 再拖到左上：位置变了、写了记忆、面板没有打开
+    await dragStage(stage, { x: 600, y: 600 }, { x: 300, y: 260 });
+    expect(parseFloat(stage.style.left)).toBeLessThan(before.left);
+    expect(parseFloat(stage.style.top)).toBeLessThan(before.top);
+    expect(host.querySelector(".agent-panel"), "拖动松手不应顺带打开面板").toBeNull();
+    const saved = JSON.parse(localStorage.getItem("timerbox.pet.spot.v1") ?? "{}");
+    expect(saved.accounts).toEqual({ x: parseFloat(stage.style.left), y: parseFloat(stage.style.top) });
+  });
+
+  it("位置按页独立记忆：账号页拖过的位置不会带到日志页，切回来还在", async () => {
+    await mount();
+    await click("账号");
+    const accounts = host.querySelector<HTMLElement>(".pet-stage.is-floating")!;
+    await dragStage(accounts, { x: 600, y: 600 }, { x: 260, y: 240 });
+    const movedLeft = parseFloat(accounts.style.left);
+    const movedTop = parseFloat(accounts.style.top);
+    expect(movedLeft).toBeLessThan(700);
+
+    await click("执行日志");
+    const logs = host.querySelector<HTMLElement>(".pet-stage.is-floating")!;
+    expect(parseFloat(logs.style.left)).toBeGreaterThan(movedLeft + 100);
+    expect(parseFloat(logs.style.top)).toBeGreaterThan(movedTop + 100);
+
+    await click("账号");
+    const back = host.querySelector<HTMLElement>(".pet-stage.is-floating")!;
+    expect(parseFloat(back.style.left)).toBe(movedLeft);
+    expect(parseFloat(back.style.top)).toBe(movedTop);
+    expect(JSON.parse(localStorage.getItem("timerbox.pet.spot.v1") ?? "{}")).toEqual({
+      accounts: { x: movedLeft, y: movedTop },
+    });
+  });
+
+  it("计划页默认仍锚在概览卡插槽里；拖过之后才改成按坐标悬浮", async () => {
+    await mount();
+    expect(host.querySelector("#view-plan .schedule-pet-anchor .pet-stage.is-anchored")).not.toBeNull();
+
+    const stage = host.querySelector<HTMLElement>("#view-plan .schedule-pet-anchor .pet-stage")!;
+    await dragStage(stage, { x: 500, y: 300 }, { x: 240, y: 200 });
+    expect(stage.className).toContain("is-floating");
+    expect(stage.className).not.toContain("is-anchored");
+    const saved = JSON.parse(localStorage.getItem("timerbox.pet.spot.v1") ?? "{}");
+    expect(saved.plan).toBeDefined();
+  });
+
+  it("设置 → AI 管家显示已自定义页数，点「恢复默认位置」清掉记忆并回到默认落点", async () => {
+    await mount();
+    await click("账号");
+    const accounts = host.querySelector<HTMLElement>(".pet-stage.is-floating")!;
+    await dragStage(accounts, { x: 600, y: 600 }, { x: 260, y: 240 });
+    expect(localStorage.getItem("timerbox.pet.spot.v1")).not.toBeNull();
+
+    await click("设置");
+    const settings = host.querySelector<HTMLElement>("#view-settings")!;
+    const resetButton = [...settings.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("恢复默认位置"));
+    expect(resetButton, "设置页应有「恢复默认位置」按钮").toBeDefined();
+    expect(settings.textContent).toContain("已自定义 1 个页面");
+
+    await press(resetButton, "恢复默认位置");
+    expect(localStorage.getItem("timerbox.pet.spot.v1")).toBeNull();
+    expect(settings.textContent).toContain("当前都是默认位置");
+
+    await click("账号");
+    const restored = host.querySelector<HTMLElement>(".pet-stage.is-floating")!;
+    expect(parseFloat(restored.style.left)).toBe(1024 - 8 - 240);
+    expect(parseFloat(restored.style.top)).toBe(768 - 8 - 186);
+  });
+});
