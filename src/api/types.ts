@@ -260,7 +260,7 @@ export interface BalanceReading {
   today_usd?: number | null;
   month_usd?: number | null;
   ledger_usd?: number | null;
-  reward?: { amount: number; unit: "积分" | "额度" } | null;
+  reward?: { amount: number; unit: "积分" | "额度" | "魔粒" } | null;
   delayed?: boolean;
   credits?: CreditsReading | null;
 }

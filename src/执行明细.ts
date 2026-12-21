@@ -64,13 +64,15 @@ export function balanceText(result: CheckinResult, full = false) {
     ]);
   }
   const claimed = result.outcome.code === "checked-in";
-  const reward = claimed && !b?.delayed ? b?.reward : null;
+  // 已签到也可能是从账单查出来的（魔搭就是这种）：当日到账照样要显示。
+  const signed = claimed || result.outcome.code === "already-checked-in";
+  const reward = signed && !b?.delayed ? b?.reward : null;
   const hasReward = reward && Number.isFinite(reward.amount) && reward.amount >= 0 && reward.amount <= Number.MAX_SAFE_INTEGER;
   const comparable = count(before) && count(after) && b?.before?.per_unit === b?.after?.per_unit;
   const credits = b?.credits;
   const hasCredits = credits && typeof credits.remaining === "number" && Number.isFinite(credits.remaining) && credits.remaining >= 0;
   return join([
-    hasReward && "获得 " + fmt(reward.amount) + " " + reward.unit,
+    hasReward && (claimed ? "获得 " : "今日签到到账 ") + fmt(reward.amount) + " " + reward.unit,
     claimed && !hasReward && (b?.delayed ? "积分延迟到账" : (full || !comparable) && "奖励数额未知"),
     count(before) && (full || !count(after)) && "执行前余额 " + fmt(before) + " 额度" + (full ? stamp(b?.before_at) : ""),
     comparable && (full || !hasReward) && change("余额", before, after, "额度"),

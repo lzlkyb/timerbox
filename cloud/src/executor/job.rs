@@ -521,11 +521,13 @@ pub(super) async fn run_daily(
         State::Signed => {
             ledger::begin(pool, tenant, &key).await?;
             ledger::settle(pool, tenant, &key).await?;
+            // 魔搭：状态是从账单判出来的，已签到也要把当日魔粒带回去展示。
+            // 这里只读，不会重复提交。其余站点维持原口径。
+            let mut reading = api.signed_reward(day).await.unwrap_or_default();
             // 已签也顺手读一次积分余额：界面「我的账号资产」靠它显示剩余积分，
             // 不能只在刚签完那一次才有数字。
-            let mut reading = crate::readings::BalanceReading::default();
             api.capture_credits(&mut reading).await;
-            let balance = if reading.credits.is_some() {
+            let balance = if reading.reward.is_some() || reading.credits.is_some() {
                 Some(serde_json::json!({"balance": reading}))
             } else {
                 None

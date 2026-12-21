@@ -268,6 +268,7 @@ pub fn balance_text(balance_json: Option<&str>) -> Option<String> {
             let unit = match reward.unit {
                 Unit::Credit => "积分",
                 Unit::Quota => "额度",
+                Unit::Magicube => "魔粒",
             };
             parts.push(format!("获得 {} {unit}", reward.amount));
         }

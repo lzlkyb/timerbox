@@ -939,6 +939,11 @@ async fn execute_daily(
     match status {
         State::Auth => return CheckinOutcome::NeedsAuth { reason: detail },
         State::Signed => {
+            // 魔搭：判已签到靠的就是账单里有当日签到记录，金额不能丢。
+            // 只读回查一次，不重复提交；读不到就保持原来的「已签到」结论。
+            if let Some(reading) = api.signed_reward(day).await {
+                *balance = reading;
+            }
             // WorkBuddy：已签时也读一次积分余额（界面「我的账号资产」靠它显示剩余积分）。
             if api.site.is_workbuddy() {
                 api.capture_credits(balance).await;
@@ -1218,6 +1223,68 @@ mod tests {
             }
             assert_eq!(server.join().unwrap(), [true, false]);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 魔搭已签到时也要把当日魔粒带回去：状态本身就是从账单判出来的，
+    /// 不能因为没走 submit_once 就把金额丢成 null。
+    #[tokio::test]
+    async fn modelscope_already_signed_still_reads_magicube_reward() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            sync::{Arc, Mutex},
+        };
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", socket.local_addr().unwrap());
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let seen = paths.clone();
+        let server = std::thread::spawn(move || {
+            let day = daily::today();
+            // status 读一次账单，已签到分支再回读一次；都不该打 login/info。
+            for _ in 0..2 {
+                let (mut stream, _) = socket.accept().unwrap();
+                let mut buf = [0; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                seen.lock()
+                    .unwrap()
+                    .push(req.lines().next().unwrap_or("").to_string());
+                assert!(req.starts_with("GET /openapi/v1/magicubes/transactions?"));
+                assert!(req.to_lowercase().contains("cookie: m_session_id=ms-test"));
+                let body = json!({"Success":true,"Data":{"records":[
+                    {"type":"EARN","gmt_created":format!("{day} 08:00:00"),
+                     "rule_key":"daily_active","total_amount":200}
+                ]}})
+                .to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+        let api = Api::mock(Site::Modelscope, "ms-test", &origin);
+        let mut balance = Default::default();
+        let outcome = execute_daily(
+            &api,
+            "",
+            &dir,
+            "modelscope-signed",
+            &daily::today(),
+            &mut balance,
+        )
+        .await;
+        assert_eq!(outcome.label(), "已签到");
+        let reward = balance.reward.expect("已签到也要读到魔粒");
+        assert_eq!(reward.amount.as_f64(), Some(200.0));
+        assert_eq!(serde_json::to_value(&reward.unit).unwrap(), json!("魔粒"));
+        server.join().unwrap();
+        assert_eq!(paths.lock().unwrap().len(), 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

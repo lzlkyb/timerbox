@@ -30,6 +30,26 @@ describe("AgentRouter 到账显示", () => {
   });
 });
 
+describe("魔搭魔粒到账显示", () => {
+  const signed: CheckinResult = {
+    site: "魔搭 ModelScope", template_id: "modelscope-checkin", template_version: 1,
+    adapter_version: "test", login_method: "访问令牌", account: "lzl", business_day: "2026-12-21",
+    elapsed_ms: 196, outcome: { code: "already-checked-in", evidence: "已确认今日签到" },
+    balance: { reward: { amount: 200, unit: "魔粒" } },
+  };
+
+  it("已签到也显示今日到账的魔粒", () => {
+    expect(balanceText(signed)).toBe("今日签到到账 200 魔粒");
+  });
+
+  it("本次领取仍用「获得」措辞", () => {
+    const claimed: CheckinResult = {
+      ...signed, outcome: { code: "checked-in", receipt: "已确认今日签到" },
+    };
+    expect(balanceText(claimed)).toBe("获得 200 魔粒");
+  });
+});
+
 describe("刷步设备状态", () => {
   const record = (message: string, device: string): Pick<RunRecord, "results"> => ({
     results: [{ user: "138***1111", success: true, step: 100, cloud_step: 100, device, message, elapsed_ms: 1, from_cache: true }],

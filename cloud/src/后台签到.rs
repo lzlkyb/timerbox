@@ -559,11 +559,23 @@ impl Api {
         }
         let ledger = check.json::<Value>().await.ok()?;
         let amount = crate::modelscope::daily_amount(&ledger, day)?;
-        let reward = Reward::from_value(&serde_json::json!(amount), Unit::Credit);
+        let reward = Reward::from_value(&serde_json::json!(amount), Unit::Magicube);
         (today() == day).then_some(BalanceReading {
             reward,
             ..Default::default()
         })
+    }
+
+    /// 已签到时回读当日奖励，供展示「今日签到到账 X 魔粒」。
+    ///
+    /// 魔搭没有独立签到按钮，`status()` 判已签到靠的就是账单里有当日签到记录；
+    /// 但状态只返回枚举，金额被丢掉了。桌面与云端执行器在进入「已签到」分支后
+    /// 调这个方法补一次只读回查，不会重复提交。其它站点维持原口径。
+    pub async fn signed_reward(&self, day: &str) -> Option<BalanceReading> {
+        if self.site != Site::Modelscope {
+            return None;
+        }
+        self.modelscope_ledger(day).await
     }
 
     /// 尝试读取 WorkBuddy 积分余额，写入 `reading` 的 `credits` 字段。失败时不改
@@ -750,8 +762,11 @@ fn modelscope_state(body: &Value) -> State {
 /// MiniMax 签到状态解析（`GET signin/status` 的响应）。
 ///
 /// - `base_resp.status_code` 非 0：`1022100011` → Auth（登录态失效），其余 Unknown。
+///   `invalid timezone_id` 这类业务错误就落在这里 —— 请求必须带 `timezone_id`。
 /// - `data.days` 必须是非空数组；找 `is_today == true` 的那项：
-///   `status == 3` 已领取（Signed），`status == 1` 未领取（Ready）。
+///   `status == 3` 已领取（Signed），`status == 2` 可领取（Ready），`status == 4` 不可用（Inactive）。
+///   `status == 1` 是未来天数；旧版协议曾拿它表示未领取，这里兼容放行（claim 幂等，
+///   服务端会裁决），免得老账号初始化时被拦住。
 ///   面板为空 / 找不到今日项 → Inactive（活动未开启或结构异常，不提交）。
 fn minimax_state(body: &Value) -> State {
     if let Some(code) = body["base_resp"]["status_code"].as_i64()
@@ -777,7 +792,9 @@ fn minimax_state(body: &Value) -> State {
     };
     match today.get("status").and_then(Value::as_i64) {
         Some(3) => State::Signed,
-        Some(1) => State::Ready,
+        // 2 = 可领取（现行协议）；1 = 未来天数，旧版当未领取，兼容放行
+        Some(1) | Some(2) => State::Ready,
+        Some(4) => State::Inactive,
         _ => State::Unknown,
     }
 }
@@ -908,16 +925,22 @@ mod tests {
     /// MiniMax 状态解析的真实响应形状（2026-12-19 按协议与参考脚本构造）。
     #[test]
     fn minimax_status_and_receipt() {
-        // 未领取：is_today 的 status=1，未来天也是 1
+        // 可领取：is_today 的 status=2，未来天仍是 1
         let ready = json!({
             "base_resp": {"status_code": 0, "status_msg": "success"},
             "data": {"days": [
                 {"day_no": 1, "status": 1, "points": 400, "is_today": false},
-                {"day_no": 2, "status": 1, "points": 400, "is_today": true},
+                {"day_no": 2, "status": 2, "points": 400, "is_today": true},
                 {"day_no": 3, "status": 1, "points": 400, "is_today": false}
             ]}
         });
         assert_eq!(minimax_state(&ready), State::Ready);
+        // 旧版协议把「未领取」记为 status=1，仍要当作可领取，避免老账号初始化被拦
+        let legacy_ready = json!({
+            "base_resp": {"status_code": 0},
+            "data": {"days": [{"is_today": true, "status": 1}]}
+        });
+        assert_eq!(minimax_state(&legacy_ready), State::Ready);
         // 已领取：status=3
         let signed = json!({
             "base_resp": {"status_code": 0},
@@ -927,9 +950,17 @@ mod tests {
         // 登录态失效业务码
         let expired = json!({"base_resp": {"status_code": 1022100011}, "data": {}});
         assert_eq!(minimax_state(&expired), State::Auth);
-        // 业务码非 0 其它值：Unknown（不提交）
+        // 业务码非 0 其它值：Unknown（不提交）。这里包含缺 timezone_id 时的
+        // invalid timezone_id —— 修复前初始化就卡在这条上，报「无法确认今日状态」。
         assert_eq!(
             minimax_state(&json!({"base_resp": {"status_code": 500}, "data": {}})),
+            State::Unknown
+        );
+        assert_eq!(
+            minimax_state(&json!({
+                "base_resp": {"status_code": 10001, "status_msg": "invalid timezone_id"},
+                "data": {}
+            })),
             State::Unknown
         );
         // 面板为空 / 无今日项 / 未知 status：都不提交
@@ -944,10 +975,18 @@ mod tests {
             })),
             State::Inactive
         );
+        // status=4 该日不发积分，不提交；其余未知值也不提交
         assert_eq!(
             minimax_state(&json!({
                 "base_resp": {"status_code": 0},
-                "data": {"days": [{"is_today": true, "status": 2}]}
+                "data": {"days": [{"is_today": true, "status": 4}]}
+            })),
+            State::Inactive
+        );
+        assert_eq!(
+            minimax_state(&json!({
+                "base_resp": {"status_code": 0},
+                "data": {"days": [{"is_today": true, "status": 9}]}
             })),
             State::Unknown
         );
@@ -1109,6 +1148,12 @@ mod tests {
         );
         assert_eq!(api.status().await, State::Signed);
 
+        // 已签到分支也要能回读到当日魔粒，否则界面只显示「已签到」没有金额
+        let signed = api.signed_reward(&day).await.expect("已签到应回读到金额");
+        let reward = signed.reward.expect("应记到 200 魔粒");
+        assert_eq!(reward.amount.as_f64(), Some(200.0));
+        assert_eq!(reward.unit, Unit::Magicube);
+
         // 403 风控：状态判 Retry，不是 Auth（不能提示用户换令牌）
         risk.store(true, Ordering::SeqCst);
         assert_eq!(api.status().await, State::Retry);
@@ -1138,15 +1183,15 @@ mod tests {
         let yesterday = json!({"Success":true,"Data":{"records":[
             json!({"type":"EARN","gmt_created":"2000-01-01 08:00:00","rule_key":"daily_active","total_amount":200})]}});
         assert_eq!(modelscope_state(&yesterday), State::Ready);
-        // 回执金额从账单取（魔粒记积分）
+        // 回执金额从账单取，单位必须是魔搭自己的「魔粒」，不能混成积分
         let reading = BalanceReading {
             reward: crate::modelscope::daily_amount(&signed, &day)
-                .and_then(|a| Reward::from_value(&serde_json::json!(a), Unit::Credit)),
+                .and_then(|a| Reward::from_value(&serde_json::json!(a), Unit::Magicube)),
             ..BalanceReading::default()
         };
         let reward = reading.reward.expect("应记到 250 魔粒");
         assert_eq!(reward.amount.as_f64(), Some(250.0));
-        assert_eq!(reward.unit, Unit::Credit);
+        assert_eq!(reward.unit, Unit::Magicube);
     }
 
     #[test]

@@ -48,6 +48,9 @@ pub enum Unit {
     Credit,
     #[serde(rename = "额度")]
     Quota,
+    /// 魔搭 ModelScope 的魔粒。与积分分开显示，避免把站点奖励说成平台积分。
+    #[serde(rename = "魔粒")]
+    Magicube,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

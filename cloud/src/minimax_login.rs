@@ -20,8 +20,10 @@
 //! yy          = md5(quote(路径?query) + "_" + body + md5(毫秒时间戳) + "ooui")
 //! ```
 //!
+//! - 两条签到请求都必须带 `timezone_id=<IANA>`（固定 `Asia/Shanghai`，按北京时间算
+//!   「今天」）。只带 `timezone_offset` 或省略会被上游回 `invalid timezone_id`。
 //! - `GET  /minimax-cloud/api/v1/signin/status`：`data.days[]` 里 `is_today` 那项，
-//!   `status=3` 已领取、`1` 未领取（实测未领取不是 2，别按白名单放行 2）。
+//!   `status=2` 可领取、`3` 已领取、`4` 不可用；`1` 是未来天数（旧版协议当未领取，兼容放行）。
 //! - `POST /minimax-cloud/api/v1/signin/claim`（body `{}`）：`claim_result=1` 本次成功、
 //!   `2` 今日已领过（幂等）。
 //! - 登录态失效：HTTP 401/403 或 `base_resp.status_code == 1022100011`。
@@ -38,6 +40,9 @@ use crate::daily::Site;
 const REFRESH_MARGIN_SECS: i64 = 300;
 /// 签到接口（也是凭据 origin）的归属域。
 pub const API_ORIGIN: &str = "https://agent.minimax.cn";
+/// 签到按北京时间算「今天」。上游只认 IANA 时区名：只带 `timezone_offset` 或省略
+/// 会回 `invalid timezone_id`，状态查询因此拿不到 `days`，初始化会被误判成失败。
+pub const TIMEZONE_ID: &str = "Asia/Shanghai";
 /// OAuth 设备授权与续期的归属域。
 pub const ACCOUNT_ORIGIN: &str = "https://account.minimax.cn";
 const DEVICE_ENDPOINT: &str = "/oauth2/device/code";
@@ -418,6 +423,7 @@ pub fn sign(
         ("version_code", "22201"),
         ("unix", &ms),
         ("timezone_offset", "28800"),
+        ("timezone_id", TIMEZONE_ID),
         ("is_desktop", "1"),
         ("desktop_version", DESKTOP_VERSION),
         ("sys_language", "zh"),
@@ -514,7 +520,7 @@ mod tests {
         let (query, headers) = sign(SIGNIN_STATUS_PATH, "tok_abc", "", ms);
         assert_eq!(
             query,
-            "device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix=1766123456789&timezone_offset=28800&is_desktop=1&desktop_version=3.1.6&sys_language=zh&lang=zh&uuid=null&device_id=48372915&os_name=macOS&browser_name=Chrome&browser_language=zh-CN&browser_platform=MacIntel&user_id=0&op_ticket=undefined&screen_width=1512&screen_height=982&client=desktop&unix=1766123456789&token=tok_abc"
+            "device_platform=web&biz_id=3&app_id=3001&version_code=22201&unix=1766123456789&timezone_offset=28800&timezone_id=Asia/Shanghai&is_desktop=1&desktop_version=3.1.6&sys_language=zh&lang=zh&uuid=null&device_id=48372915&os_name=macOS&browser_name=Chrome&browser_language=zh-CN&browser_platform=MacIntel&user_id=0&op_ticket=undefined&screen_width=1512&screen_height=982&client=desktop&unix=1766123456789&token=tok_abc"
         );
         let head = |name: &str| {
             headers
@@ -523,7 +529,7 @@ mod tests {
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default()
         };
-        assert_eq!(head("yy"), "5d36bf311d29b8f0d557145f0e1d49c7");
+        assert_eq!(head("yy"), "021641e4c2216a5c912a31fe6c97c854");
         assert_eq!(head("x-signature"), "f524de5759fe892633c2f1f9c17e9874");
         assert_eq!(head("x-timestamp"), "1766123456");
         assert_eq!(head("authorization"), "Bearer tok_abc");
@@ -536,7 +542,7 @@ mod tests {
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default()
         };
-        assert_eq!(claim("yy"), "83399e1466a769ddce24da1210e99297");
+        assert_eq!(claim("yy"), "122929cb530fbde7bd5beb4f81c10934");
         assert_eq!(claim("x-signature"), "6ff9f7ec443a7be81628355ae7605582");
     }
 
