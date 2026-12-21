@@ -40,6 +40,7 @@ target
 
 # 本地工作记录（AI 会话记忆/日志，不进公开仓库）
 .workbuddy/
+.workbuddy-ai/
 
 # 云端控制面：数据、密钥、备份与本地环境
 cloud/data/
