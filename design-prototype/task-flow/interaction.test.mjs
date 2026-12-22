@@ -14,11 +14,11 @@ async function until(check, what, timeout = 5000) {
     await pause(30);
   }
 }
-async function start(saved, { clock = false } = {}) {
+async function start(saved, { clock = false, plan = false } = {}) {
   const errors = [];
   const console = new VirtualConsole();
   console.on('jsdomError', e => { if (e.type !== 'css-parsing') errors.push(e.message); });
-  const dom = new JSDOM(html, { url: 'http://localhost/', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: console, beforeParse(w) {
+  const dom = new JSDOM(html, { url: 'http://localhost/' + (plan ? '?plan=1' : ''), runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: console, beforeParse(w) {
     w.structuredClone = structuredClone;
     w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
     w.HTMLDialogElement.prototype.showModal = function() { this.open = true; };
@@ -31,7 +31,7 @@ async function start(saved, { clock = false } = {}) {
       w.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms > 20000 ? 40 : ms, ...args);
       w.__advance = ms => { extra += ms; };
     }
-    if (saved) w.localStorage.setItem('timerbox.design.current-ui.v1', saved);
+    if (saved) w.localStorage.setItem(plan ? 'timerbox.design.plan-ui.v1' : 'timerbox.design.current-ui.v1', saved);
   }});
   await pause(60);
   const d = dom.window.document;
@@ -95,13 +95,17 @@ test('pet stage keeps the character in fixed layers and only the frame layer ani
     // 人物容器和舞台不参与动画，帧层只动 background-position
     const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
     const rule = sel => css.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{[^}]*\\}'))?.[0] ?? '';
-    for (const sel of ['.pet-stage{', '.pet-character{', '.pet-body-frame{']) assert.equal(/animation|transition|transform/.test(rule(sel.replace(/\{$/, ''))), false, sel + ' stays still');
+    for (const sel of ['.pet-stage{', '.pet-character{']) assert.equal(/animation|transition|transform/.test(rule(sel.replace(/\{$/, ''))), false, sel + ' stays still');
+    assert.doesNotMatch(rule('.pet-body-frame'), /animation|transform/);
+    assert.match(rule('.pet-body-frame'), /transition:opacity (?:180ms|\.18s)/);
     const frames = css.match(/@keyframes pet-frame\{[^}]*\}[^}]*\}/)?.[0] ?? '';
     assert.match(frames, /background-position/);
     assert.equal(/transform|left|right|top|bottom/.test(frames), false);
-    // 呼吸只上下起伏，影子只缩放，都不横移
+    // 呼吸由素材负责，外层和影子都不叠加位移
     const breathe = css.match(/@keyframes pet-breathe\{[^}]*\}[^}]*\}/)?.[0] ?? '';
-    assert.match(breathe, /translateY/);
+    assert.equal(breathe, "", "body breathing is in the source frames; no floating feet");
+    assert.match(css, /@keyframes pet-idle/);
+    assert.equal(stage(t).querySelector(".pet-blink-frame"), null, "no mismatched eyes over another body");
     assert.equal(/translateX/.test(breathe + rule('pet-breathe') + rule('pet-shadow')), false);
     assert.doesNotMatch(rule('pet-breathe'), /left|right/);
   } finally { t.close(); }
@@ -110,9 +114,10 @@ test('pet stage keeps the character in fixed layers and only the frame layer ani
 test('approaching the stage plays one greeting and busy states ignore it', async () => {
   const t = await start();
   try {
-    stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseover', { bubbles: true })); await pause(25);
-    assert.equal(petState(t)[1], 'greet');
-    await pause(1200);
+    stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseover', { bubbles: true })); await pause(50);
+    assert.equal(petState(t)[1], 'look');
+    await until(() => petState(t)[1] === 'greet', 'continued approach to become a greeting');
+    await until(() => petState(t)[1] === "idle", "greeting to settle");
     assert.equal(petState(t)[1], 'idle');
     await openPanel(t);
     await openPrompt(t, '创建一个新任务');
@@ -129,7 +134,7 @@ test('clicking the stage greets first and then opens the conversation', async ()
   try {
     stage(t).click(); await pause(80);
     assert.ok(panel(t) === null);
-    assert.equal(petState(t)[1], 'greet');
+    await until(() => petState(t)[1] === 'greet', 'the approach greeting');
     await until(() => panel(t), 'the conversation to open');
     await until(() => t.d.querySelector('.agent-live')?.textContent === '正在听', 'the pet to listen once the input is focused');
     assert.ok(t.d.querySelector('.agent-mark-sprite').style.backgroundImage.startsWith('url("data:image/png;base64,'));
@@ -468,7 +473,8 @@ test('real app shell and create modal retain current component structure', async
   const t = await start();
   try {
     assert.equal(t.d.querySelectorAll('.task-head').length, 4);
-    assert.deepEqual([...t.d.querySelectorAll('.workspace-nav button')].map(b => b.textContent.trim()), ['计划','账号','执行日志','云端','设置']);
+    assert.deepEqual([...t.d.querySelectorAll('.workspace-nav button')].map(b => b.textContent.trim()), ['计划','账号','执行日志','设置']);
+    assert.equal(t.d.querySelector('.cloud-entry')?.textContent.trim(), '云端');
     assert.equal(t.d.querySelectorAll('#view-plan .upgrade-summary').length, 0);
     assert.equal(t.d.querySelector('.task-filter button[aria-pressed="true"]').getAttribute('data-count'), '4');
     assert.equal(t.d.querySelector('.task-filter button.has-attention'), null);
@@ -479,6 +485,31 @@ test('real app shell and create modal retain current component structure', async
     t.d.querySelector('.create-card button[aria-label="关闭"]').click(); await pause(25);
     assert.ok(t.d.querySelector('.create-card') === null);
     assert.ok(t.d.querySelector('.prototype-confirm') === null);
+  } finally { t.close(); }
+});
+
+test('plan proposal consolidates nearby timeline times while preserving brand and task actions', async () => {
+  const t = await start(null, { plan: true });
+  try {
+    const markers = [...t.d.querySelectorAll('.day-slot-branded')];
+    assert.equal(markers.length, 5, 'nearby scheduled times share one readable marker');
+    assert.equal(t.d.querySelectorAll('.day-slot-brand').length, 9, 'markers show at most two real software logos');
+    assert.equal(t.d.querySelector('.day-plot-brands')?.getAttribute('aria-label'), '今日计划时点，不含随机延迟和重试');
+    const nearbyTimes = markers.find(marker => marker.getAttribute('aria-label')?.startsWith('08:00–08:30'));
+    assert.ok(nearbyTimes, 'the grouped marker explains its represented time range');
+    assert.equal(nearbyTimes.querySelectorAll('.day-slot-brand').length, 2);
+    const busyWindow = markers.find(marker => marker.getAttribute('aria-label')?.startsWith('09:00，'));
+    assert.ok(busyWindow);
+    assert.equal(busyWindow.querySelectorAll('.day-slot-brand').length, 2);
+    assert.equal(busyWindow.querySelector('.day-slot-more')?.textContent, '+2');
+    nearbyTimes.click(); await pause(50);
+    assert.equal(t.d.querySelector('.plan-drawer h2')?.textContent, '今日时间表');
+    assert.equal(t.d.querySelectorAll('.plan-drawer .agenda-row').length, 15);
+    t.d.querySelector('.plan-drawer button[aria-label="关闭"]').click(); await pause(30);
+    const single = markers.find(marker => marker.getAttribute('aria-label')?.startsWith('06:30'));
+    assert.ok(single);
+    single.click(); await pause(50);
+    assert.ok(t.d.querySelector('.drawer-name'), 'a single software task still opens its editor');
   } finally { t.close(); }
 });
 
@@ -629,5 +660,36 @@ test('run all produces one demo record per enabled local task', async () => {
     assert.match(view, /每日刷步 · 备用号/);
     assert.match(view, /AgentRouter · 每日核验/);
     assert.ok(!view.includes('晚间刷步'));
+  } finally { t.close(); }
+});
+
+test('leaving the character cancels the pending greeting', async () => {
+  const t = await start();
+  try {
+    stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseover', { bubbles: true }));
+    await pause(40);
+    assert.equal(petState(t)[1], 'look');
+    stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseout', { bubbles: true, relatedTarget: t.d.body }));
+    await pause(3100);
+    assert.equal(petState(t)[1], 'idle');
+  } finally { t.close(); }
+});
+
+test('input pauses quietly and quiet companion mode persists', async () => {
+  const t = await start();
+  try {
+    await openPanel(t);
+    const field = t.d.querySelector('input[aria-label="向盒仔玥玥提问"]');
+    await t.input(field, '我还在想');
+    assert.match(t.d.querySelector('.agent-input-presence').textContent, /慢慢说/);
+    await until(() => /写好后/.test(t.d.querySelector('.agent-input-presence').textContent), 'input to settle without submitting');
+    assert.equal(t.d.querySelectorAll('.agent-message-user').length, 0);
+    assert.equal(petState(t)[0], 'idle');
+    const mode = t.d.querySelector('button[aria-label="安静陪伴"]');
+    mode.click(); await pause(30);
+    assert.equal(mode.getAttribute('aria-pressed'), 'true');
+    assert.equal(JSON.parse(t.dom.window.localStorage.getItem('timerbox.agent.local-preferences.v1')).companionMode, 'quiet');
+    mode.click(); await pause(30);
+    assert.equal(mode.getAttribute('aria-pressed'), 'false');
   } finally { t.close(); }
 });

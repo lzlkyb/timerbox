@@ -552,19 +552,18 @@ describe("站点官方标识", () => {
     expect(host.querySelector(".task-identity .tile-site-checkin")).toBeNull();
   });
 
-  it("AgentRouter 的两种模式共用官方图与主色环", async () => {
+  it("AgentRouter 的两种模式共用官方图且不显示蓝色外环", async () => {
     const ar: TaskConfig = { ...checkinTask({ template: "custom:relay.example" }), kind: "daily-checkin", site: "agentrouter" };
     await mount(ar, [], false, { templates: [] });
     const arLogo = host.querySelector<HTMLElement>(".task-identity .site-logo")!;
     const arSrc = arLogo.querySelector("img")!.getAttribute("src")!;
-    const arRing = arLogo.style.getPropertyValue("--site-logo-ring");
-    expect(arLogo.classList.contains("is-ring")).toBe(true);
+    expect(arLogo.classList.contains("is-ring")).toBe(false);
 
     const claim: TaskConfig = { ...checkinTask({ template: "custom:relay.example" }), kind: "daily-checkin", site: "agentrouter-claim" };
     await mount(claim, [], false, { templates: [] });
     const claimLogo = host.querySelector<HTMLElement>(".task-identity .site-logo")!;
     expect(claimLogo.querySelector("img")!.getAttribute("src")).toBe(arSrc);
-    expect(claimLogo.style.getPropertyValue("--site-logo-ring")).toBe(arRing);
+    expect(claimLogo.classList.contains("is-ring")).toBe(false);
   });
 
   it("刷步与 Zepp 账号显示 Zepp 官方标识，云端任务沿用原图块", async () => {

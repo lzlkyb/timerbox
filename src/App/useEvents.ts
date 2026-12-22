@@ -99,6 +99,7 @@ export function useEvents(
       notify(p.notice);
       void refreshConfig();
       void refreshStatus();
+      void refreshLogs();
       cloudReload();
     });
     return () => {

@@ -18,12 +18,20 @@ interface Props {
   tasks?: TaskConfig[];
   onViewTask?: (taskId: string) => void;
   focusRun?: { id: string } | null;
+  focusQuery?: string | null;
 }
 
 const filters = ["全部", "失败", "待核实"] as const;
 const empty = { status: "全部", account: "", device: "", date: "", query: "" };
 
 function describe(record: RunRecord, accountKey?: string) {
+  if (record.system_event) {
+    return {
+      record, failed: record.system_event.level === "error", pending: false, source: "云端",
+      status: record.system_event.level === "error" ? "云端异常" : "连接恢复", rows: [],
+      summary: record.system_event.category,
+    };
+  }
   const { failed, pending, status, summary: totals } = runVerdict(record);
   const source = record.trigger === "云端" ? "云端" : "本机";
   const identity = checkinAccount(record);
@@ -34,7 +42,7 @@ function describe(record: RunRecord, accountKey?: string) {
   return { record, failed, pending, source, status, rows, summary };
 }
 
-function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: Props) {
+function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun, focusQuery }: Props) {
   const [filter, setFilter] = useState(empty);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const items = useMemo(() => {
@@ -57,7 +65,10 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
   const matches = items.filter(({ record, failed, pending, source, rows }) => {
     if ((filter.status === "失败" && !failed) || (filter.status === "待核实" && !pending)) return false;
     if (!record.time.startsWith(filter.date)) return false;
-    const named = (record.task_name || "刷步").toLowerCase().includes(query);
+    const named = (record.task_name || "刷步").toLowerCase().includes(query)
+      || record.task_id.toLowerCase().includes(query)
+      || (record.system_event?.category ?? "").toLowerCase().includes(query)
+      || (record.system_event?.detail ?? "").toLowerCase().includes(query);
     const byDevice = filter.device && filter.device !== source;
     if (named && !filter.account && !byDevice) return true;
     return rows.some((row, index) => {
@@ -70,7 +81,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
   });
   const failedCount = items.filter((item) => item.failed).length;
   const pendingCount = items.filter((item) => item.pending).length;
-  const successCount = items.filter((item) => !item.failed && !item.pending).length;
+  const successCount = items.filter((item) => !item.record.system_event && !item.failed && !item.pending).length;
 
   // 从计划定位单条日志时，先让被旧筛选隐藏的记录重新挂载。
   useLayoutEffect(() => {
@@ -83,6 +94,10 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
     });
     return () => cancelAnimationFrame(frame);
   }, [focusRun]);
+  useLayoutEffect(() => {
+    if (focusQuery === null || focusQuery === undefined) return;
+    setFilter({ ...empty, query: focusQuery });
+  }, [focusQuery]);
   /** 清空日志不可恢复：第一次点只是进入待确认，隔一小会儿的第二次才真清 */
   const [clearArmed, tapClear] = useTwoStep<"clear">();
   const clearDisabled = logs.length === 0 && !last;
@@ -168,7 +183,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
       </div>
       <p className="page-lead logs-lead">按结果和账号查找执行情况，展开单条记录查看步骤与原因。</p>
       {logs.length > 0 && <div className="log-summary" aria-label="执行记录摘要">
-        <span><b>{successCount}</b>成功记录</span>
+        <span><b>{successCount}</b>任务成功</span>
         <span className={failedCount ? "has-issues" : ""}><b>{failedCount}</b>失败记录</span>
         <span className={pendingCount ? "has-issues" : ""}><b>{pendingCount}</b>待核实记录</span>
         <span className="log-summary-total">共 {items.length} 条记录</span>
@@ -257,7 +272,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
           const note = checkin
             ? [balanceText(checkin, true), retryText(checkin)].filter(Boolean).join(" · ")
             : "";
-          const tone = failed ? "is-error" : pending ? "warn" : checkin ? checkinTone(checkin.outcome) : record.success ? "ok" : "muted";
+          const tone = failed ? "is-error" : pending ? "warn" : checkin ? checkinTone(checkin.outcome) : record.success || record.system_event?.level === "info" ? "ok" : "muted";
           const Icon = failed || pending ? CircleAlert : tone === "ok" ? Check : Minus;
           const taskExists = record.task_id && (!tasks || tasks.some(t => t.id === record.task_id));
           const iconLabel = tone === "ok" ? "成功" : failed || pending ? "需要处理" : "无需处理";
@@ -278,8 +293,15 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
                 {onViewTask && taskExists && <button className="btn btn-ghost btn-sm" onClick={() => onViewTask(record.task_id)}>回到计划</button>}
               </header>
               <details>
-                <summary>执行明细{!checkin && " · " + record.success + "/" + record.results.length + " 个账号成功"}</summary>
-                {checkin ? (
+                <summary>{record.system_event ? "问题详情" : "执行明细"}{!checkin && !record.system_event && " · " + record.success + "/" + record.results.length + " 个账号成功"}</summary>
+                {record.system_event ? (
+                  <div className="log-row">
+                    {record.system_event.level === "error" ? <CircleAlert size={15} className="is-error" aria-label="云端异常" /> : <Check size={15} className="ok" aria-label="连接恢复" />}
+                    <span className="log-user">{record.system_event.category}</span>
+                    <span className="log-msg">{record.system_event.detail}<small>云端系统事件</small></span>
+                    <span />
+                  </div>
+                ) : checkin ? (
                   <div className="log-row">
                     <Icon size={15} className={tone} aria-label={iconLabel} />
                     <span className="log-user">{accounts.get(rows[0].key) || rows[0].label}</span>

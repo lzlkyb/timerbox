@@ -5,21 +5,30 @@
  * 收到结束事件才让位；成功、关心、唤醒、招呼和彩蛋是一次性动作，到时间自动结束。
  * 调用方只需为 `dueOf` 返回的时刻设一个定时器，到点派发 tick——页面里不再有各自为政的定时器。
  */
-import { PET_STATE_MIN_MS, PET_STATE_PRIORITY, type PetGreeting, type PetIdleCue, type PetState } from "../api/agent.ts";
+import { PET_CLIP_SECONDS, PET_EXTRA_CLIP, PET_STATE_MIN_MS, PET_STATE_PRIORITY, type PetGreeting, type PetIdleCue, type PetState } from "../api/agent.ts";
+import { REACTION_MS, type PetReaction } from "./companionInteraction.ts";
 import type { PetCue } from "./petClipLogic";
 
 export type { PetCue } from "./petClipLogic";
 
 /** 一次性动作播多久（毫秒）。彩蛋只在待机时出现，招呼只在没事时出现。 */
-export const PET_FLASH_MS: Record<PetIdleCue | PetGreeting, number> = {
-  walk: 2200, sitToy: 2400, handSuck: 1400, roll: 1900, greet: 1100, bye: 1100,
-};
+export const PET_FLASH_MS = Object.fromEntries(
+  Object.entries(PET_EXTRA_CLIP).map(([cue, clip]) =>
+    [cue, PET_CLIP_SECONDS[clip.sheet] * 1000 * (cue === "walk" ? 2 : 1) + 200]),
+) as Record<PetIdleCue | PetGreeting, number>;
+
+/** 连续陪伴动作不重复；纯函数方便验证选择边界。 */
+export function pickIdleCue(previous: PetIdleCue | null, random: number): PetIdleCue {
+  const choices = (["walk", "sitToy", "handSuck", "roll", "look"] as const).filter(cue => cue !== previous);
+  return choices[Math.min(choices.length - 1, Math.max(0, Math.floor(random * choices.length)))];
+}
 /** 彩蛋间隔：待机时偶尔来一个，不按固定节拍播放 */
-export const PET_CUE_GAP_MS: [number, number] = [45000, 90000];
+export const PET_CUE_GAP_MS: [number, number] = [24000, 42000];
 /** 没有交互也没有待处理事项，这么久之后睡觉 */
 export const PET_SLEEP_AFTER_MS = 180000;
 
 export type PetEvent =
+  | { type: "reaction"; kind: PetReaction; now: number }
   /** 一个业务状态开始，例如开始解析用户的话 */
   | { type: "enter"; state: PetState; now: number }
   /** 对应的业务状态收到结束事件，例如模型返回了 */
@@ -40,6 +49,14 @@ interface Flash { clip: PetState | PetCue; until: number; }
 export interface PetMachine {
   /** 还没收到结束事件、继续占着舞台的业务状态 */
   holding: PetState[];
+  reaction: { kind: PetReaction; until: number } | null;
+  lastReactionAt: number | null;
+  lastCelebratedAt: number | null;
+  successCount: number;
+  restPhase: "awake" | "play" | "drowsy";
+  mood: "success" | "concern" | null;
+  moodUntil: number;
+  lastGreetAt: number | null;
   /** 正在播放的一次性动作 */
   flash: Flash | null;
   sleeping: boolean;
@@ -66,6 +83,7 @@ export interface PetVisual {
   state: PetState;
   /** 此刻叠在状态上的彩蛋或招呼；没有就是 null */
   cue: PetCue | null;
+  reaction: PetReaction | null;
 }
 
 /** 彩蛋和招呼的优先级：比待机高一点，但让位给所有业务状态（包括唤醒） */
@@ -86,17 +104,25 @@ function atRest(m: PetMachine, now: number) {
 }
 
 export function initialPet(now: number): PetMachine {
-  return { holding: [], flash: null, sleeping: false, panelOpen: false, quietSince: now, nextCueAt: now + PET_CUE_GAP_MS[1], cuePending: false };
+  return { reaction: null, lastReactionAt: null, lastCelebratedAt: null, successCount: 0, restPhase: "awake", mood: null, moodUntil: 0, lastGreetAt: null, holding: [], flash: null, sleeping: false, panelOpen: false, quietSince: now, nextCueAt: now + PET_CUE_GAP_MS[1], cuePending: false };
 }
 
 export function reducePet(m: PetMachine, event: PetEvent): PetMachine {
   const { now } = event;
   switch (event.type) {
+    case "reaction": {
+      const blocked = m.holding.some(state => !["listening", "speaking"].includes(state));
+      const allowedBusiness = event.kind === "guide" ? m.holding.includes("waitConfirm")
+        : event.kind === "reassure" ? m.holding.includes("thinking") || m.holding.includes("executing")
+        : !blocked && !m.sleeping && !(m.flash && now < m.flash.until);
+      if (!allowedBusiness || (m.lastReactionAt !== null && now - m.lastReactionAt < 6000 && event.kind !== "land")) return m;
+      return { ...m, lastReactionAt: now, reaction: { kind: event.kind, until: now + REACTION_MS[event.kind] } };
+    }
     case "enter": {
       // 成功只能由已核对的结果触发，不能由点击或模型回复直接进入
       if (event.state === "success") return m;
       // 睡着时来了任何事都先醒来
-      const base = { ...m, sleeping: false, quietSince: now };
+      const base = { ...m, flash: m.flash && rank(m.flash.clip) === CUE_RANK ? null : m.flash, reaction: null, restPhase: "awake" as const, sleeping: false, quietSince: now };
       // 「需处理」由界面在出现待处理事项时进入，等用户决定才离开；结果带来的担心则是一次性的
       const min = event.state === "concern" ? undefined : PET_STATE_MIN_MS[event.state];
       if (min === undefined) return m.holding.includes(event.state) ? base : { ...base, holding: [...m.holding, event.state] };
@@ -106,7 +132,11 @@ export function reducePet(m: PetMachine, event: PetEvent): PetMachine {
       return { ...m, holding: m.holding.filter(state => state !== event.state), quietSince: now };
     case "result": {
       const state: PetState = event.ok ? "success" : "concern";
-      return { ...m, sleeping: false, quietSince: now, flash: { clip: state, until: now + PET_STATE_MIN_MS[state]! } };
+      // 连续成功保留开心情绪，但半分钟内不重复重启动画；失败始终及时回应。
+      const repeated = event.ok && m.lastCelebratedAt !== null && now - m.lastCelebratedAt < 30000;
+      return { ...m, reaction: null, restPhase: "awake", successCount: event.ok ? (repeated ? m.successCount + 1 : 1) : 0,
+        lastCelebratedAt: event.ok && !repeated ? now : m.lastCelebratedAt,
+        mood: state, moodUntil: now + 12000, sleeping: false, quietSince: now, flash: repeated ? (m.flash?.clip === "success" && now < m.flash.until ? m.flash : null) : { clip: state, until: now + PET_STATE_MIN_MS[state]! } };
     }
     case "greet": {
       // 告别可以顶掉还没播完的开场招呼（关面板时它常常还没播完），招呼可以顶掉彩蛋；
@@ -117,25 +147,32 @@ export function reducePet(m: PetMachine, event: PetEvent): PetMachine {
       const interruptible = playing === null || (rank(playing) === CUE_RANK
         && (event.greeting === "bye" ? playing !== "bye" : !isGreeting(playing)));
       if (!free || !interruptible || m.panelOpen) return m;
-      return { ...m, flash: { clip: event.greeting, until: now + PET_FLASH_MS[event.greeting] } };
+      if (event.greeting === "greet" && m.lastGreetAt !== null && now - m.lastGreetAt < 12000) return m;
+      return { ...m, lastGreetAt: event.greeting === "greet" ? now : m.lastGreetAt, flash: { clip: event.greeting, until: now + PET_FLASH_MS[event.greeting] } };
     }
     case "cue": {
       if (!atRest(m, now) || m.panelOpen) return { ...m, cuePending: false };
-      return { ...m, cuePending: false, flash: { clip: event.cue, until: now + (event.cue === "guide" ? 1500 : PET_FLASH_MS[event.cue]) }, nextCueAt: event.cue === "guide" ? m.nextCueAt : now + cueGapAt(now) };
+      return { ...m, cuePending: false, flash: { clip: event.cue, until: now + (event.cue === "guide" ? PET_CLIP_SECONDS["point-guide"] * 1000 + 200 : PET_FLASH_MS[event.cue]) }, nextCueAt: event.cue === "guide" ? m.nextCueAt : now + cueGapAt(now) };
     }
     case "activity":
       return {
-        ...m, sleeping: false, quietSince: now, nextCueAt: now + cueGapAt(now),
+        ...m, reaction: null, restPhase: "awake", sleeping: false, quietSince: now, nextCueAt: now + cueGapAt(now),
         // 睡着被打扰：伸个懒腰再回到刚才的事情上
         flash: m.sleeping ? { clip: "wake", until: now + PET_STATE_MIN_MS.wake! } : m.flash,
       };
     case "panel":
-      return { ...m, panelOpen: event.open, sleeping: false, quietSince: now, cuePending: false };
+      return { ...m, reaction: null, restPhase: "awake", panelOpen: event.open, sleeping: false, quietSince: now, cuePending: false };
     case "tick": {
       const next = { ...m };
+      if (next.reaction && now >= next.reaction.until) next.reaction = null;
+      if (!next.holding.length && !next.panelOpen && !next.sleeping) {
+        const quiet = now - next.quietSince;
+        next.restPhase = quiet >= 120000 ? "drowsy" : quiet >= 60000 ? "play" : "awake";
+      }
+      if (now >= next.moodUntil) next.mood = null;
       if (next.flash && now >= next.flash.until) next.flash = null;
       if (!next.holding.length && !next.panelOpen && !next.flash && !next.sleeping && now - next.quietSince >= PET_SLEEP_AFTER_MS) next.sleeping = true;
-      if (atRest(next, now) && !next.panelOpen && now >= next.nextCueAt) {
+      if (atRest(next, now) && !next.panelOpen && next.restPhase !== "drowsy" && now >= next.nextCueAt) {
         next.cuePending = true;
         next.nextCueAt = now + cueGapAt(now);
       }
@@ -149,14 +186,26 @@ export function visualOf(m: PetMachine, now: number): PetVisual {
   const base = m.holding.reduce((best, state) => (rank(state) < rank(best) ? state : best), m.sleeping ? "sleep" : "idle");
   if (m.flash && now < m.flash.until && rank(m.flash.clip) < rank(base)) {
     const clip = m.flash.clip;
-    return rank(clip) === CUE_RANK ? { state: base, cue: clip as PetCue } : { state: clip as PetState, cue: null };
+    return rank(clip) === CUE_RANK ? { state: base, cue: clip as PetCue, reaction: null } : { state: clip as PetState, cue: null, reaction: null };
   }
-  return { state: base, cue: null };
+  const reaction = m.reaction && now < m.reaction.until ? m.reaction.kind : null;
+  if (reaction === "guide" && m.holding.includes("waitConfirm")) return { state: base, cue: "guide", reaction };
+  if (reaction === "thanks") return { state: base, cue: "greet", reaction };
+  if (reaction === "night") return { state: base, cue: "bye", reaction };
+  return { state: base, cue: null, reaction };
 }
 
 /** 下一次需要派发 tick 的时刻；没有要等的事就是 null。 */
 export function dueOf(m: PetMachine): number | null {
-  if (m.flash) return m.flash.until;
-  if (m.holding.length || m.panelOpen || m.sleeping) return null;
-  return Math.min(m.nextCueAt, m.quietSince + PET_SLEEP_AFTER_MS);
+  const deadlines = [
+    m.flash?.until, m.reaction?.until, m.mood ? m.moodUntil : undefined,
+  ].filter((at): at is number => at !== undefined);
+  if (!m.holding.length && !m.panelOpen && !m.sleeping) {
+    if (m.cuePending) deadlines.push(m.nextCueAt);
+    else {
+      if (m.restPhase !== "drowsy") deadlines.push(m.nextCueAt);
+      deadlines.push(m.quietSince + (m.restPhase === "awake" ? 60000 : m.restPhase === "play" ? 120000 : PET_SLEEP_AFTER_MS));
+    }
+  }
+  return deadlines.length ? Math.min(...deadlines) : null;
 }

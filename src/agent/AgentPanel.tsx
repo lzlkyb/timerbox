@@ -6,7 +6,8 @@ import { clipFor, petAvatar, type PetCue } from "./petClips";
 import PlanCard, { type PlanPhase } from "./PlanCard";
 import type { PlanLike, RuntimeLike, TurnLike } from "./types";
 import { dispatch as petEvent, usePetVisual } from "./petStore";
-import { saveSafeHistoryEntry, type SafeHistoryTool } from "./localPreferences";
+import { socialReaction } from "./companionInteraction";
+import { loadLocalPreferences, saveLocalPreferences, subscribeLocalAgentStorage, saveSafeHistoryEntry, type SafeHistoryTool } from "./localPreferences";
 import "./agent.css";
 import "./agent-upgrade.css";
 import "./timeline.css";
@@ -30,7 +31,7 @@ const warn = (card: AgentResultCard) => card.rows.some(row => row.tone === "warn
 
 function PetSprite({ state, cue, className }: { state: PetState; cue: PetCue | null; className: string }) {
   const clip = clipFor(state, cue);
-  const style = { backgroundImage: 'url("' + clip.src + '")', "--pet-frames": clip.frames, "--pet-duration": clip.duration + "s" } as CSSProperties;
+  const style = { animationName: clip.key === "idle" ? "pet-idle" : undefined, animationTimingFunction: clip.key === "idle" ? "steps(1, end)" : undefined, backgroundImage: 'url("' + clip.src + '")', "--pet-frames": clip.frames, "--pet-duration": clip.duration + "s" } as CSSProperties;
   return <span key={clip.key} className={className + " agent-pet-sprite " + (clip.loop ? "is-loop" : "is-once")} style={style} aria-hidden="true"/>;
 }
 
@@ -86,6 +87,8 @@ export default function AgentPanel({
 }) {
   // 只有这一块订阅玥玥的状态：换动作时重绘的是面板头，不动整个页面
   const pet = usePetVisual();
+  const [companionMode, setCompanionMode] = useState(() => loadLocalPreferences().companionMode);
+  useEffect(() => subscribeLocalAgentStorage(() => setCompanionMode(loadLocalPreferences().companionMode)), []);
   const onPetEvent = petEvent;
   const [entries, setEntries] = useState<Entry[]>([]);
   const [plans, setPlans] = useState<Record<string, PlanView>>({});
@@ -103,6 +106,8 @@ export default function AgentPanel({
   const bodyRef = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
   const session = useRef("session-" + Math.random().toString(36).slice(2));
+  const listenTimer = useRef<number | undefined>(undefined);
+  const [composing, setComposing] = useState(false);
   const speakTimer = useRef<number | undefined>(undefined);
   /** 过程事件回调里也要切角色状态，用 ref 拿最新的 enter（不把回调跟着每次渲染重订阅） */
   const enterRef = useRef<(state: PetState) => void>(() => {});
@@ -142,18 +147,38 @@ export default function AgentPanel({
   const leave = (state: PetState) => onPetEvent({ type: "leave", state, now: Date.now() });
   const settle = (ok: boolean) => onPetEvent({ type: "result", ok, now: Date.now() });
   /** 回复出现时短暂进入「播报」 */
-  const speak = () => {
+  const speak = (text = "") => {
     enter("speaking");
     window.clearTimeout(speakTimer.current);
-    speakTimer.current = window.setTimeout(() => leave("speaking"), 900);
+    speakTimer.current = window.setTimeout(() => leave("speaking"), Math.max(1400, Math.min(3600, text.length * 55)));
   };
 
-  useEffect(() => () => window.clearTimeout(speakTimer.current), []);
+  function stopListening() {
+    window.clearTimeout(listenTimer.current);
+    setComposing(false);
+    leave("listening");
+  }
+  function listenToInput() {
+    if (busy) return;
+    window.clearTimeout(speakTimer.current);
+    leave("speaking");
+    enter("listening");
+    setComposing(true);
+    window.clearTimeout(listenTimer.current);
+    listenTimer.current = window.setTimeout(stopListening, 2200);
+  }
+  useEffect(() => () => {
+    window.clearTimeout(speakTimer.current);
+    window.clearTimeout(listenTimer.current);
+  }, []);
   // 面板关掉时松开只属于对话的状态；等着确认的计划留着，首页角色会继续「等你确认」。
   // 「需要处理」是对话里看到危险结果给的担心，不是首页待办：关掉面板就松开，
   // 否则角色会一直停在「我来帮你看看」，直到下次发消息或点「稍后处理」。
   useEffect(() => {
     if (open) return;
+    window.clearTimeout(listenTimer.current);
+    window.clearTimeout(speakTimer.current);
+    setComposing(false);
     (["listening", "thinking", "speaking", "executing", "concern"] as PetState[]).forEach(leave);
   }, [open]);
   // 打开那一刻焦点在哪——通常是首页的角色。只在 open 变化时记一次，
@@ -209,6 +234,18 @@ export default function AgentPanel({
   async function ask(raw: string) {
     const text = raw.trim();
     if (!text || busy) return;
+    const social = socialReaction(text);
+    if (social) {
+      stopListening();
+      setInput("");
+      const id = ++seq.current;
+      const reply = social === "thanks" ? "嘿嘿，收到你的夸夸啦，我会一直在这里陪你。" : "晚安呀，今天辛苦啦。想聊或需要我帮忙时，随时叫我。";
+      setEntries(items => [...items, { id, kind: "ask", text, reply: { mode: "local", outcome: "success", reply }, planIds: [] }]);
+      speak(reply);
+      petEvent({ type: "reaction", kind: social, now: Date.now() });
+      return;
+    }
+    stopListening();
     setInput("");
     const id = ++seq.current;
     setEntries(items => [...items, { id, kind: "ask", text, planIds: [] }]);
@@ -218,6 +255,7 @@ export default function AgentPanel({
     setStreaming("");
     // 用户开口了：不再是在听；上一轮的「需处理」也让位，卡片还留在时间线里
     leave("listening"); leave("concern"); enter("thinking");
+    const reassureTimer = window.setTimeout(() => petEvent({ type: "reaction", kind: "reassure", now: Date.now() }), 8000);
     try {
       const turn = await runtime.send({ sessionId: session.current, text, page });
       if (turn.quota) setQuota(turn.quota);
@@ -235,12 +273,14 @@ export default function AgentPanel({
       if (turn.outcome === "need_input") { inputRef.current?.focus(); enter("listening"); }
       if (cards.some(danger)) enter("concern");
       else if (cards.some(warn)) enter("notice");
-      speak();
+      if (turn.outcome === "success") settle(true);
+      else speak(turn.reply ?? "");
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setEntries(items => items.map(item => item.id === id && item.kind === "ask" ? { ...item, error: message } : item));
       settle(false);
     } finally {
+      window.clearTimeout(reassureTimer);
       setProgress(null);
       streamingOpen.current = false;
       setStreaming("");
@@ -251,6 +291,9 @@ export default function AgentPanel({
 
   async function confirm(planId: string) {
     if (busy || plans[planId]?.phase !== "open") return;
+    stopListening();
+    window.clearTimeout(speakTimer.current);
+    leave("speaking");
     setBusy("confirm");
     leave("listening");
     setPlans(all => ({ ...all, [planId]: { ...all[planId], phase: "running" } }));
@@ -306,8 +349,18 @@ export default function AgentPanel({
   // 没有待确认的计划了（被取消、过期或已确认），角色不再保持「等你确认」。
   // 只在确实有「等你确认」占位时才松开，避免把刚进入的 waitConfirm 抢掉。
   const hasOpenPlan = Object.values(plans).some(view => view.phase === "open");
+  const guidedPlan = useRef(false);
   useEffect(() => {
-    if (!hasOpenPlan) leave("waitConfirm");
+    if (!hasOpenPlan) {
+      guidedPlan.current = false;
+      leave("waitConfirm");
+    } else {
+      enter("waitConfirm");
+      if (!guidedPlan.current) {
+        guidedPlan.current = true;
+        petEvent({ type: "reaction", kind: "guide", now: Date.now() });
+      }
+    }
   }, [hasOpenPlan]);
   // 计划在面板关闭时也会到点失效：由面板统一为每份待确认计划排一个到期定时器，
   // 到点把卡片标成已过期并松开「等你确认」，首页角色不会一直待在「等你确认」
@@ -429,7 +482,7 @@ export default function AgentPanel({
 
       <div className="agent-body" ref={bodyRef} onScroll={onScroll}>
         {entries.length === 0 && <div className="agent-welcome">
-          <div className="agent-welcome-intro"><PetSprite state={pet.state} cue={pet.cue} className="agent-welcome-avatar"/><div><span className="agent-welcome-kicker">你的 TimerBox 小助手</span><h3>嗨，今天想先处理什么？</h3><p>查任务、看记录，或者直接告诉我想创建的计划。</p></div></div>
+          <div className="agent-welcome-intro"><PetSprite state={pet.state} cue={pet.cue} className="agent-welcome-avatar"/><div><span className="agent-welcome-kicker">你的 TimerBox 小助手</span><h3>{page === "logs" ? "一起看看执行情况？" : page === "accounts" ? "要看看账号状态吗？" : page === "settings" ? "想调整哪项设置？" : "嗨，今天想先处理什么？"}</h3><p>查任务、看记录，或者直接告诉我想创建的计划。</p></div></div>
           <div className="agent-workspace-glance"><span><i/>已连接当前工作区</span><span>{enabledTaskCount} 项启用任务 · {accountCount} 个账号</span></div>
           <div className="agent-prompts"><span>可以从这里开始</span>
             <button type="button" onClick={() => void ask("看看今天的执行安排")}><span><strong>查看今天的安排</strong><small>任务和下一次执行时间</small></span><ChevronRight size={15}/></button>
@@ -457,16 +510,20 @@ export default function AgentPanel({
       </div>
 
       <div className="agent-compose">
+        <p className="agent-input-presence" aria-live="polite">{busy ? (progress ? progressText(progress) : busy === "confirm" ? "正在核对执行结果，你可以先写下一个问题" : "正在处理，你可以先写下一个问题") : composing ? "我在听，你慢慢说" : input.trim() ? "不用着急，写好后发给我" : "我在这里，想好了再叫我"}</p>
         <form onSubmit={event => { event.preventDefault(); void ask(input); }}>
-          {/* 回复出现后会「播报」0.9 秒；用户这时候接着打字，播报立刻让位给「在听」 */}
-          <input ref={inputRef} value={input} onChange={event => { setInput(event.target.value); if (event.target.value) leave("speaking"); enter("listening"); }} onFocus={() => enter("listening")} onBlur={() => leave("listening")} placeholder="和盒仔玥玥说说，你想查什么或做什么" aria-label="向盒仔玥玥提问"/>
+          {/* 用户输入优先；停顿后安静等待，不催促，也不干扰仍在处理的请求。 */}
+          <input ref={inputRef} value={input} onChange={event => { setInput(event.target.value); listenToInput(); }} onFocus={listenToInput} onBlur={stopListening} placeholder="和盒仔玥玥说说，你想查什么或做什么" aria-label="向盒仔玥玥提问"/>
           {busy === "send"
             ? <button className="btn btn-ghost" type="button" aria-label="停下这一轮" disabled={stopping} onClick={() => { setStopping(true); void runtime.stop?.(session.current).finally(() => setStopping(false)); }}>{stopping ? "正在停…" : "停"}</button>
             : busy === "confirm" && runningBatch
               ? <button className="btn btn-ghost" type="button" aria-label="停止后续批量任务" disabled={stopping} onClick={() => { setStopping(true); void runtime.stop?.(session.current).finally(() => setStopping(false)); }}>{stopping ? "正在停…" : "停止后续"}</button>
               : <button className="btn btn-primary" type="submit" disabled={!input.trim() || !!busy} aria-label="发送消息"><ArrowUp size={16}/></button>}
         </form>
-        <div className="agent-compose-meta"><span><Sparkles size={12}/>只通过已授权的应用能力操作</span>{quotaText(quota) && <span className="agent-quota">{quotaText(quota)}</span>}<span className="agent-mode">{sourceText}</span><button type="button" onClick={() => onOpenSettings ? onOpenSettings() : onNotify("模型服务在设置页的「AI 管家」里配置")}>模型设置</button></div>
+        <div className="agent-compose-meta"><button type="button" aria-label="安静陪伴" aria-pressed={companionMode === "quiet"} title="安静时减少主动玩耍和招手，任务处理与聊天照常回应" onClick={() => {
+          const next = companionMode === "quiet" ? "lively" : "quiet";
+          setCompanionMode(saveLocalPreferences({ companionMode: next }).companionMode);
+        }}>{companionMode === "quiet" ? "安静陪伴" : "活泼陪伴"}</button><span><Sparkles size={12}/>只通过已授权的应用能力操作</span>{quotaText(quota) && <span className="agent-quota">{quotaText(quota)}</span>}<span className="agent-mode">{sourceText}</span><button type="button" onClick={() => onOpenSettings ? onOpenSettings() : onNotify("模型服务在设置页的「AI 管家」里配置")}>模型设置</button></div>
       </div>
     </aside>
   </div>;

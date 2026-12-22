@@ -42,6 +42,19 @@ const plan: AgentPlan = {
 };
 
 describe("盒仔玥玥接入正式应用", () => {
+  it("切换动作时短暂保留并淡出上一组帧，避免整张精灵图硬切", async () => {
+    await mount();
+    const stage = host.querySelector<HTMLButtonElement>(".pet-stage")!;
+    await act(async () => {
+      stage.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body }));
+    });
+    await settle();
+
+    expect(stage.dataset.clip).toBe("look");
+    expect(stage.querySelector(".pet-body-frame.is-exiting")).not.toBeNull();
+    expect(stage.querySelectorAll(".pet-body-frame")).toHaveLength(2);
+  });
+
   it("高风险删除首次确认后保留计划并要求第二次确认", async () => {
     const deletePlan: AgentPlan = {
       ...plan, id: "plan-delete", tool: "task.delete", risk: "high",

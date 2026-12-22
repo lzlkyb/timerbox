@@ -936,6 +936,7 @@ fn run_record_with_site_body() -> crate::run_log::RunRecord {
         }],
         success: 0,
         failed: 1,
+        system_event: None,
         checkin: None,
     }
 }
@@ -1422,6 +1423,7 @@ fn run_tool_plans_then_executes_and_verifies_from_the_log() {
                 results: Vec::new(),
                 success: 1,
                 failed: 0,
+                system_event: None,
                 checkin: None,
             },
         )

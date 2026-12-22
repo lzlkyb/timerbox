@@ -1,4 +1,5 @@
 use super::*;
+use tauri::Emitter;
 
 /// 刷步任务绑定的账号：存在、启用、有密码。不满足时给出 [`AppConfig::cloud_blocker`] 的原因。
 pub(super) fn zepp_account<'a>(
@@ -81,6 +82,7 @@ pub fn refresh_zepp(app: AppHandle, task_id: String) {
         let failed = |what: String| {
             log::warn!("云端刷步的参数没有更新: {what}");
             store::note_cred_issue(&data_dir, &key.slug(), &what);
+            let _ = app.emit("cloud-runs", ());
         };
         let payload = match zepp_payload(&cfg, task) {
             Ok(p) => p,

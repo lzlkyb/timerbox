@@ -41,6 +41,10 @@ def main():
     total_before = 0
     total_after = 0
     for path in sorted(ASSETS.glob("*.png")):
+        # avatar.png 是 144×144 的头像小图，早已是调色板 PNG；重新量化只会白白掉画质
+        if path.name == "avatar.png":
+            print(f"{path.name:18s} 跳过（头像小图，保持原样）")
+            continue
         before, after, frames, size = quantize(path)
         total_before += before
         total_after += after

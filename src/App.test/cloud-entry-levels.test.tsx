@@ -80,6 +80,8 @@ describe("云端入口与查看层级", () => {
     expect(host.querySelector("#cloud-panel-runs")?.textContent).toContain("普通查看");
     await press(button("打开统一日志"), "打开统一日志");
     expect(onOpenLogs).toHaveBeenCalledTimes(1);
+    await press(button("在统一日志中查找"), "在统一日志中查找");
+    expect(onOpenLogs).toHaveBeenLastCalledWith({ task_local_id: "task-1" });
 
     await press(host.querySelector<HTMLButtonElement>("#cloud-tab-jobs"), "云端作业");
     expect(host.querySelector("#cloud-panel-jobs")?.textContent).toContain("高级诊断");

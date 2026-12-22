@@ -24,6 +24,7 @@ import handSuck from "../assets/pet/hand-suck.png";
 import talkLoop from "../assets/pet/talk-loop.png";
 import workingLoop from "../assets/pet/working-loop.png";
 import noticeCard from "../assets/pet/notice-card.png";
+import lookUser from "../assets/pet/look-user.png";
 
 export type { PetClipInfo, PetCue };
 
@@ -34,7 +35,7 @@ export const PET_SHEETS: Record<string, string> = {
   "idle-loop": idleLoop, "walk-loop": walkLoop, "greet-wave": greetWave, "bye-wave": byeWave, listen, "think-read": thinkRead,
   "point-guide": pointGuide, "wait-confirm": waitConfirm, celebrate, concerned, sleep, stretch, "sit-toy": sitToy,
   "roll-play": rollPlay, "hand-suck": handSuck, "talk-loop": talkLoop,
-  "working-loop": workingLoop, "notice-card": noticeCard,
+  "working-loop": workingLoop, "notice-card": noticeCard, "look-user": lookUser,
 };
 
 export function clipFor(state: PetState, cue?: PetCue | null): PetClipInfo {

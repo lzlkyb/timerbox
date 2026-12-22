@@ -18,7 +18,7 @@ const WORKBUDDY: SiteBrand = { logo: workbuddy };
 const XINGCHI: SiteBrand = { logo: xingchi };
 const MINIMAX: SiteBrand = { logo: minimax };
 const MODELSCOPE: SiteBrand = { logo: modelscope };
-const AGENTROUTER: SiteBrand = { logo: newapi, ring: "#0064fa" };
+const AGENTROUTER: SiteBrand = { logo: newapi };
 const ZEPP: SiteBrand = { logo: zepp };
 const TOTER: SiteBrand = { logo: toter };
 

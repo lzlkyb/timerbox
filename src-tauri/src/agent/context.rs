@@ -733,6 +733,7 @@ mod tests {
             ],
             success: 0,
             failed: 1,
+            system_event: None,
             checkin: None,
         };
         // 云端记录里写的是「Zepp 账号」这样的占位，不是账号名：原样保留
@@ -832,6 +833,7 @@ mod tests {
             results: Vec::new(),
             success: 0,
             failed: 0,
+            system_event: None,
             checkin: Some(crate::checkin::CheckinResult {
                 site: "agentrouter".into(),
                 template_id: "agentrouter.daily-login".into(),

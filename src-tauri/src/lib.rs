@@ -386,6 +386,7 @@ pub fn run() {
             commands::get_status,
             commands::get_logs,
             commands::clear_logs,
+            commands::log_cloud_system_event,
             commands::add_account,
             commands::remove_account,
             commands::set_password,

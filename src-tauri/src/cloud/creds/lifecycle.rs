@@ -1,4 +1,5 @@
 use super::*;
+use tauri::Emitter;
 
 /// 断开前也必须拿到云端停跑回执，否则保留令牌供重试。
 pub fn before_unpair(app: &AppHandle) -> Result<(), String> {
@@ -195,6 +196,7 @@ pub fn after_bind(app: AppHandle, connection: String, replaced: Vec<String>) {
             // 但这条提示要留到重新上传成功为止 —— 记在凭据问题上，别混进同步错误
             log::warn!("绑定成功，但云端执行的登录会话没有更新: {e}");
             store::note_cred_issue(&state.data_dir, &current.slug(), &e);
+            let _ = app.emit("cloud-runs", ());
         }
     });
 }

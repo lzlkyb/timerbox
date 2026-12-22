@@ -20,7 +20,7 @@ export const PET_STATE_PRIORITY: readonly PetState[] = [
 ];
 
 /** 只在 idle 下允许的低频彩蛋，不属于业务状态。 */
-export type PetIdleCue = "walk" | "sitToy" | "handSuck" | "roll";
+export type PetIdleCue = "walk" | "sitToy" | "handSuck" | "roll" | "look";
 
 /** 一次性交互反馈：招呼、告别。 */
 export type PetGreeting = "greet" | "bye";
@@ -30,36 +30,44 @@ export interface PetClip { sheet: string; frames: number; loop: boolean; }
 
 /** 状态 → 素材。执行、说话、提醒任务卡分别有专门动作，其余用现有素材。 */
 export const PET_STATE_CLIP: Record<PetState, PetClip> = {
-  idle: { sheet: "idle-loop", frames: 6, loop: true },
-  notice: { sheet: "notice-card", frames: 6, loop: false },
-  listening: { sheet: "listen", frames: 6, loop: true },
-  thinking: { sheet: "think-read", frames: 6, loop: true },
-  executing: { sheet: "working-loop", frames: 6, loop: true },
-  speaking: { sheet: "talk-loop", frames: 6, loop: true },
-  waitConfirm: { sheet: "wait-confirm", frames: 6, loop: true },
-  success: { sheet: "celebrate", frames: 6, loop: false },
-  concern: { sheet: "concerned", frames: 6, loop: false },
-  sleep: { sheet: "sleep", frames: 6, loop: true },
-  wake: { sheet: "stretch", frames: 6, loop: false },
+  idle: { sheet: "idle-loop", frames: 12, loop: true },
+  notice: { sheet: "notice-card", frames: 10, loop: false },
+  listening: { sheet: "listen", frames: 10, loop: true },
+  thinking: { sheet: "think-read", frames: 12, loop: true },
+  executing: { sheet: "working-loop", frames: 12, loop: true },
+  speaking: { sheet: "talk-loop", frames: 10, loop: true },
+  waitConfirm: { sheet: "wait-confirm", frames: 10, loop: true },
+  success: { sheet: "celebrate", frames: 12, loop: false },
+  concern: { sheet: "concerned", frames: 10, loop: false },
+  sleep: { sheet: "sleep", frames: 12, loop: true },
+  wake: { sheet: "stretch", frames: 12, loop: false },
 };
 
 /** 彩蛋与交互反馈的素材。 */
 export const PET_EXTRA_CLIP: Record<PetIdleCue | PetGreeting, PetClip> = {
-  walk: { sheet: "walk-loop", frames: 8, loop: true },
-  sitToy: { sheet: "sit-toy", frames: 8, loop: false },
-  handSuck: { sheet: "hand-suck", frames: 6, loop: false },
-  roll: { sheet: "roll-play", frames: 8, loop: false },
-  greet: { sheet: "greet-wave", frames: 6, loop: false },
-  bye: { sheet: "bye-wave", frames: 6, loop: false },
+  walk: { sheet: "walk-loop", frames: 12, loop: true },
+  sitToy: { sheet: "sit-toy", frames: 12, loop: false },
+  handSuck: { sheet: "hand-suck", frames: 10, loop: false },
+  roll: { sheet: "roll-play", frames: 12, loop: false },
+  look: { sheet: "look-user", frames: 10, loop: false },
+  greet: { sheet: "greet-wave", frames: 10, loop: false },
+  bye: { sheet: "bye-wave", frames: 10, loop: false },
 };
 
-/** 没有结束事件的状态，至少停留这么久再回待机（毫秒）。 */
-export const PET_STATE_MIN_MS: Partial<Record<PetState, number>> = {
-  notice: 1600,
-  success: 1800,
-  concern: 1800,
-  wake: 1000,
+/** 共享播放时长，避免动作被旧定时器截断。 */
+export const PET_CLIP_SECONDS: Record<string, number> = {
+  "idle-loop": 5.6, "walk-loop": 1.8, "greet-wave": 2.1, "bye-wave": 2.1,
+  listen: 3.2, "think-read": 3.6, "point-guide": 2.5, "wait-confirm": 3.8,
+  celebrate: 2.5, concerned: 2.8, sleep: 5.2, stretch: 2.8, "sit-toy": 4,
+  "roll-play": 3.2, "hand-suck": 2.6, "talk-loop": 2, "working-loop": 2.8,
+  "notice-card": 2.6, "look-user": 2.8,
 };
+
+/** 一次性业务动作播完整组素材，再留一小段落定时间。 */
+export const PET_STATE_MIN_MS: Partial<Record<PetState, number>> = Object.fromEntries(
+  (["notice", "success", "concern", "wake"] as const).map(state =>
+    [state, PET_CLIP_SECONDS[PET_STATE_CLIP[state].sheet] * 1000 + 200]),
+);
 
 /** 首页角色旁的短状态语。 */
 export const PET_STATE_LABEL: Record<PetState, string> = {

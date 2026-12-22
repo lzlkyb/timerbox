@@ -24,6 +24,17 @@ fn tmp() -> PathBuf {
     dir
 }
 
+#[test]
+fn cloud_system_event_roundtrips_without_task_results() {
+    let dir = tmp();
+    append_cloud_event(&dir, "连接失败", "请求超时").unwrap();
+    let record = load(&dir).pop().unwrap();
+    assert_eq!(record.trigger, "云端系统");
+    assert!(record.results.is_empty());
+    assert_eq!(record.system_event.unwrap().detail, "请求超时");
+    let _ = fs::remove_dir_all(dir);
+}
+
 /// 多个线程同时追加日志：写锁下沉到函数内部后，一批都不能丢。
 #[test]
 fn concurrent_appends_keep_every_batch() {

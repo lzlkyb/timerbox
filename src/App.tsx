@@ -6,7 +6,7 @@ import type { AgentPage, PetState } from "./api/agent";
 import AgentPanel from "./agent/AgentPanel";
 import PetStageLive from "./agent/PetStageLive";
 import { createAgentRuntime } from "./agent/runtime";
-import { dispatch as petEvent, resetPet } from "./agent/petStore";
+import { approachPet, dispatch as petEvent, resetPet } from "./agent/petStore";
 import UpdatePanel from "./UpdatePanel";
 import UpgradeWelcomeBar from "./update/UpgradeWelcomeBar";
 import pkg from "../package.json";
@@ -46,6 +46,16 @@ export default function App() {
   const data = useAppData(notify);
   const cloud = useCloud();
   useEvents(notify, data, cloud.reload);
+  const lastDashboardError = useRef("");
+  useEffect(() => {
+    const previous = lastDashboardError.current;
+    const current = cloud.dashboardError ?? "";
+    lastDashboardError.current = current;
+    if (!cloud.cloud?.logged_in || current === previous) return;
+    const category = current ? "控制台刷新失败" : "控制台连接恢复";
+    const detail = current || "云端控制台已恢复正常";
+    void api.logCloudSystemEvent(category, detail).then(() => data.refreshLogs()).catch(() => {});
+  }, [cloud.cloud?.logged_in, cloud.dashboardError, data.refreshLogs]);
 
   const [focusTask, setFocusTask] = useState<{ id?: string; cloud?: boolean } | null>(null);
   // 从任务卡超额引导跳到云端中心时记下原任务：付款/兑换到账后回到它继续操作
@@ -62,6 +72,7 @@ export default function App() {
   // 递增一次 = 顶栏「云端」入口要求云端中心回到概览并定位到会员卡
   const [cloudFocus, setCloudFocus] = useState(0);
   const [focusRun, setFocusRun] = useState<{ id: string } | null>(null);
+  const [focusLogQuery, setFocusLogQuery] = useState<string | null>(null);
   const [focusConnectionId, setFocusConnectionId] = useState<string | null>(null);
   function viewTask(id: string) { navigate("plan"); setFocusTask({ id }); }
   const [view, setView] = useState<View | "cloud">("plan");
@@ -202,12 +213,6 @@ export default function App() {
     resetPet();
     return () => window.clearTimeout(agentTimer.current);
   }, []);
-  // 软件启动、从别的页面回到计划页：玥玥招一下手，让用户知道她在这儿
-  const onPlan = view === "plan";
-  useEffect(() => {
-    const timer = window.setTimeout(() => petEvent({ type: "greet", greeting: "greet", now: Date.now() }), 600);
-    return () => window.clearTimeout(timer);
-  }, [onPlan]);
   // 首页只有一个定时器，在 petStore 里；这里只把用户活动告诉状态机
   useEffect(() => {
     const wake = () => petEvent({ type: "activity", now: Date.now() });
@@ -241,7 +246,7 @@ export default function App() {
   // 会话面板带入哪一段上下文：云端中心也算一个页面
   const agentPage: AgentPage =
     view === "accounts" || view === "logs" || view === "settings" || view === "cloud" ? view : "plan";
-  const greet = () => petEvent({ type: "greet", greeting: "greet", now: Date.now() });
+  const greet = () => approachPet();
   // 这次启动读配置时出的状况：读不出来时界面上的账号和任务只是个替身，必须说清楚
   const configNotes = data.status?.config_notes ?? [];
   const unverified = data.status?.unverified ?? [];
@@ -334,6 +339,7 @@ export default function App() {
               </button>
             ))}
           </nav>
+          {planPending.length > 0 && <button type="button" className="btn btn-ghost btn-sm pending-entry" onClick={() => navigate("plan")} title={planPending.slice(0, 3).join("；")}><CircleAlert size={15} aria-hidden="true" />待处理 {planPending.length}</button>}
           <div className="topbar-right">
             <button
               type="button"
@@ -594,7 +600,7 @@ export default function App() {
             confirmRemove={accounts.confirmRemove}
           />
 
-          <LogsView tasks={cfg.tasks} focusRun={focusRun} onViewTask={viewTask} active={view === "logs"} logs={data.logs} last={data.last} onClear={doClearLogs} />
+          <LogsView tasks={cfg.tasks} focusRun={focusRun} focusQuery={focusLogQuery} onViewTask={viewTask} active={view === "logs"} logs={data.logs} last={data.last} onClear={doClearLogs} />
 
           <SettingsView mode={mode} onModeChange={setMode} onOpenCloud={() => navigate("cloud")}
             active={view === "settings"}
@@ -613,7 +619,7 @@ export default function App() {
             active={view === "cloud"}
             focusSignal={cloudFocus}
             cloud={cloud}
-            onOpenLogs={() => navigate("logs")}
+            onOpenLogs={(run) => { setFocusLogQuery(run?.task_local_id ?? null); navigate("logs"); }}
             onOpenMembership={openMembership}
             onNotify={notify}
           />

@@ -15,10 +15,10 @@ describe("站点官方标识映射", () => {
     }
   });
 
-  it("WorkBuddy 两个版本与 AgentRouter 两种模式各共用视觉", () => {
+  it("WorkBuddy 两个版本与 AgentRouter 两种模式各共用标识", () => {
     expect(siteBrand("workbuddy")!.logo).toBe(siteBrand("workbuddy-ai")!.logo);
     expect(siteBrand("agentrouter")!.logo).toBe(siteBrand("agentrouter-claim")!.logo);
-    expect(siteBrand("agentrouter")!.ring).toBeTruthy();
+    expect(siteBrand("agentrouter")!.ring).toBeUndefined();
   });
 
   it("已下线的站点不再有品牌标识", () => {

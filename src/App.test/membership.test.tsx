@@ -1185,6 +1185,21 @@ describe("管理端会员运营分区", () => {
     expect(backend.cloudAdmin?.membership_enabled).toBe(true);
   });
 
+  it("会员导航显示有效付费会员数，开关入口跳转到平台设置", async () => {
+    await openAdmin();
+    const nav = [...host.querySelectorAll<HTMLButtonElement>(".cloud-admin-nav button")];
+    expect(nav.find((button) => button.textContent?.startsWith("用户与邀请"))?.textContent).toContain("2");
+    expect(nav.find((button) => button.textContent?.startsWith("会员管理"))?.textContent).toContain("2");
+    await section("会员管理");
+    const panel = host.querySelector("#cloud-admin-membership")!;
+    expect(panel.textContent).toContain("当前关闭");
+    expect([...panel.querySelectorAll("button")].some((button) => button.textContent?.includes("前往平台设置管理"))).toBe(true);
+    expect([...panel.querySelectorAll("button")].some((button) => /开启会员开关|关闭会员开关/.test(button.textContent ?? ""))).toBe(false);
+    await clickIn(panel, "前往平台设置管理");
+    expect(host.querySelector("#cloud-admin-platform")).not.toBeNull();
+    expect(host.querySelector("#cloud-admin-platform")?.textContent).toContain("开启会员开关");
+  });
+
   it("会员管理可暂停与恢复单个会员权益（必须填原因并二次确认）", async () => {
     await openAdmin();
     await section("会员管理");

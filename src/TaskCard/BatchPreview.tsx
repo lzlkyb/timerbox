@@ -20,11 +20,27 @@ export default function BatchPreview({ tasks, running, close, run }: {
     return () => { active = false; };
   }, []);
   const included = tasks.filter(t => t.enabled && !t.cloud && ids.includes(t.id));
+  const skipped = tasks.filter(t => !included.some(item => item.id === t.id));
+  function skipReason(task: TaskConfig) {
+    if (task.cloud) return "已由云端执行";
+    if (!task.enabled) return "任务已暂停";
+    if (!task.schedule.times.length) return "未设置执行时间";
+    return "本次预检未纳入";
+  }
+  function toggle(id: string) { setIds(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]); }
   return <PlanDrawer title="执行本机任务" close={close}>
-    <p>执行范围与当前筛选无关。云端、暂停、交接中及不满足执行条件的任务将跳过。</p>
+    <p>执行范围与当前筛选无关。可在预检结果中调整本次执行范围。</p>
     {message ? <p role="status">{message}</p> : <>
-      <p className="hint">可执行 {included.length} 项 · 跳过 {tasks.length - included.length} 项</p>
-      {included.map(t => <div className="agenda-row" key={t.id}>{t.name}{t.kind === "manual-checkin" && "（仅提醒）"}</div>)}
+      <p className="hint">本次执行 {included.length} 项 · 跳过 {skipped.length} 项</p>
+      {tasks.map(t => {
+        const runnable = included.some(item => item.id === t.id);
+        const eligible = t.enabled && !t.cloud && ids.includes(t.id);
+        return <label className="agenda-row batch-preview-row" key={t.id}>
+          <input type="checkbox" checked={runnable} disabled={!eligible && !runnable} onChange={() => toggle(t.id)} />
+          <span>{t.name}{t.kind === "manual-checkin" && "（仅提醒）"}</span>
+          {!runnable && <small>{skipReason(t)}</small>}
+        </label>;
+      })}
       <button type="button" className="btn btn-primary" disabled={!included.length || running}
         onClick={() => { close(); run(included.map(t => t.id)); }}>确认执行 {included.length} 项</button>
     </>}

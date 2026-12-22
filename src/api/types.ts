@@ -161,6 +161,7 @@ export interface RunRecord {
   results: AccountResult[];
   success: number;
   failed: number;
+  system_event?: { level: "error" | "info"; category: string; detail: string } | null;
   /** 站点签到记录的结论；刷步记录与加签到之前的旧日志没有这个字段 */
   checkin?: CheckinResult | null;
 }

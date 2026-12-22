@@ -1,3 +1,4 @@
+@import "./petPlayback.css";
 .agent-overlay { position: fixed; inset: 0; z-index: 820; display: flex; justify-content: flex-end; background: color-mix(in srgb, var(--overlay) 72%, transparent); }
 #view-plan .page-head { min-height: 0; align-items: center; }
 .schedule-pet-anchor { position: relative; }
@@ -119,3 +120,5 @@
 .agent-recovery-strip svg { flex: none; margin-top: 1px; color: var(--accent-ink); }
 @media (prefers-reduced-motion: reduce) { .agent-panel { animation: none; } .agent-prompts button { transition: none; } .agent-pet-sprite { animation: none; } }
 @media (max-width: 580px) { .agent-panel { width: 100%; } .agent-head, .agent-context, .agent-compose { padding-inline: 15px; } .agent-body { padding: 15px; } .agent-result-card, .agent-action-card, .agent-warning-card { margin-left: 0; } .agent-message { max-width: 100%; } }
+
+.agent-input-presence { margin: 0 0 8px; color: var(--text-2); font-size: 11px; line-height: 1.5; }

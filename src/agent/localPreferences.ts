@@ -7,10 +7,11 @@ export const SAFE_HISTORY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export type LocalPreferences = {
   allowSend: boolean;
   proactiveReminders: boolean;
+  companionMode: "quiet" | "lively";
   doNotDisturb: { enabled: boolean; startHour: number; endHour: number };
 };
 export const DEFAULT_LOCAL_PREFERENCES: Readonly<LocalPreferences> = Object.freeze({
-  allowSend: false, proactiveReminders: false,
+  allowSend: false, proactiveReminders: false, companionMode: "lively",
   doNotDisturb: Object.freeze({ enabled: false, startHour: 22, endHour: 8 }),
 });
 export type SafeHistoryOutcome = "success" | "failure" | "cancelled" | "blocked";
@@ -33,6 +34,7 @@ function parsePrefs(raw: string | null): LocalPreferences {
     const value = JSON.parse(raw) as Partial<LocalPreferences>;
     const dnd = value.doNotDisturb;
     return {
+      companionMode: value.companionMode === "quiet" ? "quiet" : "lively",
       allowSend: value.allowSend === true, proactiveReminders: value.proactiveReminders === true,
       doNotDisturb: { enabled: dnd?.enabled === true, startHour: validHour(dnd?.startHour, 22), endHour: validHour(dnd?.endHour, 8) },
     };
@@ -48,6 +50,7 @@ export function saveLocalPreferences(patch: Partial<LocalPreferences>, storage?:
   const next: LocalPreferences = {
     allowSend: patch.allowSend ?? current.allowSend,
     proactiveReminders: patch.proactiveReminders ?? current.proactiveReminders,
+    companionMode: patch.companionMode ?? current.companionMode,
     doNotDisturb: dnd ? { enabled: dnd.enabled === true, startHour: validHour(dnd.startHour, current.doNotDisturb.startHour), endHour: validHour(dnd.endHour, current.doNotDisturb.endHour) } : current.doNotDisturb,
   };
   try { storageOrNull(storage)?.setItem(LOCAL_PREFERENCES_KEY, JSON.stringify(next)); notify(LOCAL_PREFERENCES_KEY); } catch { /* unavailable storage keeps the returned in-memory value usable */ }

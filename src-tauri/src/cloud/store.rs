@@ -215,6 +215,9 @@ pub fn note_error(data_dir: &Path, message: &str) {
     if let Err(e) = save(data_dir, &st) {
         log::warn!("记录云端错误状态失败: {e}");
     }
+    if let Err(e) = crate::run_log::append_cloud_event(data_dir, "同步连接", message) {
+        log::warn!("写入云端系统日志失败: {e}");
+    }
 }
 
 /// 记一条凭据问题：同一份凭据只留最新的一条原因。
@@ -222,10 +225,17 @@ pub fn note_error(data_dir: &Path, message: &str) {
 /// 写在这里而不是 `last_error`，是因为它只能由「这份凭据重新上传成功」来解除 ——
 /// 一次成功的快照推送不代表云端手里的密码是对的。
 pub fn note_cred_issue(data_dir: &Path, key: &str, message: &str) {
+    let previous = load(data_dir).cred_issues.get(key).cloned();
     edit(data_dir, |st| {
         let message = message.chars().take(300).collect();
         st.cred_issues.insert(key.to_string(), message);
     });
+    if previous.as_deref() != Some(message) {
+        if let Err(e) = crate::run_log::append_cloud_event(data_dir, "云端凭据更新失败", message)
+        {
+            log::warn!("写入云端凭据问题日志失败: {e}");
+        }
+    }
 }
 
 /// 这份凭据刚上传成功：它之前那条问题不再成立。

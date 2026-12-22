@@ -35,6 +35,7 @@ interface ExportRun {
   failed: number;
   results: AccountRow[];
   checkin: CheckinRow | null;
+  system_event: { level: "error" | "info"; category: string; detail: string } | null;
 }
 
 function projectResult(r: AccountResult): AccountRow {
@@ -74,6 +75,7 @@ export function projectRuns(logs: RunRecord[]): ExportRun[] {
     failed: Number(r.failed) || 0,
     results: (r.results ?? []).map(projectResult),
     checkin: projectCheckin(r.checkin),
+    system_event: r.system_event ? { level: r.system_event.level, category: r.system_event.category, detail: r.system_event.detail } : null,
   }));
 }
 
@@ -101,6 +103,10 @@ export function runsToCsv(logs: RunRecord[]): string {
   ];
   const rows: string[][] = [];
   for (const run of projectRuns(logs)) {
+    if (run.system_event) {
+      rows.push([run.time, run.task_name, run.trigger, "云端系统事件", "", "", run.system_event.category, "", "", "", run.system_event.detail]);
+      continue;
+    }
     if (run.checkin) {
       const c = run.checkin;
       rows.push([

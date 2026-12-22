@@ -135,6 +135,7 @@ export default function TaskCreateModal({
   const [advanced, setAdvanced] = useState(false);
   const [manualSite, setManualSite] = useState(candidates[0].id);
   const [dailySite, setDailySite] = useState<DailySite>(preset?.dailySite ?? "workbuddy");
+  const [showDailySitePicker, setShowDailySitePicker] = useState(!preset?.dailySite);
   const claim = dailySite === "agentrouter-claim";
   const agent = claim || dailySite === "agentrouter";
   // 这几家的登录接口没开人机验证，用户只填账号密码就够了，不用去找访问令牌
@@ -403,8 +404,8 @@ export default function TaskCreateModal({
                 </button>
               ))}
               {kind === "daily-checkin" && <div className="checkin-form">
-                <label className="field"><span>签到平台</span>
-                  <span className="site-select">
+                <div className="field"><span>签到平台</span>
+                  {showDailySitePicker ? <span className="site-select">
                     {siteBrand(dailySite) && <SiteLogo brand={siteBrand(dailySite)!} size="sm" />}
                     <select value={dailySite} onChange={(e) => { setDailySite(e.target.value as DailySite); setTarget(""); }}>
                       <option value="workbuddy">WorkBuddy</option>
@@ -415,8 +416,12 @@ export default function TaskCreateModal({
                       <option value="agentrouter-claim">AgentRouter · 自动领取</option>
                       <option value="agentrouter">AgentRouter · 只核验到账</option>
                     </select>
-                  </span>
-                </label>
+                  </span> : <div className="site-select">
+                    {siteBrand(dailySite) && <SiteLogo brand={siteBrand(dailySite)!} size="sm" />}
+                    <strong>{({ workbuddy: "WorkBuddy", "workbuddy-ai": "WorkBuddy 国际版", xingchi: "星驰 API", minimax: "MiniMax Code", modelscope: "魔搭 ModelScope", "agentrouter-claim": "AgentRouter · 自动领取", agentrouter: "AgentRouter · 只核验" } satisfies Record<DailySite, string>)[dailySite]}</strong>
+                    <button type="button" className="secondary-link" onClick={() => setShowDailySitePicker(true)}>更换平台</button>
+                  </div>}
+                </div>
                 {(dailyTasks.length > 0 || !compactLogin) && (
                   <label className="field"><span>账号任务</span>
                     <select value={current?.id ?? ""} onChange={(e) => setTarget(e.target.value)}>

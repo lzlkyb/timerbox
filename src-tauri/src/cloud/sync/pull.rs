@@ -109,7 +109,13 @@ pub(super) fn pull_runs(app: &AppHandle, client: &CloudClient, last_error: &mut 
         Err(e) => {
             if *last_error != e {
                 log::warn!("拉取云端执行结果失败: {e}");
+                let _ = crate::run_log::append_cloud_event(
+                    &app.state::<AppState>().data_dir,
+                    "拉取执行结果失败",
+                    &e,
+                );
                 *last_error = e;
+                let _ = app.emit("cloud-runs", ());
             }
         }
     }

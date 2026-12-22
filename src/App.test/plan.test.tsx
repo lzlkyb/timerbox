@@ -8,11 +8,20 @@ setupAppTest();
 
 it("时间轴合并相邻计划，选择同名任务只展开对应回执，保留任务编辑", async () => {
   const daily = { ...zepp, schedule: { ...zepp.schedule, weekdays: [0,1,2,3,4,5,6] } };
-  backend.config = config({ tasks: [daily, { ...daily, id: "other" }, { ...daily, id: "paused", enabled: false }] });
+  backend.config = config({ tasks: [
+    daily,
+    { ...daily, id: "other", schedule: { ...daily.schedule, times: ["09:00"] } },
+    { ...daily, id: "third", schedule: { ...daily.schedule, times: ["09:10"] } },
+    { ...daily, id: "fourth", schedule: { ...daily.schedule, times: ["09:20"] } },
+    { ...daily, id: "paused", enabled: false, schedule: { ...daily.schedule, times: ["10:30"] } },
+  ] });
   await mount();
   expect(host.querySelectorAll(".day-slot")).toHaveLength(1);
-  expect(host.querySelector(".day-slot")?.textContent).toBe("2");
-  await press(host.querySelector(".day-slot"), "查看同一时点的任务");
+  expect(host.querySelector(".day-plot")?.classList.contains("day-plot-brands")).toBe(true);
+  expect(host.querySelectorAll(".day-slot-brand")).toHaveLength(2);
+  expect(host.querySelector(".day-slot-more")?.textContent).toBe("+2");
+  expect(host.querySelector(".day-slot-branded")?.getAttribute("aria-label")).toContain("08:30–09:20");
+  await press(host.querySelector(".day-slot-branded"), "查看相近时点任务");
   await press(host.querySelectorAll<HTMLButtonElement>(".agenda-row button")[1], "查看第二项");
   expect(host.querySelector('.task-result[aria-expanded="true"]')?.closest(".task")?.getAttribute("data-task-id")).toBe("other");
   expect(host.querySelectorAll(".task-receipt")).toHaveLength(1);
@@ -29,7 +38,8 @@ it("单一时点能定位被搜索隐藏的任务，修改筛选后收起回执"
   await mount();
   const search = input(".task-search input");
   await type(search, "没有这个账号");
-  await press(host.querySelector(".day-slot"), "打开计划");
+  expect(host.querySelector(".day-slot-branded .day-slot-brand")).not.toBeNull();
+  await press(host.querySelector(".day-slot-branded"), "打开计划");
   expect(search.value).toBe("");
   expect(host.querySelector(".task-receipt")?.textContent).toContain("尚无记录");
   await type(search, "没有这个账号");

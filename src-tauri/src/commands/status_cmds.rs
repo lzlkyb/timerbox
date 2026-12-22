@@ -104,6 +104,15 @@ pub fn clear_logs(state: State<AppState>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub fn log_cloud_system_event(
+    state: State<AppState>,
+    category: String,
+    detail: String,
+) -> Result<(), String> {
+    run_log::append_cloud_event(&state.data_dir, &category, &detail).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

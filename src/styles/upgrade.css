@@ -1,0 +1,154 @@
+/* Production UI polish shared with the compact interaction design. */
+.workspace-nav button {
+  transition: color var(--t-fast), background var(--t-fast), transform var(--t-fast);
+}
+.workspace-nav button[aria-current="page"] {
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+}
+.workspace-nav button:active, .btn:active, .icon-btn:active { transform: scale(.98); }
+.page-head {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.page-head h1 { letter-spacing: -.025em; }
+.task-list-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding-block: 8px;
+  background: var(--bg);
+}
+.task-filter button { transition: color var(--t-fast), background var(--t-fast), border-color var(--t-fast); }
+.task-filter button.has-attention:not([aria-pressed="true"]) { color: var(--danger); }
+.task { transition: background var(--t-fast), box-shadow var(--t-fast); }
+.task:hover { box-shadow: inset 3px 0 var(--accent-line); }
+.secondary .setting-row { transition: background var(--t-fast); }
+.secondary .setting-row:focus-within { background: color-mix(in srgb, var(--accent-soft) 42%, transparent); }
+.secondary .cloud-section-nav {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--bg);
+  backdrop-filter: blur(10px);
+}
+.secondary .cloud-stat-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-1);
+}
+.secondary .cloud-stat {
+  display: flex;
+  flex: 1 1 155px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  min-height: 0;
+  padding: 5px 7px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.secondary .cloud-stat > span { order: 1; font-size: var(--fs-xs); }
+.secondary .cloud-stat strong { order: 2; font-size: 17px; }
+.secondary .cloud-stat small { order: 3; flex-basis: 100%; }
+.secondary .cloud-stat:hover { transform: none; border-color: transparent; background: var(--surface-2); box-shadow: none; }
+.secondary .cloud-issues { margin-top: 10px; }
+.settings-save-status {
+  min-height: 18px;
+  margin: 0 0 10px;
+  color: var(--ok);
+  font-size: var(--fs-xs);
+}
+.settings-save-status:empty { display: none; }
+.page-lead { margin: -5px 0 12px; color: var(--text-3); font-size: var(--fs-sm); line-height: 1.5; }
+.secondary .page-head:has(+ .page-lead) { margin-bottom: 8px; }
+.account-section-nav, .settings-section-nav {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  margin: 0 0 12px;
+  overflow-x: auto;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  scrollbar-width: thin;
+}
+.account-section-nav a, .settings-section-nav button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--t-fast), background var(--t-fast);
+}
+.account-section-nav a:hover, .settings-section-nav button:hover { color: var(--accent-ink); background: var(--surface-1); }
+.account-section-nav span { color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.account-section-nav a:focus-visible, .settings-section-nav button:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+#account-task-bound, #account-site-auth, #account-zepp, #settings-common, #settings-appearance, #settings-advanced, #settings-about, #cloud-heading { scroll-margin-top: 18px; }
+.log-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin: -2px 0 12px; }
+.log-summary > span { display: inline-flex; align-items: baseline; gap: 6px; min-height: 30px; padding: 5px 9px; border: 1px solid var(--border-subtle); border-radius: var(--r-sm); color: var(--text-3); background: var(--surface-1); font-size: var(--fs-xs); }
+.log-summary b { color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; }
+.log-summary > .has-issues { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line); }
+.log-summary > .has-issues b { color: var(--danger); }
+.log-summary > .log-summary-total { margin-inline-start: auto; border-color: transparent; background: transparent; }
+.log-item { transition: background var(--t-fast), border-color var(--t-fast); }
+.log-item:focus-within { border-color: var(--accent-line); }
+.secondary .account, .secondary .site-account { transition: background var(--t-fast); }
+.secondary .account:hover, .secondary .site-account:hover { background: color-mix(in srgb, var(--surface-2) 62%, transparent); }
+/* 管理工作台保留真实运营数据，将指标收紧并给高频操作留出更清楚的节奏。 */
+.cloud-admin { gap: 10px; }
+.cloud-admin-nav { position: sticky; top: 44px; z-index: 6; scrollbar-width: thin; }
+.cloud-admin-section-head { align-items: center; gap: 10px 16px; }
+.cloud-admin-kpis { gap: 7px; }
+.cloud-admin-kpis article { gap: 3px; padding: 10px 12px; }
+.cloud-admin-kpis strong { font-size: clamp(18px, 1.7vw, 23px); }
+.cloud-admin-trends { gap: 9px; }
+.cloud-admin-trends > section, .cloud-admin-trends > aside { padding: 12px; }
+.cloud-admin-panel-head { padding: 13px 15px 9px; }
+.cloud-admin-list-tools { padding-inline: 15px; }
+.cloud-admin-invite, .cloud-admin-hint { padding-inline: 15px; }
+.cloud-admin-form { padding-inline: 15px; }
+.cloud-admin-panel > .cloud-list-row { min-height: 54px; }
+.membership-upgrade-head { align-items: center; }
+.membership-upgrade-head p { max-width: 62ch; }
+.membership-upgrade-body { overscroll-behavior: contain; scrollbar-gutter: stable; }
+.membership-upgrade-body .membership-card { margin-top: 10px; }
+.secondary .cloud-account-strip { align-items: center; }
+.secondary .cloud-account-identity, .secondary .cloud-account-meta { min-width: 0; }
+.secondary .cloud-account-identity strong { overflow-wrap: anywhere; }
+.secondary .cloud-msg, .secondary .secondary-alert { line-height: 1.5; }
+.secondary .cloud-list-row > div { overflow-wrap: anywhere; }
+.secondary .cloud-list-row > :is(.btn, button) { flex: none; }
+.secondary .cloud-section-nav button { transition: color var(--t-fast), background var(--t-fast); }
+.secondary :is(.cloud-section-nav, .cloud-admin-nav) button:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+@media (max-width: 760px) {
+  .cloud-admin-nav { margin-inline: -2px; }
+  .cloud-admin-panel-head { padding-inline: 12px; }
+  .cloud-admin-list-tools, .cloud-admin-invite, .cloud-admin-hint, .cloud-admin-form { padding-inline: 12px; }
+  .cloud-admin-panel .cloud-list-row { align-items: flex-start; }
+  .cloud-admin-panel .cloud-list-row > .btn { margin-inline-start: auto; }
+  .membership-upgrade-head { align-items: flex-start; }
+  .secondary .cloud-account-strip { align-items: flex-start; }
+  .log-summary > .log-summary-total { margin-inline-start: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-nav button, .btn, .icon-btn, .task, .secondary .setting-row { transition: none; transform: none; }
+}

@@ -46,7 +46,7 @@ interface Props {
   /** 递增信号：顶栏「云端」入口要求回到概览并定位会员摘要卡 */
   focusSignal?: number;
   /** 打开本机统一执行日志；由父组件接线后，云端记录也能回到同一查看入口 */
-  onOpenLogs?: () => void;
+  onOpenLogs?: (run?: { task_local_id: string }) => void;
   /** 打开会员中心弹框：会员操作（套餐、订单、推荐、通知、兑换、续费）统一在弹框里完成 */
   onOpenMembership: (target: MembershipOpenTarget) => void;
 }
@@ -298,10 +298,11 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
             <div className="panel cloud-list">
               <h2>执行记录 <span className="tag">普通查看</span> {issueToggle}</h2>
               <p className="cloud-center-hint">查看任务结果、触发方式和账号摘要。需要排查排队、重试或调度时，请打开云端作业中的高级诊断。</p>
-              {onOpenLogs && <button className="btn btn-ghost btn-sm" onClick={onOpenLogs}>打开统一日志</button>}
+              {onOpenLogs && <button className="btn btn-ghost btn-sm" onClick={() => onOpenLogs()}>打开统一日志</button>}
               {(issuesOnly ? runIssues : runs).map(run => <div className="cloud-list-row" key={run.id}>
                 <div>{recordTitle(run)}<small>{time(run.created_at)} · {run.trigger_label ?? triggerLabel(run.trigger)}{run.account && " · " + run.account}{run.detail && " · " + run.detail}</small></div>
                 <ResultBadge status={run.outcome} label={run.outcome_label} />
+                {onOpenLogs && <button className="btn btn-ghost btn-sm" onClick={() => onOpenLogs({ task_local_id: run.task_local_id })}>在统一日志中查找</button>}
               </div>)}
               {!(issuesOnly ? runIssues : runs).length && <p className="cloud-center-empty">暂无符合条件的执行记录。</p>}
             </div>

@@ -263,7 +263,7 @@ export default function PlanView({
       </div>
 
       <div className="schedule-pet-anchor">
-        <ScheduleOverview status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} onLocate={locate} />
+        <ScheduleOverview status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} showBrandMarkers onLocate={locate} />
         {pet}
       </div>
       {cloud.dashboardError && <div className="secondary-alert" role="status">

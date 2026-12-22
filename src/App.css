@@ -11,3 +11,4 @@
 @import "./controls.css";
 /* 刷步设置：预设、目标方式、预览时间线与折叠分组 */
 @import "./styles/zepp.css";
+@import "./styles/upgrade.css";

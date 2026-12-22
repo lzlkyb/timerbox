@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { ChevronRight, Clock3 } from "lucide-react";
 import type { AppConfig, LastRun, Status, TaskConfig } from "./api";
 import { runSummary } from "./执行明细";
 import { MINUTES_PER_DAY, splitNextRun } from "./scheduleTimeline";
 import { displayTime, taskKey, type CloudSnapshot, type CloudTask } from "./planState";
 import PlanDrawer from "./TaskCard/PlanDrawer";
+import SiteLogo from "./brand/SiteLogo";
+import { siteBrand } from "./brand/sites";
 import { useNow } from "./useNow";
 
 interface Props {
@@ -16,24 +19,37 @@ interface Props {
   remote: CloudTask[];
   device: number | null;
   cloudData: Map<string, CloudSnapshot>;
+  /** Plan timeline can use compact site logos instead of count-only markers. */
+  showBrandMarkers?: boolean;
 }
 
 const position = (minute: number) => (minute / MINUTES_PER_DAY) * 100 + "%";
 
-export default function ScheduleOverview({ status, last, tasks, remote, device, cloudData, handoffs, onLocate }: Props) {
+export default function ScheduleOverview({ status, last, tasks, remote, device, cloudData, handoffs, onLocate, showBrandMarkers = false }: Props) {
   const [open, setOpen] = useState(false);
+  const plotRef = useRef<HTMLDivElement>(null);
+  const [plotWidth, setPlotWidth] = useState(720);
   const now = useNow();
+  useEffect(() => {
+    const plot = plotRef.current;
+    if (!showBrandMarkers || !plot || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setPlotWidth(plot.clientWidth));
+    setPlotWidth(plot.clientWidth);
+    observer.observe(plot);
+    return () => observer.disconnect();
+  }, [showBrandMarkers]);
   const localStatus = new Map(status?.tasks.map(t => [t.task_id, t]));
   const rows = tasks.map(t => {
     const local = localStatus.get(t.id);
     const cloud = t.cloud ? cloudData.get(taskKey(device, t.id))?.task : null;
     const pending = handoffs?.[t.id]?.pending;
-    return { key: taskKey(null, t.id), name: t.name, enabled: t.enabled, schedule: t.schedule, zone: cloud?.timezone,
+    const brandId = t.kind === "zepp-step" ? t.kind : t.kind === "site-checkin" ? t.template : t.site;
+    return { key: taskKey(null, t.id), name: t.name, brand: siteBrand(brandId), enabled: t.enabled, schedule: t.schedule, zone: cloud?.timezone,
       reason: pending ? "交接中" : !t.enabled ? "已暂停" : t.cloud && !cloud?.next_run_at ? "待同步" : "",
       source: t.cloud ? "云端" : "本地", label: t.cloud ? undefined : local?.next_run,
       ts: pending ? null : t.cloud ? cloud?.next_run_at : local?.next_run_at };
   }).concat(remote.map(t => ({ key: "remote:" + taskKey(t.device_id, t.local_id), name: t.name, enabled: t.enabled,
-    reason: !t.enabled ? "已暂停" : !t.next_run_at ? "待同步" : "",
+    reason: !t.enabled ? "已暂停" : !t.next_run_at ? "待同步" : "", brand: siteBrand(t.kind),
     schedule: { times: t.schedule?.times ?? [], weekdays: t.schedule?.weekdays ?? [], jitter_mins: t.schedule?.jitter_mins ?? 0 },
     source: "云端 · " + (t.device_name || "其他设备"), zone: t.timezone, ts: t.next_run_at, label: undefined })));
   const upcoming = rows.filter(t => t.enabled && t.ts && t.ts * 1000 > now.getTime()).sort((a, b) => a.ts! - b.ts!)[0];
@@ -59,7 +75,20 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
     if (group && slot.minute - group[0].minute < 52) group.push(slot);
     else groups.push([slot]);
   }
-  return <section className="schedule-board" aria-label="调度概览">
+  let laneEnds: number[] = [];
+  const brandMarkers = groups.map(group => {
+    // A marker represents a short time window, so nearby logos no longer collide on the axis.
+    const badgeWidth = group.length === 1 ? 34 : 58;
+    const center = group[0].minute / MINUTES_PER_DAY * plotWidth;
+    const left = center - badgeWidth / 2;
+    let lane = 0;
+    while (laneEnds[lane] !== undefined && left < laneEnds[lane]! + 7) lane++;
+    laneEnds[lane] = left + badgeWidth;
+    const edge = center < badgeWidth / 2 ? "start" : center > plotWidth - badgeWidth / 2 ? "end" : "center";
+    return { group, lane, badgeWidth, edge };
+  });
+  const maxBrandLane = brandMarkers.reduce((max, marker) => Math.max(max, marker.lane), 0);
+  return <section className={"schedule-board" + (showBrandMarkers ? " schedule-board-brands" : "")} aria-label="调度概览">
     <svg className="plan-landscape" aria-hidden="true" viewBox="0 0 510 150" preserveAspectRatio="xMaxYMid slice">
       <circle cx="338" cy="60" r="31" fill="currentColor" opacity=".72" />
       {[45, 59, 74, 91, 110].map(r => <circle key={r} cx="338" cy="60" r={r} fill="none" stroke="currentColor" opacity=".28" />)}
@@ -74,10 +103,25 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
       <span>{title ? [title.source, clock ? context : localLabel].filter(Boolean).join(" · ") : "按计划自动运行"}</span>
     </div>
     <button className="agenda-open" onClick={() => setOpen(true)}>今日时间表<ChevronRight size={16} /></button>
-    <div className="day-plot" role="group" aria-label="今日计划时点，不含随机延迟和重试">
+    <div ref={plotRef} className={"day-plot" + (showBrandMarkers ? " day-plot-brands" : "")} style={showBrandMarkers ? { "--slot-margin": 42 + maxBrandLane * 23 + "px" } as CSSProperties : undefined} role="group" aria-label="今日计划时点，不含随机延迟和重试">
       <div className="day-elapsed" style={{ width: current }} />
       <time className="day-now" style={{ left: current }}><span>{now.toTimeString().slice(0, 5)}</span></time>
-      {groups.map(group => {
+      {showBrandMarkers ? brandMarkers.map(({ group, lane, badgeWidth, edge }) => {
+        const first = group[0];
+        const label = group.length === 1
+          ? group[0].time + " " + group[0].name + " · " + group[0].source
+          : (group[0].time === group[group.length - 1].time ? group[0].time : group[0].time + "–" + group[group.length - 1].time) + "，共 " + group.length + " 项任务";
+        const shift = edge === "start" ? "0%" : edge === "end" ? "-100%" : "-50%";
+        return <button key={first.minute} className="day-slot day-slot-branded" style={{ left: position(first.minute), "--slot-rise": lane * 23 + "px", "--slot-shift": shift, "--slot-width": badgeWidth + "px" } as CSSProperties}
+          aria-label={label} title={label} onClick={() => group.length === 1 ? onLocate(first.key) : setOpen(true)}>
+          <span className="day-slot-logos" aria-hidden="true">
+            {group.slice(0, 2).map((slot, index) => <span key={slot.key + "-" + index} className="day-slot-brand" data-source={slot.source.startsWith("云端") ? "cloud" : "local"}>
+              {slot.brand ? <SiteLogo brand={slot.brand} size="xs" /> : <span className="day-slot-fallback">{slot.name.trim().slice(0, 1) || "?"}</span>}
+            </span>)}
+            {group.length > 2 && <span className="day-slot-more">+{group.length - 2}</span>}
+          </span>
+        </button>;
+      }) : groups.map(group => {
         const first = group[0];
         const label = group.map(s => s.time + " " + s.name + " · " + s.source).join("，");
         return <button key={first.minute} className="day-slot" style={{ left: position(first.minute) }}

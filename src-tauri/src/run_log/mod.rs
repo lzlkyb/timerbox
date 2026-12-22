@@ -40,10 +40,20 @@ pub struct RunRecord {
     pub results: Vec<AccountResult>,
     pub success: usize,
     pub failed: usize,
+    /// 云端连接、同步和授权问题；系统事件没有任务结果行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_event: Option<CloudSystemEvent>,
     /// 站点签到的结果（站点、脱敏账号、业务日、核验结论）。
     /// 刷步记录与加签到之前的旧日志没有这个字段。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkin: Option<CheckinResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudSystemEvent {
+    pub level: String,
+    pub category: String,
+    pub detail: String,
 }
 
 pub fn data_file(data_dir: &Path) -> PathBuf {
@@ -60,6 +70,37 @@ pub fn load(data_dir: &Path) -> Vec<RunRecord> {
 
 pub fn append(data_dir: &Path, record: RunRecord) -> Result<()> {
     append_all(data_dir, [record])
+}
+
+/// 记录云端系统问题，与任务回执分开保存，避免误算执行成功/失败次数。
+pub fn append_cloud_event(data_dir: &Path, category: &str, detail: &str) -> Result<()> {
+    let time = crate::runner::beijing_now();
+    append(
+        data_dir,
+        RunRecord {
+            id: format!("cloud-event-{}", uuid::Uuid::new_v4()),
+            time,
+            trigger: "云端系统".into(),
+            task_id: String::new(),
+            task_name: "云端系统事件".into(),
+            connection_id: None,
+            binding_id: None,
+            results: Vec::new(),
+            success: 0,
+            failed: 1,
+            system_event: Some(CloudSystemEvent {
+                level: if category.ends_with("恢复") {
+                    "info"
+                } else {
+                    "error"
+                }
+                .into(),
+                category: category.chars().take(80).collect(),
+                detail: detail.chars().take(500).collect(),
+            }),
+            checkin: None,
+        },
+    )
 }
 
 /// 一次记下多条，按给出的顺序（旧的在前）排在日志最前面。整批一次落盘。
@@ -126,6 +167,7 @@ pub fn make_record(
         results,
         success,
         failed,
+        system_event: None,
         checkin: None,
     }
 }
@@ -148,6 +190,7 @@ pub fn make_checkin_record(
         results: Vec::new(),
         success: result.success(),
         failed: result.failed(),
+        system_event: None,
         checkin: Some(result.clone()),
     }
 }
@@ -312,6 +355,7 @@ fn build_cloud_record(
         results: Vec::new(),
         success: 0,
         failed: 0,
+        system_event: None,
         checkin: None,
     };
     match &task.spec {

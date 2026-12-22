@@ -1,6 +1,6 @@
 import PetStage from "./PetStage";
 import { useEffect, useRef, useState } from "react";
-import { dispatch, usePet, usePetVisual } from "./petStore";
+import { leavePet, dispatch, usePet, usePetVisual } from "./petStore";
 import { PET_STATE_LABEL, type PetState } from "../api/agent";
 import { savedPetSpot } from "./petLayout";
 import { setPetSpot, usePetSpots } from "./petSpots";
@@ -9,7 +9,11 @@ import { loadLocalPreferences, subscribeLocalAgentStorage } from "./localPrefere
 
 /** 角色旁常驻的短状态语：待机时按当前页面说，其它状态按状态说 */
 export function petStatus(visual: { state: PetState; cue: string | null }, view: string): string {
-  if (visual.cue) return "陪你等一会儿";
+  if (visual.cue) return ({
+    look: "在看你呢", greet: "你好呀，我在这里", bye: "下次见呀",
+    guide: "这里有一项安排", walk: "活动一下小脚丫", sitToy: "陪你玩一会儿",
+    handSuck: "乖乖陪着你", roll: "伸伸手，翻个身",
+  } as Record<string, string>)[visual.cue] ?? "陪着你";
   if (visual.state === "idle") {
     return (
       ({ plan: "我在看今天的安排", accounts: "我在看账号状态", logs: "我在看执行记录" } as Record<string, string>)[view] ??
@@ -20,12 +24,16 @@ export function petStatus(visual: { state: PetState; cue: string | null }, view:
 }
 
 /** 只有需要用户注意时才出现的气泡：一次性结果动作优先，其次是首页待处理事项 */
-export function petSpeech(visual: { state: PetState }, pending: string[] = []) {
+export function petSpeech(visual: { state: PetState; cue?: string | null }, pending: string[] = []) {
   if (visual.state === "success") return "耶，完成啦！";
+  if (visual.cue === "greet") return "我看到你啦，来聊聊？";
+  if (visual.cue === "look") return "在看你呢";
+  if (visual.cue === "bye") return "下次见，我在这里";
   if (visual.state === "concern") return "我来帮你看看";
-  if (pending.length === 0) return null;
   if (pending.length === 1) return pending[0] + "，点我看看";
-  return `有 ${pending.length} 项待处理，点我看看`;
+  if (pending.length > 1) return "有 " + pending.length + " 项待处理，点我看看";
+  if (visual.cue === "guide") return "这里有一项安排，看看吗？";
+  return null;
 }
 
 /**
@@ -71,13 +79,15 @@ export default function PetStageLive({ view, floating = false, pending = [], onG
     <PetStage
       state={visual.state}
       cue={visual.cue}
-      status={petStatus(visual, view)}
+      reaction={visual.reaction}
+      status={visual.state === "idle" && !visual.cue && machine.mood && Date.now() < machine.moodUntil ? (machine.mood === "success" ? "刚才的事情处理好啦，继续陪你" : "我陪你一起处理") : petStatus(visual, view)}
       speech={reminderReady ? petSpeech(visual, pending) : petSpeech(visual, preferences.proactiveReminders ? [] : pending)}
       // 计划页没拖过时走卡内锚定插槽；拖过或其它页面都按坐标悬浮
       floating={floating || spot !== null}
       spot={spot}
       onMove={(next) => setPetSpot(view, next)}
       onGreet={onGreet}
+      onAway={leavePet}
       onOpen={onOpen}
     />
   );

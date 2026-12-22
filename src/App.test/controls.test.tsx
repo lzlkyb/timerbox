@@ -117,4 +117,16 @@ describe("交互控件升级", () => {
     expect(host.textContent).toContain("范围 0–3600 秒");
     expect(backend.config.sleep_gap_secs).toBe(15);
   });
+
+  it("设置页修改账号间隔后显示已保存反馈", async () => {
+    await mount();
+    await click("设置");
+    const field = input("#account-gap");
+    await type(field, "30");
+    await act(async () => { field.focus(); field.blur(); });
+    await settle();
+
+    expect(argsOf("save_config").cfg).toMatchObject({ sleep_gap_secs: 30 });
+    expect(host.querySelector("#view-settings [role=status]")?.textContent).toContain("账号间隔已保存");
+  });
 });

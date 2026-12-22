@@ -42,9 +42,20 @@ it("账号搜索时标题与已启用汇总使用同一批筛选结果", async (
   });
   await mount();
   await click("账号");
-  await type(input(''#view-accounts input[type="search"]''), "138");
+  await type(input('#view-accounts input[type="search"]'), "138");
   expect(host.querySelector("#account-zepp")?.textContent).toContain("Zepp Life · 1 / 1 已启用");
-  expect(host.querySelector("#view-accounts .account-summary")?.textContent).toContain("1 个已启用 · 1 个刷步账号");
+  expect(host.querySelector("#view-accounts .account-summary")?.textContent).toContain("刷步账号 1 / 1 个已启用");
+});
+
+it("日志摘要不会把云端连接恢复事件计作任务成功", async () => {
+  backend.logs = [{
+    id: "cloud-recovered", time: "2026-12-17 09:00:00", trigger: "系统", task_id: "", task_name: "",
+    success: 0, failed: 0, results: [], system_event: { category: "控制台连接恢复", detail: "连接已恢复", level: "info" },
+  } as RunRecord];
+  await mount();
+  await click("执行日志");
+  expect(host.querySelector("#view-logs .log-summary")?.textContent).toContain("0任务成功");
+  expect(host.querySelector("#view-logs .log-summary")?.textContent).toContain("共 1 条记录");
 });
 
 it("账号页的签到平台、站点授权与 Zepp 账号各显示对应官方标识", async () => {
@@ -60,9 +71,8 @@ it("账号页的签到平台、站点授权与 Zepp 账号各显示对应官方�
   const dailyLogo = [...view.querySelectorAll("article.site-account .account-identity .site-logo img")]
     .map((img) => img.getAttribute("src") || "");
   expect(dailyLogo.some((src) => src.startsWith("data:image/svg+xml"))).toBe(true);
-  // 站点授权行（AgentRouter）：标识 + 独立主色环
-  const ring = view.querySelector<HTMLElement>("article.site-account .secondary-line .site-logo.is-ring");
-  expect(ring?.style.getPropertyValue("--site-logo-ring")).toBe("#0064fa");
+  // 站点授权行（AgentRouter）：使用中性标准边框，不加蓝色外环
+  expect(view.querySelector("article.site-account .secondary-line .site-logo.is-ring")).toBeNull();
   // Zepp Life 账号列表：不再用通用人形线条图标
   const zeppRow = view.querySelector(".account-list .account .account-identity");
   expect(zeppRow?.querySelector(".site-logo img")?.getAttribute("src")).toMatch(/^data:image\/png/);
@@ -121,7 +131,7 @@ it("日志按时间排序，待核实与失败分开，账号和设备必须命�
   await click("执行日志");
   const ids = () => [...host.querySelectorAll("#view-logs .log-item")].map(article => article.id);
   expect(ids()).toEqual(["run-second", "run-first"]);
-  expect(host.querySelector(".log-summary")?.textContent).toContain("成功记录");
+  expect(host.querySelector(".log-summary")?.textContent).toContain("任务成功");
   expect(host.querySelector(".log-summary")?.textContent).toContain("失败记录");
   expect(host.querySelector(".log-summary")?.textContent).toContain("待核实记录");
   const search = input('#view-logs input[type="search"]');

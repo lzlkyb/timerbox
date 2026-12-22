@@ -1,0 +1,15 @@
+/* 同组身体帧自带眨眼，眨眼短、观察和落定长，眼睛不会与身体错位。 */
+@keyframes pet-idle {
+  0%, 24% { background-position: 0% 0; }
+  30% { background-position: 9.090909% 0; }
+  38% { background-position: 18.181818% 0; }
+  43% { background-position: 27.272727% 0; }
+  44.5% { background-position: 36.363636% 0; }
+  47% { background-position: 45.454545% 0; }
+  49% { background-position: 54.545455% 0; }
+  57% { background-position: 63.636364% 0; }
+  65% { background-position: 72.727273% 0; }
+  77% { background-position: 81.818182% 0; }
+  86% { background-position: 90.909091% 0; }
+  94%, 100% { background-position: 100% 0; }
+}

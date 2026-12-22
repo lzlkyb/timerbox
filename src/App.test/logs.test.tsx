@@ -6,6 +6,21 @@ import { backend, click, host, mount, press, setupAppTest, signed } from "./harn
 setupAppTest();
 
 describe("执行日志里的余额与限流提示", () => {
+  it("把云端系统异常作为可展开的云端日志展示，并可按失败筛选", async () => {
+    backend.logs = [{
+      id: "cloud-event-1", time: "2026-12-22 09:00:00", trigger: "云端系统",
+      task_id: "", task_name: "云端系统事件", results: [], success: 0, failed: 1,
+      system_event: { level: "error", category: "控制台刷新失败", detail: "请求超时，请检查网络" },
+    }];
+    await mount();
+    await click("执行日志");
+    expect(host.textContent).toContain("云端异常");
+    expect(host.textContent).toContain("控制台刷新失败");
+    await click("筛选");
+    await click("失败 1");
+    expect(host.textContent).toContain("请求超时，请检查网络");
+  });
+
   function record(checkin: CheckinResult): RunRecord {
     return {
       id: "r1",

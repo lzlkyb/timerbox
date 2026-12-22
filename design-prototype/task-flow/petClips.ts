@@ -23,6 +23,7 @@ import handSuck from '../../src/assets/pet/hand-suck.png?inline';
 import talkLoop from '../../src/assets/pet/talk-loop.png?inline';
 import workingLoop from '../../src/assets/pet/working-loop.png?inline';
 import noticeCard from '../../src/assets/pet/notice-card.png?inline';
+import lookUser from '../../src/assets/pet/look-user.png?inline';
 
 export type { PetClipInfo, PetCue };
 
@@ -33,7 +34,7 @@ export const PET_SHEETS: Record<string, string> = {
   'idle-loop': idleLoop, 'walk-loop': walkLoop, 'greet-wave': greetWave, 'bye-wave': byeWave, listen, 'think-read': thinkRead,
   'point-guide': pointGuide, 'wait-confirm': waitConfirm, celebrate, concerned, sleep, stretch, 'sit-toy': sitToy,
   'roll-play': rollPlay, 'hand-suck': handSuck, 'talk-loop': talkLoop,
-  'working-loop': workingLoop, 'notice-card': noticeCard,
+  'working-loop': workingLoop, 'notice-card': noticeCard, 'look-user': lookUser,
 };
 
 export function clipFor(state: PetState, cue?: PetCue | null): PetClipInfo {

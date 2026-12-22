@@ -228,6 +228,7 @@ fn refresh_capabilities_locked(app: &AppHandle, data_dir: &Path, client: &CloudC
             &format!("{}:{}", creds::KIND_ZEPP, creds::ZEPP_SUBJECT),
             &format!("云端刷步账号迁移未完成：{e}"),
         );
+        let _ = app.emit("cloud-runs", ());
     }
     let st = store::load(data_dir);
     if st.zepp_default_pending_cleanup && st.zepp_accounts_migrated {
@@ -266,6 +267,7 @@ pub fn push(app: &AppHandle) -> Result<usize, String> {
         Ok(n) => n,
         Err(e) => {
             store::note_error(&data_dir, &e);
+            let _ = app.emit("cloud-runs", ());
             return Err(e);
         }
     };
@@ -312,6 +314,7 @@ pub fn start(app: AppHandle) {
                 Ok(c) => c,
                 Err(e) => {
                     store::note_error(&data_dir, &e);
+                    let _ = app.emit("cloud-runs", ());
                     continue;
                 }
             };
@@ -322,7 +325,10 @@ pub fn start(app: AppHandle) {
                         run_command(&app, &client, &cmd);
                     }
                 }
-                Err(e) => store::note_error(&data_dir, &e),
+                Err(e) => {
+                    store::note_error(&data_dir, &e);
+                    let _ = app.emit("cloud-runs", ());
+                }
             }
             // 云端已经不认这台电脑：收尾之后这一轮就不用往下做了
             if client.revoked() {
@@ -377,7 +383,10 @@ pub fn start(app: AppHandle) {
                         st.last_error.clear();
                         let _ = store::save(&data_dir, &st);
                     }
-                    Err(e) => store::note_error(&data_dir, &e),
+                    Err(e) => {
+                        store::note_error(&data_dir, &e);
+                        let _ = app.emit("cloud-runs", ());
+                    }
                 }
             }
             drop(push_guard);
@@ -425,6 +434,8 @@ fn on_revoked(app: &AppHandle, rejected: &str) {
         return;
     }
     log::info!("云端不再认这台电脑的设备令牌：{flipped} 个任务改回在本机执行，已断开");
+    let _ = crate::run_log::append_cloud_event(&data_dir, "设备授权失效", &next.revoked_notice);
+    let _ = app.emit("cloud-runs", ());
     let _ = app.emit("cloud-revoked", json!({ "notice": next.revoked_notice }));
 }
 

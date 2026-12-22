@@ -23,6 +23,7 @@ export const api = {
   getStatus: () => invoke<Status>("get_status"),
   getLogs: () => invoke<RunRecord[]>("get_logs"),
   clearLogs: () => invoke<void>("clear_logs"),
+  logCloudSystemEvent: (category: string, detail: string) => invoke<void>("log_cloud_system_event", { category, detail }),
   addAccount: (user: string, password: string) =>
     invoke<void>("add_account", { user, password }),
   removeAccount: (user: string) => invoke<void>("remove_account", { user }),
