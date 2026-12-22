@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Clock3, Cloud, FileText, Play, Plus, RotateCcw, Search, X } from 'lucide-react';
+import { Check, Clock3, Cloud, FileText, Play, Plus, RotateCcw, Search, Settings2, ShieldCheck, UsersRound, X } from 'lucide-react';
 import '../../src/tokens.css';
 import '../../src/App.css';
 import './preview.css';
@@ -14,6 +14,7 @@ import BaseDialog from '../../src/BaseDialog';
 import { VIEWS, THEME_ICONS, type NewCheckin } from '../../src/App/meta';
 import { MODE_LABEL, MODE_HINT, THEME_MODES, applyTheme, type ThemeMode } from '../../src/theme';
 import { api, KIND_LABEL, type Account, type DailyBinding, type RunRecord, type Schedule, type SiteTemplate, type Status, type TaskConfig, type TaskKind } from '../../src/api';
+import type { AgentResultAction } from '../../src/api/agent';
 import { previewSchedule } from '../../src/timeEditor';
 import { defaultStepSettings } from '../../src/zeppPlan';
 import Editor from './Editor';
@@ -22,6 +23,7 @@ import PetStageLive from './PetStageLive';
 import { dispatch as petEvent } from './petStore';
 import type { PetState } from '../../src/api/agent';
 import { createMockRuntime, type MockWorld } from './mockRuntime';
+import UpgradePages from './UpgradePages';
 
 const KEY = 'timerbox.design.current-ui.v1';
 const days = [0,1,2,3,4,5,6];
@@ -64,6 +66,7 @@ export function PreviewApp() {
   const [accounts, setAccounts] = useState(sampleAccounts);
   const [view, setView] = useState('plan');
   const [mode, setMode] = useState<ThemeMode>('light');
+  const [reduceMotion, setReduceMotion] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const [editing, setEditing] = useState<string | null>(null);
@@ -87,6 +90,7 @@ export function PreviewApp() {
   const runTimer = useRef<number | undefined>(undefined);
   function notify(text: string, tone?: 'info' | 'error') { setToast({ text, tone }); clearTimeout(toastTimer.current); toastTimer.current = window.setTimeout(() => setToast(null), 4500); if (tone === 'error') petEvent({ type: 'result', ok: false, now: Date.now() }); }
   useEffect(() => { applyTheme(mode); }, [mode]);
+  useEffect(() => { document.documentElement.dataset.reduceMotion = String(reduceMotion); }, [reduceMotion]);
   // 软件启动、从别的页面回到计划页：玥玥招一下手，让用户知道她在这儿
   const onPlan = view === 'plan';
   useEffect(() => {
@@ -199,32 +203,44 @@ export function PreviewApp() {
     },
     updateTask: async (taskId, patch) => {
       await persist(taskRef.current.map(task => task.id !== taskId ? task
-        : { ...task, ...(patch.times ? { schedule: { ...task.schedule, times: patch.times } } : {}), ...(patch.cloud !== undefined ? { cloud: patch.cloud } : {}) }));
+        : {
+          ...task,
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.times || patch.weekdays || patch.jitterMins !== undefined ? { schedule: {
+            ...task.schedule,
+            ...(patch.times ? { times: patch.times } : {}),
+            ...(patch.weekdays ? { weekdays: patch.weekdays } : {}),
+            ...(patch.jitterMins !== undefined ? { jitter_mins: patch.jitterMins } : {}),
+          } } : {}),
+          ...('account_id' in task && patch.accountRefs?.length ? { account_id: accountsRef.current[Number(patch.accountRefs[0].slice(2)) - 1]?.id ?? task.account_id } : {}),
+          ...(patch.cloud !== undefined ? { cloud: patch.cloud } : {}),
+        }));
     },
   }), []);
   // 设计稿的运行时：内存实现，接口与正式应用的 Tauri 运行时一致
   const runtime = useMemo(() => createMockRuntime(world), [world]);
   const status: Status = { next_run: tasks.filter(t => t.enabled).map(timeStatus)[0]?.next_run || '', tasks: tasks.map(timeStatus), last: null, binding: null, running: null, unverified: [], config_notes: [], config_readonly: false };
-  const filters = [['all','全部'],['local','本地'],['cloud','云端'],['paused','已暂停'],['problem','需处理']];
-  function include(t: TaskConfig, f: string) { return f === 'all' || f === 'local' && !t.cloud || f === 'cloud' && t.cloud || f === 'paused' && !t.enabled; }
+  const filters = [['all','全部'],['enabled','已启用'],['local','本机'],['cloud','云端'],['paused','已暂停'],['problem','需处理']];
+  function needsAttention(t: TaskConfig) { return !t.schedule.times.length || !t.schedule.weekdays.length || (t.kind === 'zepp-step' && !accounts.some(a => a.id === t.account_id && a.enabled)); }
+  function include(t: TaskConfig, f: string) { return f === 'all' || f === 'enabled' && t.enabled || f === 'local' && !t.cloud || f === 'cloud' && t.cloud || f === 'paused' && !t.enabled || f === 'problem' && needsAttention(t); }
   const visible = tasks.filter(t => include(t, filter) && (t.name + (t.kind === 'zepp-step' ? accounts.find(a => a.id === t.account_id)?.user : t.kind)).toLowerCase().includes(query.trim().toLowerCase()));
   const selected = tasks.find(t => t.id === editing);
   return <div className="app">
     <header className="topbar"><div className="topbar-inner shell-width">
       <div className="brand"><img className="brand-mark" src={'data:image/svg+xml,' + encodeURIComponent(logo)} alt=""/><span>TimerBox</span></div>
-      <nav className="workspace-nav" aria-label="主导航">{VIEWS.map(({ id, label, icon: Icon }) => <button key={id} aria-current={view === id ? 'page' : undefined} onClick={() => id === 'settings' ? setNote('本次设计稿聚焦任务创建、编辑和保存。设置页暂沿用正式软件。') : setView(id)}><Icon size={17}/>{label}</button>)}</nav>
-      <div className="topbar-right"><button className="btn btn-ghost btn-sm cloud-entry" onClick={() => setNote('此设计稿使用本地演示数据，云端入口保留当前位置。AgentRouter 云端入口继续隐藏。')}><Cloud size={15}/>云端</button>
+      <nav className="workspace-nav" aria-label="主导航">{VIEWS.filter(item => item.id !== 'settings').map(({ id, label, icon: Icon }) => <button key={id} aria-current={view === id ? 'page' : undefined} onClick={() => setView(id)}><Icon size={17}/>{label}</button>)}<button aria-current={view === 'cloud' ? 'page' : undefined} onClick={() => setView('cloud')}><Cloud size={17}/>云端</button><button aria-current={view === 'settings' ? 'page' : undefined} onClick={() => setView('settings')}><Settings2 size={17}/>设置</button></nav>
+      <div className="topbar-right"><div className="upgrade-utilities" aria-label="设计稿补充页面"><button aria-current={view === 'membership' ? 'page' : undefined} onClick={() => setView('membership')}><ShieldCheck size={17}/>会员</button><button aria-current={view === 'admin' ? 'page' : undefined} onClick={() => setView('admin')}><UsersRound size={17}/>管理</button></div>
         <div className="theme-switch" role="group" aria-label="界面主题">{THEME_MODES.map(m => { const Icon = THEME_ICONS[m]; return <button key={m} aria-pressed={mode === m} title={MODE_HINT[m]} onClick={() => setMode(m)}><Icon size={14}/><span>{MODE_LABEL[m]}</span></button>; })}</div>
       </div>
     </div></header>
     <main className="app-main"><div className="shell-width workspace">
       <section id="view-plan" hidden={view !== 'plan'} aria-label="任务计划">
-        <div className="page-head"><div className="plan-title"><h1>任务计划</h1><time>{new Date().toLocaleDateString('zh-CN',{ month:'long', day:'numeric', weekday:'long' })}</time></div><div className="page-actions">
+        <div className="page-head"><div className="plan-title"><div><h1>任务计划</h1><p className="upgrade-page-description">安排自动执行，随时查看进度与结果。</p></div><time>{new Date().toLocaleDateString('zh-CN',{ month:'long', day:'numeric', weekday:'long' })}</time></div><div className="page-actions">
           <button className="btn btn-ghost" disabled={!!running || !tasks.some(t => t.enabled && !t.cloud)} onClick={() => run(tasks.filter(t => t.enabled && !t.cloud))}><Play size={15}/>执行本机任务</button>
           <button className="btn btn-primary" onClick={() => { createDirtyRef.current = false; setCreating(true); }}><Plus size={16}/>新建任务</button>
         </div></div>
         <div className="schedule-pet-anchor"><ScheduleOverview tasks={tasks} remote={[]} device={null} cloudData={new Map()} status={status} last={null} onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/><PetStageLive view={view} onGreet={() => petEvent({ type: 'greet', greeting: 'greet', now: Date.now() })} onOpen={openAgent}/></div>
-        <div className="task-list-toolbar"><div className="task-filter" role="group" aria-label="任务筛选">{filters.map(([f,label]) => <button key={f} aria-pressed={filter === f} data-count={tasks.filter(t => include(t,f)).length} onClick={() => setFilter(f)}>{label}</button>)}</div>
+        <div className="task-list-toolbar"><div className="task-filter" role="group" aria-label="任务筛选">{filters.map(([f,label]) => <button key={f} className={f === 'problem' && tasks.some(needsAttention) ? 'has-attention' : undefined} aria-pressed={filter === f} data-count={tasks.filter(t => include(t,f)).length} onClick={() => setFilter(f)}>{label}</button>)}</div>
           <label className="task-search"><Search size={15}/><input type="search" aria-label="搜索任务或账号" placeholder="搜索任务或账号" value={query} onChange={e => setQuery(e.target.value)}/></label></div>
         <div className="plan-workspace"><div className="panel task-list">
           {visible.length > 0 && <div className="task-column-head" aria-hidden="true"><span>任务 / 账号</span><span>下次执行 / 计划</span><span>状态 / 最近结果</span><span>操作</span></div>}
@@ -242,14 +258,15 @@ export function PreviewApp() {
         onAdd={() => { if (!draftUser.trim()) return; setAccounts(a => [...a, { id: crypto.randomUUID(), user: draftUser, password: '', enabled: true }]); setDraftUser(''); setDraftPassword(''); setShowAccount(false); notify('演示账号已添加'); }}
         onSavePassword={() => notify('设计稿不保存账号密码')} onToggle={(user, enabled) => { setAccounts(a => a.map(x => x.user === user ? { ...x, enabled } : x)); notify('账号状态已更新'); }} onRemove={() => notify('本次设计稿暂不演示移除账号')} confirmRemove={null}/>
       <LogsView active={view === 'logs'} logs={logs} last={logs[0] || null} tasks={tasks} onViewTask={openTask} onClear={() => { setLogs([]); notify('演示日志已清空'); }}/>
+      {['cloud','membership','admin','settings'].includes(view) && <UpgradePages page={view} navigate={setView} notify={notify} reduce={reduceMotion} setReduce={setReduceMotion}/>}
     </div></main>
     <footer className="app-footer"><div className="footer-inner shell-width"><span className="footer-status"><Clock3 size={14}/>{tasks.filter(t => t.enabled).length} 项定时计划 · {accounts.filter(a => a.enabled).length} 个已启用账号</span><div className="footer-actions">
-      <span className="prototype-meta">交互设计稿 · 演示数据</span><button className="footer-button" onClick={() => setReset(true)}><RotateCcw size={14}/>重置演示</button><button className="footer-button" onClick={() => setView('logs')}><FileText size={14}/>日志文件</button></div></div></footer>
+      <span className="prototype-meta">全局升级设计稿 · 演示数据</span><button className="footer-button" onClick={() => setReset(true)}><RotateCcw size={14}/>重置演示</button><button className="footer-button" onClick={() => setView('logs')}><FileText size={14}/>日志文件</button></div></div></footer>
     {creating && <TaskCreateModal accounts={accounts} tasks={tasks} templates={templates} onTemplates={() => {}} newCheckin={newCheckin} onNewCheckin={setNewCheckin} onAddTask={addTask} onReload={async () => {}} onCreateCheckin={async plan => { await addTask('site-checkin', undefined, undefined, plan); }} onClose={closeCreate} onNotify={notify} checkinForm={checkinForm}/>}
     {view !== 'plan' && <PetStageLive floating view={view} onGreet={() => petEvent({ type: 'greet', greeting: 'greet', now: Date.now() })} onOpen={openAgent}/>}
     <AgentPanel open={agentOpen} page={view === 'plan' || view === 'accounts' || view === 'logs' || view === 'settings' ? view : 'plan'} source="demo" runtime={runtime}
       accounts={accounts} taskCount={tasks.length} enabledTaskCount={tasks.filter(t => t.enabled).length} accountCount={accounts.filter(a => a.enabled).length}
-      onClose={closeAgent} onOpenTask={id => { closeAgent(); if (id) openTask(id); }} onOpenLogs={() => { closeAgent(); setView('logs'); }} onNotify={notify}/>
+      onClose={closeAgent} onOpenTask={id => { closeAgent(); if (id) openTask(id); }} onOpenResult={(action: AgentResultAction) => { closeAgent(); if (action.page === 'logs') setView('logs'); else if (action.id) openTask(action.id); }} onOpenLogs={() => { closeAgent(); setView('logs'); }} onNotify={notify}/>
     {selected && <Editor key={selected.id} task={selected} accounts={accounts} close={() => setEditing(null)} save={async value => { await persist(taskRef.current.map(t => t.id === value.id ? value : t)); notify('已保存，新的计划已生效'); }} remove={() => { void persist(taskRef.current.filter(t => t.id !== selected.id)).then(() => { setEditing(null); notify('任务已删除'); }).catch(() => notify('删除失败，请重试','error')); }}/ >}
     {note && <BaseDialog className="prototype-confirm" aria-label="设计稿范围" onDismiss={() => setNote('')}><h2>交互设计稿</h2><p>{note}</p><div className="modal-actions"><button className="btn btn-primary" onClick={() => setNote('')}>知道了</button></div></BaseDialog>}
     {reset && <BaseDialog className="prototype-confirm" aria-label="重置演示" onDismiss={() => setReset(false)}><h2>恢复初始演示数据？</h2><p>此设计稿中保存的任务修改会被清除。</p><div className="modal-actions"><button className="btn btn-ghost" onClick={() => setReset(false)}>取消</button><button className="btn btn-primary" onClick={() => { void persist(structuredClone(initial)).then(() => { setReset(false); setAccounts(sampleAccounts); setLogs([]); setFilter('all'); setQuery(''); notify('已恢复初始演示数据'); }).catch(() => notify('重置失败，请重试', 'error')); }}>恢复初始数据</button></div></BaseDialog>}

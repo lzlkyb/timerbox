@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import "./secondary.css";
 import { Check, CircleAlert, ShieldCheck, Info, Plus, Trash2, UsersRound, Search, Gift } from "lucide-react";
 import { api, maskUser, type Account, type BindProgress, type DailySite, type RunRecord, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
@@ -24,6 +24,8 @@ interface Props {
   onCreateTaskFor?: (connection: SiteConnection) => void;
   onRemoveConnection?: (connection: SiteConnection) => void;
   confirmRemoveConnection?: string | null;
+  /** 从玥玥结果卡进入时，定位并启动指定连接的重新授权。 */
+  focusConnectionId?: string | null;
   onViewTask?: (taskId: string) => void;
   showAdd: boolean;
   onOpenAdd: () => void;
@@ -69,7 +71,7 @@ function WorkbuddyExpiry({ taskId }: { taskId: string }) {
 export default function AccountsView({
   active,
   accounts, tasks, logs = [], dailyBindings = {}, onViewLog, connections = [], templates = [], binding, onCancelBind,
-  onBind, onCreateTaskFor, onRemoveConnection, confirmRemoveConnection, onViewTask,
+  onBind, onCreateTaskFor, onRemoveConnection, confirmRemoveConnection, focusConnectionId, onViewTask,
   showAdd,
   onOpenAdd,
   onAddDaily,
@@ -92,6 +94,7 @@ export default function AccountsView({
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [passwordSaved, setPasswordSaved] = useState<string | null>(null);
   const [passwordBusy, setPasswordBusy] = useState(false);
+  const reauthStarted = useRef<string | null>(null);
   useEffect(() => {
     if (!passwordSaved) return;
     const timer = window.setTimeout(() => setPasswordSaved(null), 2400);
@@ -134,6 +137,18 @@ export default function AccountsView({
     const expired = connection.auth_state !== "ok" || linked.some(t => connection.paused_tasks.includes(t.id));
     return { connection, linked, expired };
   });
+  useEffect(() => {
+    if (!active || !focusConnectionId || reauthStarted.current === focusConnectionId) return;
+    const site = sites.find(item => item.connection.id === focusConnectionId);
+    if (!site) return;
+    Array.from(document.querySelectorAll<HTMLElement>("[data-connection-id]"))
+      .find(element => element.dataset.connectionId === focusConnectionId)
+      ?.scrollIntoView({ block: "center" });
+    const task = site.linked[0];
+    if (!task || !onBind) return;
+    reauthStarted.current = focusConnectionId;
+    onBind(task, "reauth");
+  }, [active, focusConnectionId, onBind, sites]);
   const expiredSites = sites.filter(site => site.expired);
   const affected = expiredSites.reduce((sum, site) => sum + site.linked.length, 0);
   const onlyExpired = issuesOnly && expiredSites.length > 0;
@@ -219,7 +234,7 @@ export default function AccountsView({
               // AgentRouter 绑定后即可按计划自动执行，不再需要跨日验收
               const pending = connection.template !== "agentrouter.daily-login" && connection.verification && !connection.verification.verified_day;
               return (
-                <article className="site-account" key={connection.id}>
+                <article className="site-account" key={connection.id} data-connection-id={connection.id}>
                   <div>
                     <div className="secondary-line">
                       {siteBrand(connection.template) && <SiteLogo brand={siteBrand(connection.template)!} size="sm" />}

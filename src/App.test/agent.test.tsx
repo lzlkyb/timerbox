@@ -42,6 +42,30 @@ const plan: AgentPlan = {
 };
 
 describe("盒仔玥玥接入正式应用", () => {
+  it("高风险删除首次确认后保留计划并要求第二次确认", async () => {
+    const deletePlan: AgentPlan = {
+      ...plan, id: "plan-delete", tool: "task.delete", risk: "high",
+      goal: "删除「刷步」", target: "刷步", confirmationStep: 0,
+      changes: [{ field: "delete", label: "将删除", before: "刷步", after: "刷步 · 已启用 · 08:30", source: "user" }],
+      impact: "不可撤销，需要连续确认两次", args: { taskRef: "刷步", taskId: zepp.id },
+    };
+    backend.aiTurn = { mode: "local", outcome: "awaiting_confirm", reply: "请检查删除计划。", plan: deletePlan };
+    await mount();
+    const panel = await openAgent();
+    await type(input(".agent-compose input"), "删除刷步");
+    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    let finishFirst!: (turn: AgentTurn) => void;
+    backend.aiConfirm = new Promise<AgentTurn>(resolve => { finishFirst = resolve; });
+    await press([...panel.querySelectorAll<HTMLButtonElement>(".agent-plan-card button")].find(button => button.textContent?.includes("确认删除")), "确认删除");
+    backend.aiConfirmTurn = { mode: "local", outcome: "awaiting_confirm", reply: "请再次确认。", plan: { ...deletePlan, confirmationStep: 1 } };
+    await act(async () => { finishFirst(backend.aiConfirmTurn!); });
+    backend.aiConfirm = undefined;
+    await settle();
+    expect(panel.querySelector(".agent-plan-card")?.textContent).toContain("再次确认删除");
+    await press([...panel.querySelectorAll<HTMLButtonElement>(".agent-plan-card button")].find(button => button.textContent?.includes("再次确认删除")), "再次确认删除");
+    expect(calls("agent_confirm")).toHaveLength(2);
+  });
+
   it("计划页把角色锚在概览卡右上，切到别的页面改成悬浮舞台", async () => {
     await mount();
     expect(host.querySelector("#view-plan .schedule-pet-anchor .pet-stage.is-anchored")).not.toBeNull();
@@ -304,6 +328,56 @@ describe("盒仔玥玥接入正式应用", () => {
     await press([...undoCard.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("确认修改")), "确认修改");
     // 只有正常修改留下撤销按钮；撤销计划本身成功不再冒出新的撤销入口
     expect(panel.querySelectorAll(".agent-undo button")).toHaveLength(1);
+  });
+
+  it("修改计划卡可编辑现有任务字段并重新预览", async () => {
+    const updatePlan: AgentPlan = {
+      ...plan,
+      id: "plan-edit-update",
+      tool: "task.update",
+      risk: "reversible",
+      goal: "修改「刷步」的执行时间",
+      target: "刷步",
+      changes: [{ field: "times", label: "执行时间", before: "08:30", after: "10:00", source: "user" }],
+      args: { taskRef: "刷步", taskId: zepp.id, times: ["10:00"] },
+      editable: { name: "刷步", accountRefs: ["账号1"], times: ["10:00"], weekdays: [1, 2, 3, 4, 5], jitterMins: 10 },
+    };
+    backend.aiTurn = { mode: "local", outcome: "awaiting_confirm", reply: "计划已整理好，请确认。", plan: updatePlan };
+    backend.aiPreview = { ...updatePlan, editable: { ...updatePlan.editable!, times: ["10:30"] } };
+    await mount();
+    const panel = await openAgent();
+    await type(input(".agent-compose input"), "把刷步改到 10 点");
+    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+
+    const timeInput = panel.querySelector<HTMLInputElement>('.agent-plan-card input[aria-label="执行时间 1"]')!;
+    expect(timeInput.value).toBe("10:00");
+    await type(timeInput, "10:30");
+    expect(calls("agent_preview")).toHaveLength(1);
+    expect(argsOf("agent_preview").args).toMatchObject({ taskRef: "刷步", taskId: zepp.id, times: ["10:30"] });
+  });
+
+  it("执行记录结果行可以直达并定位日志详情", async () => {
+    backend.logs = [{
+      id: "run-ai-result", time: "09:00", trigger: "手动", task_id: zepp.id, task_name: zepp.name,
+      results: [], success: 1, failed: 0,
+    }];
+    backend.aiTurn = {
+      mode: "local", outcome: "answered", reply: "最近执行记录如下。", results: [{
+        tool: "run.list", title: "最近执行记录", fetchedAt: "09:01", rows: [{
+          id: "run-ai-result", title: "刷步任务 · 主账号成功", subtitle: "09:00 · 手动", value: "成功 1 · 失败 0",
+          action: { page: "logs", id: "run-ai-result" },
+        }],
+      }],
+    };
+    await mount();
+    const panel = await openAgent();
+    await type(input(".agent-compose input"), "看看最近执行记录");
+    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await press(panel.querySelector<HTMLButtonElement>(".agent-task-row"), "查看执行记录");
+
+    expect(host.querySelector("#view-logs")?.hasAttribute("hidden")).toBe(false);
+    expect(document.getElementById("run-run-ai-result")).not.toBeNull();
+    expect(host.querySelector(".agent-panel")).toBeNull();
   });
 });
 

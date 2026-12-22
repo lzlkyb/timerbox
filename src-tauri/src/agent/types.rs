@@ -67,6 +67,43 @@ pub struct TaskRunArgs {
     pub task_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TaskDuplicateArgs {
+    pub task_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TaskDeleteArgs {
+    pub task_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AccountEnabledArgs {
+    pub account_ref: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SettingUpdateArgs {
+    pub setting: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u64>,
+}
+
 /// `task.update` 的参数：只改任务本身的设置，没传的字段保持原值。
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -88,12 +125,23 @@ pub struct TaskUpdateArgs {
     /// 绑定账号别名；只对刷步任务有效
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_refs: Option<Vec<String>>,
+    /// 启用状态；暂停和恢复任务时使用。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     /// 你推断出来、用户没有明说的字段名
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inferred: Vec<String>,
     /// 生成计划时解析出的真实任务 id，供计划卡定位；模型传了也会被重算覆盖
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+}
+
+/// 计划卡编辑入参。旧的创建计划仍只发送 `TaskCreateArgs`，更新计划包含 `taskRef`。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum TaskPlanArgs {
+    Update(TaskUpdateArgs),
+    Create(TaskCreateArgs),
 }
 
 /// 一份等待确认的操作计划。确认前不产生任何副作用。
@@ -119,9 +167,30 @@ pub struct AgentPlan {
     pub issues: Vec<String>,
     pub impact: String,
     pub args: Value,
+    /// 高风险操作的确认进度：1 表示首次确认已完成，仍需再次确认。
+    #[serde(default, skip_serializing_if = "u8_is_zero")]
+    pub confirmation_step: u8,
+    /// 更新计划可在确认前编辑的完整字段快照；创建/执行计划没有此项。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable: Option<TaskEditValues>,
     /// 计划的有效期（Unix 秒）。到点后不能再确认；旧版本或未登记的计划没有这个字段
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+}
+
+fn u8_is_zero(value: &u8) -> bool {
+    *value == 0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskEditValues {
+    pub name: String,
+    pub times: Vec<String>,
+    pub weekdays: Vec<u32>,
+    pub jitter_mins: u32,
+    pub account_refs: Vec<String>,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +226,9 @@ pub struct AgentResultRow {
     /// 定位到原页面用的对象 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// 结果行可打开的原页面与稳定对象编号
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<AgentResultAction>,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
@@ -164,6 +236,14 @@ pub struct AgentResultRow {
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<Tone>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentResultAction {
+    pub page: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// 查询结果卡：紧凑列出真实数据，带读取时间。
@@ -211,6 +291,11 @@ pub enum AgentProgress {
     Reading { tool: String },
     /// 模型整理出了计划，等用户确认
     Planning,
+    Executing {
+        done: usize,
+        total: usize,
+        label: String,
+    },
     /// 这一轮不用模型：没有可用的模型，或者用户关掉了发送
     Local,
     /// 模型出了问题，这一轮改由本地规则处理

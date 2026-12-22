@@ -181,11 +181,16 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
         }} />
       ) : (
         <>
-          <div className="panel cloud-account-strip">
-            <div><span className={stale ? "" : "cloud-online-dot"} />{dashboard?.email || state.account_email}</div>
-            <span>{state.device_name || "此设备"} · {stale ? "待同步" : "云端已连接"}</span>
-            <span>上次同步 {cloud.time(state.last_sync)}</span>
-            {dashboard && <span className="tag">{dashboard.is_admin ? "管理员" : "普通账号"}</span>}
+          <div className={"panel cloud-account-strip" + (stale ? " is-stale" : " is-connected")} aria-label="云端连接状态">
+            <div className="cloud-account-identity">
+              <span className={stale ? "cloud-status-dot is-stale" : "cloud-status-dot"} aria-hidden="true" />
+              <strong>{dashboard?.email || state.account_email}</strong>
+              {dashboard && <span className="tag">{dashboard.is_admin ? "管理员" : "普通账号"}</span>}
+            </div>
+            <div className="cloud-account-meta">
+              <span><strong>{state.device_name || "此设备"}</strong>{stale ? " · 等待同步" : " · 已连接"}</span>
+              <span>最近同步 {cloud.time(state.last_sync)}</span>
+            </div>
           </div>
           {state.last_error && <div className="secondary-alert" role="alert">同步失败，{state.last_error}</div>}
           {state.cred_error && <div className="secondary-alert" role="alert"><span>云端登录信息没有更新，{state.cred_error}</span>
@@ -210,6 +215,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
             ))}
           </nav>
           <div
+            key={current}
             className="cloud-tab-panel"
             id={`cloud-panel-${current}`}
             role="tabpanel"
@@ -230,14 +236,14 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
                 />
               )}
               <div className="cloud-stat-grid">
-                <button className="panel cloud-stat" onClick={() => selectSection("tasks")}><span>云端执行</span><strong className="secondary-blue">{hosted.length}</strong><small>共同步 {dashboard.tasks.length} 项任务</small></button>
-                <button className="panel cloud-stat" onClick={() => selectSection("devices")}><span>设备</span><strong>{dashboard.devices.length}</strong><small>查看设备与关联任务</small></button>
+                <button className="panel cloud-stat" onClick={() => selectSection("tasks")}><span>正在云端执行</span><strong className="secondary-blue">{hosted.length}</strong><small>共同步 {dashboard.tasks.length} 项任务 <span aria-hidden="true">查看 →</span></small></button>
+                <button className="panel cloud-stat" onClick={() => selectSection("devices")}><span>已连接设备</span><strong>{dashboard.devices.length}</strong><small>查看设备与关联任务 <span aria-hidden="true">查看 →</span></small></button>
                 <button className="panel cloud-stat" onClick={() => selectSection("jobs")}>
                   <span>{quota ? "今日云端用量" : "近期云端作业"}</span>
                   <strong>{quota ? quota.used + " / " + quota.limit : jobs.length}</strong>
                   <small>{quota
                     ? `${quota.timezone === "Asia/Shanghai" ? "按北京时间统计" : "按 " + quota.timezone + " 统计"}${quota.reset_at ? ` · ${time(quota.reset_at)} 重置` : ""}`
-                    : "查看作业与重试"}</small>
+                    : "查看作业与重试"} <span aria-hidden="true">查看 →</span></small>
                 </button>
               </div>
               <div className="panel cloud-list cloud-issues">

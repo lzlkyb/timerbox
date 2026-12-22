@@ -250,9 +250,56 @@ pub fn add_checkin_task_core(
     template_id: &str,
     connection_id: &str,
 ) -> Result<String, String> {
+    add_checkin_task_with_schedule_core(
+        state,
+        name,
+        template_id,
+        connection_id,
+        config::Schedule::default_checkin(),
+        None,
+    )
+}
+
+/// 新建站点签到任务并使用调用方已校验的时间表。普通命令仍走默认时间表；
+/// agent 草稿只有在用户确认后才会用这里保存其计划中的时间表。
+pub(crate) fn add_checkin_task_with_schedule_core(
+    state: &AppState,
+    name: &str,
+    template_id: &str,
+    connection_id: &str,
+    schedule: config::Schedule,
+    expected_template_version: Option<u32>,
+) -> Result<String, String> {
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     let tpl = template::resolve(&cfg, template_id)
         .ok_or_else(|| format!("未知签到模板: {template_id}"))?;
+    if expected_template_version.is_some_and(|version| version != tpl.version) {
+        return Err("签到模板已更新，请重新整理计划".into());
+    }
+    if expected_template_version.is_some() {
+        let conn = cfg
+            .site_connections
+            .iter()
+            .find(|c| c.id == connection_id && c.template == tpl.id)
+            .ok_or("站点授权不存在，或不属于这个签到模板")?;
+        if conn.auth_state != config::AUTH_OK || conn.account_id.is_empty() {
+            return Err("站点授权不可用，请先重新连接站点账号".into());
+        }
+        let candidate = TaskConfig {
+            id: String::new(),
+            name: name.trim().to_string(),
+            enabled: true,
+            cloud: false,
+            schedule: schedule.clone(),
+            spec: TaskSpec::SiteCheckin {
+                template: tpl.id.clone(),
+                connection: connection_id.to_string(),
+            },
+        };
+        if !crate::checkin::acceptance::eligible(&cfg, &candidate, false) {
+            return Err("站点授权尚未通过自动签到验证".into());
+        }
+    }
     let owned = cfg
         .site_connections
         .iter()
@@ -275,12 +322,63 @@ pub fn add_checkin_task_core(
         name: shown,
         enabled: true,
         cloud: false,
-        schedule: config::Schedule::default_checkin(),
+        schedule,
         spec,
     });
     config::sanitize(&mut cfg)?;
     config::save(&state.data_dir, &cfg).map_err(|e| e.to_string())?;
     state.sched.update_tracks(crate::app_state::tracks_of(&cfg));
+    Ok(id)
+}
+
+/// 复制一项本机刷步或站点签到任务。新任务使用新 ID，并从本机执行状态开始。
+pub fn duplicate_task_core(
+    state: &AppState,
+    task_id: &str,
+    requested_name: Option<&str>,
+) -> Result<String, String> {
+    let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
+    let source = current
+        .tasks
+        .iter()
+        .find(|task| task.id == task_id)
+        .ok_or_else(|| "要复制的任务已不存在，请重新整理计划".to_string())?;
+    if source.cloud {
+        return Err("云端任务不能通过本机复制，请先在任务卡切回本机".into());
+    }
+    if !matches!(
+        source.spec,
+        TaskSpec::ZeppStep { .. } | TaskSpec::SiteCheckin { .. }
+    ) {
+        return Err("目前只支持复制刷步和站点签到任务".into());
+    }
+    let base_name = requested_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{} 副本", source.name));
+    validate_task_name(&base_name)?;
+    let mut name = base_name.clone();
+    let mut suffix = 2;
+    while current.tasks.iter().any(|task| task.name == name) {
+        name = format!("{base_name} {suffix}");
+        validate_task_name(&name)?;
+        suffix += 1;
+    }
+    let mut duplicate = source.clone();
+    duplicate.id = new_task_id(duplicate.spec.kind_id());
+    duplicate.name = name;
+    duplicate.enabled = true;
+    duplicate.cloud = false;
+    let id = duplicate.id.clone();
+    let mut next = current.clone();
+    next.tasks.push(duplicate);
+    config::sanitize(&mut next)?;
+    config::save(&state.data_dir, &next).map_err(|e| e.to_string())?;
+    state
+        .sched
+        .update_tracks(crate::app_state::tracks_of(&next));
+    *current = next;
     Ok(id)
 }
 

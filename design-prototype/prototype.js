@@ -28,6 +28,7 @@ const assets={
 };
 const logs=[['12:00',3,'成功'],['10:05',7,'成功'],['09:30',8,'成功'],['08:30',2,'成功'],['06:30',5,'待核实'],['昨天 21:00',4,'成功'],['昨天 15:30',1,'成功'],['周一 09:00',6,'需授权']].map(([time,id,state])=>{const t=task(id),asset=assets[t.account]||null;return {time,id,state,name:t.name,cloud:t.cloud,via:'定时执行',shared:true,asset,reward:state==='成功'&&asset?100:0}});
 let nextId=10, current=0,page='计划',filter='全部',logAccountFilter='all',dark=false,auth='',pair='',expires=0,invite='',mode='邀请码注册',rotation=1,accountQuery='',accountIssues=false,planQuery='';
+const savedState={};
 const prefs={auto:true,motion:true,gap:5}, blocked=new Set(), sites=[{name:'New API',limit:150,on:true},{name:'星河 API',limit:80,on:true}];
 const channels=[{kind:'飞书',target:'https://example.com/hooks/demo',on:true,success:false,quiet:true,start:'22:00',end:'08:00'}];
 const deliveries=[{time:'06:31',name:'飞书',content:'星河 API 签到 · 待核实',ok:false}];
@@ -91,7 +92,7 @@ function plan(){
 }
 function list(data){
  const search=planQuery.trim().toLowerCase();
- const visible=data.filter(t=>{const a=account(t),matches=!search||[t.name,a?.name,a?.label].join(' ').toLowerCase().includes(search);return matches&&(filter==='全部'||filter===place(t)||filter==='已暂停'&&!t.on||filter==='待处理'&&!!problem(t));});
+ const visible=data.filter(t=>{const a=account(t),matches=!search||[t.name,a?.name,a?.label].join(' ').toLowerCase().includes(search);return matches&&(filter==='全部'||filter===place(t)||filter==='已暂停'&&!t.on||filter==='已启用'&&t.on&&!problem(t)||filter==='待处理'&&!!problem(t));});
  return panel(`任务列表 <span class="count">${visible.length}</span>`,join(visible.map(t=>{
  const a=account(t),p=problem(t),l=latest(t);
  return `<article class="task ${t.on?'':'off'}"><button class="task-main" data-a="detail:${t.id}"><span class="task-glyph ${a.step?'step':a.local?'local':''}">${icon(a.step?'Footprints':a.local?'Globe':'CalendarCheck')}</span><span><span class="task-name">${e(t.name)}</span><span class="task-meta">${a.step?'Zepp Life · '+t.steps.toLocaleString()+' 步':e(a.name+' · '+a.label)}</span></span></button>
@@ -305,4 +306,66 @@ document.addEventListener('click',async ev=>{
 dialog.addEventListener('change',ev=>{if(ev.target.name==='account'){
  const name=dialog.querySelector('[name=name]').value;draft.name=name===account(draft).name+' 签到'?ev.target.selectedOptions[0].text.split(' · ')[0]+' 签到':name;draft.account=+ev.target.value;wizard();
 }});
+
+// Upgrade layer for the reviewable 1:1 prototype. It decorates the existing
+// product structure instead of creating a second navigation or data model.
+function saveMark(key){
+ savedState[key]=Date.now();
+ setTimeout(()=>{if(savedState[key]&&Date.now()-savedState[key]>=2800){delete savedState[key];render()}},2900);
+}
+function savedLabel(key){return savedState[key]&&Date.now()-savedState[key]<2800?'<span class="saved-state">'+icon('CircleCheck')+'已保存</span>':''}
+function attentionStrip(items){
+ if(!items.length)return '';
+ const names=items.slice(0,2).map(t=>e(t.name)).join('、')+(items.length>2?' 等任务':'');
+ return '<div class="attention-strip"><span class="attention-icon">'+icon('CircleAlert')+'</span><div><strong>有 '+items.length+' 项需要处理</strong><p>'+names+' 当前不能按计划完成。</p></div><button class="btn btn-sm" data-a="filter:待处理">查看待处理</button></div>';
+}
+const basePlanView=plan;
+plan=function(){
+ const html=basePlanView();
+ const attention=tasks.filter(t=>t.on&&problem(t)&&problem(t)!=='今日已执行');
+ return html
+  .replace('<div><span>全部任务</span>','<div role="button" tabindex="0" data-a="filter:全部"><span>全部任务</span>')
+  .replace('<div><span>正常运行</span>','<div role="button" tabindex="0" data-a="filter:已启用"><span>正常运行</span>')
+  .replace('<div class="attention"><span>待处理</span>','<div class="attention" role="button" tabindex="0" data-a="filter:待处理"><span>待处理</span>')
+  .replace('<div><span>今日收益</span>','<div role="button" tabindex="0" data-a="go:0:执行日志"><span>今日收益</span>')
+  .replace('<section class="board panel">',attentionStrip(attention)+'<section class="board panel">');
+}
+const baseListView=list;
+list=function(data){
+ const html=baseListView(data);
+ return html.replace('<label class="inline-search">','<span class="list-hint">'+(filter==='全部'?'所有计划':'正在查看'+filter)+'</span><label class="inline-search">');
+}
+settings=function(){
+ return head('设置','常用设置修改后会自动保存，页面内会保留完成状态。')+
+ stack(
+  panel('常用',
+   row('开机自启动','登录 Windows 后启动 TimerBox '+savedLabel('auto'),toggle('开机自启动','auto',prefs.auto))+
+   row('深色外观','应用于三个演示界面 '+savedLabel('dark'),toggle('深色外观','dark',dark))+
+   row('界面动效','跟随系统的减少动态效果偏好 '+savedLabel('motion'),toggle('界面动效','motion',prefs.motion))
+  ),
+  panel('执行',row('任务内账号间隔','两次账号执行之间的等待时间 '+savedLabel('gap'),small(prefs.gap+' 秒','gap','Pencil'))),
+  panel('关于',row('TimerBox · v0.2.2','桌面端交互演示',small('检查更新','update'))+row('恢复演示数据','清除本次体验中的修改',small('重置','reset','RotateCcw')))
+ );
+}
+pages[0].计划=plan;
+pages[0].设置=settings;
+done=function(msg,key){
+ if(key)saveMark(key);
+ if(msg==='已保存')saveMark('gap');
+ dialog.close();render();toast(msg);
+}
+const baseModal=modal;
+modal=function(title,body,submit,action,extra='',risk=false){
+ baseModal(title,body,submit,action,extra,risk);
+ if((title==='新建任务'||title==='编辑任务')&&dialog.querySelector('.stepper')){
+  const stepper=dialog.querySelector('.stepper');
+  const context=document.createElement('div');context.className='wizard-context';
+  stepper.parentNode.insertBefore(context,stepper);context.append(stepper);
+  const label=document.createElement('span');label.className='draft-state';
+  label.textContent=(title==='新建任务'?'新建计划':'编辑已有计划')+' · 未保存';context.append(label);
+ }
+}
+document.addEventListener('change',ev=>{
+ if(ev.target.matches&&ev.target.matches('[data-switch]'))saveMark(ev.target.dataset.switch);
+},true);
 render();

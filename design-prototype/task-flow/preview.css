@@ -14,3 +14,108 @@
 .prototype-save-error { margin-top: 10px; }
 @media (max-width: 720px) { .prototype-meta { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
 
+/* Global redesign preview based on TimerBox's existing palette and components. */
+.upgrade-page { display:grid; gap:22px; padding:12px 0 42px; animation:upgrade-enter .22s cubic-bezier(.2,.75,.25,1) both; }
+.upgrade-head { display:flex; align-items:end; justify-content:space-between; gap:24px; padding:14px 0 18px; border-bottom:1px solid var(--border); }
+.upgrade-head h1 { margin:6px 0 4px; font-size:30px; line-height:1.15; letter-spacing:-.035em; color:var(--text-strong); }
+.upgrade-head p,.upgrade-panel p,.upgrade-member p { margin:5px 0 0; color:var(--text-3); }
+.upgrade-eyebrow { color:var(--accent-ink); font-size:var(--fs-xs); font-weight:650; letter-spacing:.035em; }
+.upgrade-summary { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; margin:2px 0 4px; }
+.upgrade-stat { display:grid; align-content:start; gap:8px; min-height:116px; padding:16px; text-align:left; color:var(--text); background:var(--surface-1); border:1px solid var(--border); border-radius:var(--r-lg); transition:transform .18s ease,border-color .18s ease,box-shadow .18s ease; }
+.upgrade-stat:not(:disabled) { cursor:pointer; }
+.upgrade-stat:not(:disabled):hover { transform:translateY(-2px); border-color:var(--accent-line); box-shadow:var(--shadow-panel); }
+.upgrade-stat > span,.upgrade-stat small { color:var(--text-3); font-size:var(--fs-sm); }
+.upgrade-stat strong { color:var(--text-strong); font-size:25px; line-height:1.15; font-variant-numeric:tabular-nums; }
+.upgrade-stat small { display:flex; justify-content:space-between; align-items:center; gap:6px; }
+/* Keep overview metrics available without reserving a full row of dashboard cards. */
+.upgrade-summary { display:flex; flex-wrap:wrap; gap:6px 18px; margin:0 0 4px; padding:8px 12px; background:var(--surface-1); border:1px solid var(--border-subtle); border-radius:var(--r-md); }
+.upgrade-stat { flex:1 1 145px; display:flex; align-items:baseline; flex-wrap:wrap; gap:3px 8px; min-height:0; padding:2px 4px; background:transparent; border:0; border-radius:6px; box-shadow:none; }
+.upgrade-stat:not(:disabled):hover { transform:none; background:var(--surface-2); border-color:transparent; box-shadow:none; }
+.upgrade-stat > span { order:1; font-size:var(--fs-xs); }
+.upgrade-stat strong { order:2; font-size:16px; }
+.upgrade-stat small { order:3; flex:1 1 100%; justify-content:flex-start; font-size:11px; }
+.task-list-toolbar { margin-top:8px; margin-bottom:8px; }
+.task-filter button.has-attention:not([aria-pressed=true]) { color:var(--danger); }
+.task-filter button.has-attention::after { color:var(--danger); font-weight:700; }
+.upgrade-two { display:grid; grid-template-columns:1.15fr .85fr; gap:16px; }
+.upgrade-panel { padding:22px; background:var(--surface-1); border:1px solid var(--border); border-radius:var(--r-lg); box-shadow:var(--shadow-panel); }
+.upgrade-panel h2 { margin:0 0 7px; font-size:18px; color:var(--text-strong); }
+.upgrade-panel form { display:grid; justify-items:start; gap:12px; margin-top:16px; }
+.upgrade-panel details { padding:14px 0; border-bottom:1px solid var(--border-subtle); }
+.upgrade-panel details:last-child { border-bottom:0; }
+.upgrade-panel summary { color:var(--text-strong); cursor:pointer; font-weight:600; }
+.upgrade-tabs { display:flex; gap:6px; overflow:auto; padding:3px; border-bottom:1px solid var(--border); }
+.upgrade-tabs button,.upgrade-split aside button { flex:none; padding:9px 13px; color:var(--text-3); background:transparent; border:0; border-radius:8px; cursor:pointer; }
+.upgrade-tabs button[aria-pressed=true],.upgrade-split aside button[aria-pressed=true] { color:var(--accent-ink); background:var(--accent-soft); font-weight:650; }
+.upgrade-connection { display:flex; align-items:center; flex-wrap:wrap; gap:10px 14px; padding:15px 18px; border:1px solid var(--border); border-radius:var(--r-lg); background:var(--surface-1); }
+.upgrade-connection small { color:var(--text-3); }
+.upgrade-connection button { display:flex; align-items:center; gap:5px; margin-left:auto; padding:8px 10px; color:var(--accent-ink); background:var(--accent-soft); border:0; border-radius:8px; cursor:pointer; }
+.upgrade-dot { width:9px; height:9px; border-radius:50%; background:var(--ok); box-shadow:0 0 0 4px var(--ok-soft); }
+.upgrade-split { display:grid; grid-template-columns:190px minmax(0,1fr); gap:18px; align-items:start; }
+.upgrade-split aside { display:grid; gap:4px; padding:8px; background:var(--surface-1); border:1px solid var(--border); border-radius:var(--r-lg); }
+.upgrade-split aside button { text-align:left; }
+.upgrade-setting { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:17px 0; border-bottom:1px solid var(--border-subtle); }
+.upgrade-setting:last-child { border-bottom:0; }
+.upgrade-setting strong { color:var(--text-strong); }
+.upgrade-setting p { font-size:var(--fs-sm); }
+.upgrade-toggle { min-width:88px; padding:8px 12px; border:1px solid var(--border); border-radius:9px; color:var(--text); background:var(--surface-2); cursor:pointer; }
+.upgrade-badge { padding:6px 10px; color:var(--accent-ink); background:var(--accent-soft); border-radius:8px; font-size:var(--fs-sm); font-weight:600; }
+.upgrade-member { display:flex; justify-content:space-between; align-items:center; gap:20px; padding:25px 28px; background:linear-gradient(120deg,var(--surface-elevated),var(--accent-soft)); border:1px solid var(--accent-line); border-radius:18px; }
+.upgrade-member h2 { margin:7px 0; font-size:27px; color:var(--text-strong); }
+.upgrade-member h2 span { font-size:14px; font-weight:500; }
+.upgrade-member > svg { color:var(--accent-ink); }
+.upgrade-muted { color:var(--text-3); }
+.upgrade-empty { display:grid; justify-items:center; gap:8px; padding:42px 16px; text-align:center; color:var(--text-3); }
+.upgrade-empty svg { color:var(--accent-ink); }
+.upgrade-empty h3 { margin:5px 0 0; color:var(--text-strong); }
+.upgrade-saved { display:flex; align-items:center; gap:7px; color:var(--ok)!important; font-weight:600; }
+.upgrade-spin { animation:upgrade-spin .7s linear infinite; }
+.upgrade-page :focus-visible { outline:2px solid var(--focus); outline-offset:3px; }
+.upgrade-page table { width:100%; margin-top:18px; border-collapse:collapse; }
+.upgrade-page th,.upgrade-page td { padding:13px 10px; text-align:left; border-bottom:1px solid var(--border); }
+.upgrade-page th { color:var(--text-3); font-size:var(--fs-sm); }
+.plan-workspace { animation:upgrade-enter .2s ease both; }
+.task-list-toolbar { position:sticky; top:0; z-index:5; padding:9px 0; background:var(--bg); }
+.task { transition:background .18s ease,box-shadow .18s ease; }
+.task:hover { box-shadow:inset 3px 0 var(--accent-line); }
+.task-save-bar { box-shadow:0 -8px 18px color-mix(in srgb,var(--bg) 84%,transparent); }
+.task-save-status.is-saved { animation:upgrade-saved .65s ease; }
+@keyframes upgrade-enter { from { opacity:0; transform:translateY(7px); } to { opacity:1; transform:translateY(0); } }
+@keyframes upgrade-spin { to { transform:rotate(360deg); } }
+@keyframes upgrade-saved { 50% { color:var(--ok); transform:scale(1.045); } }
+:root[data-reduce-motion=true] *, :root[data-reduce-motion=true] *::before, :root[data-reduce-motion=true] *::after { animation-duration:.01ms!important; animation-iteration-count:1!important; scroll-behavior:auto!important; transition-duration:.01ms!important; }
+@media (max-width:900px) { .upgrade-two { grid-template-columns:1fr; } }
+@media (max-width:620px) { .upgrade-head { align-items:start; flex-direction:column; gap:12px; } .upgrade-head h1 { font-size:25px; } .upgrade-summary { gap:5px 10px; padding:7px 9px; } .upgrade-stat { flex-basis:120px; } .upgrade-split { grid-template-columns:1fr; } .upgrade-split aside { display:flex; overflow:auto; } .upgrade-connection { align-items:start; flex-direction:column; } .upgrade-connection button { margin-left:0; } .upgrade-member { padding:18px; } .upgrade-member h2 { font-size:22px; } .upgrade-page table { font-size:var(--fs-sm); } }
+@media (prefers-reduced-motion:reduce) { .upgrade-page *, .upgrade-page *::before, .upgrade-page *::after { animation-duration:.01ms!important; transition-duration:.01ms!important; } }
+
+/* The current app shell stays recognizable while secondary destinations are easier to reach. */
+.topbar-right { gap:10px; }
+.upgrade-utilities { display:flex; align-items:center; gap:4px; padding-right:8px; border-right:1px solid var(--border); }
+.upgrade-utilities button { display:flex; align-items:center; gap:6px; padding:8px 10px; color:var(--text-3); background:transparent; border:0; border-radius:9px; cursor:pointer; transition:color .16s ease,background .16s ease,transform .16s ease; }
+.upgrade-utilities button:hover,.upgrade-utilities button[aria-current=page] { color:var(--accent-ink); background:var(--accent-soft); }
+.upgrade-utilities button:active { transform:scale(.97); }
+.workspace-nav button[aria-current=page] { color:var(--accent-ink); background:var(--accent-soft); }
+.workspace > :has(> .upgrade-summary) { margin-bottom:18px; }
+.workspace > .upgrade-summary { margin-top:16px; }
+.workspace > .upgrade-summary + .accounts-view,.workspace > .upgrade-summary + .logs-view { margin-top:8px; }
+.upgrade-empty p { max-width:56ch; line-height:1.6; }
+.upgrade-panel > .btn { margin-top:14px; }
+.upgrade-tabs button { transition:color .16s ease,background .16s ease; }
+.upgrade-tabs button:hover { color:var(--accent-ink); background:var(--surface-2); }
+.upgrade-setting select { max-width:45%; }
+@media (max-width:900px) {
+  .topbar-inner { flex-wrap:wrap; gap:8px 14px; padding-top:8px; padding-bottom:8px; }
+  .topbar-right { margin-left:auto; }
+  .workspace-nav { order:3; width:100%; overflow-x:auto; }
+  .workspace-nav button { flex:none; }
+}
+@media (max-width:620px) {
+  .upgrade-utilities { padding-right:5px; }
+  .upgrade-utilities button { gap:4px; padding:7px; font-size:var(--fs-xs); }
+  .topbar-right { gap:6px; }
+  .theme-switch button span { display:none; }
+  .upgrade-panel { padding:17px; }
+  .upgrade-summary { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .upgrade-page table th,.upgrade-page table td { padding:10px 6px; }
+}
+

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, CircleAlert, Clock3, Loader2, Play, Plus, RotateCcw, Settings2, Sparkles, X } from "lucide-react";
 import { maskUser, type Account } from "../api";
-import type { AgentChange, AgentStep, TaskCreateArgs } from "../api/agent";
+import type { AgentChange, AgentStep, TaskCreateArgs, TaskEditValues, TaskUpdateArgs } from "../api/agent";
 import { previewSchedule } from "../timeEditor";
 import type { PlanLike, RuntimeLike } from "./types";
 
@@ -14,11 +14,25 @@ const TOOL: Record<string, { label: string; goal: string; confirm: string; cance
   "task.create": { label: "操作计划", goal: "我理解的目标", confirm: "确认并启用", cancel: "先不创建" },
   "task.run": { label: "执行计划", goal: "这次要做的", confirm: "确认执行", cancel: "再想想" },
   "task.update": { label: "修改计划", goal: "这次要改的", confirm: "确认修改", cancel: "再想想" },
+  "task.duplicate": { label: "复制计划", goal: "这次要复制的", confirm: "确认复制", cancel: "再想想" },
+  "task.delete": { label: "删除计划", goal: "这次要删除的", confirm: "确认删除", cancel: "保留任务" },
+  "account.set_enabled": { label: "账号计划", goal: "这次要调整的", confirm: "确认修改", cancel: "再想想" },
+  "settings.update": { label: "设置计划", goal: "这次要调整的", confirm: "确认修改", cancel: "再想想" },
+  "task.create_checkin": { label: "签到任务计划", goal: "这次要创建的", confirm: "确认创建", cancel: "再想想" },
+  "task.set_execution_target": { label: "执行位置计划", goal: "这次要调整的", confirm: "确认切换", cancel: "再想想" },
+  "cloud.sync": { label: "云端同步计划", goal: "这次要执行的", confirm: "确认同步", cancel: "再想想" },
+  "cloud.retry_credentials": { label: "凭据重试计划", goal: "这次要执行的", confirm: "确认重试", cancel: "再想想" },
+  "cloud.trigger": { label: "云端执行计划", goal: "这次要执行的", confirm: "确认执行", cancel: "再想想" },
+  "task.run_batch": { label: "批量执行计划", goal: "这次要执行的", confirm: "确认执行", cancel: "再想想" },
+  "credential.reauthorize": { label: "重新授权计划", goal: "这次要打开的", confirm: "打开授权入口", cancel: "再想想" },
 };
 const weekdayLabels = ["日", "一", "二", "三", "四", "五", "六"];
 /** 和运行时校验时的整理方式一致：时间去重排序，星期排序 */
-const sameArgs = (a: TaskCreateArgs, b: TaskCreateArgs) => JSON.stringify([a.name.trim(), a.accountRefs, [...new Set(a.times.map(time => time.trim()))].sort(), [...a.weekdays].sort(), a.jitterMins])
-  === JSON.stringify([b.name.trim(), b.accountRefs, [...new Set(b.times.map(time => time.trim()))].sort(), [...b.weekdays].sort(), b.jitterMins]);
+const sameArgs = (a: TaskCreateArgs | TaskEditValues, b: TaskCreateArgs | TaskEditValues) => {
+  const enabled = (value: TaskCreateArgs | TaskEditValues) => "enabled" in value ? value.enabled : undefined;
+  return JSON.stringify([a.name.trim(), a.accountRefs, [...new Set(a.times.map(time => time.trim()))].sort(), [...a.weekdays].sort(), a.jitterMins, enabled(a)])
+    === JSON.stringify([b.name.trim(), b.accountRefs, [...new Set(b.times.map(time => time.trim()))].sort(), [...b.weekdays].sort(), b.jitterMins, enabled(b)]);
+};
 
 /**
  * 时间线里的计划卡：目标、将改变的内容、每个字段的来源，确认区固定在卡片底部。
@@ -40,14 +54,18 @@ export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan
 }) {
   const tool = TOOL[plan.tool] ?? { label: "操作计划", goal: "我理解的目标", confirm: "确认", cancel: "取消" };
   const creating = plan.tool === "task.create";
+  const updating = plan.tool === "task.update";
+  const accountEditable = creating || plan.changes.some(change => change.field === "account_refs");
+  const statusChange = updating ? plan.changes.find(change => change.field === "enabled") : undefined;
   const taskId = creating ? "" : String((plan.args as { taskId?: string }).taskId ?? "");
   // 卡片上正在改的字段，确认前以它为准
-  const [args, setArgs] = useState<TaskCreateArgs>(() => creating ? plan.args as TaskCreateArgs : { name: "", accountRefs: [], times: [], weekdays: [] });
+  const [args, setArgs] = useState<TaskCreateArgs | TaskEditValues>(() => creating ? plan.args as TaskCreateArgs : plan.editable ?? { name: "", accountRefs: [], times: [], weekdays: [], jitterMins: 10, enabled: true });
   // 卡片上刚改出去、运行时还没回话的字段。比它早回来的计划不覆盖它，免得连点两下丢一次
-  const optimistic = useRef<TaskCreateArgs | null>(null);
+  const optimistic = useRef<TaskCreateArgs | TaskEditValues | null>(null);
   useEffect(() => {
-    if (plan.tool !== "task.create") return;
-    const incoming = plan.args as TaskCreateArgs;
+    if (plan.tool !== "task.create" && plan.tool !== "task.update") return;
+    const incoming = plan.tool === "task.create" ? plan.args as TaskCreateArgs : plan.editable;
+    if (!incoming) return;
     if (optimistic.current && !sameArgs(optimistic.current, incoming)) return;
     optimistic.current = null;
     setArgs(prev => prev === incoming ? prev : incoming);
@@ -59,11 +77,21 @@ export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan
   const sourceOf = (field: string) => plan.changes.find(change => change.field === field)?.source ?? "default";
   const tag = (field: string) => <small className={"agent-source is-" + sourceOf(field)}>{SOURCE[sourceOf(field)]}</small>;
 
-  function edit(patch: Partial<TaskCreateArgs>) {
+  function edit(patch: Partial<TaskCreateArgs | TaskEditValues>) {
     const updated = { ...args, ...patch };
     optimistic.current = updated;
     setArgs(updated);
-    runtime.preview(plan.id, updated).then(onPlan, () => { if (optimistic.current === updated) optimistic.current = null; });
+    const previewArgs: TaskCreateArgs | TaskUpdateArgs = creating ? updated as TaskCreateArgs : {
+      taskRef: (plan.args as { taskRef: string }).taskRef,
+      taskId,
+      name: updated.name,
+      times: updated.times,
+      weekdays: updated.weekdays,
+      jitterMins: updated.jitterMins,
+      ...(accountEditable ? { accountRefs: updated.accountRefs } : {}),
+      enabled: (updated as TaskEditValues).enabled,
+    };
+    runtime.preview(plan.id, previewArgs).then(onPlan, () => { if (optimistic.current === updated) optimistic.current = null; });
   }
   const toggleDay = (day: number) => edit({ weekdays: args.weekdays.includes(day) ? args.weekdays.filter(value => value !== day) : [...args.weekdays, day].sort() });
 
@@ -86,6 +114,7 @@ export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan
   const closed = shownPhase === "succeeded" ? "is-resolved" : shownPhase === "failed" || shownPhase === "uncertain" ? "is-alert" : shownPhase === "cancelled" || shownPhase === "expired" ? "is-resolved" : "";
   const riskLabel = shownPhase === "open" ? RISK[plan.risk] + (creating ? " · 尚未保存" : " · 等你确认") : shownPhase === "cancelled" ? "已取消" : shownPhase === "expired" ? "已过期" : shownPhase === "succeeded" ? "已执行并核对" : shownPhase === "failed" ? "没有确认成功" : shownPhase === "uncertain" ? "结果待核对" : "执行中";
   const blocked = plan.missing.length > 0 || plan.issues.length > 0;
+  const confirmLabel = plan.tool === "task.delete" && plan.confirmationStep === 1 ? "再次确认删除" : tool.confirm;
   const showCountdown = remaining !== null && remaining > 0 && remaining <= 31 * 60 * 1000;
   const expiresText = !showCountdown ? null : remaining! >= 60_000 ? `${Math.ceil(remaining! / 60_000)} 分钟内有效` : `${Math.max(1, Math.ceil(remaining! / 1000))} 秒内有效`;
 
@@ -107,10 +136,10 @@ export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan
           : <>
           <p>{plan.impact}。执行位置：{plan.location}。</p>
 
-          {creating ? <div className="agent-plan-fields">
+          {creating || updating ? <div className="agent-plan-fields">
             <label className="agent-field"><span>任务名称</span><input aria-label="任务名称" value={args.name} onChange={event => edit({ name: event.target.value })}/>{tag("name")}</label>
             {/* 账号可以多选：说「主账号和备用账号」时两个都算 */}
-            <div className="agent-field"><span>Zepp Life 账号</span><span className="agent-field-accounts">
+            {accountEditable && <div className="agent-field"><span>Zepp Life 账号</span><span className="agent-field-accounts">
               {accounts.map((account, index) => {
                 const ref = "账号" + (index + 1);
                 const picked = args.accountRefs.includes(ref);
@@ -119,7 +148,8 @@ export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan
                   <span>{index === 0 ? "主账号" : "备用账号"} · {maskUser(account.user)}{account.enabled ? "" : "（已停用）"}</span>
                 </label>;
               })}
-            </span>{tag("account_refs")}</div>
+            </span>{tag("account_refs")}</div>}
+            {statusChange && <div className="agent-field"><span>任务状态</span><span>{statusChange.before ?? "未设置"} → {statusChange.after}<small className={"agent-source is-" + statusChange.source}>{SOURCE[statusChange.source]}</small></span></div>}
             {/* 时间可以有多个：一天刷几次就是几个时点 */}
             <div className="agent-field"><span>执行时间</span><span className="agent-field-times">
               {args.times.map((time, index) => <span className="agent-field-time" key={index}>
@@ -146,7 +176,7 @@ export default function PlanCard({ plan, phase, steps, accounts, runtime, onPlan
             </div>
             <div className="agent-inline-actions agent-plan-actions">
               <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel}><RotateCcw size={13}/>{tool.cancel}</button>
-              <button type="button" className="btn btn-primary btn-sm" disabled={blocked} onClick={onConfirm}><Check size={13}/>{tool.confirm}</button>
+              <button type="button" className="btn btn-primary btn-sm" disabled={blocked} onClick={onConfirm}><Check size={13}/>{confirmLabel}</button>
             </div>
           </div>
         </>}

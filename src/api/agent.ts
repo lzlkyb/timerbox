@@ -92,6 +92,20 @@ export const AGENT_TOOLS: readonly AgentToolInfo[] = [
   { name: "task.create", risk: "write", label: "创建刷步任务" },
   { name: "task.run", risk: "external", label: "立即执行任务" },
   { name: "task.update", risk: "reversible", label: "修改任务" },
+  { name: "task.duplicate", risk: "reversible", label: "复制任务" },
+  { name: "task.delete", risk: "high", label: "删除本机任务" },
+  { name: "account.set_enabled", risk: "reversible", label: "启停账号" },
+  { name: "settings.update", risk: "reversible", label: "修改安全设置" },
+  { name: "task.create_checkin", risk: "write", label: "创建签到任务" },
+  { name: "site.list_templates", risk: "readonly", label: "签到模板" },
+  { name: "site.list_connections", risk: "readonly", label: "站点授权" },
+  { name: "task.set_execution_target", risk: "external", label: "切换执行位置" },
+  { name: "cloud.sync", risk: "external", label: "同步云端" },
+  { name: "cloud.retry_credentials", risk: "external", label: "重试云端凭据" },
+  { name: "cloud.trigger", risk: "external", label: "云端立即执行" },
+  { name: "task.run_batch", risk: "external", label: "批量立即执行" },
+  { name: "credential.check", risk: "readonly", label: "检查站点授权" },
+  { name: "credential.reauthorize", risk: "external", label: "重新授权" },
 ];
 
 /** 字段来源：用户明确说明、现有值、默认值、AI 推断、待确认。 */
@@ -128,6 +142,13 @@ export interface TaskRunArgs {
   taskId?: string;
 }
 
+/** `task.duplicate` 的参数：复制本机刷步或站点签到任务。 */
+export interface TaskDuplicateArgs {
+  taskRef: string;
+  name?: string;
+  taskId?: string;
+}
+
 /** `task.update` 的参数：只传需要改的字段，没传的保持原值。 */
 export interface TaskUpdateArgs {
   taskRef: string;
@@ -136,8 +157,19 @@ export interface TaskUpdateArgs {
   weekdays?: number[];
   jitterMins?: number;
   accountRefs?: string[];
+  enabled?: boolean;
   inferred?: string[];
   taskId?: string;
+}
+
+/** `task.update` 计划卡展示并提交的完整字段快照。 */
+export interface TaskEditValues {
+  name: string;
+  times: string[];
+  weekdays: number[];
+  jitterMins: number;
+  accountRefs: string[];
+  enabled?: boolean;
 }
 
 interface AgentPlanBase {
@@ -154,6 +186,9 @@ interface AgentPlanBase {
   /** 后端校验发现的问题；非空时不能执行 */
   issues: string[];
   impact: string;
+  confirmationStep?: number;
+  /** 更新计划可以编辑的完整字段；创建/执行计划省略 */
+  editable?: TaskEditValues;
   /** 计划有效期（Unix 秒）。到点后不能再确认；设计稿和旧版本没有这个字段 */
   expiresAt?: number;
 }
@@ -162,6 +197,7 @@ export type AgentPlan = AgentPlanBase & (
   | { tool: "task.create"; args: TaskCreateArgs }
   | { tool: "task.run"; args: TaskRunArgs }
   | { tool: "task.update"; args: TaskUpdateArgs }
+  | { tool: "task.duplicate" | "task.delete"; args: TaskDuplicateArgs | { taskRef: string; taskId?: string } }
 );
 
 export type AgentStepState = "done" | "active" | "pending" | "failed";
@@ -171,11 +207,15 @@ export interface AgentStep { key: string; title: string; detail?: string; state:
 export interface AgentResultRow {
   /** 定位到原页面用的对象 id */
   id?: string;
+  /** 有稳定目标时，结果行可直达原页面 */
+  action?: AgentResultAction;
   title: string;
   subtitle?: string;
   value?: string;
   tone?: "ok" | "warn" | "danger";
 }
+
+export interface AgentResultAction { page: AgentPage; id?: string; }
 
 /** 查询结果卡：紧凑列出真实数据，带读取时间。 */
 export interface AgentResultCard {
@@ -223,6 +263,7 @@ export type AgentProgress =
   | { step: "thinking" }
   | { step: "reading"; tool: string }
   | { step: "planning" }
+  | { step: "executing"; done: number; total: number; label: string }
   | { step: "local" }
   | { step: "fallback"; reason: string }
   /** 模型正在逐段吐出回复文字（流式输出），界面先显示，最终以 send 返回为准 */
@@ -301,7 +342,7 @@ export interface AgentRuntimeClient {
   send(input: { sessionId: string; text: string; page: AgentPage }): Promise<AgentTurn>;
   /** 让正在跑的这轮在下一个检查点停下；已经读到的结果仍会返回 */
   stop?(sessionId: string): Promise<void>;
-  preview(planId: string, args: TaskCreateArgs): Promise<AgentPlan>;
+  preview(planId: string, args: TaskCreateArgs | TaskUpdateArgs): Promise<AgentPlan>;
   /** 执行已确认的计划；`onProgress` 在每一步状态变化时收到当前步骤（真实运行时在结束时补齐） */
   confirm(planId: string, onProgress?: (steps: AgentStep[]) => void, tool?: string): Promise<AgentTurn>;
   cancel(planId: string): Promise<void>;

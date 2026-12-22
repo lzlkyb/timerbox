@@ -12,7 +12,7 @@ use super::settings::{self, AiSettings, KEY_ID, KEY_SERVICE};
 use super::test_support::{
     Fake, fake_cloud, fake_model, meta_without_ai, offers_ai, say, serial, tool_call,
 };
-use super::types::{FieldSource, Mode, Outcome, StepState, TaskCreateArgs};
+use super::types::{FieldSource, Mode, Outcome, StepState, TaskCreateArgs, TaskPlanArgs};
 use super::{AgentState, runtime};
 use crate::app_state::AppState;
 use crate::config::{self, AppConfig, TaskSpec};
@@ -261,7 +261,7 @@ fn plan_with_an_unusable_account_cannot_be_confirmed() {
     // 用户在计划卡上换成可用的账号：重新校验通过，还是同一份计划
     let mut args: TaskCreateArgs = serde_json::from_value(plan.args.clone()).unwrap();
     args.account_refs = vec!["账号1".into()];
-    let fixed = runtime::preview(&f.state, &f.mem, &plan.id, args).unwrap();
+    let fixed = runtime::preview(&f.state, &f.mem, &plan.id, TaskPlanArgs::Create(args)).unwrap();
     assert_eq!(fixed.id, plan.id);
     assert!(fixed.issues.is_empty());
     assert_eq!(
@@ -279,7 +279,7 @@ fn plan_with_an_unusable_account_cannot_be_confirmed() {
 fn unregistered_tools_and_bad_arguments_are_refused() {
     let _guard = serial();
     let f = fixture(vec![
-        tool_call("task__delete", json!({ "taskId": "zepp-step-1" })),
+        tool_call("task__delete__unknown", json!({ "taskId": "zepp-step-1" })),
         tool_call(
             "task__create",
             json!({ "accountRefs": ["账号1"], "times": ["09:00"], "weekdays": [1], "runNow": true }),
@@ -466,13 +466,216 @@ fn local_rules_walk_through_missing_fields_without_guessing() {
     assert!(turn.plan.is_none());
     assert!(turn.reply.as_deref().unwrap().contains("只支持按星期重复"));
 
-    // 管家不执行任务
+    // 立即执行会生成计划，用户取消前不触发执行
     let turn = send(&f, "s", "立即执行刷步任务");
-    assert!(turn.plan.is_none());
-    assert!(turn.reply.as_deref().unwrap().contains("不能替你执行"));
+    assert_eq!(turn.outcome, Outcome::AwaitingConfirm);
+    assert_eq!(turn.plan.as_ref().unwrap().tool, "task.run");
+    runtime::cancel(&f.state, &f.mem, &turn.plan.as_ref().unwrap().id).unwrap();
 
     assert_eq!(tasks(&f), 1);
     assert!(f.fake.bodies().is_empty(), "本地规则不发任何请求");
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// 本地规则能修改和执行已有任务，但对象不明确时只追问，不生成写计划。
+#[test]
+fn local_rules_can_plan_task_updates_and_runs_without_guessing() {
+    let _guard = serial();
+    let f = fixture(vec![]);
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    f.state.config.lock().unwrap().tasks = vec![config::TaskConfig {
+        id: "step-1".into(),
+        name: "工作日刷步".into(),
+        enabled: true,
+        cloud: false,
+        schedule: config::Schedule {
+            times: vec!["09:00".into()],
+            weekdays: vec![1, 2, 3, 4, 5],
+            jitter_mins: 0,
+        },
+        spec: TaskSpec::ZeppStep {
+            account_id: "acc-1".into(),
+            step: config::StepSettings::default(),
+        },
+    }];
+
+    let update = send(&f, "local-write", "把刷步改成上午十点");
+    assert_eq!(update.mode, Mode::Local);
+    assert_eq!(
+        update.outcome,
+        Outcome::AwaitingConfirm,
+        "{:?}",
+        update.reply
+    );
+    assert_eq!(update.plan.as_ref().unwrap().tool, "task.update");
+    assert_eq!(update.plan.as_ref().unwrap().changes[0].after, "10:00");
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times,
+        ["09:00"]
+    );
+    let updated = runtime::confirm(&f.state, &f.mem, &update.plan.unwrap().id).unwrap();
+    assert_eq!(updated.outcome, Outcome::Success);
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times,
+        ["10:00"]
+    );
+
+    let pause = send(&f, "local-write", "暂停工作日刷步");
+    assert_eq!(pause.outcome, Outcome::AwaitingConfirm, "{:?}", pause.reply);
+    assert!(pause.plan.as_ref().unwrap().changes.iter().any(|change| {
+        change.field == "enabled"
+            && change.before.as_deref() == Some("已启用")
+            && change.after == "已暂停"
+    }));
+    let paused = runtime::confirm(&f.state, &f.mem, &pause.plan.unwrap().id).unwrap();
+    assert_eq!(
+        paused.outcome,
+        Outcome::Success,
+        "reply={:?}, results={:?}",
+        paused.reply,
+        paused.results
+    );
+    assert!(!f.state.config.lock().unwrap().tasks[0].enabled);
+
+    let resume = send(&f, "local-write", "恢复工作日刷步");
+    assert_eq!(
+        resume.outcome,
+        Outcome::AwaitingConfirm,
+        "{:?}",
+        resume.reply
+    );
+    let resumed = runtime::confirm(&f.state, &f.mem, &resume.plan.unwrap().id).unwrap();
+    assert_eq!(resumed.outcome, Outcome::Success);
+    assert!(f.state.config.lock().unwrap().tasks[0].enabled);
+
+    let run = send(&f, "local-write", "马上跑一次刷步");
+    assert_eq!(run.mode, Mode::Local);
+    assert_eq!(run.outcome, Outcome::AwaitingConfirm);
+    assert_eq!(run.plan.as_ref().unwrap().tool, "task.run");
+    runtime::cancel(&f.state, &f.mem, &run.plan.unwrap().id).unwrap();
+
+    f.state
+        .config
+        .lock()
+        .unwrap()
+        .tasks
+        .push(config::TaskConfig {
+            id: "step-2".into(),
+            name: "备用刷步".into(),
+            enabled: true,
+            cloud: false,
+            schedule: config::Schedule {
+                times: vec!["11:00".into()],
+                weekdays: vec![1, 2, 3, 4, 5],
+                jitter_mins: 0,
+            },
+            spec: TaskSpec::ZeppStep {
+                account_id: "acc-1".into(),
+                step: config::StepSettings::default(),
+            },
+        });
+    let ambiguous = send(&f, "ambiguous", "把刷步改成下午一点");
+    assert_eq!(ambiguous.outcome, Outcome::NeedInput);
+    assert!(ambiguous.plan.is_none());
+    assert!(
+        ambiguous
+            .reply
+            .as_deref()
+            .unwrap()
+            .contains("多项可能的任务")
+    );
+    assert!(f.fake.bodies().is_empty());
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+#[test]
+fn local_rules_can_plan_and_verify_a_task_duplicate() {
+    let _guard = serial();
+    let f = fixture(vec![]);
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    f.state.config.lock().unwrap().tasks = vec![config::TaskConfig {
+        id: "source-task".into(),
+        name: "工作日刷步".into(),
+        enabled: true,
+        cloud: false,
+        schedule: config::Schedule {
+            times: vec!["09:00".into()],
+            weekdays: vec![1, 2, 3, 4, 5],
+            jitter_mins: 0,
+        },
+        spec: TaskSpec::ZeppStep {
+            account_id: "acc-1".into(),
+            step: config::StepSettings::default(),
+        },
+    }];
+    let planned = send(&f, "local-duplicate", "复制工作日刷步");
+    assert_eq!(
+        planned.outcome,
+        Outcome::AwaitingConfirm,
+        "{:?}",
+        planned.reply
+    );
+    assert_eq!(planned.plan.as_ref().unwrap().tool, "task.duplicate");
+    assert_eq!(f.state.config.lock().unwrap().tasks.len(), 1);
+    let done = runtime::confirm(&f.state, &f.mem, &planned.plan.unwrap().id).unwrap();
+    assert_eq!(done.outcome, Outcome::Success, "{:?}", done.reply);
+    let cfg = f.state.config.lock().unwrap();
+    assert_eq!(cfg.tasks.len(), 2);
+    let duplicate = cfg
+        .tasks
+        .iter()
+        .find(|task| task.id != "source-task")
+        .unwrap();
+    assert_eq!(duplicate.name, "工作日刷步 副本");
+    assert!(duplicate.enabled && !duplicate.cloud);
+    assert_eq!(duplicate.schedule.times, ["09:00"]);
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+#[test]
+fn deleting_a_task_requires_two_bound_confirmations() {
+    let _guard = serial();
+    let f = fixture(vec![tool_call(
+        "task__delete",
+        json!({"taskRef": "task-1"}),
+    )]);
+    f.state.config.lock().unwrap().tasks = vec![config::TaskConfig {
+        id: "task-1".into(),
+        name: "待删除刷步".into(),
+        enabled: true,
+        cloud: false,
+        schedule: config::Schedule {
+            times: vec!["09:00".into()],
+            weekdays: vec![1, 2, 3, 4, 5],
+            jitter_mins: 0,
+        },
+        spec: TaskSpec::ZeppStep {
+            account_id: "acc-1".into(),
+            step: config::StepSettings::default(),
+        },
+    }];
+    let planned = send(&f, "delete-double", "删除待删除刷步");
+    assert_eq!(planned.outcome, Outcome::AwaitingConfirm);
+    assert_eq!(
+        planned.plan.as_ref().unwrap().risk,
+        super::types::Risk::High
+    );
+    let plan_id = planned.plan.unwrap().id;
+    let first = runtime::confirm(&f.state, &f.mem, &plan_id).unwrap();
+    assert_eq!(first.outcome, Outcome::AwaitingConfirm);
+    assert_eq!(first.plan.as_ref().unwrap().confirmation_step, 1);
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks.len(),
+        1,
+        "第一次确认不能删除"
+    );
+    let second = runtime::confirm(&f.state, &f.mem, &plan_id).unwrap();
+    assert_eq!(second.outcome, Outcome::Success, "{:?}", second.reply);
+    assert!(f.state.config.lock().unwrap().tasks.is_empty());
+    assert!(
+        runtime::confirm(&f.state, &f.mem, &plan_id).is_err(),
+        "计划只能执行一次"
+    );
     std::fs::remove_dir_all(&f.dir).unwrap();
 }
 
@@ -485,7 +688,7 @@ fn cancel_invalid_edits_and_failed_writes_leave_nothing_behind() {
     let plan = send(&f, "a", "工作日早上 9 点给主账号刷步").plan.unwrap();
     let mut bad: TaskCreateArgs = serde_json::from_value(plan.args.clone()).unwrap();
     bad.times = vec!["25:00".into()];
-    let edited = runtime::preview(&f.state, &f.mem, &plan.id, bad).unwrap();
+    let edited = runtime::preview(&f.state, &f.mem, &plan.id, TaskPlanArgs::Create(bad)).unwrap();
     assert!(
         edited.issues.iter().any(|issue| issue.contains("时点")),
         "{:?}",
@@ -1334,6 +1537,34 @@ fn update_tool_shows_before_after_then_saves_and_verifies() {
     std::fs::remove_dir_all(&f.dir).unwrap();
 }
 
+/// 更新计划生成后，任务被其它入口改过时，旧确认不能覆盖新值。
+#[test]
+fn update_plan_is_rejected_when_its_source_values_changed() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("task__create", create_call("账号1")),
+        tool_call(
+            "task__update",
+            json!({ "taskRef": "t1", "times": ["10:30"] }),
+        ),
+    ]);
+    let created = send(&f, "c", "工作日早上 9 点给主账号刷步").plan.unwrap();
+    runtime::confirm(&f.state, &f.mem, &created.id).unwrap();
+    let plan = send(&f, "u", "把刷步改到上午十点半").plan.unwrap();
+
+    f.state.config.lock().unwrap().tasks[0].schedule.times = vec!["08:00".into()];
+    let result = runtime::confirm(&f.state, &f.mem, &plan.id).unwrap();
+    assert_eq!(result.outcome, Outcome::Failed);
+    assert!(result.reply.unwrap().contains("发生了变化"));
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times,
+        ["08:00"],
+        "旧计划不能覆盖后来保存的设置"
+    );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
 /// task.update：不合法的设置能预览出问题，但不能确认；PlanCard 仍可按原计划撤销字段。
 #[test]
 fn update_tool_rejects_invalid_schedule_and_explains_no_change() {
@@ -1363,6 +1594,48 @@ fn update_tool_rejects_invalid_schedule_and_explains_no_change() {
         f.state.config.lock().unwrap().tasks[0].schedule.times,
         ["09:00"]
     );
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+#[test]
+fn account_enabled_tool_previews_impact_then_confirms_and_reads_back() {
+    let _guard = serial();
+    let f = fixture(vec![tool_call(
+        "account__set_enabled",
+        json!({ "accountRef": "账号2", "enabled": true }),
+    )]);
+    let planned = send(&f, "account-toggle", "启用账号2");
+    let plan = planned.plan.unwrap();
+    assert_eq!(plan.tool, "account.set_enabled");
+    assert_eq!(plan.changes[0].before.as_deref(), Some("已停用"));
+    assert_eq!(plan.changes[0].after, "已启用");
+    assert!(!f.state.config.lock().unwrap().accounts[1].enabled);
+    let done = runtime::confirm(&f.state, &f.mem, &plan.id).unwrap();
+    assert_eq!(done.outcome, Outcome::Success, "{:?}", done.reply);
+    assert!(f.state.config.lock().unwrap().accounts[1].enabled);
+    assert_eq!(done.results[0].tool, "account.set_enabled");
+    assert_eq!(audit_events(&f), ["created", "confirmed", "executed"]);
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+#[test]
+fn settings_update_rejects_out_of_range_and_confirms_local_interval() {
+    let _guard = serial();
+    let f = fixture(vec![tool_call(
+        "settings__update",
+        json!({ "setting": "sleepGapSecs", "seconds": 40 }),
+    )]);
+    let plan = send(&f, "gap", "把账号间隔调成 40 秒").plan.unwrap();
+    assert_eq!(plan.tool, "settings.update");
+    assert!(plan.issues.is_empty());
+    assert_eq!(f.state.config.lock().unwrap().sleep_gap_secs, 15);
+    let done = runtime::confirm(&f.state, &f.mem, &plan.id).unwrap();
+    assert_eq!(done.outcome, Outcome::Success, "{:?}", done.reply);
+    assert_eq!(f.state.config.lock().unwrap().sleep_gap_secs, 40);
+    let reloaded = config::load(&f.dir);
+    assert_eq!(reloaded.sleep_gap_secs, 40);
     vault::delete(KEY_SERVICE, KEY_ID).unwrap();
     std::fs::remove_dir_all(&f.dir).unwrap();
 }
@@ -1486,14 +1759,11 @@ fn local_rules_patch_the_open_draft_instead_of_refusing() {
     let weekend: TaskCreateArgs = serde_json::from_value(turn.plan.clone().unwrap().args).unwrap();
     assert_eq!(weekend.weekdays, [0, 6]);
 
-    // 真正的「删除已有任务」不能被当成改草稿，仍然明确说做不到
+    // 删除不能被当成改草稿；没有匹配任务时只说明现状，不生成计划
     let turn = send(&f, "s", "把每日刷步删掉");
     assert!(turn.plan.is_none());
     assert!(
-        turn.reply
-            .as_deref()
-            .unwrap()
-            .contains("不能修改、删除、暂停"),
+        turn.reply.as_deref().unwrap().contains("还没有任务"),
         "{:?}",
         turn.reply
     );
@@ -1625,7 +1895,7 @@ fn plans_carry_an_expiry_and_confirmed_results_enter_history() {
     // 改字段不续期
     let mut args: TaskCreateArgs = serde_json::from_value(plan.args.clone()).unwrap();
     args.times = vec!["09:30".into()];
-    let fixed = runtime::preview(&f.state, &f.mem, &plan.id, args).unwrap();
+    let fixed = runtime::preview(&f.state, &f.mem, &plan.id, TaskPlanArgs::Create(args)).unwrap();
     assert_eq!(fixed.expires_at, plan.expires_at, "改字段不续期");
 
     runtime::confirm(&f.state, &f.mem, &plan.id).unwrap();

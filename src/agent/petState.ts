@@ -6,8 +6,9 @@
  * 调用方只需为 `dueOf` 返回的时刻设一个定时器，到点派发 tick——页面里不再有各自为政的定时器。
  */
 import { PET_STATE_MIN_MS, PET_STATE_PRIORITY, type PetGreeting, type PetIdleCue, type PetState } from "../api/agent.ts";
+import type { PetCue } from "./petClipLogic";
 
-export type PetCue = PetIdleCue | PetGreeting;
+export type { PetCue } from "./petClipLogic";
 
 /** 一次性动作播多久（毫秒）。彩蛋只在待机时出现，招呼只在没事时出现。 */
 export const PET_FLASH_MS: Record<PetIdleCue | PetGreeting, number> = {
@@ -26,7 +27,7 @@ export type PetEvent =
   /** 已核对的业务结果。成功动作只会由它触发，不会比结果更早出现 */
   | { type: "result"; ok: boolean; now: number }
   | { type: "greet"; greeting: PetGreeting; now: number }
-  | { type: "cue"; cue: PetIdleCue; now: number }
+  | { type: "cue"; cue: PetCue; now: number }
   /** 用户在页面里有键鼠操作 */
   | { type: "activity"; now: number }
   /** 会话面板打开或关闭。打开期间不睡、不出彩蛋 */
@@ -120,7 +121,7 @@ export function reducePet(m: PetMachine, event: PetEvent): PetMachine {
     }
     case "cue": {
       if (!atRest(m, now) || m.panelOpen) return { ...m, cuePending: false };
-      return { ...m, cuePending: false, flash: { clip: event.cue, until: now + PET_FLASH_MS[event.cue] }, nextCueAt: now + cueGapAt(now) };
+      return { ...m, cuePending: false, flash: { clip: event.cue, until: now + (event.cue === "guide" ? 1500 : PET_FLASH_MS[event.cue]) }, nextCueAt: event.cue === "guide" ? m.nextCueAt : now + cueGapAt(now) };
     }
     case "activity":
       return {

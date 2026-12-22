@@ -25,6 +25,25 @@ mod connection;
 pub use bind::*;
 pub use connection::*;
 
+/// Agent 签到草稿复用同一保存内核；这里只转发无 AppHandle 的调用。
+pub(crate) fn add_checkin_task_with_schedule_core(
+    state: &AppState,
+    name: &str,
+    template_id: &str,
+    connection_id: &str,
+    schedule: crate::config::Schedule,
+    expected_template_version: Option<u32>,
+) -> Result<String, String> {
+    super::task_cmds::add_checkin_task_with_schedule_core(
+        state,
+        name,
+        template_id,
+        connection_id,
+        schedule,
+        expected_template_version,
+    )
+}
+
 /// 只读探测一个网址：认出它是什么程序、能怎么签到，并给出站点模板草稿。
 ///
 /// 探测只发不带凭据的 GET（见 `checkin::probe`）。要等网络，放进阻塞线程池，

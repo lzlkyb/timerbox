@@ -871,9 +871,11 @@ function PlanCompare({
               key={plan.tier}
               data-tier={plan.tier}
               className={"membership-plan" + (featured ? " is-featured" : "") + (isCurrent ? " is-current" : "")}
+              aria-current={isCurrent ? "true" : undefined}
             >
-              {featured && <span className="membership-plan-flag">主流推荐</span>}
-              {isCurrent && <span className="membership-plan-flag is-current">当前</span>}
+              {isCurrent
+                ? <span className="membership-plan-flag is-current">当前套餐</span>
+                : featured && <span className="membership-plan-flag">主流推荐</span>}
               <header>
                 <h3><TierChip tier={plan.tier} />{plan.name} <small>{plan.subtitle}</small></h3>
                 <p>{planBlurb(plan.tier)}</p>

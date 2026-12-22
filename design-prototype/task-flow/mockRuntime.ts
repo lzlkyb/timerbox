@@ -9,12 +9,15 @@
  * 只为把「预览变更、确认、成功和撤销」的流程走通。
  */
 import { maskUser, type Account, type RunRecord, type TaskConfig } from '../../src/api';
-import type { AgentChange, AgentPage, AgentPlan, AgentResultCard, AgentResultRow, AgentStep, AgentTurn, TaskCreateArgs } from '../../src/api/agent';
+import type { AgentChange, AgentPage, AgentPlan, AgentResultCard, AgentResultRow, AgentStep, AgentTurn, TaskCreateArgs, TaskEditValues, TaskUpdateArgs, TaskRunArgs } from '../../src/api/agent';
 
-export type TaskPatch = { times?: string[]; cloud?: boolean };
+export type TaskPatch = { name?: string; times?: string[]; weekdays?: number[]; jitterMins?: number; accountRefs?: string[]; cloud?: boolean };
 /** 设计稿额外演示的写操作计划。`forcedFail` 用来演示执行失败 */
-export type DemoPlan = Omit<AgentPlan, 'tool' | 'args'> & { tool: 'task.run' | 'task.update'; args: { taskId: string; patch: TaskPatch; forcedFail?: boolean } };
-export type AnyPlan = AgentPlan | DemoPlan;
+type DemoRunPlan = Omit<AgentPlan, 'tool' | 'args'> & { tool: 'task.run'; args: TaskRunArgs & { forcedFail?: boolean } };
+type DemoUpdatePlan = Omit<AgentPlan, 'tool' | 'args'> & { tool: 'task.update'; args: TaskUpdateArgs & { patch: TaskPatch } };
+export type DemoPlan = DemoRunPlan | DemoUpdatePlan;
+type CreatePlan = Omit<AgentPlan, 'tool' | 'args'> & { tool: 'task.create'; args: TaskCreateArgs };
+export type AnyPlan = CreatePlan | DemoPlan;
 export type AnyTurn = Omit<AgentTurn, 'plan'> & { plan?: AnyPlan };
 type TurnInput = Omit<AnyTurn, 'mode'>;
 
@@ -29,7 +32,7 @@ export interface MockWorld {
 
 export interface MockRuntime {
   send(input: { sessionId: string; text: string; page: AgentPage }): Promise<AnyTurn>;
-  preview(planId: string, args: TaskCreateArgs): Promise<AnyPlan>;
+  preview(planId: string, args: TaskCreateArgs | TaskUpdateArgs): Promise<AnyPlan>;
   /** `onProgress` 在每一步状态变化时收到当前的步骤，用来画进度 */
   confirm(planId: string, onProgress?: (steps: AgentStep[]) => void): Promise<AnyTurn>;
   cancel(planId: string): Promise<void>;
@@ -187,10 +190,19 @@ function updatePlan(text: string, tasks: TaskConfig[], accounts: Account[], memo
   if (!changes.length) return null;
   memory.lastTaskId = task.id;
   const summary = changes.map(change => change.label + '：' + change.before + ' → ' + change.after).join('，');
+  const accountIndex = accounts.findIndex(account => 'account_id' in task && account.id === task.account_id);
+  const editable: TaskEditValues = {
+    name: task.name,
+    times: patch.times ?? task.schedule.times,
+    weekdays: task.schedule.weekdays,
+    jitterMins: task.schedule.jitter_mins,
+    enabled: task.enabled,
+    accountRefs: accountIndex >= 0 ? ['账号' + (accountIndex + 1)] : [],
+  };
   return {
     plan: {
       id: '', risk: 'reversible', tool: 'task.update', goal: '修改「' + task.name + '」', target: task.name, location: patch.cloud === undefined ? place(task) : patch.cloud ? '云端' : '本机',
-      changes, missing: [], issues: [], args: { taskId: task.id, patch },
+      changes, missing: [], issues: [], editable, args: { taskId: task.id, taskRef: task.id, patch },
       impact: '只改这项任务，下一次按新设置执行；账号和其他任务不变' + (task.enabled ? '' : '（任务现在是暂停状态，改完仍然暂停）'),
     },
     reply: '我理解你想把「' + task.name + '」的' + summary + '。确认后才会保存，保存完我会重新读一遍核对。',
@@ -266,7 +278,7 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
   let report: () => void = () => {};
 
   /** 按新的字段重新校验创建计划，不产生副作用，返回一份新的计划。计划卡上改字段和对话里补字段都走这里 */
-  function revalidate(plan: AgentPlan, args: TaskCreateArgs): AgentPlan {
+  function revalidate(plan: CreatePlan, args: TaskCreateArgs): CreatePlan {
     const issues: string[] = [];
     const times = [...new Set(args.times.map(time => time.trim()))].sort();
     const account = accountOf(args.accountRefs[0], world.accounts());
@@ -346,7 +358,7 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
         const change = route(text) === 'update' ? updatePlan(text, tasks, accounts, memory) : null;
         if (change) return answer({ outcome: 'awaiting_confirm', reply: change.reply, plan: stage(change.plan, memory) });
         const made = createPlan(text, accounts);
-        const checked = revalidate(made.plan, made.plan.args);
+        const checked = revalidate(made.plan as CreatePlan, made.plan.args as TaskCreateArgs);
         if (!checked.args.weekdays.length) checked.issues = ['当前任务计划只支持按星期重复的时间表，这个描述还不能创建'];
         const open = checked.missing.length > 0;
         const staged = stage(checked, memory);
@@ -367,7 +379,7 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
             changes: [{ field: 'run', label: '操作对象', after: task.name + (account ? ' · ' + maskUser(account.user) : ''), source: 'user' }], missing: [],
             issues: task.enabled ? [] : ['任务已暂停，需要先恢复才能执行'],
             impact: '在' + place(task) + '立即运行 1 次' + (forcedFail ? '（这次会演示失败）' : '') + '，新增一条执行记录；定时计划和账号配置不变',
-            args: { taskId: task.id, patch: {}, forcedFail },
+            args: { taskId: task.id, taskRef: task.id, forcedFail },
           }, memory),
         });
       }
@@ -414,13 +426,15 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
     }
 
     if (plan.tool === 'task.update') {
-      const before = world.tasks().find(task => task.id === plan.args.taskId);
+      const updatePlan = plan as DemoUpdatePlan;
+      const taskId = updatePlan.args.taskId;
+      const before = taskId ? world.tasks().find(task => task.id === taskId) : undefined;
       if (!before) { fail(steps[2], '找不到要修改的任务'); return done({ outcome: 'failed', reply: '找不到要修改的任务，我没有保存任何改动。' }); }
-      await through(steps[2], () => world.updateTask(plan.args.taskId, plan.args.patch));
+      await through(steps[2], () => world.updateTask(taskId!, updatePlan.args.patch));
       steps[3].state = 'active';
       report();
-      const after = world.tasks().find(task => task.id === plan.args.taskId);
-      const applied = !!after && (plan.args.patch.times === undefined || after.schedule.times.join() === plan.args.patch.times.join()) && (plan.args.patch.cloud === undefined || after.cloud === plan.args.patch.cloud);
+      const after = world.tasks().find(task => task.id === taskId);
+      const applied = !!after && (updatePlan.args.patch.times === undefined || after.schedule.times.join() === updatePlan.args.patch.times.join()) && (updatePlan.args.patch.cloud === undefined || after.cloud === updatePlan.args.patch.cloud);
       await wait(180);
       if (!applied || !after) {
         fail(steps[3], '没有读到新设置');
@@ -428,7 +442,7 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
       }
       steps[3].state = 'done';
       report();
-      memory.applied = { taskId: before.id, undo: { ...(plan.args.patch.times ? { times: before.schedule.times } : {}), ...(plan.args.patch.cloud !== undefined ? { cloud: before.cloud } : {}) } };
+      memory.applied = { taskId: before.id, undo: { ...(updatePlan.args.patch.times ? { times: before.schedule.times } : {}), ...(updatePlan.args.patch.cloud !== undefined ? { cloud: before.cloud } : {}) } };
       return done({
         outcome: 'success', reply: '「' + after.name + '」已按计划改好，我重新读过，新设置已生效。',
         results: [{ tool: 'task.update', title: '修改结果', fetchedAt: clock(), rows: plan.changes.map(change => ({ title: change.label, value: change.before + ' → ' + change.after })), note: '只改了这项任务，其他计划不变。不满意可以让我撤销。' }],
@@ -480,8 +494,39 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
     async preview(planId, args) {
       await wait(140);
       const stored = plans.get(planId);
-      if (!stored || stored.status !== 'open' || stored.plan.tool !== 'task.create') throw new Error('这份计划已经处理过或已失效');
-      stored.plan = revalidate(stored.plan, args);
+      if (!stored || stored.status !== 'open') throw new Error('这份计划已经处理过或已失效');
+      if (stored.plan.tool === 'task.create') {
+        stored.plan = revalidate(stored.plan as CreatePlan, args as TaskCreateArgs);
+      } else if (stored.plan.tool === 'task.update') {
+        const storedUpdate = stored.plan as DemoUpdatePlan;
+        const update = args as TaskUpdateArgs;
+        const task = world.tasks().find(item => item.id === storedUpdate.args.taskId);
+        if (!task) throw new Error('找不到要修改的任务');
+        const previous = storedUpdate.args.patch;
+        const patch: TaskPatch = {
+          ...(update.name !== undefined && update.name !== task.name ? { name: update.name } : {}),
+          ...(update.times && update.times.join() !== task.schedule.times.join() ? { times: update.times } : {}),
+          ...(update.weekdays && update.weekdays.join() !== task.schedule.weekdays.join() ? { weekdays: update.weekdays } : {}),
+          ...(update.jitterMins !== undefined && update.jitterMins !== task.schedule.jitter_mins ? { jitterMins: update.jitterMins } : {}),
+          ...(update.accountRefs ? { accountRefs: update.accountRefs } : {}),
+          ...(previous.cloud !== undefined ? { cloud: previous.cloud } : {}),
+        };
+        const accountIndex = 'account_id' in task ? world.accounts().findIndex(account => account.id === task.account_id) : -1;
+        const editable: TaskEditValues = {
+          name: update.name ?? task.name,
+          times: update.times ?? task.schedule.times,
+          weekdays: update.weekdays ?? task.schedule.weekdays,
+          jitterMins: update.jitterMins ?? task.schedule.jitter_mins,
+          enabled: update.enabled ?? task.enabled,
+          accountRefs: update.accountRefs ?? (accountIndex >= 0 ? ['账号' + (accountIndex + 1)] : []),
+        };
+        const changes: AgentChange[] = [];
+        if (patch.name !== undefined && patch.name !== task.name) changes.push({ field: 'name', label: '任务名称', before: task.name, after: patch.name, source: 'user' });
+        if (patch.times) changes.push({ field: 'times', label: '执行时间', before: timesText(task.schedule.times), after: timesText(patch.times), source: 'user' });
+        if (patch.weekdays) changes.push({ field: 'weekdays', label: '重复', before: weekdayLabel(task.schedule.weekdays), after: weekdayLabel(patch.weekdays), source: 'user' });
+        if (patch.cloud !== undefined) changes.push({ field: 'cloud', label: '执行位置', before: place(task), after: patch.cloud ? '云端' : '本机', source: 'user' });
+        stored.plan = { ...storedUpdate, editable, changes, args: { ...storedUpdate.args, patch }, location: patch.cloud === undefined ? place(task) : patch.cloud ? '云端' : '本机' };
+      } else throw new Error('这份计划不支持编辑');
       return stored.plan;
     },
     confirm,

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
 import type {
-  AgentPage, AgentPlan, AgentSettingsPatch, AgentSettingsView, AgentTestResult, AgentTurn, TaskCreateArgs,
+  AgentPage, AgentPlan, AgentSettingsPatch, AgentSettingsView, AgentTestResult, AgentTurn, TaskCreateArgs, TaskUpdateArgs,
 } from "./agent";
 import type { AdminBillingAppeal, AdminBillingOrder, AdminCodeBatchDetail, AdminDailyClose, AdminMembershipCode, AdminMembershipCodeBatch, AdminUnmatchedTxn, BillingAppeal, ClaimScanResult, RefundEligibility, AppCloudDashboard, AppConfig, BillingOrder, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, CloudQuotaError, MembershipDowngrade, MembershipKeepResult, MembershipNoticePage, MembershipHistoryPage, MembershipPlan, MembershipStatus, ProbeReport, RedeemPreview, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
 
@@ -611,11 +611,12 @@ export const api = {
   /** 让正在跑的这轮在下一个检查点停下；已经读到的结果仍会返回 */
   agentStop: (sessionId: string) => invoke<void>("agent_stop", { sessionId }),
   /** 用户在计划卡上改了字段：重新校验并更新计划，不产生副作用 */
-  agentPreview: (planId: string, args: TaskCreateArgs) =>
+  agentPreview: (planId: string, args: TaskCreateArgs | TaskUpdateArgs) =>
     invoke<AgentPlan>("agent_preview", { planId, args }),
   /** 执行一份已确认的计划。只能执行一次，执行后回读核对 */
   agentConfirm: (planId: string) => invoke<AgentTurn>("agent_confirm", { planId }),
   agentCancel: (planId: string) => invoke<void>("agent_cancel", { planId }),
+  agentAuditList: (limit = 20) => invoke<Array<{ time: string; event: string; tool: string; risk: string; summary: string; detail?: string }>>("agent_audit_list", { limit }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (enabled: boolean) => invoke<void>("set_autostart", { enabled }),
   logFrontendError: (message: string, stack: string) =>

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::types::Risk;
 
-/// 确认策略。首版所有写操作都要确认；`Double` 留给删除这类高风险动作。
+/// 确认策略。删除这类高风险动作必须连续确认两次。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirm {
     Never,
@@ -122,10 +122,35 @@ fn task_run_schema() -> Value {
     })
 }
 
+fn task_duplicate_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "生成一份复制本机刷步或站点签到任务的计划，等用户确认后才会新增。",
+        "properties": {
+            "taskRef": { "type": "string", "minLength": 1, "description": "任务短引用或名称" },
+            "name": { "type": "string", "description": "副本名称；未提供时自动加“副本”" }
+        },
+        "required": ["taskRef"],
+        "additionalProperties": false
+    })
+}
+
+fn task_delete_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "生成删除本机任务的高风险计划，必须由用户连续确认两次。",
+        "properties": {
+            "taskRef": { "type": "string", "minLength": 1, "description": "任务短引用或名称" }
+        },
+        "required": ["taskRef"],
+        "additionalProperties": false
+    })
+}
+
 fn task_update_schema() -> Value {
     json!({
         "type": "object",
-        "description": "生成修改现有任务设置的预览计划，等用户确认后才会保存。只传需要改的字段；改不了执行位置、启用状态和任务类型。",
+        "description": "生成修改现有本机任务设置的预览计划，等用户确认后才会保存。只传需要改的字段；可暂停或恢复任务，但不能改执行位置和任务类型。",
         "properties": {
             "taskRef": { "type": "string", "minLength": 1, "description": "任务的短引用（如 t1）、任务 id 或名称" },
             "name": { "type": "string", "description": "新的任务名称" },
@@ -133,9 +158,35 @@ fn task_update_schema() -> Value {
             "weekdays": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 }, "description": "新的每周执行星期，0 是周日，传了就整体替换" },
             "jitterMins": { "type": "integer", "minimum": 0, "maximum": 120, "description": "新的随机延后最大分钟数" },
             "accountRefs": { "type": "array", "items": { "type": "string" }, "description": "刷步任务要改绑的账号别名，如 [\"账号1\"]；只对刷步任务有效" },
+            "enabled": { "type": "boolean", "description": "启用状态：false 暂停任务，true 恢复任务" },
             "inferred": { "type": "array", "items": { "type": "string" }, "description": "你推断出来、用户没有明说的字段名" }
         },
         "required": ["taskRef"],
+        "additionalProperties": false
+    })
+}
+
+fn account_enabled_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "accountRef": { "type": "string", "minLength": 1, "description": "账号别名，如账号1" },
+            "enabled": { "type": "boolean", "description": "true 启用，false 停用" }
+        },
+        "required": ["accountRef", "enabled"],
+        "additionalProperties": false
+    })
+}
+
+fn settings_update_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "setting": { "type": "string", "enum": ["autostart", "sleepGapSecs"] },
+            "enabled": { "type": "boolean", "description": "仅 autostart 使用" },
+            "seconds": { "type": "integer", "minimum": 5, "maximum": 120, "description": "仅 sleepGapSecs 使用" }
+        },
+        "required": ["setting"],
         "additionalProperties": false
     })
 }
@@ -150,8 +201,12 @@ pub const ACCOUNT_LIST: &str = "account.list";
 pub const TASK_CREATE: &str = "task.create";
 pub const TASK_RUN: &str = "task.run";
 pub const TASK_UPDATE: &str = "task.update";
+pub const TASK_DUPLICATE: &str = "task.duplicate";
+pub const TASK_DELETE: &str = "task.delete";
+pub const ACCOUNT_SET_ENABLED: &str = "account.set_enabled";
+pub const SETTINGS_UPDATE: &str = "settings.update";
 
-static TOOLS: [ToolDef; 9] = [
+static TOOLS: [ToolDef; 13] = [
     ToolDef {
         name: TASK_LIST,
         version: 1,
@@ -251,15 +306,64 @@ static TOOLS: [ToolDef; 9] = [
         writes: &["tasks"],
         external_side_effect: false,
     },
+    ToolDef {
+        name: TASK_DUPLICATE,
+        version: 1,
+        description: "生成复制本机刷步或站点签到任务的计划；确认后创建一个启用状态的本机副本。",
+        parameters: task_duplicate_schema,
+        risk: Risk::Reversible,
+        confirmation: Confirm::Required,
+        reads: &["task", "accounts"],
+        writes: &["tasks"],
+        external_side_effect: false,
+    },
+    ToolDef {
+        name: TASK_DELETE,
+        version: 1,
+        description: "生成删除一项本机任务的高风险计划；需要连续两次确认后才会删除。",
+        parameters: task_delete_schema,
+        risk: Risk::High,
+        confirmation: Confirm::Double,
+        reads: &["task"],
+        writes: &["tasks"],
+        external_side_effect: false,
+    },
+    ToolDef {
+        name: ACCOUNT_SET_ENABLED,
+        version: 1,
+        description: "生成启用或停用一个 Zepp Life 账号的计划，并显示受影响的刷步任务；确认后才写入。",
+        parameters: account_enabled_schema,
+        risk: Risk::Reversible,
+        confirmation: Confirm::Required,
+        reads: &["accounts", "tasks"],
+        writes: &["accounts"],
+        external_side_effect: false,
+    },
+    ToolDef {
+        name: SETTINGS_UPDATE,
+        version: 1,
+        description: "生成修改开机自启或账号间隔的计划；只允许 autostart 与 5 到 120 秒的 sleepGapSecs，确认后才生效。",
+        parameters: settings_update_schema,
+        risk: Risk::Reversible,
+        confirmation: Confirm::Required,
+        reads: &["settings"],
+        writes: &["settings"],
+        external_side_effect: false,
+    },
 ];
 
-pub fn all() -> &'static [ToolDef] {
-    &TOOLS
+pub fn all() -> Vec<ToolDef> {
+    TOOLS
+        .iter()
+        .copied()
+        .chain(super::checkin_plan::definitions())
+        .chain(super::operations::definitions())
+        .collect()
 }
 
 /// 按工具名查找。没登记的名字一律返回 `None`，调用方不得执行。
-pub fn find(name: &str) -> Option<&'static ToolDef> {
-    TOOLS.iter().find(|tool| tool.name == name)
+pub fn find(name: &str) -> Option<ToolDef> {
+    all().into_iter().find(|tool| tool.name == name)
 }
 
 /// 发给模型的函数名：`task.list` → `task__list`。
@@ -284,8 +388,8 @@ pub fn parse_args<T: DeserializeOwned>(def: &ToolDef, args: &Value) -> Result<T,
 
 /// OpenAI `tools` 格式的函数定义。
 pub fn openai_tools() -> Vec<Value> {
-    TOOLS
-        .iter()
+    all()
+        .into_iter()
         .map(|tool| {
             json!({
                 "type": "function",
@@ -302,7 +406,7 @@ pub fn openai_tools() -> Vec<Value> {
 /// 写进系统提示的工具目录，给不支持原生工具调用的服务用。
 pub fn catalog_text() -> String {
     let mut text = String::from("可用工具（只能从中选择，不能编造）：");
-    for tool in &TOOLS {
+    for tool in all() {
         text.push_str(&format!(
             "\n- {}：{}参数 Schema：{}",
             tool.name,
@@ -342,35 +446,32 @@ mod tests {
         for tool in all() {
             match tool.risk {
                 Risk::Readonly => assert_eq!(tool.confirmation, Confirm::Never),
+                Risk::High => assert_eq!(tool.confirmation, Confirm::Double, "{}", tool.name),
                 _ => assert_eq!(tool.confirmation, Confirm::Required, "{}", tool.name),
             }
-            // 只有立即执行会真正触达外部（跑账号脚本），其余写操作只改本机配置
-            assert_eq!(
-                tool.external_side_effect,
-                tool.name == TASK_RUN,
-                "{}",
-                tool.name
-            );
+            if tool.name == TASK_RUN {
+                assert!(tool.external_side_effect);
+            }
         }
     }
 
     #[test]
     fn unknown_fields_and_wrong_types_are_rejected() {
         let list = find("task.list").unwrap();
-        assert!(parse_args::<TaskListArgs>(list, &json!({ "enabledOnly": true })).is_ok());
-        assert!(parse_args::<NoArgs>(list, &Value::Null).is_ok());
-        let err = parse_args::<TaskListArgs>(list, &json!({ "enabledOnly": "yes" })).unwrap_err();
+        assert!(parse_args::<TaskListArgs>(&list, &json!({ "enabledOnly": true })).is_ok());
+        assert!(parse_args::<NoArgs>(&list, &Value::Null).is_ok());
+        let err = parse_args::<TaskListArgs>(&list, &json!({ "enabledOnly": "yes" })).unwrap_err();
         assert!(err.contains("task.list"), "{err}");
         // 模型多塞一个筛选条件：不能静默接受
-        assert!(parse_args::<TaskListArgs>(list, &json!({ "filter": "today" })).is_err());
+        assert!(parse_args::<TaskListArgs>(&list, &json!({ "filter": "today" })).is_err());
 
         let create = find("task.create").unwrap();
-        let err = parse_args::<TaskCreateArgs>(create, &json!({ "runNow": true })).unwrap_err();
+        let err = parse_args::<TaskCreateArgs>(&create, &json!({ "runNow": true })).unwrap_err();
         assert!(err.contains("task.create"), "{err}");
         // 立即执行走单独的 task.run，不在创建参数里混「顺便跑一次」
-        assert!(find("task.delete").is_none());
+        assert_eq!(find(TASK_DELETE).unwrap().confirmation, Confirm::Double);
         let run = find("task.run").unwrap();
-        let err = parse_args::<crate::agent::types::TaskRunArgs>(run, &json!({})).unwrap_err();
+        let err = parse_args::<crate::agent::types::TaskRunArgs>(&run, &json!({})).unwrap_err();
         assert!(err.contains("task.run"), "{err}");
         assert_eq!(find("task.run").unwrap().risk, Risk::External);
         assert_eq!(find("task.update").unwrap().risk, Risk::Reversible);

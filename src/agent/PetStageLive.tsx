@@ -1,8 +1,11 @@
 import PetStage from "./PetStage";
-import { usePetVisual } from "./petStore";
+import { useEffect, useRef, useState } from "react";
+import { dispatch, usePet, usePetVisual } from "./petStore";
 import { PET_STATE_LABEL, type PetState } from "../api/agent";
 import { savedPetSpot } from "./petLayout";
 import { setPetSpot, usePetSpots } from "./petSpots";
+import { canShowReminder, markReminderShown, reminderEventId } from "./companionReminders";
+import { loadLocalPreferences, subscribeLocalAgentStorage } from "./localPreferences";
 
 /** 角色旁常驻的短状态语：待机时按当前页面说，其它状态按状态说 */
 export function petStatus(visual: { state: PetState; cue: string | null }, view: string): string {
@@ -40,6 +43,28 @@ export default function PetStageLive({ view, floating = false, pending = [], onG
   onOpen: () => void;
 }) {
   const visual = usePetVisual();
+  const machine = usePet();
+  const guideForPending = useRef<string | null>(null);
+  const shownReminder = useRef<string | null>(null);
+  const [prefsRevision, setPrefsRevision] = useState(0);
+  const preferences = loadLocalPreferences();
+  const pendingKey = pending.join("\u001f");
+  const reminderId = pending.length ? reminderEventId(pendingKey) : null;
+  const quietEnough = Date.now() - machine.quietSince >= 8000;
+  const reminderReady = !!reminderId && preferences.proactiveReminders && !machine.panelOpen && !machine.holding.length && visual.state === "idle" && quietEnough && (shownReminder.current === reminderId || canShowReminder(reminderId, Date.now()));
+  useEffect(() => subscribeLocalAgentStorage(() => setPrefsRevision(value => value + 1)), []);
+  useEffect(() => {
+    if (!pendingKey) { guideForPending.current = null; return; }
+    if (guideForPending.current === pendingKey || machine.panelOpen || machine.holding.length || visual.state !== "idle") return;
+    guideForPending.current = pendingKey;
+    dispatch({ type: "cue", cue: "guide", now: Date.now() });
+  }, [pendingKey, machine.panelOpen, machine.holding.length, visual.state]);
+  useEffect(() => {
+    if (reminderReady && reminderId && shownReminder.current !== reminderId) {
+      shownReminder.current = reminderId;
+      markReminderShown(reminderId, Date.now());
+    }
+  }, [reminderReady, reminderId, prefsRevision]);
   const spots = usePetSpots();
   const spot = savedPetSpot(spots, view);
   return (
@@ -47,7 +72,7 @@ export default function PetStageLive({ view, floating = false, pending = [], onG
       state={visual.state}
       cue={visual.cue}
       status={petStatus(visual, view)}
-      speech={petSpeech(visual, pending)}
+      speech={reminderReady ? petSpeech(visual, pending) : petSpeech(visual, preferences.proactiveReminders ? [] : pending)}
       // 计划页没拖过时走卡内锚定插槽；拖过或其它页面都按坐标悬浮
       floating={floating || spot !== null}
       spot={spot}

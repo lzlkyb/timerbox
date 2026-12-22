@@ -14,16 +14,20 @@
 //! 类型与前端 `src/api/agent.ts` 一一对应，字段统一 camelCase。
 
 pub mod audit;
+pub mod checkin_plan;
 pub mod context;
 pub mod local_rules;
 pub mod model;
+pub mod operations;
 pub mod registry;
 pub mod runtime;
 pub mod settings;
 mod types;
 
 pub use runtime::AgentState;
-pub use types::{AgentPlan, AgentProgress, AgentStep, AgentTurn, Outcome, TaskCreateArgs};
+pub use types::{
+    AgentPlan, AgentProgress, AgentStep, AgentTurn, Outcome, TaskCreateArgs, TaskPlanArgs,
+};
 
 #[cfg(test)]
 mod tests;

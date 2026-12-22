@@ -20,8 +20,8 @@ use super::settings;
 use super::types::*;
 use crate::app_state::AppState;
 use crate::commands::{
-    ZeppTaskPlan, add_zepp_tasks_core, cloud_view, resolve_accounts, status_snapshot,
-    validate_schedule, validate_task_name,
+    ZeppTaskPlan, add_zepp_tasks_core, cloud_view, duplicate_task_core, remove_task_core,
+    resolve_accounts, status_snapshot, validate_schedule, validate_task_name,
 };
 use crate::config::{self, AppConfig, Schedule};
 
@@ -85,6 +85,7 @@ struct UndoRecord {
     jitter_mins: Option<u32>,
     name: Option<String>,
     account_refs: Option<Vec<String>>,
+    enabled: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -99,6 +100,7 @@ struct Pending {
     status: Status,
     /// 这份计划是「撤销上一次修改」生成的：保存成功后清掉撤销记录，避免来回切换
     is_undo: bool,
+    confirmations: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,6 +140,24 @@ impl AgentState {
             pending.plan = plan;
             pending.account_ids = account_ids;
         }
+    }
+
+    fn request_second_confirmation(&self, plan_id: &str) -> Result<Option<Pending>, String> {
+        let mut mem = self.lock();
+        prune(&mut mem);
+        let pending = mem
+            .plans
+            .get_mut(plan_id)
+            .ok_or_else(|| "这份计划已经失效，请重新整理".to_string())?;
+        if pending.status != Status::Open {
+            return Err("这份计划已经处理过，请重新整理".into());
+        }
+        if pending.confirmations == 0 {
+            pending.confirmations = 1;
+            pending.plan.confirmation_step = 1;
+            return Ok(Some(pending.clone()));
+        }
+        Ok(None)
     }
 
     /// 记下这次成功保存的修改旧值，供下一句「撤销这次修改」用。
@@ -290,7 +310,7 @@ impl AgentState {
             .remove(session);
     }
 
-    fn stopped(&self, session: &str) -> bool {
+    pub(crate) fn stopped(&self, session: &str) -> bool {
         self.stop
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -867,6 +887,7 @@ fn row(
 ) -> AgentResultRow {
     AgentResultRow {
         id,
+        action: None,
         title,
         subtitle,
         value,
@@ -878,7 +899,7 @@ fn task_rows(tasks: &[TaskView]) -> Vec<AgentResultRow> {
     tasks
         .iter()
         .map(|task| {
-            row(
+            let mut item = row(
                 Some(task.id.clone()),
                 task.name.clone(),
                 Some(format!(
@@ -887,7 +908,12 @@ fn task_rows(tasks: &[TaskView]) -> Vec<AgentResultRow> {
                 )),
                 Some(task.times.join(" / ")),
                 (!task.enabled).then_some(Tone::Warn),
-            )
+            );
+            item.action = Some(AgentResultAction {
+                page: "plan".into(),
+                id: Some(task.id.clone()),
+            });
+            item
         })
         .collect()
 }
@@ -954,13 +980,18 @@ fn find_task<'a>(snap: &'a Snapshot, needle: &str) -> Result<&'a TaskView, Strin
 fn run_rows(runs: &[RunView]) -> Vec<AgentResultRow> {
     runs.iter()
         .map(|run| {
-            row(
-                Some(run.task_id.clone()),
+            let mut item = row(
+                Some(run.id.clone()),
                 format!("{} · {}", run.task_name, run_summary(run)),
                 Some(format!("{} · {}", run.time, run.trigger)),
                 Some(format!("成功 {} · 失败 {}", run.success, run.failed)),
                 (run.failed > 0).then_some(Tone::Danger),
-            )
+            );
+            item.action = Some(AgentResultAction {
+                page: "logs".into(),
+                id: Some(run.id.clone()),
+            });
+            item
         })
         .collect()
 }
@@ -1074,7 +1105,7 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
     let def = registry::find(name).expect("tool_name 只返回已登记的工具");
     match name {
         registry::TASK_LIST => {
-            let args: registry::TaskListArgs = match registry::parse_args(def, &call.arguments) {
+            let args: registry::TaskListArgs = match registry::parse_args(&def, &call.arguments) {
                 Ok(args) => args,
                 Err(e) => return ToolRun::Refused(e),
             };
@@ -1092,7 +1123,7 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
             ToolRun::Card(card(name, "任务列表", task_rows(&tasks)), payload)
         }
         registry::TASK_GET => {
-            let args: registry::TaskGetArgs = match registry::parse_args(def, &call.arguments) {
+            let args: registry::TaskGetArgs = match registry::parse_args(&def, &call.arguments) {
                 Ok(args) => args,
                 Err(e) => return ToolRun::Refused(e),
             };
@@ -1108,14 +1139,14 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
             let payload = json!({
                 "fetchedAt": now_label(),
                 "task": context::for_model(task, &["id"]),
-                "recentRuns": context::for_model(&runs, &["taskId"]),
+                "recentRuns": context::for_model(&runs, &["id", "taskId"]),
             });
             let mut view = card(name, "任务详情", task_rows(std::slice::from_ref(task)));
             view.rows.extend(run_rows(&runs));
             ToolRun::Card(view, payload)
         }
         registry::RUN_LIST => {
-            let args: registry::RunListArgs = match registry::parse_args(def, &call.arguments) {
+            let args: registry::RunListArgs = match registry::parse_args(&def, &call.arguments) {
                 Ok(args) => args,
                 Err(e) => return ToolRun::Refused(e),
             };
@@ -1124,7 +1155,7 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
             let payload = json!({
                 "fetchedAt": now_label(),
                 "count": runs.len(),
-                "runs": context::for_model(&runs, &["taskId"]),
+                "runs": context::for_model(&runs, &["id", "taskId"]),
             });
             ToolRun::Card(card(name, "最近执行记录", run_rows(&runs)), payload)
         }
@@ -1171,7 +1202,7 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
             ToolRun::Card(card(name, "账号", rows), payload)
         }
         registry::TASK_CREATE => {
-            let args: TaskCreateArgs = match registry::parse_args(def, &call.arguments) {
+            let args: TaskCreateArgs = match registry::parse_args(&def, &call.arguments) {
                 Ok(args) => args,
                 Err(e) => return ToolRun::Refused(e),
             };
@@ -1180,7 +1211,7 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
             ToolRun::Planned(Box::new(stage_plan(scope, plan, account_ids, Mode::Model)))
         }
         registry::TASK_RUN => {
-            let args: TaskRunArgs = match registry::parse_args(def, &call.arguments) {
+            let args: TaskRunArgs = match registry::parse_args(&def, &call.arguments) {
                 Ok(args) => args,
                 Err(e) => return ToolRun::Refused(e),
             };
@@ -1192,7 +1223,7 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
             ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
         }
         registry::TASK_UPDATE => {
-            let args: TaskUpdateArgs = match registry::parse_args(def, &call.arguments) {
+            let args: TaskUpdateArgs = match registry::parse_args(&def, &call.arguments) {
                 Ok(args) => args,
                 Err(e) => return ToolRun::Refused(e),
             };
@@ -1202,6 +1233,97 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
             };
             let plan = plan_for_update(snap, task, &args);
             ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
+        }
+        registry::TASK_DUPLICATE => {
+            let args: TaskDuplicateArgs = match registry::parse_args(&def, &call.arguments) {
+                Ok(args) => args,
+                Err(e) => return ToolRun::Refused(e),
+            };
+            let task = match find_task(snap, &args.task_ref) {
+                Ok(task) => task,
+                Err(e) => return ToolRun::Refused(e),
+            };
+            let plan = plan_for_duplicate(task, &args, &clip(scope.user_text, MAX_GOAL_CHARS));
+            ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
+        }
+        registry::TASK_DELETE => {
+            let args: TaskDeleteArgs = match registry::parse_args(&def, &call.arguments) {
+                Ok(args) => args,
+                Err(e) => return ToolRun::Refused(e),
+            };
+            let task = match find_task(snap, &args.task_ref) {
+                Ok(task) => task,
+                Err(e) => return ToolRun::Refused(e),
+            };
+            let plan = plan_for_delete(task, &args);
+            ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
+        }
+        registry::ACCOUNT_SET_ENABLED => {
+            let args: AccountEnabledArgs = match registry::parse_args(&def, &call.arguments) {
+                Ok(args) => args,
+                Err(e) => return ToolRun::Refused(e),
+            };
+            let account = match snap
+                .accounts
+                .iter()
+                .find(|account| account.reference == args.account_ref.trim())
+            {
+                Some(account) => account,
+                None => {
+                    return ToolRun::Refused(format!(
+                        "账号「{}」不存在，请先查看账号列表",
+                        args.account_ref
+                    ));
+                }
+            };
+            let mut stored = args;
+            stored.account_id = snap.account_id(&account.reference).map(str::to_owned);
+            let plan = plan_for_account_enabled(&snap, account, &stored);
+            ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
+        }
+        registry::SETTINGS_UPDATE => {
+            let args: SettingUpdateArgs = match registry::parse_args(&def, &call.arguments) {
+                Ok(args) => args,
+                Err(e) => return ToolRun::Refused(e),
+            };
+            let plan = plan_for_setting(scope.cfg, &args);
+            ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
+        }
+        super::checkin_plan::SITE_LIST_TEMPLATES => {
+            let payload = super::checkin_plan::list_templates(state);
+            ToolRun::Card(card(name, "可用签到模板", Vec::new()), payload)
+        }
+        super::checkin_plan::SITE_LIST_CONNECTIONS => {
+            let payload = super::checkin_plan::list_connections(state);
+            ToolRun::Card(card(name, "站点授权", Vec::new()), payload)
+        }
+        super::checkin_plan::TASK_CREATE_CHECKIN => {
+            match super::checkin_plan::plan(state, snap, &call.arguments) {
+                Ok(plan) => {
+                    ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
+                }
+                Err(error) => ToolRun::Refused(error),
+            }
+        }
+        super::operations::CREDENTIAL_CHECK => {
+            match super::operations::read_credentials(state, &call.arguments) {
+                Ok(turn) => ToolRun::Card(
+                    turn.results
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| card(name, "授权状态", Vec::new())),
+                    json!({"reply": turn.reply}),
+                ),
+                Err(error) => ToolRun::Refused(error),
+            }
+        }
+        name if super::operations::is_operation(name) => {
+            match super::operations::plan(state, snap, name, &call.arguments) {
+                Ok(plan) => {
+                    ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
+                }
+                Err(error) => ToolRun::Refused(error),
+            }
         }
         _ => ToolRun::Refused(format!("{name} 还不能通过这里执行")),
     }
@@ -1228,7 +1350,12 @@ fn stage_plan_with(
 ) -> AgentTurn {
     plan.id = uuid::Uuid::new_v4().to_string();
     let created = Instant::now();
-    stamp_expiry(&mut plan, created, PLAN_TTL);
+    let ttl = if plan.risk == Risk::High {
+        Duration::from_secs(5 * 60)
+    } else {
+        PLAN_TTL
+    };
+    stamp_expiry(&mut plan, created, ttl);
     let model = (!scope.model.is_empty()).then(|| scope.model.to_string());
     let reply = scope.reply.or_else(|| is_undo.then_some(""));
     let mut turn = planned_turn(mode, model.clone(), plan.clone(), reply);
@@ -1245,6 +1372,7 @@ fn stage_plan_with(
         created,
         status: Status::Open,
         is_undo,
+        confirmations: 0,
     });
     turn
 }
@@ -1518,6 +1646,8 @@ fn plan_from_args(
             issues,
             impact: format!("确认后在本机新增 {count} 项刷步任务并进入现有调度；确认前不会保存。"),
             args: serde_json::to_value(args).unwrap_or(Value::Null),
+            confirmation_step: 0,
+            editable: None,
             expires_at: None,
         },
         account_ids,
@@ -1580,11 +1710,233 @@ fn plan_for_run(snap: &Snapshot, task: &TaskView, args: &TaskRunArgs) -> AgentPl
             task.location
         ),
         args: serde_json::to_value(&stored).unwrap_or(Value::Null),
+        confirmation_step: 0,
+        editable: None,
+        expires_at: None,
+    }
+}
+
+fn plan_for_account_enabled(
+    snap: &Snapshot,
+    account: &context::AccountView,
+    args: &AccountEnabledArgs,
+) -> AgentPlan {
+    let affected = snap
+        .tasks
+        .iter()
+        .filter(|task| {
+            task.kind == "zepp-step" && task.account.as_deref() == Some(&account.reference)
+        })
+        .map(|task| task.name.clone())
+        .collect::<Vec<_>>();
+    let mut stored = args.clone();
+    stored.account_id = snap.account_id(&account.reference).map(str::to_owned);
+    AgentPlan {
+        id: String::new(),
+        tool: registry::ACCOUNT_SET_ENABLED.into(),
+        risk: Risk::Reversible,
+        goal: format!(
+            "{}账号「{}」",
+            if args.enabled { "启用" } else { "停用" },
+            account.label
+        ),
+        target: account.label.clone(),
+        location: "本机".into(),
+        changes: vec![AgentChange {
+            field: "enabled".into(),
+            label: "账号状态".into(),
+            before: Some(
+                if account.enabled {
+                    "已启用"
+                } else {
+                    "已停用"
+                }
+                .into(),
+            ),
+            after: if args.enabled {
+                "已启用"
+            } else {
+                "已停用"
+            }
+            .into(),
+            source: FieldSource::User,
+        }],
+        missing: Vec::new(),
+        issues: if args.enabled == account.enabled {
+            vec!["账号已经处于目标状态".into()]
+        } else {
+            Vec::new()
+        },
+        impact: if !args.enabled && !affected.is_empty() {
+            format!(
+                "停用后 {} 项刷步任务将无法使用该账号：{}。",
+                affected.len(),
+                affected.join("、")
+            )
+        } else {
+            "只修改账号启用状态；不会改动账号凭据或任务配置。".into()
+        },
+        args: serde_json::to_value(stored).unwrap_or(Value::Null),
+        confirmation_step: 0,
+        editable: None,
+        expires_at: None,
+    }
+}
+
+fn plan_for_setting(cfg: &AppConfig, args: &SettingUpdateArgs) -> AgentPlan {
+    let (label, before, after, issue) = match args.setting.as_str() {
+        "sleepGapSecs" => {
+            let value = args.seconds.unwrap_or(cfg.sleep_gap_secs);
+            let issue = (args.seconds.is_none() || !(5..=120).contains(&value))
+                .then(|| "账号间隔需要设置为 5 到 120 秒".to_string());
+            (
+                "账号间登录间隔",
+                format!("{} 秒", cfg.sleep_gap_secs),
+                format!("{value} 秒"),
+                issue,
+            )
+        }
+        "autostart" => (
+            "开机自启",
+            if cfg.autostart { "开启" } else { "关闭" }.into(),
+            if args.enabled.unwrap_or(cfg.autostart) {
+                "开启"
+            } else {
+                "关闭"
+            }
+            .into(),
+            Some("开机自启暂不能由对话修改，请到设置页操作".into()),
+        ),
+        _ => (
+            "设置项",
+            String::new(),
+            String::new(),
+            Some("不支持修改此设置".into()),
+        ),
+    };
+    AgentPlan {
+        id: String::new(),
+        tool: registry::SETTINGS_UPDATE.into(),
+        risk: Risk::Reversible,
+        goal: format!("修改{label}"),
+        target: label.into(),
+        location: "本机".into(),
+        changes: vec![AgentChange {
+            field: args.setting.clone(),
+            label: label.into(),
+            before: Some(before),
+            after,
+            source: FieldSource::User,
+        }],
+        missing: Vec::new(),
+        issues: issue.into_iter().collect(),
+        impact: "确认后立即应用，并重新读取本机设置核对。".into(),
+        args: serde_json::to_value(args).unwrap_or(Value::Null),
+        confirmation_step: 0,
+        editable: None,
+        expires_at: None,
+    }
+}
+
+fn plan_for_duplicate(task: &TaskView, args: &TaskDuplicateArgs, goal: &str) -> AgentPlan {
+    let mut issues = Vec::new();
+    if task.location == "云端" {
+        issues.push("云端任务不能在本机复制，请先在任务卡切回本机".into());
+    }
+    if !matches!(task.kind.as_str(), "zepp-step" | "site-checkin") {
+        issues.push("目前只支持复制刷步和站点签到任务".into());
+    }
+    let name = args
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{} 副本", task.name));
+    if let Err(error) = validate_task_name(&name) {
+        issues.push(error);
+    }
+    let mut stored = args.clone();
+    stored.task_id = Some(task.id.clone());
+    AgentPlan {
+        id: String::new(),
+        tool: registry::TASK_DUPLICATE.into(),
+        risk: Risk::Reversible,
+        goal: if goal.is_empty() {
+            format!("复制「{}」", task.name)
+        } else {
+            goal.to_string()
+        },
+        target: task.name.clone(),
+        location: "本机".into(),
+        changes: vec![AgentChange {
+            field: "duplicate".into(),
+            label: "新任务".into(),
+            before: None,
+            after: format!("{name} · {} · {}", task.label, task.times.join(" / ")),
+            source: if args.name.is_some() {
+                FieldSource::User
+            } else {
+                FieldSource::Default
+            },
+        }],
+        missing: Vec::new(),
+        issues,
+        impact: "确认后新增一项启用的本机任务，复用原时间表与任务配置；不会影响原任务。".into(),
+        args: serde_json::to_value(stored).unwrap_or(Value::Null),
+        confirmation_step: 0,
+        editable: None,
         expires_at: None,
     }
 }
 
 /// 修改现有任务的预览计划：只列变更前后并校验，确认前不会保存。
+fn plan_for_delete(task: &TaskView, args: &TaskDeleteArgs) -> AgentPlan {
+    let mut issues = Vec::new();
+    if task.location == "云端" {
+        issues.push("云端任务包含远端凭据回收，请在任务卡删除以完成云端清理".into());
+    }
+    let mut stored = args.clone();
+    stored.task_id = Some(task.id.clone());
+    AgentPlan {
+        id: String::new(),
+        tool: registry::TASK_DELETE.into(),
+        risk: Risk::High,
+        goal: format!("删除「{}」", task.name),
+        target: task.name.clone(),
+        location: task.location.clone(),
+        changes: vec![AgentChange {
+            field: "delete".into(),
+            label: "将删除".into(),
+            before: Some(task.name.clone()),
+            after: task_delete_fingerprint(task),
+            source: FieldSource::User,
+        }],
+        missing: Vec::new(),
+        issues,
+        impact: "此操作不可撤销，将从本机删除任务及其定时计划；需要连续确认两次。".into(),
+        args: serde_json::to_value(stored).unwrap_or(Value::Null),
+        confirmation_step: 0,
+        editable: None,
+        expires_at: None,
+    }
+}
+
+fn task_delete_fingerprint(task: &TaskView) -> String {
+    format!(
+        "{} · {} · {} · {} · 延迟 0–{} 分钟",
+        task.label,
+        if task.enabled {
+            "已启用"
+        } else {
+            "已暂停"
+        },
+        task.times.join(" / "),
+        week_label(&task.weekdays),
+        task.jitter_mins
+    )
+}
+
 fn plan_for_update(snap: &Snapshot, task: &TaskView, args: &TaskUpdateArgs) -> AgentPlan {
     let mut issues: Vec<String> = Vec::new();
     let mut changes: Vec<AgentChange> = Vec::new();
@@ -1737,14 +2089,48 @@ fn plan_for_update(snap: &Snapshot, task: &TaskView, args: &TaskUpdateArgs) -> A
             }
         }
     }
+    if let Some(enabled) = args.enabled
+        && enabled != task.enabled
+    {
+        changes.push(AgentChange {
+            field: "enabled".into(),
+            label: "任务状态".into(),
+            before: Some(
+                if task.enabled {
+                    "已启用"
+                } else {
+                    "已暂停"
+                }
+                .into(),
+            ),
+            after: if enabled { "已启用" } else { "已暂停" }.into(),
+            source: source("enabled"),
+        });
+    }
     if changes.is_empty() && issues.is_empty() {
         issues.push(
-            "没有说明要改哪一项，或者新设置和现在一样。可以改时间、星期、随机延迟、名称或绑定账号"
+            "没有说明要改哪一项，或者新设置和现在一样。可以改时间、星期、随机延迟、名称、绑定账号或暂停/恢复"
                 .into(),
         );
     }
     let mut stored = args.clone();
     stored.task_id = Some(task.id.clone());
+    let editable = TaskEditValues {
+        name: args
+            .name
+            .as_deref()
+            .unwrap_or(&task.name)
+            .trim()
+            .to_string(),
+        times: next_times,
+        weekdays: next_weekdays,
+        jitter_mins: next_jitter,
+        account_refs: args
+            .account_refs
+            .clone()
+            .unwrap_or_else(|| task.account.clone().into_iter().collect()),
+        enabled: args.enabled.unwrap_or(task.enabled),
+    };
     AgentPlan {
         id: String::new(),
         tool: registry::TASK_UPDATE.into(),
@@ -1764,6 +2150,8 @@ fn plan_for_update(snap: &Snapshot, task: &TaskView, args: &TaskUpdateArgs) -> A
             }
         ),
         args: serde_json::to_value(&stored).unwrap_or(Value::Null),
+        confirmation_step: 0,
+        editable: Some(editable),
         expires_at: None,
     }
 }
@@ -1773,17 +2161,34 @@ pub fn preview(
     state: &AppState,
     mem: &AgentState,
     plan_id: &str,
-    mut args: TaskCreateArgs,
+    args: TaskPlanArgs,
 ) -> Result<AgentPlan, String> {
     let pending = mem.open(plan_id)?;
-    if pending.plan.tool != registry::TASK_CREATE {
-        return Err("只有创建任务的计划可以在这里修改字段".into());
-    }
-    // 用户亲手核对过的字段都算用户确认
-    args.inferred.clear();
     let mention = mem.mention("", &pending.plan.goal);
     let (cfg, snap) = snapshot(state, "plan", &mention);
-    let (mut plan, account_ids) = plan_from_args(&cfg, &snap, &args, &pending.plan.goal, plan_id);
+    let (mut plan, account_ids) = match (pending.plan.tool.as_str(), args) {
+        (registry::TASK_CREATE, TaskPlanArgs::Create(mut args)) => {
+            // 用户亲手核对过的字段都算用户确认
+            args.inferred.clear();
+            plan_from_args(&cfg, &snap, &args, &pending.plan.goal, plan_id)
+        }
+        (registry::TASK_UPDATE, TaskPlanArgs::Update(mut args)) => {
+            let expected_id = pending.plan.args["taskId"]
+                .as_str()
+                .ok_or_else(|| "这份修改计划缺少任务编号，请重新整理".to_string())?;
+            let task = snap
+                .tasks
+                .iter()
+                .find(|task| task.id == expected_id)
+                .ok_or_else(|| "任务已不存在，请重新整理修改计划".to_string())?;
+            args.task_id = Some(expected_id.to_string());
+            args.task_ref = task.reference.clone();
+            args.inferred.clear();
+            (plan_for_update(&snap, task, &args), Vec::new())
+        }
+        _ => return Err("编辑参数与当前计划类型不一致，请重新整理计划".into()),
+    };
+    plan.id = plan_id.to_string();
     // 有效期沿用登记时定的那一刻，改字段不续期
     plan.expires_at = pending.plan.expires_at;
     mem.restage(plan.clone(), account_ids);
@@ -1816,6 +2221,56 @@ pub fn confirm_with_runner(
     plan_id: &str,
     run_task: &dyn Fn(&str) -> Option<String>,
 ) -> Result<AgentTurn, String> {
+    confirm_internal(state, mem, plan_id, run_task, None, &|_| {})
+}
+
+pub fn confirm_with_app(
+    state: &AppState,
+    mem: &AgentState,
+    plan_id: &str,
+    run_task: &dyn Fn(&str) -> Option<String>,
+    app: &tauri::AppHandle,
+    progress: &dyn Fn(AgentProgress),
+) -> Result<AgentTurn, String> {
+    confirm_internal(state, mem, plan_id, run_task, Some(app), progress)
+}
+
+fn confirm_internal(
+    state: &AppState,
+    mem: &AgentState,
+    plan_id: &str,
+    run_task: &dyn Fn(&str) -> Option<String>,
+    app: Option<&tauri::AppHandle>,
+    progress: &dyn Fn(AgentProgress),
+) -> Result<AgentTurn, String> {
+    if mem
+        .open(plan_id)
+        .is_ok_and(|pending| pending.plan.tool == registry::TASK_DELETE)
+    {
+        if let Some(pending) = mem.request_second_confirmation(plan_id)? {
+            record(
+                state,
+                audit_time(),
+                audit::Event::Confirmed,
+                &pending.plan,
+                "等待第二次确认",
+            );
+            return Ok(AgentTurn {
+                mode: pending.mode,
+                model: pending.model,
+                outcome: Outcome::AwaitingConfirm,
+                reply: Some(format!(
+                    "请再次确认删除「{}」。这一步不可撤销，第二次确认后才会删除。",
+                    pending.plan.target
+                )),
+                plan: Some(pending.plan),
+                results: Vec::new(),
+                progress: Vec::new(),
+                notice: Some("首次确认已记录；任务还没有删除。".into()),
+                quota: None,
+            });
+        }
+    }
     let pending = mem.begin(plan_id)?;
     record(
         state,
@@ -1833,6 +2288,74 @@ pub fn confirm_with_runner(
             undo = record;
             turn
         }
+        registry::TASK_DUPLICATE => confirm_duplicate(state, &pending),
+        registry::TASK_DELETE => confirm_delete(state, &pending),
+        registry::ACCOUNT_SET_ENABLED => confirm_account_enabled(state, &pending),
+        registry::SETTINGS_UPDATE => confirm_setting(state, &pending),
+        super::checkin_plan::TASK_CREATE_CHECKIN => {
+            match super::checkin_plan::execute(state, &pending.plan) {
+                Ok(mut turn) => {
+                    turn.plan = Some(pending.plan.clone());
+                    record(
+                        state,
+                        audit_time(),
+                        audit::Event::Executed,
+                        &pending.plan,
+                        "",
+                    );
+                    turn
+                }
+                Err(error) => {
+                    record(
+                        state,
+                        audit_time(),
+                        audit::Event::Failed,
+                        &pending.plan,
+                        &error,
+                    );
+                    failed_plan_turn(&pending, format!("签到任务没有创建：{error}"))
+                }
+            }
+        }
+        tool if super::operations::is_operation(tool) => match app {
+            Some(app) => match super::operations::execute(
+                app,
+                mem,
+                &pending.plan,
+                &pending.session,
+                progress,
+            ) {
+                Ok(mut turn) => {
+                    turn.plan = Some(pending.plan.clone());
+                    record(
+                        state,
+                        audit_time(),
+                        if turn.outcome == Outcome::Success {
+                            audit::Event::Executed
+                        } else {
+                            audit::Event::Uncertain
+                        },
+                        &pending.plan,
+                        "",
+                    );
+                    turn
+                }
+                Err(error) => {
+                    record(
+                        state,
+                        audit_time(),
+                        audit::Event::Failed,
+                        &pending.plan,
+                        &error,
+                    );
+                    failed_plan_turn(&pending, error)
+                }
+            },
+            None => failed_plan_turn(
+                &pending,
+                "需要桌面应用上下文执行此操作，请从会话面板重试。".into(),
+            ),
+        },
         other => failed_plan_turn(
             &pending,
             format!("暂不支持执行「{other}」计划，没有做任何改动。"),
@@ -1860,6 +2383,141 @@ pub fn confirm_with_runner(
     Ok(turn)
 }
 
+fn confirm_account_enabled(state: &AppState, pending: &Pending) -> AgentTurn {
+    let args: AccountEnabledArgs = match serde_json::from_value(pending.plan.args.clone()) {
+        Ok(args) => args,
+        Err(_) => return failed_plan_turn(pending, "这份账号计划已失效，请重新整理。".into()),
+    };
+    let Some(id) = args.account_id.as_deref() else {
+        return failed_plan_turn(pending, "计划缺少账号编号，请重新整理。".into());
+    };
+    let user = {
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        match cfg.accounts.iter().find(|account| account.id == id) {
+            Some(account) if account.enabled != args.enabled => account.user.clone(),
+            Some(_) => return failed_plan_turn(pending, "账号状态已变化，旧计划失效。".into()),
+            None => return failed_plan_turn(pending, "账号已不存在，旧计划失效。".into()),
+        }
+    };
+    match crate::commands::set_account_enabled_core(state, &user, args.enabled) {
+        Ok(()) => {
+            record(
+                state,
+                audit_time(),
+                audit::Event::Executed,
+                &pending.plan,
+                "",
+            );
+            AgentTurn {
+                mode: pending.mode,
+                model: pending.model.clone(),
+                outcome: Outcome::Success,
+                reply: Some(format!(
+                    "已{}账号「{}」，并重新读取核对。",
+                    if args.enabled { "启用" } else { "停用" },
+                    pending.plan.target
+                )),
+                results: vec![card(
+                    registry::ACCOUNT_SET_ENABLED,
+                    "账号状态",
+                    vec![row(
+                        None,
+                        pending.plan.target.clone(),
+                        None,
+                        Some(if args.enabled {
+                            "已启用".into()
+                        } else {
+                            "已停用".into()
+                        }),
+                        None,
+                    )],
+                )],
+                plan: Some(pending.plan.clone()),
+                progress: Vec::new(),
+                notice: None,
+                quota: None,
+            }
+        }
+        Err(error) => {
+            record(
+                state,
+                audit_time(),
+                audit::Event::Failed,
+                &pending.plan,
+                &error,
+            );
+            failed_plan_turn(pending, format!("账号状态没有变更：{error}"))
+        }
+    }
+}
+
+fn confirm_setting(state: &AppState, pending: &Pending) -> AgentTurn {
+    let args: SettingUpdateArgs = match serde_json::from_value(pending.plan.args.clone()) {
+        Ok(args) => args,
+        Err(_) => return failed_plan_turn(pending, "这份设置计划已失效，请重新整理。".into()),
+    };
+    if args.setting != "sleepGapSecs" {
+        return failed_plan_turn(pending, "此设置需要到设置页修改，没有做任何改动。".into());
+    }
+    let Some(seconds) = args.seconds.filter(|seconds| (5..=120).contains(seconds)) else {
+        return failed_plan_turn(
+            pending,
+            "账号间隔必须为 5 到 120 秒，没有做任何改动。".into(),
+        );
+    };
+    {
+        let mut current = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        if current.sleep_gap_secs
+            != pending
+                .plan
+                .changes
+                .first()
+                .and_then(|change| change.before.as_deref())
+                .and_then(|text| text.strip_suffix(" 秒"))
+                .and_then(|text| text.parse::<u64>().ok())
+                .unwrap_or(current.sleep_gap_secs)
+        {
+            return failed_plan_turn(pending, "账号间隔已被其他操作修改，旧计划失效。".into());
+        }
+        let mut cfg = current.clone();
+        cfg.sleep_gap_secs = seconds;
+        if let Err(error) = config::sanitize(&mut cfg)
+            .and_then(|()| config::save(&state.data_dir, &cfg).map_err(|e| e.to_string()))
+        {
+            return failed_plan_turn(pending, format!("设置没有保存：{error}"));
+        }
+        *current = cfg;
+    }
+    record(
+        state,
+        audit_time(),
+        audit::Event::Executed,
+        &pending.plan,
+        "",
+    );
+    AgentTurn {
+        mode: pending.mode,
+        model: pending.model.clone(),
+        outcome: Outcome::Success,
+        reply: Some(format!("账号间隔已改为 {seconds} 秒，并重新读取核对。")),
+        results: vec![card(
+            registry::SETTINGS_UPDATE,
+            "设置已更新",
+            vec![row(
+                None,
+                "账号间登录间隔".into(),
+                None,
+                Some(format!("{seconds} 秒")),
+                None,
+            )],
+        )],
+        plan: Some(pending.plan.clone()),
+        progress: Vec::new(),
+        notice: None,
+        quota: None,
+    }
+}
+
 fn failed_plan_turn(pending: &Pending, reply: String) -> AgentTurn {
     AgentTurn {
         mode: pending.mode,
@@ -1871,6 +2529,182 @@ fn failed_plan_turn(pending: &Pending, reply: String) -> AgentTurn {
         progress: Vec::new(),
         notice: None,
         quota: None,
+    }
+}
+
+fn confirm_duplicate(state: &AppState, pending: &Pending) -> AgentTurn {
+    let args: TaskDuplicateArgs = match serde_json::from_value(pending.plan.args.clone()) {
+        Ok(args) => args,
+        Err(_) => return failed_plan_turn(pending, "这份复制计划已经失效，请重新整理。".into()),
+    };
+    let Some(task_id) = args.task_id.as_deref() else {
+        return failed_plan_turn(pending, "这份复制计划缺少任务编号，请重新整理。".into());
+    };
+    match duplicate_task_core(state, task_id, args.name.as_deref()) {
+        Ok(new_id) => {
+            let (cfg, runs) = loaded(state);
+            let Some(index) = cfg.tasks.iter().position(|task| task.id == new_id) else {
+                record(
+                    state,
+                    audit_time(),
+                    audit::Event::Uncertain,
+                    &pending.plan,
+                    "副本回读失败",
+                );
+                return AgentTurn {
+                    mode: pending.mode,
+                    model: pending.model.clone(),
+                    outcome: Outcome::Uncertain,
+                    reply: Some(
+                        "副本已创建，但重新读取时找不到它。我没有再次创建，请打开任务列表核对。"
+                            .into(),
+                    ),
+                    notice: Some("为避免重复创建，没有自动重试。".into()),
+                    plan: Some(pending.plan.clone()),
+                    results: Vec::new(),
+                    progress: Vec::new(),
+                    quota: None,
+                };
+            };
+            let task = context::task_view(&cfg, index, &runs);
+            record(
+                state,
+                audit_time(),
+                audit::Event::Executed,
+                &pending.plan,
+                "",
+            );
+            AgentTurn {
+                mode: pending.mode,
+                model: pending.model.clone(),
+                outcome: Outcome::Success,
+                reply: Some(format!(
+                    "已复制为「{}」，新任务已启用并按本机计划运行。",
+                    task.name
+                )),
+                results: vec![card(
+                    registry::TASK_DUPLICATE,
+                    "复制结果",
+                    task_rows(&[task]),
+                )],
+                plan: Some(pending.plan.clone()),
+                progress: Vec::new(),
+                notice: None,
+                quota: None,
+            }
+        }
+        Err(error) => {
+            record(
+                state,
+                audit_time(),
+                audit::Event::Failed,
+                &pending.plan,
+                &error,
+            );
+            failed_plan_turn(pending, format!("复制失败：{error}。没有创建副本。"))
+        }
+    }
+}
+
+fn confirm_delete(state: &AppState, pending: &Pending) -> AgentTurn {
+    let args: TaskDeleteArgs = match serde_json::from_value(pending.plan.args.clone()) {
+        Ok(args) => args,
+        Err(_) => return failed_plan_turn(pending, "这份删除计划已经失效，请重新整理。".into()),
+    };
+    let Some(task_id) = args.task_id.as_deref() else {
+        return failed_plan_turn(pending, "这份删除计划缺少任务编号，请重新整理。".into());
+    };
+    let (_, current) = snapshot(state, "plan", "");
+    let current_task = current.tasks.iter().find(|task| task.id == task_id);
+    let expected = pending_change_after(&pending.plan, "delete");
+    if current_task.is_none_or(|task| {
+        task.name != pending.plan.target || task_delete_fingerprint(task) != expected
+    }) {
+        record(
+            state,
+            audit_time(),
+            audit::Event::Failed,
+            &pending.plan,
+            "任务状态变化，拒绝旧计划",
+        );
+        return failed_plan_turn(
+            pending,
+            "任务已删除或改名，旧计划失效；没有删除任何任务，请重新整理。".into(),
+        );
+    }
+    match remove_task_core(state, task_id) {
+        Ok(()) => {
+            let still_exists = state
+                .config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .tasks
+                .iter()
+                .any(|task| task.id == task_id);
+            if still_exists {
+                record(
+                    state,
+                    audit_time(),
+                    audit::Event::Uncertain,
+                    &pending.plan,
+                    "删除后仍读到任务",
+                );
+                return AgentTurn {
+                    mode: pending.mode,
+                    model: pending.model.clone(),
+                    outcome: Outcome::Uncertain,
+                    reply: Some(
+                        "删除命令已返回，但任务仍在列表中。我没有重试，请打开任务计划核对。".into(),
+                    ),
+                    plan: Some(pending.plan.clone()),
+                    results: Vec::new(),
+                    progress: Vec::new(),
+                    notice: None,
+                    quota: None,
+                };
+            }
+            record(
+                state,
+                audit_time(),
+                audit::Event::Executed,
+                &pending.plan,
+                "",
+            );
+            AgentTurn {
+                mode: pending.mode,
+                model: pending.model.clone(),
+                outcome: Outcome::Success,
+                reply: Some(format!(
+                    "已删除「{}」，本机任务计划已更新。",
+                    pending.plan.target
+                )),
+                results: vec![card(
+                    registry::TASK_DELETE,
+                    "刪除结果",
+                    vec![row(
+                        None,
+                        pending.plan.target.clone(),
+                        None,
+                        Some("已删除".into()),
+                        Some(Tone::Ok),
+                    )],
+                )],
+                plan: Some(pending.plan.clone()),
+                progress: Vec::new(),
+                notice: None,
+                quota: None,
+            }
+        }
+        Err(error) => {
+            record(
+                state,
+                audit_time(),
+                audit::Event::Failed,
+                &pending.plan,
+                &error,
+            );
+            failed_plan_turn(pending, format!("删除失败：{error}。任务没有删除。"))
+        }
     }
 }
 
@@ -2433,6 +3267,44 @@ fn confirm_update(state: &AppState, pending: &Pending) -> (AgentTurn, Option<Und
         );
         return fail(progress, "找不到要修改的任务，没有保存任何改动。".into());
     };
+    // 计划可能在用户确认前过时；只要任何计划涉及的原值已变化，就要求重新预览。
+    // 这样不会把旧计划的「确认」误当成对后来状态的同意。
+    let stale = pending.plan.changes.iter().any(|change| {
+        let current = match change.field.as_str() {
+            "name" => Some(view_before.name.clone()),
+            "times" => Some(view_before.times.join(" / ")),
+            "weekdays" => Some(week_label(&view_before.weekdays)),
+            "jitter_mins" => Some(format!("往后 0–{} 分钟", view_before.jitter_mins)),
+            "account_refs" => view_before.account.clone(),
+            "enabled" => Some(
+                if view_before.enabled {
+                    "已启用"
+                } else {
+                    "已暂停"
+                }
+                .into(),
+            ),
+            _ => None,
+        };
+        current != change.before
+    });
+    if stale {
+        progress[1].state = StepState::Failed;
+        progress[1].detail = Some("任务设置已变化，请重新整理计划".into());
+        progress[2].state = StepState::Pending;
+        progress[2].detail = None;
+        record(
+            state,
+            audit_time(),
+            audit::Event::Failed,
+            &pending.plan,
+            "计划基于的任务设置已变化",
+        );
+        return fail(
+            progress,
+            "任务设置在计划生成后发生了变化，没有保存改动。请让玥玥重新整理计划再确认。".into(),
+        );
+    }
     if view_before.location == "云端" {
         progress[1].state = StepState::Failed;
         progress[1].detail = Some("云端任务不能在本地修改".into());
@@ -2470,6 +3342,7 @@ fn confirm_update(state: &AppState, pending: &Pending) -> (AgentTurn, Option<Und
             .account_refs
             .as_ref()
             .map(|_| view_before.account.clone().into_iter().collect()),
+        enabled: args.enabled.map(|_| task.enabled),
     });
     let _ = &snapshot_before;
     let mut next_cfg = cfg.clone();
@@ -2508,6 +3381,9 @@ fn confirm_update(state: &AppState, pending: &Pending) -> (AgentTurn, Option<Und
     }
     if let Some(jitter) = args.jitter_mins {
         next_cfg.tasks[index].schedule.jitter_mins = jitter;
+    }
+    if let Some(enabled) = args.enabled {
+        next_cfg.tasks[index].enabled = enabled;
     }
     let mut next_account_alias: Option<String> = None;
     if let Some(refs) = &args.account_refs {
@@ -2599,20 +3475,27 @@ fn confirm_update(state: &AppState, pending: &Pending) -> (AgentTurn, Option<Und
         );
     };
     let mut matches = true;
-    if args.name.is_some() && after_view.name != pending_change_after(&pending.plan, "name") {
+    let changed = |field: &str| {
+        pending
+            .plan
+            .changes
+            .iter()
+            .any(|change| change.field == field)
+    };
+    if changed("name") && after_view.name != pending_change_after(&pending.plan, "name") {
         matches = false;
     }
-    if args.times.is_some()
+    if changed("times")
         && after_view.times.join(" / ") != pending_change_after(&pending.plan, "times")
     {
         matches = false;
     }
-    if args.weekdays.is_some()
+    if changed("weekdays")
         && week_label(&after_view.weekdays) != pending_change_after(&pending.plan, "weekdays")
     {
         matches = false;
     }
-    if args.jitter_mins.is_some()
+    if changed("jitter_mins")
         && format!("往后 0–{} 分钟", after_view.jitter_mins)
             != pending_change_after(&pending.plan, "jitter_mins")
     {
@@ -2620,6 +3503,12 @@ fn confirm_update(state: &AppState, pending: &Pending) -> (AgentTurn, Option<Und
     }
     if let Some(alias) = &next_account_alias
         && after_view.account.as_deref() != Some(alias.as_str())
+    {
+        matches = false;
+    }
+    if let Some(enabled) = args.enabled
+        && changed("enabled")
+        && after_view.enabled != enabled
     {
         matches = false;
     }
@@ -2796,12 +3685,105 @@ fn local_turn(
     // 它改的就是这份草稿——能解析出时间/星期/账号，就走回填，而不是回一句做不到。
     if let Some(pending) = mem.pending_plan(session)
         && pending.plan.tool == registry::TASK_CREATE
-        && !matches!(intent, Intent::Runs | Intent::Cloud | Intent::Execute)
+        && !matches!(
+            intent,
+            Intent::Runs | Intent::Cloud | Intent::Execute | Intent::Duplicate | Intent::Delete
+        )
         && !local_rules::is_fresh_create(text)
         && !local_rules::is_query(text)
         && (!matches!(intent, Intent::Cannot(_)) || local_rules::tries_patch(text))
     {
         return patch_turn(mem, cfg, snap, pending, text);
+    }
+    if matches!(
+        intent,
+        Intent::Update | Intent::Execute | Intent::Duplicate | Intent::Delete
+    ) {
+        let task = match local_task_for_text(snap, text) {
+            Ok(task) => task,
+            Err(reply) => {
+                return AgentTurn::text(Mode::Local, None, Outcome::NeedInput, reply);
+            }
+        };
+        let plan = if intent == Intent::Execute {
+            plan_for_run(
+                snap,
+                task,
+                &TaskRunArgs {
+                    task_ref: task.reference.clone(),
+                    task_id: Some(task.id.clone()),
+                },
+            )
+        } else if intent == Intent::Duplicate {
+            plan_for_duplicate(
+                task,
+                &TaskDuplicateArgs {
+                    task_ref: task.reference.clone(),
+                    task_id: Some(task.id.clone()),
+                    ..TaskDuplicateArgs::default()
+                },
+                &clip(text, MAX_GOAL_CHARS),
+            )
+        } else if intent == Intent::Delete {
+            plan_for_delete(
+                task,
+                &TaskDeleteArgs {
+                    task_ref: task.reference.clone(),
+                    task_id: Some(task.id.clone()),
+                },
+            )
+        } else {
+            let draft = local_rules::parse_draft(text);
+            if let Some(why) = draft.unsupported {
+                return AgentTurn::text(Mode::Local, None, Outcome::Answered, why);
+            }
+            let times = (!draft.times.is_empty()).then_some(draft.times);
+            let weekdays = draft.days.map(|days| days.days);
+            let account_refs = (!draft.accounts.is_empty())
+                .then(|| local_rules::account_references(&draft.accounts, &snap.accounts))
+                .filter(|refs| !refs.is_empty());
+            let enabled = if text.contains("暂停") || text.contains("停用") {
+                Some(false)
+            } else if text.contains("恢复") || text.contains("启用") {
+                Some(true)
+            } else {
+                None
+            };
+            if times.is_none() && weekdays.is_none() && account_refs.is_none() && enabled.is_none()
+            {
+                return AgentTurn::text(
+                    Mode::Local,
+                    None,
+                    Outcome::NeedInput,
+                    "你想改哪一项？可以告诉我新的执行时间、重复星期、绑定账号，或暂停/恢复任务。"
+                        .into(),
+                );
+            }
+            plan_for_update(
+                snap,
+                task,
+                &TaskUpdateArgs {
+                    task_ref: task.reference.clone(),
+                    times,
+                    weekdays,
+                    account_refs,
+                    enabled,
+                    task_id: Some(task.id.clone()),
+                    ..TaskUpdateArgs::default()
+                },
+            )
+        };
+        let scope = Call {
+            state,
+            mem,
+            cfg,
+            snap,
+            session,
+            user_text: text,
+            model: "",
+            reply: None,
+        };
+        return stage_plan(&scope, plan, Vec::new(), Mode::Local);
     }
     let (reply, results) = match intent {
         Intent::Create => {
@@ -2873,11 +3855,9 @@ fn local_turn(
                 vec![card(registry::CLOUD_STATUS, "云端状态", cloud_rows(&view))],
             )
         }
-        Intent::Execute => (
-            "我不能替你执行任务。请在任务卡上点「立即执行」，那里会先检查最小间隔和账号状态。"
-                .into(),
-            Vec::new(),
-        ),
+        Intent::Execute | Intent::Update | Intent::Duplicate | Intent::Delete => {
+            unreachable!("本地写操作已在前面生成计划")
+        }
         Intent::Cannot(why) => (why.to_string(), Vec::new()),
         Intent::Schedule => {
             let tasks = snap.tasks.clone();
@@ -2894,8 +3874,119 @@ fn local_turn(
     AgentTurn::text(Mode::Local, None, Outcome::Answered, reply).with_results(results)
 }
 
+/// 本地规则只接受明确的短引用、完整任务名，或唯一的「刷步」任务。
+/// 对象有歧义时追问，避免本地意图解析选错任务后直接生成写计划。
+fn local_task_for_text<'a>(snap: &'a Snapshot, text: &str) -> Result<&'a TaskView, String> {
+    let text = text.trim();
+    // 短引用是稳定标识，必须按 token 匹配：`t1` 不能命中 `t10`。
+    let references = snap
+        .tasks
+        .iter()
+        .filter(|task| contains_reference(text, &task.reference))
+        .collect::<Vec<_>>();
+    if let [task] = references.as_slice() {
+        return Ok(task);
+    }
+    if references.len() > 1 {
+        return Err(format!(
+            "我找到多项可能的任务：{}。请只说一个任务短编号。",
+            references
+                .iter()
+                .take(6)
+                .map(|task| format!("{}（{}）", task.name, task.reference))
+                .collect::<Vec<_>>()
+                .join("、")
+        ));
+    }
+    let names = snap
+        .tasks
+        .iter()
+        .filter(|task| !task.name.is_empty() && text.contains(&task.name))
+        .collect::<Vec<_>>();
+    if let [task] = names.as_slice() {
+        return Ok(task);
+    }
+    if names.len() > 1 {
+        return Err(format!(
+            "我找到多项可能的任务：{}。请说任务短编号以避免选错。",
+            names
+                .iter()
+                .take(6)
+                .map(|task| format!("{}（{}）", task.name, task.reference))
+                .collect::<Vec<_>>()
+                .join("、")
+        ));
+    }
+    let candidates: Vec<&TaskView> = if text.contains("刷步") || text.contains("步数") {
+        snap.tasks
+            .iter()
+            .filter(|task| task.kind == "zepp-step")
+            .collect()
+    } else if text.contains("这个") || text.contains("它") {
+        snap.tasks.iter().collect()
+    } else {
+        Vec::new()
+    };
+    match candidates.as_slice() {
+        [task] => Ok(task),
+        [] => Err(if snap.tasks.is_empty() {
+            "现在还没有任务可以操作。你可以先创建一项任务。".into()
+        } else {
+            "我没确定你指的是哪项任务，请说任务名或短编号（如 t1）。".into()
+        }),
+        many => Err(format!(
+            "我找到多项可能的任务：{}。请说任务名或短编号（如 t1）。",
+            many.iter()
+                .take(6)
+                .map(|task| format!("{}（{}）", task.name, task.reference))
+                .collect::<Vec<_>>()
+                .join("、")
+        )),
+    }
+}
+
+fn contains_reference(text: &str, reference: &str) -> bool {
+    let reference = reference.trim();
+    if reference.is_empty() {
+        return false;
+    }
+    let mut from = 0;
+    while let Some(offset) = text[from..].find(reference) {
+        let start = from + offset;
+        let end = start + reference.len();
+        let before_is_id = text[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric());
+        let after_is_id = text[end..]
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric());
+        if !before_is_id && !after_is_id {
+            return true;
+        }
+        from = end;
+        if from >= text.len() {
+            break;
+        }
+    }
+    false
+}
+
 /// 撤销上一次修改：用后端留下的旧值生成一份反向的 `task.update` 计划。
 /// 仍然先出计划、等用户确认，确认后走同一条保存与回读核对路径；审计里记成普通修改。
+#[cfg(test)]
+mod reference_tests {
+    use super::contains_reference;
+
+    #[test]
+    fn short_reference_does_not_match_a_longer_reference() {
+        assert!(contains_reference("删除 t10", "t10"));
+        assert!(!contains_reference("删除 t10", "t1"));
+        assert!(contains_reference("删除（t1）", "t1"));
+    }
+}
+
 fn undo_turn(
     state: &AppState,
     mem: &AgentState,
@@ -2923,6 +4014,7 @@ fn undo_turn(
         weekdays: record.weekdays.clone(),
         jitter_mins: record.jitter_mins,
         account_refs: record.account_refs.clone(),
+        enabled: record.enabled,
         inferred: Vec::new(),
         task_id: Some(task.id.clone()),
     };

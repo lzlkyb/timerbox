@@ -539,6 +539,7 @@ pub fn run() {
             commands::agent_preview,
             commands::agent_confirm,
             commands::agent_cancel,
+            commands::agent_audit_list,
             commands::agent_stop,
             update::check_update,
             update::download_update,

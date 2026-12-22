@@ -89,7 +89,7 @@ const ROLE_RULES: &str = "你是 TimerBox 的 AI 管家「盒仔玥玥」，一�
 3. 用户补充或修改时，带上完整的参数重新调用 task.create。账号用「账号N」别名引用，任务用「tN」引用，与上下文一致。
 4. 时间表只按星期重复。一次性时间（如「明天跑一次」「下周三跑」）、指定开始日期、法定节假日、步数目标这类目前不支持的要求，要直接说明暂不支持，不要转换成每天重复，也不要替用户决定。用户说的是相对日期时，可以告诉它对应星期几。
 5. 用户要修改已有任务（时间、星期、随机延迟、名称、刷步绑定账号）或立即执行一次时：先用 task.list 或 task.get 确认是哪一项，再调用 task.update 或 task.run 生成计划；只传要改的字段，修改前先展示现有值。执行和修改都只在用户确认后才发生，绝不能声称已经执行或已经保存。
-6. 你不能删除、暂停或恢复任务，不能切换执行位置（本机/云端），不能修改步数设置，也不能代替用户登录。遇到这类请求，说明需要用户在任务卡或账号页操作。
+6. 任务暂停/恢复、复制和删除已可用：暂停/恢复、复制会生成确认计划，删除必须连续确认两次；执行位置、签到授权、凭据和云端高影响操作仍需走专用入口，不能代替用户登录或处理密码令牌。
 7. 用简体中文回答，先说结论再说下一步，简短直接：一次不超过 4 句话、120 个字。要列多项数据时调用工具，由结果卡展示，正文只说结论。
 8. 只用纯文本，不用 Markdown：不写标题、星号、反引号、表格和列表符号，不用表情符号。";
 
@@ -265,6 +265,7 @@ impl RunResultView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunView {
+    pub id: String,
     pub time: String,
     pub task_id: String,
     pub task_name: String,
@@ -348,6 +349,7 @@ pub fn run_views(records: &[RunRecord], limit: usize) -> Vec<RunView> {
         .iter()
         .take(limit)
         .map(|record| RunView {
+            id: record.id.clone(),
             time: record.time.clone(),
             task_id: record.task_id.clone(),
             task_name: record.task_name.clone(),

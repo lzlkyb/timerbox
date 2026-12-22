@@ -392,7 +392,7 @@ test('changing a task previews before and after, applies on confirm, and can be 
     await say(t, '把主号的刷步任务 8 点半改成 10 点');
     await until(() => lastPlan(t), 'the change plan');
     assert.match(lastPlan(t).textContent, /修改计划/);
-    assert.match(lastPlan(t).textContent, /执行时间08:30 \/ 12:39 \/ 22:49 → 10:00 \/ 12:39 \/ 22:49/);
+    assert.deepEqual([...lastPlan(t).querySelectorAll('[aria-label^="执行时间"]')].map(input => input.value), ['10:00', '12:39', '22:49']);
     assert.match(lastPlan(t).textContent, /可撤销/);
     assert.equal(t.saved(), null);
     await confirm(t, '确认修改');
@@ -401,13 +401,13 @@ test('changing a task previews before and after, applies on confirm, and can be 
     assert.match(text(t, '.agent-result-card'), /修改结果/);
     await t.click('撤销这次修改');
     await until(() => cards(t, '.agent-plan-card').length === 2, 'the undo plan');
-    assert.match(lastPlan(t).textContent, /10:00 \/ 12:39 \/ 22:49 → 08:30 \/ 12:39 \/ 22:49/);
+    assert.deepEqual([...lastPlan(t).querySelectorAll('[aria-label^="执行时间"]')].map(input => input.value), ['08:30', '12:39', '22:49']);
     await confirm(t, '确认修改');
     assert.deepEqual(t.saved()[0].schedule.times, ['08:30', '12:39', '22:49']);
     // 配置切换：预览变更、确认，再切回去
     await say(t, '把晚间刷步切到云端执行');
     await until(() => cards(t, '.agent-plan-card').length === 3, 'the cloud plan');
-    assert.match(lastPlan(t).textContent, /执行位置本机 → 云端/);
+    assert.match(lastPlan(t).textContent, /执行位置云端/);
     assert.match(lastPlan(t).textContent, /暂停/);
     assert.equal(t.saved().find(task => task.name === '晚间刷步').cloud, false);
     await confirm(t, '确认修改');
@@ -468,7 +468,10 @@ test('real app shell and create modal retain current component structure', async
   const t = await start();
   try {
     assert.equal(t.d.querySelectorAll('.task-head').length, 4);
-    assert.equal(t.d.querySelectorAll('.workspace-nav button').length, 4);
+    assert.deepEqual([...t.d.querySelectorAll('.workspace-nav button')].map(b => b.textContent.trim()), ['计划','账号','执行日志','云端','设置']);
+    assert.equal(t.d.querySelectorAll('#view-plan .upgrade-summary').length, 0);
+    assert.equal(t.d.querySelector('.task-filter button[aria-pressed="true"]').getAttribute('data-count'), '4');
+    assert.equal(t.d.querySelector('.task-filter button.has-attention'), null);
     assert.ok(t.d.querySelector('.schedule-board .day-plot'));
     await t.click('新建任务');
     assert.equal(t.d.querySelectorAll('.create-types button').length, 4);
@@ -476,6 +479,32 @@ test('real app shell and create modal retain current component structure', async
     t.d.querySelector('.create-card button[aria-label="关闭"]').click(); await pause(25);
     assert.ok(t.d.querySelector('.create-card') === null);
     assert.ok(t.d.querySelector('.prototype-confirm') === null);
+  } finally { t.close(); }
+});
+
+test('upgrade destinations, settings feedback and demo admin flows are reachable', async () => {
+  const t = await start();
+  try {
+    await t.click('会员');
+    assert.match(t.d.querySelector('.upgrade-head h1').textContent, /会员中心/);
+    await t.click('套餐比较');
+    assert.match(t.d.querySelector('.upgrade-panel').textContent, /本地任务/);
+    await t.click('管理');
+    assert.match(t.d.querySelector('.upgrade-head h1').textContent, /管理工作台/);
+    await t.click('订单与资金');
+    await t.click('演示确认核对');
+    assert.match(t.d.querySelector('.prototype-toast').textContent, /演示核对已完成/);
+    await t.click('设置');
+    const reduce = t.d.querySelector('[aria-label="减少动画"]');
+    assert.equal(reduce.getAttribute('aria-checked'), 'false');
+    reduce.click(); await pause(35);
+    assert.equal(reduce.getAttribute('aria-checked'), 'true');
+    assert.equal(t.d.documentElement.dataset.reduceMotion, 'true');
+    assert.match(t.d.querySelector('.upgrade-saved').textContent, /已保存/);
+    await t.click('云端');
+    assert.match(t.d.querySelector('.upgrade-head h1').textContent, /云端中心/);
+    await t.click('任务', t.d.querySelector('.upgrade-tabs'));
+    assert.match(t.d.querySelector('.upgrade-page').textContent, /AgentRouter 云端入口保持隐藏/);
   } finally { t.close(); }
 });
 

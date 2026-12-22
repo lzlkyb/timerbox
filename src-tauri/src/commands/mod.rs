@@ -39,6 +39,7 @@ pub use task_cmds::*;
 pub use zepp_cmds::*;
 
 // AI 管家复用的只读内核与校验：和界面走同一份逻辑，不在别处再抄一遍。
+pub(crate) use checkin_cmds::add_checkin_task_with_schedule_core as add_checkin_task_agent_core;
 pub(crate) use cloud_cmds::cloud_view;
 pub(crate) use config_cmds::save_config_core;
 pub(crate) use status_cmds::status_snapshot;

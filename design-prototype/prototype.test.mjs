@@ -163,3 +163,27 @@ test('same-platform assets and execution records stay tied to their login accoun
     assert.match(t.document.querySelector('dialog').textContent, /demo2@example\.com/);
   } finally { t.dom.window.close(); }
 });
+
+test('plan summaries open the matching task filter and show persistent next steps', () => {
+  const t = start();
+  try {
+    assert.match(t.document.querySelector('#app').textContent, /有 1 项需要处理/);
+    t.click('filter:已启用');
+    assert.match(t.document.querySelector('.list-hint').textContent, /正在查看已启用/);
+    assert.ok([...t.document.querySelectorAll('.task')].every(row => !row.classList.contains('off')));
+  } finally { t.dom.window.close(); }
+});
+
+test('task wizard identifies an unsaved draft and setting changes show saved feedback', () => {
+  const t = start();
+  try {
+    t.click('new');
+    assert.match(t.document.querySelector('.draft-state').textContent, /新建计划 · 未保存/);
+    t.click('close');
+    t.click('go:0:设置');
+    const toggle = t.document.querySelector('[data-switch="dark"]');
+    toggle.checked = !toggle.checked;
+    toggle.dispatchEvent(new t.dom.window.Event('change', { bubbles: true }));
+    assert.match([...t.document.querySelectorAll('.setting-row')].find(row => row.textContent.includes('深色外观')).textContent, /已保存/);
+  } finally { t.dom.window.close(); }
+});

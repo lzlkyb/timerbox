@@ -62,6 +62,7 @@ export default function App() {
   // 递增一次 = 顶栏「云端」入口要求云端中心回到概览并定位到会员卡
   const [cloudFocus, setCloudFocus] = useState(0);
   const [focusRun, setFocusRun] = useState<{ id: string } | null>(null);
+  const [focusConnectionId, setFocusConnectionId] = useState<string | null>(null);
   function viewTask(id: string) { navigate("plan"); setFocusTask({ id }); }
   const [view, setView] = useState<View | "cloud">("plan");
   // 有没看过的更新说明时，在「设置」上挂一个点；点进去即标记已读
@@ -550,6 +551,7 @@ export default function App() {
             onCreateTaskFor={c => void site.createTaskFor(c)}
             onRemoveConnection={c => void site.removeConnection(c)}
             confirmRemoveConnection={site.confirmRemoveConnection}
+            focusConnectionId={focusConnectionId}
             showAdd={accounts.showAdd}
             onOpenAdd={() => accounts.setShowAdd(true)}
             onAddDaily={(dailySite: DailySite) => {
@@ -684,6 +686,15 @@ export default function App() {
         accountCount={enabledAccounts}
         onClose={closeAgent}
         onOpenTask={(id) => { closeAgent(); if (id) viewTask(id); }}
+        onOpenResult={(action) => {
+          closeAgent();
+          if (action.page === "plan" && action.id) viewTask(action.id);
+          else if (action.page === "logs" && action.id) { setFocusRun({ id: action.id }); navigate("logs"); }
+          else if (action.page === "accounts") {
+            setFocusConnectionId(action.id ?? null);
+            navigate("accounts");
+          }
+        }}
         onOpenLogs={() => { closeAgent(); navigate("logs"); }}
         onOpenSettings={() => { closeAgent(); openAgentSettings(); }}
         onRefresh={() => { void data.loadAll(); }}

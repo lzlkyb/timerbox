@@ -208,6 +208,8 @@ describe("会员中心（云端中心概览）", () => {
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
     const page = host.querySelector("#view-cloud")!;
+    expect(page.querySelector('[aria-label="云端连接状态"] .cloud-account-identity strong')).not.toBeNull();
+    expect(page.querySelector('[aria-label="云端连接状态"] .cloud-account-meta')?.textContent).toContain("最近同步");
     // 云端中心只留只读摘要卡：不再内嵌套餐比较 / 订单 / 推荐等会员操作区块
     const summary = summaryCard();
     expect(summary.textContent).toContain("Free");
@@ -221,6 +223,9 @@ describe("会员中心（云端中心概览）", () => {
     expect(dialog.textContent).toContain("选择套餐");
     expect(dialog.textContent).toContain("¥12.9");
     expect(dialog.textContent).toContain("首购特价");
+    expect(dialog.querySelector('.membership-plan[data-tier="free"] .membership-plan-flag')?.textContent).toBe("当前套餐");
+    expect(dialog.querySelectorAll('.membership-plan[data-tier="plus"] .membership-plan-flag')).toHaveLength(1);
+    expect(dialog.querySelector('.membership-plan[data-tier="plus"] .membership-plan-flag')?.textContent).toBe("主流推荐");
     // 切到季付：不再显示首购价
     await clickIn(dialog, "季付 · 95 折");
     expect(dialog.textContent).toContain("约 ¥18.9 / 月");

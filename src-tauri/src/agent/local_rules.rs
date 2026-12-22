@@ -20,11 +20,17 @@ pub enum Intent {
     /// 失败、日志、授权
     Runs,
     Cloud,
-    /// 立即执行：管家不做这件事，交给任务卡
+    /// 对已有任务的修改
+    Update,
+    /// 立即执行：只在计划卡确认后触发
     Execute,
+    /// 复制一项已有任务
+    Duplicate,
+    /// 高风险删除：必须经过两次确认
+    Delete,
     /// 其它一律当作查安排
     Schedule,
-    /// 时间表里还没有的能力：签到、修改、删除、暂停、切换执行位置。直接说明做不到，
+    /// 当前规则不能处理的签到创建、执行位置切换等操作；直接说明做不到，
     /// 不硬套成「新建一个刷步任务」
     Cannot(&'static str),
 }
@@ -35,6 +41,8 @@ pub enum Intent {
 static EXECUTE: LazyLock<Regex> = LazyLock::new(|| {
     re(r"(?:立即|马上|赶紧|现在就)\s*(?:执行|运行|跑)|(?:执行|运行|跑)(?:一下|一次|全部|所有)")
 });
+static DUPLICATE: LazyLock<Regex> = LazyLock::new(|| re(r"复制|做个副本|再建一份"));
+static DELETE: LazyLock<Regex> = LazyLock::new(|| re(r"删除|删掉|移除"));
 /// 「执行主号的任务」这种没带「立即」的说法。后面必须紧跟对象：
 /// 「创建一个每天 9 点执行的任务」里的「执行」后面跟的是「的」，不算
 static EXECUTE_LOOSE: LazyLock<Regex> =
@@ -60,14 +68,14 @@ static UNSUPPORTED: LazyLock<Regex> = LazyLock::new(|| {
         r"明天|后天|大后天|下周|下星期|下礼拜|下个?月|一次|单次|只跑|节假日|法定|调休|节日|目标\s*\d|\d+(?:\.\d+)?\s*万|\d{4,}\s*步",
     )
 });
-/// 还没实现的其它任务操作。先认这些，再认创建：问「怎么删除任务」不是在建任务
+/// 还没实现的其它任务操作。先认这些，再认创建，避免把管理请求误判为新建。
 static CANNOT: LazyLock<Regex> = LazyLock::new(|| {
     re(r"签到|删除|删掉|移除|修改|改成|改一下|暂停|停用|启用|恢复|云端执行|在云端跑|切换.*云端")
 });
 const CANNOT_CHECKIN: &str =
     "签到任务暂时还不能通过对话创建或执行，请在任务卡里新建，或告诉我刷步任务";
 const CANNOT_CHANGE: &str =
-    "我还不能修改、删除、暂停或切换已有任务，请在任务卡上操作；需要新建一个可以告诉我";
+    "我可以暂停、恢复、复制或删除本机任务；执行位置和云端任务管理请在任务卡上操作";
 const CANNOT_CLOUD_RUN: &str =
     "执行位置要在任务卡上切换，我还不能通过在云端执行；需要新建本机任务可以告诉我";
 
@@ -82,6 +90,12 @@ pub fn route(text: &str) -> Intent {
         Intent::Execute
     } else if runs {
         Intent::Runs
+    } else if DELETE.is_match(text) && !QUERY.is_match(text) {
+        Intent::Delete
+    } else if DUPLICATE.is_match(text) {
+        Intent::Duplicate
+    } else if CHANGE_WORD.is_match(text) && !FRESH.is_match(text) {
+        Intent::Update
     } else if CANNOT.is_match(text) && !LOOKUP.is_match(text) {
         // 问「签到任务有哪些」是在查，不是要操作；「帮我创建一个签到任务」是做不到的操作
         Intent::Cannot(if text.contains("签到") {
@@ -119,7 +133,7 @@ pub fn is_query(text: &str) -> bool {
 /// 针对已有任务本身的操作词：删除、暂停、启用、签到、云端执行。带着这些词的话
 /// 不该被当成对草稿字段的修改——哪怕里面碰巧有时间或星期（「把每日刷步删掉」的「每日」）。
 static TASK_ACTION: LazyLock<Regex> =
-    LazyLock::new(|| re(r"删除|删掉|移除|暂停|停用|启用|恢复|签到|云端|在云端跑|切换.*云端"));
+    LazyLock::new(|| re(r"删除|删掉|移除|复制|暂停|停用|启用|恢复|签到|云端|在云端跑|切换.*云端"));
 
 /// 用户这句话像是在改草稿的字段吗：至少能解析出时间、星期或账号之一，并且不是
 /// 针对已有任务的删除/暂停/签到/云端操作。「改成 10 点」这种句子会被 [`route`] 归到
@@ -135,7 +149,7 @@ pub fn patchable(text: &str) -> bool {
 
 /// 话里带着「修改、改成」这类改动说法（还没解析出具体字段也算）。
 static CHANGE_WORD: LazyLock<Regex> =
-    LazyLock::new(|| re(r"修改|改成|改为|改到|改一下|换到|换成|调到|换成"));
+    LazyLock::new(|| re(r"修改|改成|改为|改到|改一下|换到|换成|调到|暂停|停用|启用|恢复"));
 
 /// 有待确认的草稿时，这句话算不算在改草稿：没有删除/暂停/签到/云端这类
 /// 「对已有任务的操作」，并且带着改动说法或能解析出字段。
@@ -184,6 +198,7 @@ fn chinese_number(raw: &str) -> Option<u32> {
         })
     };
     match raw.chars().collect::<Vec<_>>().as_slice() {
+        ['十'] => Some(10),
         [d] => digit(*d),
         ['零', d] => digit(*d),
         [d, '十'] => digit(*d).map(|tens| tens * 10),
@@ -531,6 +546,9 @@ mod tests {
 
     #[test]
     fn times_in_common_wording_are_parsed() {
+        assert_eq!(parse_times("十点"), ["10:00"]);
+        assert_eq!(parse_times("上午十点"), ["10:00"]);
+        assert_eq!(parse_times("把刷步改成上午十点"), ["10:00"]);
         assert_eq!(parse_times("工作日早上 9 点给主账号刷步"), ["09:00"]);
         assert_eq!(parse_times("每天晚上 10 点给备用账号刷步"), ["22:00"]);
         assert_eq!(parse_times("每天 8:30 刷步"), ["08:30"]);
@@ -692,8 +710,8 @@ mod tests {
             route("帮我创建一个签到任务"),
             Intent::Cannot(CANNOT_CHECKIN)
         );
-        assert_eq!(route("把每日刷步删掉"), Intent::Cannot(CANNOT_CHANGE));
-        assert_eq!(route("暂停晚间刷步"), Intent::Cannot(CANNOT_CHANGE));
+        assert_eq!(route("把每日刷步删掉"), Intent::Delete);
+        assert_eq!(route("暂停晚间刷步"), Intent::Update);
         assert_eq!(route("让它在云端执行"), Intent::Cannot(CANNOT_CLOUD_RUN));
         // 问签到安排仍是查询
         assert_eq!(route("今天签到跑了吗"), Intent::Runs);

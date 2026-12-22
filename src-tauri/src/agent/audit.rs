@@ -4,7 +4,7 @@
 //! 不记任何凭据；只读查询不审计——它们不改变任何东西。
 
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -25,6 +25,59 @@ pub enum Event {
     Failed,
     Uncertain,
     Cancelled,
+}
+
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    pub time: String,
+    pub event: String,
+    pub tool: String,
+    pub risk: Risk,
+    pub summary: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// 最近的 AI 写操作摘要。只返回展示白名单字段，不回传参数或其摘要。
+pub fn list(data_dir: &Path, limit: usize) -> Vec<AuditEntry> {
+    let path = data_file(data_dir);
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let Ok(end) = file.seek(SeekFrom::End(0)) else {
+        return Vec::new();
+    };
+    let start = end.saturating_sub(128 * 1024);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut tail = Vec::new();
+    if file.read_to_end(&mut tail).is_err() {
+        return Vec::new();
+    }
+    // start 可以落在中文 UTF-8 字符中间。丢弃第一个不完整的 JSONL 行，
+    // 再把剩余字节按 UTF-8 解码，避免整个审计列表因为半个字符读失败而变空。
+    let bytes = if start > 0 {
+        let newline = tail.iter().position(|byte| *byte == b'\n');
+        let Some(newline) = newline else {
+            return Vec::new();
+        };
+        &tail[newline + 1..]
+    } else {
+        &tail[..]
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    let mut lines = text.lines().collect::<Vec<_>>();
+    let count = limit.clamp(1, 100);
+    let from = lines.len().saturating_sub(count);
+    lines.drain(..from);
+    lines
+        .into_iter()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
 }
 
 impl Event {
@@ -186,6 +239,8 @@ mod tests {
                 inferred: Vec::new(),
             })
             .unwrap(),
+            confirmation_step: 0,
+            editable: None,
             expires_at: None,
         }
     }
@@ -261,6 +316,42 @@ mod tests {
             "{}",
             text.lines().count()
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn list_skips_a_partial_utf8_line_at_the_tail_boundary() {
+        let dir = dir();
+        let huge = serde_json::json!({
+            "time": "2026-12-19 09:00:00",
+            "event": "created",
+            "tool": "task.create",
+            "risk": "write",
+            "summary": "刷步",
+            "detail": "中文摘要".repeat(40_000)
+        });
+        let last = serde_json::json!({
+            "time": "2026-12-19 09:00:01",
+            "event": "executed",
+            "tool": "task.create",
+            "risk": "write",
+            "summary": "刷步",
+            "detail": "最后一条"
+        });
+        std::fs::write(
+            data_file(&dir),
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&huge).unwrap(),
+                serde_json::to_string(&last).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let rows = list(&dir, 10);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event, "executed");
+        assert_eq!(rows[0].detail, "最后一条");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

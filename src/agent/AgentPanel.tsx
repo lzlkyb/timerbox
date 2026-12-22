@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ArrowUp, Check, ChevronRight, CircleAlert, ClipboardCheck, Clock3, ListChecks, Play, Settings2, Sparkles, X } from "lucide-react";
 import { type Account } from "../api";
-import { AGENT_TOOLS, type AgentPage, type AgentProgress, type AgentQuota, type AgentResultCard, type AgentStep, type PetState } from "../api/agent";
+import { AGENT_TOOLS, type AgentPage, type AgentProgress, type AgentQuota, type AgentResultAction, type AgentResultCard, type AgentStep, type PetState } from "../api/agent";
 import { clipFor, petAvatar, type PetCue } from "./petClips";
 import PlanCard, { type PlanPhase } from "./PlanCard";
 import type { PlanLike, RuntimeLike, TurnLike } from "./types";
 import { dispatch as petEvent, usePetVisual } from "./petStore";
+import { saveSafeHistoryEntry, type SafeHistoryTool } from "./localPreferences";
 import "./agent.css";
 import "./agent-upgrade.css";
 import "./timeline.css";
@@ -22,7 +23,7 @@ const SOURCE_LABEL: Record<"demo" | "model" | "local", string> = {
   local: "本地规则",
 };
 const PRESENCE: Record<PetState, string> = { idle: "醒着呢", listening: "正在听", thinking: "正在查", executing: "执行中", speaking: "正在说", waitConfirm: "等你确认", concern: "需要处理", success: "完成啦", notice: "看到了", sleep: "打盹中", wake: "醒啦" };
-const TOOL_ICON: Record<string, ReactNode> = { "task.list": <Clock3 size={14}/>, "task.get": <ListChecks size={14}/>, "run.list": <CircleAlert size={14}/>, "task.create": <ClipboardCheck size={14}/>, "task.run": <Play size={14}/>, "task.update": <Settings2 size={14}/> };
+const TOOL_ICON: Record<string, ReactNode> = { "task.list": <Clock3 size={14}/>, "task.get": <ListChecks size={14}/>, "run.list": <CircleAlert size={14}/>, "task.create": <ClipboardCheck size={14}/>, "task.run": <Play size={14}/>, "task.update": <Settings2 size={14}/>, "task.duplicate": <ClipboardCheck size={14}/>, "task.delete": <CircleAlert size={14}/>, "account.set_enabled": <Settings2 size={14}/>, "settings.update": <Settings2 size={14}/> };
 const TOOL_LABEL: Record<string, string> = Object.fromEntries(AGENT_TOOLS.map(tool => [tool.name, tool.label]));
 const danger = (card: AgentResultCard) => card.rows.some(row => row.tone === "danger");
 const warn = (card: AgentResultCard) => card.rows.some(row => row.tone === "warn");
@@ -39,6 +40,7 @@ function progressText(progress: AgentProgress): string {
     case "thinking": return "正在理解你说的话";
     case "reading": return "正在读取：" + (TOOL_LABEL[progress.tool] ?? progress.tool);
     case "planning": return "正在整理计划";
+    case "executing": return "正在执行 " + progress.done + "/" + progress.total + " · " + progress.label;
     case "local": return "正在用本地规则处理";
     case "fallback": return "模型暂时不可用，改用本地规则处理";
     case "delta": return "正在回复";
@@ -58,7 +60,7 @@ function quotaText(quota: AgentQuota | null): string | null {
  */
 export default function AgentPanel({
   open, page, source = "local", modelName, runtime, accounts, taskCount, enabledTaskCount, accountCount,
-  onClose, onOpenTask, onOpenLogs, onOpenSettings, onRefresh, onNotify,
+  onClose, onOpenTask, onOpenResult, onOpenLogs, onOpenSettings, onRefresh, onNotify,
 }: {
   open: boolean;
   page: AgentPage;
@@ -74,6 +76,7 @@ export default function AgentPanel({
   accountCount: number;
   onClose: () => void;
   onOpenTask: (id: string) => void;
+  onOpenResult: (action: AgentResultAction) => void;
   onOpenLogs: () => void;
   /** 打开设置页的「AI 管家」分区；设计稿不传时只提示位置 */
   onOpenSettings?: () => void;
@@ -255,7 +258,14 @@ export default function AgentPanel({
     try {
       const turn = await runtime.confirm(planId, steps => setPlans(all => ({ ...all, [planId]: { ...all[planId], steps } })), plans[planId].plan.tool);
       if (turn.quota) setQuota(turn.quota);
+      if (turn.outcome === "awaiting_confirm" && turn.plan) {
+        setPlans(all => ({ ...all, [planId]: { ...all[planId], phase: "open", plan: turn.plan! } }));
+        setEntries(items => [...items, { id: ++seq.current, kind: "result", reply: turn }]);
+        leave("executing"); enter("waitConfirm");
+        return;
+      }
       const phase: PlanPhase = turn.outcome === "success" ? "succeeded" : turn.outcome === "failed" ? "failed" : "uncertain";
+      saveSafeHistoryEntry({ at: Date.now(), tool: plans[planId].plan.tool as SafeHistoryTool, outcome: phase === "succeeded" ? "success" : "failure" });
       setPlans(all => ({ ...all, [planId]: { ...all[planId], phase, steps: turn.progress ?? all[planId].steps } }));
       // 修改成功才给「撤销这次修改」；撤销计划本身成功后不再给（旧值记录已清空）
       const updated = plans[planId].plan;
@@ -284,6 +294,7 @@ export default function AgentPanel({
 
   function cancel(planId: string) {
     void runtime.cancel(planId);
+    saveSafeHistoryEntry({ at: Date.now(), tool: plans[planId].plan.tool as SafeHistoryTool, outcome: "cancelled" });
     setPlans(all => ({ ...all, [planId]: { ...all[planId], phase: "cancelled" } }));
     leave("waitConfirm");
   }
@@ -360,8 +371,8 @@ export default function AgentPanel({
     const alerting = danger(card) && !dismissed.includes(id);
     return <div className={"agent-result-card" + (alerting ? " agent-alert-card" : "")} key={"card-" + id + card.title}>
       <div className="agent-card-label"><span>{TOOL_ICON[card.tool]}{card.title}</span><span className="agent-card-time">{card.fetchedAt} 读取</span></div>
-      {card.rows.map((row, index) => row.id && (card.tool === "task.list" || card.tool === "task.get")
-        ? <button type="button" className="agent-task-row" key={index} onClick={() => onOpenTask(row.id!)}><span className="agent-task-time">{row.value}<small>{row.subtitle}</small></span><span><strong>{row.title}</strong><small>打开任务</small></span><ChevronRight size={14}/></button>
+      {card.rows.map((row, index) => row.action || row.id && (card.tool === "task.list" || card.tool === "task.get")
+        ? <button type="button" className="agent-task-row" key={index} onClick={() => row.action ? onOpenResult(row.action) : onOpenTask(row.id!)}><span className="agent-task-time">{row.value}<small>{row.subtitle}</small></span><span><strong>{row.title}</strong><small>{row.action?.page === "logs" ? "查看执行记录" : row.action?.page === "accounts" ? "查看授权账号" : "打开任务"}</small></span><ChevronRight size={14}/></button>
         : <div className={"agent-fact" + (row.tone ? " is-" + row.tone : "")} key={index}><span>{row.title}</span><strong>{row.value}</strong>{row.subtitle && <small>{row.subtitle}</small>}</div>)}
       {!card.rows.length && <p className="agent-empty-result"><Check size={14}/>{card.note ?? "没有需要处理的内容"}</p>}
       {card.rows.length > 0 && card.note && <p className="agent-card-note">{card.note}</p>}
@@ -392,6 +403,7 @@ export default function AgentPanel({
   const lastEntry = entries[entries.length - 1];
   const waiting = busy === "" && !lastEntry?.error && !(lastEntry?.kind === "ask" && lastEntry.reply?.plan && plans[lastEntry.reply.plan.id]?.phase === "open");
   const lastOutcome = lastEntry?.kind === "result" ? lastEntry.reply.outcome : undefined;
+  const runningBatch = Object.values(plans).some(item => item.phase === "running" && item.plan.tool === "task.run_batch");
 
   if (!open) return null;
   return <div className="agent-overlay" onClick={closeFromPanel}>
@@ -450,7 +462,9 @@ export default function AgentPanel({
           <input ref={inputRef} value={input} onChange={event => { setInput(event.target.value); if (event.target.value) leave("speaking"); enter("listening"); }} onFocus={() => enter("listening")} onBlur={() => leave("listening")} placeholder="和盒仔玥玥说说，你想查什么或做什么" aria-label="向盒仔玥玥提问"/>
           {busy === "send"
             ? <button className="btn btn-ghost" type="button" aria-label="停下这一轮" disabled={stopping} onClick={() => { setStopping(true); void runtime.stop?.(session.current).finally(() => setStopping(false)); }}>{stopping ? "正在停…" : "停"}</button>
-            : <button className="btn btn-primary" type="submit" disabled={!input.trim() || !!busy} aria-label="发送消息"><ArrowUp size={16}/></button>}
+            : busy === "confirm" && runningBatch
+              ? <button className="btn btn-ghost" type="button" aria-label="停止后续批量任务" disabled={stopping} onClick={() => { setStopping(true); void runtime.stop?.(session.current).finally(() => setStopping(false)); }}>{stopping ? "正在停…" : "停止后续"}</button>
+              : <button className="btn btn-primary" type="submit" disabled={!input.trim() || !!busy} aria-label="发送消息"><ArrowUp size={16}/></button>}
         </form>
         <div className="agent-compose-meta"><span><Sparkles size={12}/>只通过已授权的应用能力操作</span>{quotaText(quota) && <span className="agent-quota">{quotaText(quota)}</span>}<span className="agent-mode">{sourceText}</span><button type="button" onClick={() => onOpenSettings ? onOpenSettings() : onNotify("模型服务在设置页的「AI 管家」里配置")}>模型设置</button></div>
       </div>

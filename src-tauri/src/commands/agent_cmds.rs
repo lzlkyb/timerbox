@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::exec::refresh_tray_title;
 use crate::agent::{
-    AgentPlan, AgentProgress, AgentState, AgentTurn, Outcome, TaskCreateArgs, runtime, settings,
+    AgentPlan, AgentProgress, AgentState, AgentTurn, Outcome, TaskPlanArgs, runtime, settings,
 };
 use crate::app_state::AppState;
 
@@ -119,7 +119,7 @@ pub async fn agent_stop(app: AppHandle, session_id: String) -> Result<(), String
 pub async fn agent_preview(
     app: AppHandle,
     plan_id: String,
-    args: TaskCreateArgs,
+    args: TaskPlanArgs,
 ) -> Result<AgentPlan, String> {
     tauri::async_runtime::spawn_blocking(move || {
         runtime::preview(
@@ -138,7 +138,7 @@ pub async fn agent_confirm(app: AppHandle, plan_id: String) -> Result<AgentTurn,
     let runner = app.clone();
     let turn = tauri::async_runtime::spawn_blocking(move || {
         let state = runner.state::<AppState>();
-        runtime::confirm_with_runner(
+        runtime::confirm_with_app(
             &state,
             &runner.state::<AgentState>(),
             &plan_id,
@@ -146,6 +146,10 @@ pub async fn agent_confirm(app: AppHandle, plan_id: String) -> Result<AgentTurn,
                 // 与手动「立即执行」同一个入口：照常做最小间隔、执行锁和运行日志；
                 // 被主动跳过时把原因带回去，管家如实说明「这次没有运行」
                 super::exec::trigger_task_outcome(&runner, task_id, "手动", None, false).skip_reason
+            },
+            &runner,
+            &|step| {
+                let _ = runner.emit(AGENT_PROGRESS_EVENT, &step);
             },
         )
     })
@@ -169,4 +173,17 @@ pub async fn agent_cancel(app: AppHandle, plan_id: String) -> Result<(), String>
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// 只读查看最近的本机 AI 操作摘要；参数、密钥和凭据不会出现在返回值里。
+#[tauri::command]
+pub async fn agent_audit_list(
+    app: AppHandle,
+    limit: Option<usize>,
+) -> Result<Vec<crate::agent::audit::AuditEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::agent::audit::list(&app.state::<AppState>().data_dir, limit.unwrap_or(20))
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
