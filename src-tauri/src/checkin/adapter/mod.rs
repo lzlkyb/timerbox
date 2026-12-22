@@ -160,6 +160,23 @@ pub fn run(
         Action::Relogin { .. } => relogin(&mut browser, input, before_submit, obs),
         Action::Click { .. } => click_checkin(&mut browser, input, before_submit, obs),
     };
+    let step = match step {
+        RunStep::Unknown { detail } => {
+            let outcome = if input.tpl.action.status_query().is_none() {
+                CheckinOutcome::NeedsVerification {
+                    detail: format!("{detail}；登录已经发出，本次不会重复提交，请到站点核对"),
+                }
+            } else {
+                // 当前执行还持有同一个 profile 的浏览器。回查必须复用它；重新启动
+                // Chromium 会把第二次启动转给已有实例后立即退出（通常是退出码 0），
+                // 这会把真实的「回执丢失」误报成「浏览器启动失败」。
+                let verdict = verify_status(&mut browser, input);
+                unknown_after_status(detail, verdict)
+            };
+            RunStep::Done(outcome)
+        }
+        other => other,
+    };
     browser.close();
     step
 }
@@ -205,6 +222,26 @@ pub fn verify_status(browser: &mut Browser, input: &RunInput) -> StatusVerdict {
         Err(detail) => StatusVerdict::Unavailable {
             auth_lost: detail.starts_with("登录已失效"),
             detail,
+        },
+    }
+}
+
+/// 把动作提交后的状态回查结论换算成签到结果。阴性或不可用时保留待核实，
+/// 不能因为一次回查没有看到结果就再次提交。
+pub(crate) fn unknown_after_status(detail: String, verdict: StatusVerdict) -> CheckinOutcome {
+    match verdict {
+        StatusVerdict::CheckedIn { evidence } => CheckinOutcome::CheckedIn { receipt: evidence },
+        StatusVerdict::NotCheckedIn => CheckinOutcome::NeedsVerification {
+            detail: format!("{detail}；尚未查到今日签到，请到站点核对"),
+        },
+        StatusVerdict::Unavailable {
+            detail: d,
+            auth_lost: true,
+        } => CheckinOutcome::NeedsAuth {
+            reason: format!("站点登录已失效（{d}）"),
+        },
+        StatusVerdict::Unavailable { detail: d, .. } => CheckinOutcome::NeedsVerification {
+            detail: format!("{detail}；回查失败：{d}"),
         },
     }
 }

@@ -11,7 +11,7 @@
 //! - **提交之前失败可以重来，之后不行。** 重试只清掉自己的 `Prepared` 登记；
 //!   `Submitted` 的登记即使暂未回读到签到，也不自动重开。
 
-use crate::checkin::adapter::{self, RunInput, RunObs, RunStep, StatusVerdict};
+use crate::checkin::adapter::{self, RunInput, RunObs, RunStep};
 use crate::checkin::browser::{self, Browser};
 use crate::checkin::ledger::{self, BizKey, DayEntry, Permit, PlanRef};
 use crate::checkin::result::{BalanceReading, CheckinOutcome, CheckinResult};
@@ -249,7 +249,11 @@ fn submit(
         };
         match adapter::run(input, &mut before_submit, obs) {
             RunStep::Done(o) => o,
-            RunStep::Unknown { detail } => resolve_unknown(input, detail),
+            // `adapter::run` 会在持有浏览器时完成状态回查；这里仅作为未来新增
+            // 未处理分支的安全兜底，不能再启动第二个同 profile 浏览器。
+            RunStep::Unknown { detail } => CheckinOutcome::NeedsVerification {
+                detail: format!("{detail}；结果未知，请到站点核对"),
+            },
         }
     };
     (outcome, submitted)

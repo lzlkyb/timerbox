@@ -1,4 +1,5 @@
 use super::*;
+use crate::checkin::adapter::{StatusVerdict, unknown_after_status};
 
 /// 重启恢复：提交之后进程退出。没有状态回查能力的站点标「待核实」，
 /// 之后的触发都不再提交。
