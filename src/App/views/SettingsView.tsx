@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CircleCheck } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { MODE_LABEL, THEME_MODES, type ThemeMode } from "../../theme";
@@ -23,7 +23,7 @@ interface Props {
   onAutostart: (enabled: boolean) => void;
   gapSeconds: number;
   onGapChange: (raw: string) => void;
-  onGapBlur: () => void;
+  onGapBlur: () => void | Promise<boolean>;
   cloud: CloudCtl;
   /** 导航上点了「有更新」的红点：展开并滚到更新历史 */
   aboutFocus: number;
@@ -52,6 +52,8 @@ export default function SettingsView({
     catch { return false; }
   });
   const [notice, setNotice] = useState("");
+  const [savedNotice, setSavedNotice] = useState("");
+  const savedTimer = useRef<number | undefined>(undefined);
   const [sending, setSending] = useState(false);
 
   async function testNotification() {
@@ -70,6 +72,14 @@ export default function SettingsView({
   const [confirmUnpair, setConfirmUnpair] = useState(false);
   const canPair = !cloud.busy && cloud.code.trim() !== "";
 
+  function announceSaved(message: string) {
+    window.clearTimeout(savedTimer.current);
+    setSavedNotice(message);
+    savedTimer.current = window.setTimeout(() => setSavedNotice(""), 2400);
+  }
+
+  useEffect(() => () => window.clearTimeout(savedTimer.current), []);
+
   async function doUnpair() {
     try {
       await cloud.unpair();
@@ -83,7 +93,14 @@ export default function SettingsView({
       <div className="page-head">
         <h1 id="settings-heading">设置</h1>
       </div>
-      <h2 className="secondary-heading">常用</h2>
+      <p className="settings-save-status" role="status" aria-live="polite">{savedNotice}</p>
+      <p className="page-lead">管理应用行为和外观。云端日常操作请前往云端中心。</p>
+      <nav className="settings-section-nav" aria-label="设置分区">
+        {[['settings-common', '常用'], ['settings-appearance', '外观'], ['settings-advanced', '高级'], ['cloud-heading', '云端'], ['settings-about', '关于与诊断']].map(([id, label]) => (
+          <button key={id} type="button" onClick={() => document.getElementById(id)?.scrollIntoView?.({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" })}>{label}</button>
+        ))}
+      </nav>
+      <h2 className="secondary-heading" id="settings-common">常用</h2>
       <div className="panel settings-list">
         <div className="setting-row">
           <div>
@@ -108,12 +125,12 @@ export default function SettingsView({
           <button className="btn btn-ghost btn-sm" disabled={sending} onClick={() => void testNotification()}>发送测试通知</button>
         </div>
       </div>
-      <h2 className="secondary-heading">外观</h2>
+      <h2 className="secondary-heading" id="settings-appearance">外观</h2>
       <div className="panel settings-list">
         {mode && onModeChange && <div className="setting-row theme-picker">
           <strong>界面主题</strong>
           <div className="theme-choices" role="group" aria-label="外观主题">
-            {THEME_MODES.map(value => <button key={value} aria-pressed={mode === value} onClick={() => onModeChange(value)}>
+            {THEME_MODES.map(value => <button key={value} aria-pressed={mode === value} onClick={() => { onModeChange(value); announceSaved("主题已更新"); }}>
               <span className="theme-preview" data-mode={value} aria-hidden="true" />
               <span>{value === "system" ? "跟随系统" : MODE_LABEL[value]}
                 {mode === value && <CircleCheck size={15} aria-hidden="true" />}
@@ -128,12 +145,13 @@ export default function SettingsView({
               const enabled = event.target.checked;
               setReduced(enabled);
               try { localStorage.setItem("timerbox.reducedMotion", String(enabled)); } catch { /* 本次会话仍然有效 */ }
+              announceSaved(enabled ? "已减少界面动画" : "已恢复界面动画");
             }} />
             <span className="track" />
           </span>
         </div>
       </div>
-      <h2 className="secondary-heading">高级</h2>
+      <h2 className="secondary-heading" id="settings-advanced">高级</h2>
       <div className="panel settings-list">
         <div className="setting-row">
           <div>
@@ -153,7 +171,10 @@ export default function SettingsView({
               onChange={(value) => {
                 if (value >= 0 && value <= GAP_LIMIT) onGapChange(String(value));
               }}
-              onBlur={onGapBlur}
+              onBlur={async () => {
+                const saved = await onGapBlur();
+                announceSaved(saved === false ? "账号间隔保存失败，请检查提示后重试" : "账号间隔已保存");
+              }}
             />
           </div>
         </div>
@@ -161,21 +182,16 @@ export default function SettingsView({
 
       <AiSettings active={active} focusSignal={aiFocus} />
 
-      <div className="panel settings-list cloud-panel" aria-labelledby="cloud-heading">
-        <div className="setting-row">
+      <details className="panel settings-list cloud-panel">
+        <summary className="setting-row">
           <div>
-            <strong id="cloud-heading">云端连接</strong>
-            <p id="cloud-hint">
-              把任务计划同步到自己的服务器，网页上能看结果、点「立即执行」。只有在任务卡上开了「由云端执行」的任务，才会把登录信息加密上传。
-            </p>
+            <strong id="cloud-heading">高级配置：云端连接与配对</strong>
+            <p id="cloud-hint">连接状态、服务器地址和手动配对设置。日常查看任务与记录请使用云端中心。</p>
           </div>
-          <div className="secondary-line">
-          {onOpenCloud && <button className="btn btn-ghost btn-sm" onClick={onOpenCloud}>查看设备</button>}
-          <span className={`cloud-badge ${state?.paired ? "ok" : ""}`}>
-            {state?.paired ? "已连接" : "未连接"}
-          </span>
-          </div>
-        </div>
+          <span className={`cloud-badge ${state?.paired ? "ok" : ""}`}>{state?.paired ? "已连接" : "未连接"}</span>
+        </summary>
+        {onOpenCloud && <div className="cloud-advanced-actions"><button className="btn btn-ghost btn-sm" onClick={onOpenCloud}>打开云端中心</button></div>}
+        <p className="cloud-note">只有在任务卡上开启「由云端执行」的任务，才会把登录信息加密上传。</p>
 
         {state?.insecure && <CloudInsecureNotice />}
 
@@ -223,7 +239,7 @@ export default function SettingsView({
               <div>
                 <label htmlFor="cloud-code">配对码</label>
                 <p id="cloud-code-hint">
-                  在网页「设备」页生成 8 位配对码，10 分钟内有效、只能用一次。
+                  需要手动配对时，在云端网页控制台的「设备」页生成一次性配对码；通常可直接在云端中心登录并连接设备。
                 </p>
               </div>
               <div className="cloud-input">
@@ -263,8 +279,8 @@ export default function SettingsView({
               </p>
             </div>
             <div className="cloud-input">
-              <button className="btn" onClick={cloud.sync} disabled={cloud.busy}>
-                立即同步
+              <button className="btn" title="同步本机任务计划到云端" onClick={cloud.sync} disabled={cloud.busy}>
+                同步任务计划
               </button>
               <button className="btn btn-ghost" onClick={() => setConfirmUnpair(true)} disabled={cloud.busy}>
                 断开
@@ -303,12 +319,10 @@ export default function SettingsView({
             {cloud.msg.text}
           </p>
         ) : null}
-        <p className="cloud-note">
-          任务卡上开启「由云端执行」后（New API 一族的签到、单个账号的刷步），电脑关机时由云端按计划代为执行，结果会回到「执行日志」。
-        </p>
-      </div>
+        <p className="cloud-note">同步会更新云端任务计划；云端中心的「刷新」只重新读取状态和记录。开启「由云端执行」的任务可在电脑关机时按计划运行，结果会回到「执行日志」。</p>
+      </details>
 
-      <h2 className="secondary-heading">关于与诊断</h2>
+      <h2 className="secondary-heading" id="settings-about">关于与诊断</h2>
       <SettingsAbout focusSignal={aboutFocus} update={update} />
 
       {confirmUnpair && (

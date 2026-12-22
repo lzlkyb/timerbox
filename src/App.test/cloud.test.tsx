@@ -442,7 +442,7 @@ describe("云端控制面", () => {
     mocks.invoke.mockImplementation((name, args) => name === "test_cloud" && args.origin === "https://a.example" ? pending : answer(name, args));
     await mount();
     await click("设置");
-    expect(button("立即同步")?.disabled).toBe(false);
+    expect(button("同步任务计划")?.disabled).toBe(false);
     backend.cloud = cloudState({ paired: true, origin: "https://b.example" });
     await emit("cloud-handoff", {});
     expect(argsOf("test_cloud", 1)).toEqual({ origin: "https://b.example" });

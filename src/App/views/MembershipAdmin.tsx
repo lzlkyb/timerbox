@@ -46,6 +46,7 @@ interface Props {
   section: MembershipAdminSection;
   overview: CloudAdminOverview;
   onReload: () => Promise<void>;
+  onGoToPlatform: () => void;
 }
 
 function TierBadge({ tier }: { tier: string }) {
@@ -62,7 +63,7 @@ function centsInput(cents: number): string {
 }
 
 /** 会员运营三个分区：会员管理与赠送、订单与对账、兑换码与赠送。 */
-export default function MembershipAdmin({ section, overview, onReload }: Props) {
+export default function MembershipAdmin({ section, overview, onReload, onGoToPlatform }: Props) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState("");
   const [memberQuery, setMemberQuery] = useState("");
@@ -95,7 +96,6 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
     dry_run: boolean;
   } | null>(null);
   const [confirmLaunch, setConfirmLaunch] = useState(false);
-  const [confirmSwitch, setConfirmSwitch] = useState<boolean | null>(null);
   // 暂停 / 恢复单个会员权益（方案 §5.1 / §10）：必须填原因并二次确认
   const [suspendTarget, setSuspendTarget] = useState<{ tenant: CloudAdminTenant; suspend: boolean } | null>(null);
   const [suspendNote, setSuspendNote] = useState("");
@@ -440,20 +440,6 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
       const r = await api.adminRunLaunchGift(false);
       setLaunchPreview(r);
       setNotice({ kind: "success", text: `首发赠送已执行：本次发放 ${r.granted} 人，跳过 ${r.skipped} 人。` });
-      await onReload();
-    });
-  }
-
-  async function toggleMembership(next: boolean) {
-    setConfirmSwitch(null);
-    await act("membership-switch", async () => {
-      await api.adminSetMembershipEnabled(next);
-      setNotice({
-        kind: "success",
-        text: next
-          ? "会员开关已开启：Free 按 1 个云端任务 / 3 个账号 / 每日 30 次执行。"
-          : "会员开关已关闭：Free 沿用旧额度（10 任务 / 5 凭据 / 30 次）。",
-      });
       await onReload();
     });
   }
@@ -874,18 +860,10 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
               <div>
                 <p className="cloud-admin-eyebrow">会员开关</p>
                 <h2>灰度与开关</h2>
-                <p>会员功能默认关闭；关闭时 Free 沿用旧额度（10 任务 / 5 凭据），打开后 Free 变为 1 任务 / 3 账号 / 30 次每日执行。</p>
+                <p>当前{enabled ? "已开启" : "关闭"}。会员开关统一在平台设置管理；新注册用户注册赠 1 个月 Starter 仅在开启时生效。</p>
               </div>
-              <span className={"tag" + (enabled ? " tag-online" : "")}>{enabled ? "已开启" : "关闭（默认）"}</span>
             </div>
-            <div className="cloud-admin-form">
-              <button className="btn btn-sm" type="button" onClick={() => setConfirmSwitch(!enabled)}>
-                {enabled ? "关闭会员开关" : "开启会员开关"}
-              </button>
-            </div>
-            <p className="membership-admin-note">
-              新注册用户注册赠 1 个月 Starter 仅在开关打开时生效；关闭时不会发放。
-            </p>
+            <button className="btn btn-ghost btn-sm" type="button" onClick={onGoToPlatform}>前往平台设置管理</button>
           </div>
 
           <div className="panel cloud-list cloud-admin-panel" id="membership-shadow-panel">
@@ -1744,20 +1722,6 @@ export default function MembershipAdmin({ section, overview, onReload }: Props) 
           <p>
             将给 {launchPreview?.eligible.length ?? 0} 位老用户各发放 1 个月 Plus；活动生效时间会固定为
             {launchPreview ? fmtDateTime(launchPreview.cutoff) : "本次时间"}，重跑同一批次不会重复加时长。
-          </p>
-        </ConfirmDialog>
-      )}
-      {confirmSwitch !== null && (
-        <ConfirmDialog
-          title={confirmSwitch ? "开启会员开关？" : "关闭会员开关？"}
-          confirmLabel={confirmSwitch ? "确认开启" : "确认关闭"}
-          onCancel={() => setConfirmSwitch(null)}
-          onConfirm={() => void toggleMembership(confirmSwitch)}
-        >
-          <p>
-            {confirmSwitch
-              ? "开启后 Free 的额度从 10 个云端任务 / 5 条凭据 / 30 次执行变为 1 个云端任务 / 3 个账号 / 每日 30 次；新注册用户会获赠 1 个月 Starter。"
-              : "关闭后 Free 沿用旧额度（10 任务 / 5 凭据 / 30 次），新注册用户不再自动赠送 Starter；已有付费订阅不受影响。"}
           </p>
         </ConfirmDialog>
       )}

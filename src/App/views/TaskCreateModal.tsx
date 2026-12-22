@@ -346,6 +346,7 @@ export default function TaskCreateModal({
           <div className="modal-body">
             <fieldset disabled={busy}>
               {!binding && (
+                <>
                 <div className="create-types" role="group" aria-label="任务类型">
                   {(Object.keys(KIND_LABEL) as TaskKind[]).map((key) => {
                     const Icon = icons[key];
@@ -356,6 +357,8 @@ export default function TaskCreateModal({
                     );
                   })}
                 </div>
+                <p className="hint">新任务默认在本机执行；创建后可在任务卡切换到云端。</p>
+                </>
               )}
               {kind === "zepp-step" && (enabledZepp.length === 0 ? (
                 <p className="hint">还没有启用的 Zepp Life 账号。请先到「账号」页添加并启用账号，再回来创建刷步任务。</p>

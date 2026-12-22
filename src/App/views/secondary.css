@@ -106,7 +106,6 @@
 .asset-summary b { font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--text-1); }
 .asset-summary em { font-style: normal; color: var(--text-3); }
 .asset-usage { margin: 0; font-size: 12px; line-height: 1.6; color: var(--text-2); overflow-wrap: anywhere; }
-.asset-unknown { color: var(--text-3); font-weight: 600; }
 .account-assets > .asset-note { margin-top: 8px; }
 .log-overview small, .log-user, .account-login-label { overflow-wrap: anywhere; }
 .secondary .inline-pwd { width: 100%; min-width: 0; }
@@ -231,6 +230,16 @@
 .secondary .cloud-online-dot { flex: none; }
 .secondary .cloud-section-nav { overflow: visible; }
 .secondary .cloud-center-empty { margin: 0; }
+.secondary .cloud-panel > summary { list-style: none; cursor: pointer; }
+.secondary .cloud-panel > summary::-webkit-details-marker { display: none; }
+.secondary .cloud-panel > summary::before { content: "▸"; color: var(--text-3); transition: transform var(--t-fast); }
+.secondary .cloud-panel[open] > summary::before { transform: rotate(90deg); }
+.secondary .cloud-panel > summary .secondary-line { margin-inline-start: auto; }
+.cloud-advanced-actions { display: flex; justify-content: flex-end; padding: 0 14px 8px; }
+.cloud-admin-details { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-1); }
+.cloud-admin-details > summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; }
+.cloud-admin-details[open] > summary { margin-bottom: 12px; }
+.cloud-admin-details > .cloud-admin-chart { margin-top: 0; }
 .secondary-access.cloud-login-card { overflow-wrap: anywhere; box-shadow: none; }
 .secondary-access :is(form, .cloud-login-field, input) { min-width: 0; }
 .secondary-access .cloud-error { margin: 0; }

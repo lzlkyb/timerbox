@@ -68,6 +68,9 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
       return filter.status === "待核实" ? uncertainStep(result) : !result.success && !uncertainStep(result) && !skippedStep(result);
     });
   });
+  const failedCount = items.filter((item) => item.failed).length;
+  const pendingCount = items.filter((item) => item.pending).length;
+  const successCount = items.filter((item) => !item.failed && !item.pending).length;
 
   // 从计划定位单条日志时，先让被旧筛选隐藏的记录重新挂载。
   useLayoutEffect(() => {
@@ -163,6 +166,13 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
           )}
         </div>
       </div>
+      <p className="page-lead logs-lead">按结果和账号查找执行情况，展开单条记录查看步骤与原因。</p>
+      {logs.length > 0 && <div className="log-summary" aria-label="执行记录摘要">
+        <span><b>{successCount}</b>成功记录</span>
+        <span className={failedCount ? "has-issues" : ""}><b>{failedCount}</b>失败记录</span>
+        <span className={pendingCount ? "has-issues" : ""}><b>{pendingCount}</b>待核实记录</span>
+        <span className="log-summary-total">共 {items.length} 条记录</span>
+      </div>}
       {clearArmed && <p className="secondary-alert" role="alert">将永久清空全部执行日志，包括筛选外的记录。</p>}
       {(logs.length > 0 || hasFilters) && <div className="log-filters">
         <div className="log-search-row">
@@ -262,7 +272,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
                     <span className={"secondary-badge " + tone}><Icon size={14} aria-hidden="true" />{status}</span>
                     <h2>{record.task_name || "刷步"}</h2>
                   </div>
-                  <small>{source === "本机" && "本机 · "}{record.trigger} · {record.time}{rows.length === 1 && " · " + (accounts.get(rows[0].key) || rows[0].label)}</small>
+                  <small>{source} · {record.trigger} · {record.time}{rows.length === 1 && " · " + (accounts.get(rows[0].key) || rows[0].label)}</small>
                 </div>
                 <div>{summary}</div>
                 {onViewTask && taskExists && <button className="btn btn-ghost btn-sm" onClick={() => onViewTask(record.task_id)}>回到计划</button>}

@@ -244,8 +244,8 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
         {ADMIN_SECTIONS.map(({ id, label, icon: Icon }) => <button key={id} type="button" role="tab"
           aria-selected={section === id} aria-controls={"cloud-admin-" + id} onClick={() => setSection(id)}>
           <Icon size={15} aria-hidden="true" />{label}
-          {id === "users" && overview && <span>{overview.tenants.length}</span>}
-          {id === "membership" && overview && <span>{overview.tenants.length}</span>}
+          {id === "users" && overview && <span>{overview.tenants.filter((tenant) => !tenant.is_admin).length}</span>}
+          {id === "membership" && overview?.business && <span>{overview.business.active_paid}</span>}
           {id === "orders" && overview?.business && overview.business.unmatched_pending > 0 && <span>{overview.business.unmatched_pending}</span>}
           {id === "audit" && overview && <span>{overview.audit.length}</span>}
         </button>)}
@@ -261,7 +261,7 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
       {overview && (
         <>
           {(section === "membership" || section === "orders" || section === "codes" || section === "referrals" || section === "incidents") && (
-            <MembershipAdmin section={section} overview={overview} onReload={load} />
+            <MembershipAdmin section={section} overview={overview} onReload={load} onGoToPlatform={() => setSection("platform")} />
           )}
           {section === "overview" && <section className="cloud-admin-overview" id="cloud-admin-overview" role="tabpanel" aria-label="云端运营概览">
             <div className="cloud-admin-section-head"><div><p className="cloud-admin-eyebrow">运营状态</p><h2>服务运行情况</h2><p>先处理异常，再查看用户、配额和系统变更。</p></div>
@@ -273,11 +273,15 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
               <article><strong>{overview.stats.active_devices_24h}<small> / {overview.stats.devices}</small></strong><span>24 小时在线设备</span></article>
               <article><strong>{overview.stats.cloud_tasks}</strong><span>启用的云端任务</span></article>
               <article><strong>{overview.stats.runs_today}</strong><span>今日执行记录</span></article>
-              <article><strong>{overview.stats.new_tenants_7d}</strong><span>近 7 天新增用户</span></article>
-              <article><strong>{overview.stats.runs_7d}</strong><span>近 7 天执行记录</span></article>
-              <article className={overview.stats.failed_runs_7d ? "is-danger" : "is-quiet"}><strong>{overview.stats.failed_runs_7d}</strong><span>近 7 天失败</span></article>
-              <article className={overview.stats.attention_runs_7d || overview.stats.due_jobs || overview.stats.failed_notifications ? "is-danger" : "is-quiet"}><strong>{overview.stats.attention_runs_7d + overview.stats.due_jobs + overview.stats.failed_notifications}</strong><span>需要处理 · 执行 / 队列 / 通知</span></article>
             </div>
+            <details className="cloud-admin-details">
+              <summary>查看趋势、队列与商业细项</summary>
+              <div className="cloud-admin-kpis">
+                <article><strong>{overview.stats.new_tenants_7d}</strong><span>近 7 天新增用户</span></article>
+                <article><strong>{overview.stats.runs_7d}</strong><span>近 7 天执行记录</span></article>
+                <article className={overview.stats.failed_runs_7d ? "is-danger" : "is-quiet"}><strong>{overview.stats.failed_runs_7d}</strong><span>近 7 天失败</span></article>
+                <article className={overview.stats.attention_runs_7d || overview.stats.due_jobs || overview.stats.failed_notifications ? "is-danger" : "is-quiet"}><strong>{overview.stats.attention_runs_7d + overview.stats.due_jobs + overview.stats.failed_notifications}</strong><span>需要处理 · 执行 / 队列 / 通知</span></article>
+              </div>
             <div className="cloud-admin-trends">
               <section className="cloud-admin-chart"><div className="cloud-admin-subhead"><div><h3>每日执行 · 14 天</h3><p>按北京时间统计</p></div><b>{overview.stats.successful_runs_7d}<small> 次成功 / 7 天</small></b></div><div role="list" aria-label="每日执行趋势">{(overview.trends ?? []).map((day) => {
                 const max = Math.max(1, ...(overview.trends ?? []).map((item) => item.runs));
@@ -296,8 +300,11 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
               <strong>{worker.label ?? workerLabel(worker.name)}</strong><span>{worker.up ? "运行中" : "异常或尚未启动"}</span>
               <small>重启 {worker.restarts} · 错误 {worker.errors}{worker.last_poll_seconds == null ? " · 暂无轮询记录" : ` · 上次轮询 ${worker.last_poll_seconds} 秒前`}</small>
             </div>)}</section>}
+            </details>
           </>}
-                      {overview.business && (
+          {overview.business && (
+            <details className="cloud-admin-details">
+              <summary>查看商业概览</summary>
               <section className="cloud-admin-chart">
                 <div className="cloud-admin-subhead">
                   <div>
@@ -356,6 +363,7 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
                   </p>
                 )}
               </section>
+            </details>
             )}
           </section>}
           {section === "users" && <section id="cloud-admin-users" role="tabpanel" aria-label="用户与邀请">

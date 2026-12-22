@@ -29,6 +29,24 @@ it("同站点两个账号分别展示，按昵称搜索后能定位正确的计�
   expect(document.activeElement?.closest(".task")?.getAttribute("data-task-id")).toBe("work");
 });
 
+it("账号搜索时标题与已启用汇总使用同一批筛选结果", async () => {
+  backend.config = config({
+    accounts: [
+      { id: "acc-1", user: "13800001111", password: "", enabled: true },
+      { id: "acc-2", user: "13900002222", password: "", enabled: false },
+    ],
+    tasks: [
+      { ...(zepp as ZeppStepTask), id: "za", name: "早间计划", account_id: "acc-1" },
+      { ...(zepp as ZeppStepTask), id: "zb", name: "晚间计划", account_id: "acc-2" },
+    ],
+  });
+  await mount();
+  await click("账号");
+  await type(input(''#view-accounts input[type="search"]''), "138");
+  expect(host.querySelector("#account-zepp")?.textContent).toContain("Zepp Life · 1 / 1 已启用");
+  expect(host.querySelector("#view-accounts .account-summary")?.textContent).toContain("1 个已启用 · 1 个刷步账号");
+});
+
 it("账号页的签到平台、站点授权与 Zepp 账号各显示对应官方标识", async () => {
   const daily = { ...zepp, id: "wb", name: "WorkBuddy 签到", kind: "daily-checkin" as const, site: "workbuddy" as const };
   backend.config = config({
@@ -103,6 +121,9 @@ it("日志按时间排序，待核实与失败分开，账号和设备必须命�
   await click("执行日志");
   const ids = () => [...host.querySelectorAll("#view-logs .log-item")].map(article => article.id);
   expect(ids()).toEqual(["run-second", "run-first"]);
+  expect(host.querySelector(".log-summary")?.textContent).toContain("成功记录");
+  expect(host.querySelector(".log-summary")?.textContent).toContain("失败记录");
+  expect(host.querySelector(".log-summary")?.textContent).toContain("待核实记录");
   const search = input('#view-logs input[type="search"]');
   await type(search, "AC***1");
   expect(ids()).toEqual(["run-first"]);
@@ -304,7 +325,7 @@ it("异机同 ID 的异常只关联来源设备，旧记录不猜，普通账号
   expect(host.querySelector('.task-filter [aria-pressed="true"]')?.textContent).toContain("云端");
 });
 
-it("多账号用量：汇总 6 次、单账号筛选 3 次，缺失积分显示未知而不是 0", async () => {
+it("多账号用量：汇总 6 次、单账号筛选 3 次，缺失资产不显示无效占位", async () => {
   const day = localDay();
   const daily = { ...zepp, kind: "daily-checkin" as const, site: "workbuddy" as const };
   const checkinOf = (account: string, signedIn = false) => ({
@@ -332,14 +353,13 @@ it("多账号用量：汇总 6 次、单账号筛选 3 次，缺失积分显示�
   expect(cards.every(card => card.textContent?.includes("最近结果：签到成功"))).toBe(true);
   expect(cards.every(card => card.textContent?.includes("授权状态：已授权"))).toBe(true);
   expect(cards.every(card => card.textContent?.includes("相关任务：工作账号 ×3"))).toBe(true);
-  expect(cards.every(card => card.textContent?.includes("第三方总积分：未知"))).toBe(true);
-  // 甲账号第一条有真实积分，其余缺失时显示「未知」而不是 0
+  // 甲账号第一条有真实积分，乙账号没有回执字段时不伪造余额或积分数值
   const withCredits = cards.find(card => card.textContent?.includes("300 积分"))!;
   expect(withCredits.textContent).not.toContain("剩余积分未知");
   const missing = cards.find(card => card !== withCredits)!;
-  expect(missing.textContent).toContain("剩余积分未知");
-  expect(missing.textContent).not.toContain("剩余积分0");
-  expect(missing.textContent).toContain("余额未知");
+  expect(missing.textContent).not.toContain("剩余积分");
+  expect(missing.textContent).not.toContain("余额");
+  expect(missing.textContent).not.toContain("第三方总积分：未知");
 
   await click("执行日志");
   await action("#view-logs", "筛选");

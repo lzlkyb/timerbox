@@ -93,18 +93,14 @@ export default function AccountAssets({ logs, query = "", accountKey = "", onVie
               <small>累计执行</small>
               <span>{group.totalRuns} 次</span>
             </span>
-            <span className="asset-metric">
+            {balance && <span className="asset-metric">
               <small>余额</small>
-              {balance
-                ? <b>{usd ? dollarText(balance.quota / balance.per_unit) : numeric(balance.quota)}{!usd && <i> 额度</i>}</b>
-                : <b className="asset-unknown">未知</b>}
-            </span>
-            <span className="asset-metric">
+              <b>{usd ? dollarText(balance.quota / balance.per_unit) : numeric(balance.quota)}{!usd && <i> 额度</i>}</b>
+            </span>}
+            {credits && <span className="asset-metric">
               <small>剩余积分</small>
-              {credits
-                ? <b>{creditText(credits.remaining)}<i> 积分</i></b>
-                : <b className="asset-unknown">未知</b>}
-            </span>
+              <b>{creditText(credits.remaining)}<i> 积分</i></b>
+            </span>}
             {rewardSummary.map(reward => <span className="asset-metric" key={reward.unit}>
               <small>今日{reward.unit}</small>
               <b>+{reward.today.toLocaleString("zh-CN")}</b>
@@ -117,7 +113,6 @@ export default function AccountAssets({ logs, query = "", accountKey = "", onVie
               ? group.tasks.map(task => `${task.name} ×${task.runs}`).join("、")
               : "暂无"}
           </p>
-          <p className="asset-note">第三方总积分：未知、凭据到期：未知、积分到期：未知（站点回执未提供）。</p>
           {detail && <p className="asset-note">{detail}</p>}
           {group.historical && <p className="asset-note">旧记录缺少账号信息和授权标识，已单独保留。</p>}
         </article>;
@@ -126,6 +121,6 @@ export default function AccountAssets({ logs, query = "", accountKey = "", onVie
     {matching.length > PAGE && !accountKey && !term && <button type="button" className="btn btn-ghost btn-sm asset-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {collapsible ? "展开其余 " + (matching.length - PAGE) + " 个账号" : "收起"}
     </button>}
-    <p className="asset-note">奖励统计仅覆盖本机保留的执行记录；延迟到账、待核实和已签到回执不重复计奖。余额以站点为准，缺失字段显示「未知」而不是 0；不同平台积分单位不合并。</p>
+    <p className="asset-note">奖励统计仅覆盖本机保留的执行记录；延迟到账、待核实和已签到回执不重复计奖。不同平台积分单位不合并。</p>
   </section>;
 }

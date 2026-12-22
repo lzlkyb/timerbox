@@ -183,12 +183,21 @@ export default function AccountsView({
     <>
       <section className="secondary" id="view-accounts" hidden={!active} aria-labelledby="accounts-heading">
         <div className="page-head">
-          <h1 id="accounts-heading">账号与授权</h1>
-          <button className="btn btn-primary" aria-haspopup="dialog" onClick={onOpenAdd}>
-            <Plus size={16} aria-hidden="true" />
-            添加账号
-          </button>
+          <div>
+            <h1 id="accounts-heading">账号与授权</h1>
+            <p className="page-lead">集中检查任务账号和站点授权，异常项可以直接重新授权。</p>
+          </div>
+          <div className="page-actions">
+            <button className="btn btn-primary" aria-haspopup="dialog" onClick={onOpenAdd}>
+              <Plus size={16} aria-hidden="true" />添加账号
+            </button>
+          </div>
         </div>
+        <nav className="account-section-nav" aria-label="账号分区">
+          {visibleDaily.length > 0 && <a href="#account-task-bound">任务账号 <span>{visibleDaily.length}</span></a>}
+          {visibleSites.length > 0 && <a href="#account-site-auth">站点授权 <span>{visibleSites.length}</span></a>}
+          {!onlyExpired && <a href="#account-zepp">Zepp Life <span>{visibleAccounts.length}</span></a>}
+        </nav>
 
         {(query || daily.length + sites.length + accounts.length > 0) && <div className="task-list-toolbar account-toolbar">
           <label className="task-search"><Search size={15} aria-hidden="true" />
@@ -214,7 +223,7 @@ export default function AccountsView({
         </div>}
         {!onlyExpired && <AccountAssets logs={logs} query={query} tasks={tasks} connections={connections} onViewLog={onViewLog} />}
         {visibleDaily.length > 0 && <>
-          <h2 className="secondary-heading">按任务绑定的账号 · {visibleDaily.length}</h2>
+          <h2 className="secondary-heading" id="account-task-bound">按任务绑定的账号 · {visibleDaily.length}</h2>
           <div className="panel">{visibleDaily.map(task => <article className="site-account" key={task.id}>
             <div className="account-identity">
               {siteBrand(task.site) ? <SiteLogo brand={siteBrand(task.site)!} /> : <span className="task-tile tile-daily-checkin"><Gift size={18} aria-hidden="true" /></span>}
@@ -226,7 +235,7 @@ export default function AccountsView({
           </article>)}</div>
         </>}
         {visibleSites.length > 0 && <>
-          <h2 className="secondary-heading">站点授权 · {visibleSites.length}</h2>
+          <h2 className="secondary-heading" id="account-site-auth">站点授权 · {visibleSites.length}</h2>
           <div className="panel">
             {visibleSites.map(({ connection, linked, expired }) => {
               const confirming = confirmRemoveConnection === connection.id;
@@ -261,7 +270,7 @@ export default function AccountsView({
           </div>
         </>}
         {!onlyExpired && (!term || visibleAccounts.length > 0) && <>
-        <h2 className="secondary-heading">Zepp Life · {accounts.filter(a => a.enabled).length} / {accounts.length} 已启用</h2>
+        <h2 className="secondary-heading" id="account-zepp">Zepp Life · {visibleEnabledAccounts} / {visibleAccounts.length} 已启用</h2>
         <div className="panel account-list">
           {accounts.length === 0 && !showAdd && (
             <div className="empty">

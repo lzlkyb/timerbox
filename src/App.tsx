@@ -613,6 +613,7 @@ export default function App() {
             active={view === "cloud"}
             focusSignal={cloudFocus}
             cloud={cloud}
+            onOpenLogs={() => navigate("logs")}
             onOpenMembership={openMembership}
             onNotify={notify}
           />
