@@ -351,6 +351,21 @@ pub fn parse_days(text: &str) -> Days {
             days.push(day);
         }
     };
+    if [
+        "周末不跑",
+        "周末不执行",
+        "周末不运行",
+        "跳过周末",
+        "周末休息",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
+    {
+        return Days {
+            days: (1..=5).collect(),
+            explicit: true,
+        };
+    }
     if EVERY_DAY.is_match(text) {
         return Days {
             days: all(),
@@ -599,6 +614,7 @@ mod tests {
         assert_eq!(parse_days("工作日").days, [1, 2, 3, 4, 5]);
         assert_eq!(parse_days("周一到周五").days, [1, 2, 3, 4, 5]);
         assert_eq!(parse_days("周末").days, [0, 6]);
+        assert_eq!(parse_days("改成晚上八点，周末不跑").days, [1, 2, 3, 4, 5]);
         assert_eq!(parse_days("每周一三五").days, [1, 3, 5]);
         assert_eq!(parse_days("星期天").days, [0]);
         assert_eq!(parse_days("工作日和周末").days, [0, 1, 2, 3, 4, 5, 6]);

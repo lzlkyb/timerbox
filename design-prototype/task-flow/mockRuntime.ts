@@ -18,7 +18,8 @@ type DemoUpdatePlan = Omit<AgentPlan, 'tool' | 'args'> & { tool: 'task.update'; 
 export type DemoPlan = DemoRunPlan | DemoUpdatePlan;
 type CreatePlan = Omit<AgentPlan, 'tool' | 'args'> & { tool: 'task.create'; args: TaskCreateArgs };
 export type AnyPlan = CreatePlan | DemoPlan;
-export type AnyTurn = Omit<AgentTurn, 'plan'> & { plan?: AnyPlan };
+export type AnyTurn = Omit<AgentTurn, 'plan'> & { plan?: AnyPlan; choices?: string[]; retryText?: string; selectedId?: string };
+export type Question = { sessionId: string; text: string; page: AgentPage; selectedId?: string | null; slot?: string; signal?: AbortSignal };
 type TurnInput = Omit<AnyTurn, 'mode'>;
 
 export interface MockWorld {
@@ -31,10 +32,11 @@ export interface MockWorld {
 }
 
 export interface MockRuntime {
-  send(input: { sessionId: string; text: string; page: AgentPage }): Promise<AnyTurn>;
+  send(input: Question): Promise<AnyTurn>;
   preview(planId: string, args: TaskCreateArgs | TaskUpdateArgs): Promise<AnyPlan>;
   /** `onProgress` 在每一步状态变化时收到当前的步骤，用来画进度 */
   confirm(planId: string, onProgress?: (steps: AgentStep[]) => void): Promise<AnyTurn>;
+  scenario: 'normal' | 'failure' | 'unknown';
   cancel(planId: string): Promise<void>;
 }
 
@@ -73,7 +75,7 @@ const timesIn = (text: string) => [...text.matchAll(new RegExp(TIME.source, 'g')
 
 export function parseDays(text: string): number[] | 'unsupported' {
   if (/明天|一次|只跑一次|单次|节假日|法定工作日/.test(text)) return 'unsupported';
-  if (/工作日|周一到周五|星期一到星期五/.test(text)) return [1, 2, 3, 4, 5];
+  if (/周末不|周末别|周末停|跳过周末|除了?周末|工作日|周一到周五|星期一到星期五/.test(text)) return [1, 2, 3, 4, 5];
   if (/周末|星期六日/.test(text)) return [0, 6];
   return WEEKDAYS;
 }
@@ -109,15 +111,15 @@ function route(text: string): Intent {
   if (/(?:立即|马上|帮我|现在|直接|先).{0,5}(?:执行|运行|跑)|(?:执行|运行)(?:一下)?\s*(?:全部|所有)?\s*(?:任务|主号|主账号|备用|刷步)/.test(text)) return 'execute';
   if (/失败|错误|日志|异常|授权|记录/.test(text)) return 'runs';
   if (/改成|改为|换到|切到|切回|切换|改到|改回|调到|移到|撤销/.test(text)) return 'update';
-  if (/创建|新建|新增|建一个|做个/.test(text) || (/刷步|步数/.test(text) && !/查|看看|记录|日志/.test(text))) return 'create';
+  if (/创建|新建|新增|建一个|做个/.test(text) || (/刷步|步数/.test(text) && !/查|看看|记录|日志|什么时候|下次|呢/.test(text))) return 'create';
   if (/你能做什么|你是谁|会什么|帮助/.test(text)) return 'chat';
   if (/它|这个|这项|那项|怎么样|什么时候|下次|呢/.test(text)) return 'get';
   return 'schedule';
 }
 
 /** 一个会话记得的东西：刚聊到的任务、还开着的那张创建计划卡、上一次改过的任务 */
-interface Memory { lastTaskId?: string; draft?: string; applied?: { taskId: string; undo: TaskPatch } | null }
-interface Stored { plan: AnyPlan; status: 'open' | 'running' | 'done' | 'cancelled'; memory: Memory }
+interface Memory { lastTaskId?: string; draft?: string; applied?: { taskId: string; undo: TaskPatch; version: string } | null }
+interface Stored { plan: AnyPlan; version?: string; slot?: string; status: 'open' | 'running' | 'done' | 'cancelled'; memory: Memory }
 
 /** 创建刷步任务的计划。字段来源分用户说明、默认值、待确认；缺的字段按 执行时间、账号 的顺序补 */
 function createPlan(text: string, accounts: Account[]): { plan: AgentPlan; reply: string } {
@@ -152,60 +154,25 @@ function createPlan(text: string, accounts: Account[]): { plan: AgentPlan; reply
 function pickTask(text: string, tasks: TaskConfig[], accounts: Account[], memory: Memory, includeCloud = false) {
   const pool = tasks.filter(task => includeCloud || !task.cloud);
   const account = accountOf(accountRef(text, accounts), accounts);
-  return pool.find(task => text.includes(task.name))
-    || (account ? pool.find(task => task.kind === 'zepp-step' && task.account_id === account.id) : undefined)
-    || pool.find(task => task.id === memory.lastTaskId)
-    || pool.find(task => task.enabled && task.kind === 'zepp-step')
-    || pool[0];
+  const named = pool.filter(task => text.includes(task.name));
+  if (named.length > 1) return named.find(task => task.id === memory.lastTaskId);
+  const matches = named.length ? named : account ? pool.filter(task => task.kind === 'zepp-step' && task.account_id === account.id && task.enabled) : [];
+  if (named.length || account) return matches.length === 1 ? matches[0] : undefined;
+  return pool.find(task => task.id === memory.lastTaskId) ?? (pool.length === 1 ? pool[0] : undefined);
 }
 
-/** 修改现有任务的计划：改时间、换执行位置，或撤销上一次修改 */
-function updatePlan(text: string, tasks: TaskConfig[], accounts: Account[], memory: Memory): { plan: DemoPlan; reply: string } | null {
-  const task = pickTask(text, tasks, accounts, memory, true);
-  if (!task) return null;
-  const patch: TaskPatch = {};
+function updatePlan(task: TaskConfig, patch: TaskPatch, undo: boolean): DemoUpdatePlan {
   const changes: AgentChange[] = [];
-  if (/撤销/.test(text)) {
-    const undo = memory.applied?.taskId === task.id ? memory.applied.undo : null;
-    if (!undo) return null;
-    Object.assign(patch, undo);
-    if (undo.times) changes.push({ field: 'times', label: '执行时间', before: timesText(task.schedule.times), after: timesText(undo.times), source: 'user' });
-    if (undo.cloud !== undefined) changes.push({ field: 'cloud', label: '执行位置', before: place(task), after: undo.cloud ? '云端' : '本机', source: 'user' });
-  } else {
-    const times = timesIn(text);
-    const before = times.length > 1 ? times[0] : times.length ? task.schedule.times[0] : undefined;
-    const after = times[times.length - 1];
-    if (after && before && after !== before && task.schedule.times.includes(before)) {
-      patch.times = task.schedule.times.map(time => time === before ? after : time);
-      changes.push({ field: 'times', label: '执行时间', before: timesText(task.schedule.times), after: timesText(patch.times), source: 'user' });
-    }
-    if (/云端/.test(text) && !task.cloud) {
-      patch.cloud = true;
-      changes.push({ field: 'cloud', label: '执行位置', before: '本机', after: '云端', source: 'user' });
-    } else if (/本机|本地/.test(text) && task.cloud) {
-      patch.cloud = false;
-      changes.push({ field: 'cloud', label: '执行位置', before: '云端', after: '本机', source: 'user' });
-    }
-  }
-  if (!changes.length) return null;
-  memory.lastTaskId = task.id;
-  const summary = changes.map(change => change.label + '：' + change.before + ' → ' + change.after).join('，');
-  const accountIndex = accounts.findIndex(account => 'account_id' in task && account.id === task.account_id);
-  const editable: TaskEditValues = {
-    name: task.name,
-    times: patch.times ?? task.schedule.times,
-    weekdays: task.schedule.weekdays,
-    jitterMins: task.schedule.jitter_mins,
-    enabled: task.enabled,
-    accountRefs: accountIndex >= 0 ? ['账号' + (accountIndex + 1)] : [],
-  };
+  const unchanged = task.schedule.times.filter(time => patch.times?.includes(time));
+  if (patch.times) changes.push({ field: 'times', label: '执行时间',
+    before: timesText(task.schedule.times.filter(time => !unchanged.includes(time))),
+    after: timesText(patch.times.filter(time => !unchanged.includes(time))), source: 'user' });
+  if (patch.weekdays) changes.push({ field: 'weekdays', label: '重复', before: weekdayLabel(task.schedule.weekdays), after: weekdayLabel(patch.weekdays), source: 'user' });
+  if (patch.cloud !== undefined) changes.push({ field: 'cloud', label: '执行位置', before: place(task), after: patch.cloud ? '云端' : '本机', source: 'user' });
   return {
-    plan: {
-      id: '', risk: 'reversible', tool: 'task.update', goal: '修改「' + task.name + '」', target: task.name, location: patch.cloud === undefined ? place(task) : patch.cloud ? '云端' : '本机',
-      changes, missing: [], issues: [], editable, args: { taskId: task.id, taskRef: task.id, patch },
-      impact: '只改这项任务，下一次按新设置执行；账号和其他任务不变' + (task.enabled ? '' : '（任务现在是暂停状态，改完仍然暂停）'),
-    },
-    reply: '我理解你想把「' + task.name + '」的' + summary + '。确认后才会保存，保存完我会重新读一遍核对。',
+    id: '', risk: 'reversible', tool: 'task.update', goal: (undo ? '撤销对' : '修改') + '「' + task.name + '」', target: task.name,
+    location: (patch.cloud ?? task.cloud) ? '云端' : '本机', changes, missing: [], issues: [], args: { taskId: task.id, taskRef: task.id, patch },
+    impact: (task.enabled ? '修改整条重复计划。' : '修改后仍为暂停状态。') + (unchanged.length ? timesText(unchanged) + ' 保持不变。' : ''),
   };
 }
 
@@ -216,7 +183,7 @@ function scheduleCard(tasks: TaskConfig[]): AgentResultCard {
     return { id: task.id, title: task.name, subtitle: kindLabel(task) + ' · ' + place(task) + '执行', value: next.day + ' ' + next.time };
   });
   const paused = tasks.length - enabled.length;
-  return { tool: 'task.list', title: '今天的执行安排', fetchedAt: clock(), rows, note: enabled.length + ' 项启用任务' + (paused ? ' · ' + paused + ' 项已暂停' : '') + ' · 刚刚读取 · 本机时间' };
+  return { tool: 'task.list', title: '执行安排', fetchedAt: clock(), rows, note: enabled.length + ' 项启用任务' + (paused ? ' · ' + paused + ' 项已暂停' : '') + ' · 刚刚读取 · 本机时间' };
 }
 
 function runCard(tasks: TaskConfig[], logs: RunRecord[]): { card: AgentResultCard; failures: number; attention: boolean } {
@@ -261,7 +228,8 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
   /** 落下一份计划。计划 id 同时是幂等键，只能执行一次 */
   const stage = (plan: AnyPlan, memory: Memory): AnyPlan => {
     plan.id = 'plan-' + ++nextId;
-    plans.set(plan.id, { plan, status: 'open', memory });
+    const target = plan.tool !== 'task.create' ? world.tasks().find(t => t.id === plan.args.taskId) : undefined;
+    plans.set(plan.id, { plan, version: JSON.stringify(target), status: 'open', memory });
     return plan;
   };
   /** 一步走完；`work` 是这一步真正做的事 */
@@ -302,13 +270,19 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
     };
   }
 
-  async function send({ sessionId, text }: { sessionId: string; text: string; page: AgentPage }): Promise<AnyTurn> {
-    await wait(520);
+  async function send({ sessionId, text, selectedId, slot, signal }: Question): Promise<AnyTurn> {
+    // 停止后立即释放输入框，且不再更新本轮引用或草稿。
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(resolve, 520);
+      signal?.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+    });
+    signal?.throwIfAborted();
     const tasks = world.tasks();
     const accounts = world.accounts();
     const memory = sessions.get(sessionId) ?? {};
     sessions.set(sessionId, memory);
-    // 还开着一张缺字段的创建计划卡：这句话里的时间、账号、星期补回同一张卡
+    if (selectedId !== undefined) memory.lastTaskId = selectedId ?? undefined;
+    // 还开着一张创建计划卡：这句话里的时间、账号、星期补回同一张卡
     const draft = memory.draft ? plans.get(memory.draft) : undefined;
     if (draft?.status === 'open' && draft.plan.tool === 'task.create' && !/撤销|云端|本机|执行|查|记录|日志|失败/.test(text)) {
       const times = timesIn(text);
@@ -316,28 +290,34 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
       const days = parseDays(text);
       const stated = /每天|工作日|周末|周一|星期/.test(text);
       if (times.length || ref || (stated && days !== 'unsupported')) {
-        await wait(140);
+        signal?.throwIfAborted();
         const plan = revalidate(draft.plan, { ...draft.plan.args, ...(times.length ? { times } : {}), ...(ref ? { accountRefs: [ref] } : {}), ...(stated && days !== 'unsupported' ? { weekdays: days } : {}) });
         draft.plan = plan;
-        memory.draft = plan.missing.length ? plan.id : undefined;
+        memory.draft = plan.id;
         return answer({ outcome: plan.missing.length ? 'need_input' : 'awaiting_confirm', reply: plan.missing.length ? '已更新计划，还缺' + plan.missing.join('、') + '。' : '已更新计划，我再校验了一遍，没有问题。请再检查一下任务卡。', plan });
       }
     }
-    switch (route(text)) {
+    const correction = draft?.status === 'open' && draft.plan.tool === 'task.update' && !draft.plan.goal.startsWith('撤销对')
+      && !/查看|查询|记录|创建|新建|立即执行|什么时候/.test(text) && (TIME.test(text) || /每天|工作日|周末/.test(text));
+    const choose = (items: TaskConfig[]) => answer({ outcome: 'need_input', reply: '你说的是哪一项？', retryText: text, results: [scheduleCard(items)] });
+    switch (correction ? 'update' : route(text)) {
       case 'chat':
         return answer({ outcome: 'answered', reply: '我可以帮你查今天的安排、看执行记录、创建刷步任务，或者在你确认后执行和修改任务。涉及保存或执行的事，我都会先给你一份计划。' });
       case 'schedule': {
-        const card = scheduleCard(tasks);
-        memory.lastTaskId = card.rows[0]?.id;
-        return answer({ outcome: 'answered', reply: '今天有 ' + card.rows.length + ' 项启用任务，我按下一次执行时间列出来了。想看哪一项可以继续问我。', results: [card] });
+        const remaining = /还剩|还有|剩下/.test(text);
+        const card = scheduleCard(remaining ? tasks.filter(t => nextOccurrence(t).day === '今天') : tasks);
+        const count = card.rows.length;
+        memory.lastTaskId = count === 1 ? card.rows[0].id : undefined;
+        if (!count) return answer({ outcome: 'answered', reply: remaining ? '今天没有待执行的计划了。' : '当前没有启用的任务。' });
+        return answer({ outcome: 'answered', selectedId: memory.lastTaskId, reply: remaining ? '今天还有 ' + count + ' 项待执行。' : '共 ' + count + ' 项启用任务，按下次执行时间排列。', results: [card] });
       }
       case 'get': {
         const task = pickTask(text, tasks, accounts, memory, true);
-        if (!task) return answer({ outcome: 'answered', reply: '当前没有可查看的任务。' });
+        if (!task) return tasks.some(t => t.enabled) ? choose(tasks) : answer({ outcome: 'answered', reply: '当前没有可查看的任务。' });
         memory.lastTaskId = task.id;
         const next = nextOccurrence(task);
         return answer({
-          outcome: 'answered', reply: '「' + task.name + '」' + (task.enabled ? '下一次在 ' + next.day + ' ' + next.time + ' 执行。' : '现在是暂停状态。'),
+          outcome: 'answered', selectedId: task.id, reply: '「' + task.name + '」' + (task.enabled ? '下一次在 ' + next.day + ' ' + next.time + ' 执行。' : '现在是暂停状态。'),
           results: [{ tool: 'task.get', title: '任务详情', fetchedAt: clock(), rows: [
             { id: task.id, title: task.name, subtitle: kindLabel(task) + ' · ' + place(task) + '执行', value: task.enabled ? next.day + ' ' + next.time : '已暂停' },
             { title: '执行时间', value: timesText(task.schedule.times) + ' · 随机延后 0–' + task.schedule.jitter_mins + ' 分钟' },
@@ -353,20 +333,71 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
           results: [card],
         });
       }
-      case 'create':
       case 'update': {
-        const change = route(text) === 'update' ? updatePlan(text, tasks, accounts, memory) : null;
-        if (change) return answer({ outcome: 'awaiting_confirm', reply: change.reply, plan: stage(change.plan, memory) });
+        const undo = /撤销/.test(text);
+        const reference = correction && !selectedId && draft.plan.tool === 'task.update' ? { lastTaskId: draft.plan.args.taskId } : memory;
+        const task = undo ? tasks.find(t => t.id === memory.applied?.taskId) : pickTask(text, tasks, accounts, reference, true);
+        const explain = (reply: string) => answer({ outcome: 'answered', reply });
+        if (!task) return undo ? explain('没有可撤销的修改。') : tasks.some(t => t.enabled) ? choose(tasks) : explain('没有匹配的任务。');
+        const prior = draft?.status === 'open' && draft.plan.tool === 'task.update' && draft.plan.args.taskId === task.id && !undo ? draft : undefined;
+        if (prior && prior.version !== JSON.stringify(task)) return explain('原计划已变化，请取消旧草稿后重新修改。');
+        if (undo && memory.applied?.version !== JSON.stringify(task)) return explain('这项任务已经有其他修改，不能直接撤销。请先查看任务。');
+        const patch: TaskPatch = undo ? { ...memory.applied!.undo } : prior?.plan.tool === 'task.update' ? { ...prior.plan.args.patch } : {};
+        let target = slot ?? prior?.slot;
+        if (!undo) {
+          const times = timesIn(text);
+          const days = parseDays(text);
+          if (days === 'unsupported') return explain('这里只能修改重复计划，请指定每天、工作日或周末。');
+          if (TIME.test(text) && !times.length) return explain('时间无效，请用 00:00 到 23:59 之间的时间。');
+          if (times.length) {
+            const original = task.schedule.times;
+            target = slot ?? (times.length > 1 ? times[0] : target ?? (original.length === 1 ? original[0] : undefined));
+            if (!target || !original.includes(target)) return answer({ outcome: 'need_input', selectedId: task.id, reply: task.name + ' 有这些执行时间，改哪一个？', choices: original, retryText: text });
+            const index = original.indexOf(target);
+            let after = times[times.length - 1];
+            // 上句说过晚上，这句只补「八点半」时沿用时段；明确给出早上或 08:30 则以本句为准。
+            if (Number(patch.times?.[index].slice(0, 2)) >= 12 && !/[:：]|上午|早|凌晨|下午|晚上|傍晚/.test(text) && Number(after.slice(0, 2)) < 12) after = String(Number(after.slice(0, 2)) + 12) + after.slice(2);
+            if (original.some((time, i) => time === after && i !== index)) return explain('这个时间已经在计划里了，换一个时间吧。');
+            if (target === after) delete patch.times;
+            else patch.times = original.map(time => time === target ? after : time);
+          }
+          if (/每天|工作日|周末|周一|星期/.test(text)) {
+            if (days.join() === task.schedule.weekdays.join()) delete patch.weekdays;
+            else patch.weekdays = days;
+          }
+          if (/云端|本机|本地/.test(text)) {
+            if (/云端/.test(text) === task.cloud) delete patch.cloud;
+            else patch.cloud = !task.cloud;
+          }
+        }
+        const plan = updatePlan(task, patch, undo);
+        if (!plan.changes.length) {
+          if (!prior) return explain('与当前设置相同，无需保存。');
+          // 改回原值时连同旧版本一起作废，避免历史卡片仍可提交。
+          prior.status = 'cancelled';
+          memory.draft = undefined;
+          return answer({ outcome: 'cancelled', reply: '已改回原设置，无需保存。' });
+        }
+        if (prior) { plan.id = prior.plan.id; prior.plan = plan; }
+        else stage(plan, memory);
+        plans.get(plan.id)!.slot = target;
+        memory.draft = plan.id;
+        memory.lastTaskId = task.id;
+        return answer({ outcome: 'awaiting_confirm', selectedId: task.id, reply: prior ? '已更新草稿，保存后生效。' : undo ? '确认后会恢复原来的设置。' : '看看这样安排可以吗？', plan });
+      }
+      case 'create': {
+        if (!/刷步|步数/.test(text)) return answer({ outcome: 'need_input', reply: '你想创建哪种任务？可以告诉我刷步时间和账号，其他类型请在计划页点「新建任务」。' });
         const made = createPlan(text, accounts);
         const checked = revalidate(made.plan as CreatePlan, made.plan.args as TaskCreateArgs);
         if (!checked.args.weekdays.length) checked.issues = ['当前任务计划只支持按星期重复的时间表，这个描述还不能创建'];
         const open = checked.missing.length > 0;
         const staged = stage(checked, memory);
-        memory.draft = open ? staged.id : undefined;
+        memory.draft = staged.id;
         return answer({ outcome: open || checked.issues.length ? 'need_input' : 'awaiting_confirm', reply: made.reply, plan: staged });
       }
       case 'execute': {
         const task = pickTask(text, tasks, accounts, memory);
+        if (!task && tasks.some(t => t.enabled && !t.cloud)) return choose(tasks.filter(t => !t.cloud));
         if (!task) return answer({ outcome: 'unavailable', reply: '现在没有可以从本机执行的任务。' });
         memory.lastTaskId = task.id;
         const account = 'account_id' in task ? accounts.find(item => item.id === task.account_id) : undefined;
@@ -387,7 +418,7 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
   }
 
   /** 执行计划：一步步走，读到真实结果后才给成功 */
-  async function confirm(planId: string, onProgress?: (steps: AgentStep[]) => void): Promise<AnyTurn> {
+  async function confirm(this: MockRuntime, planId: string, onProgress?: (steps: AgentStep[]) => void): Promise<AnyTurn> {
     report = () => onProgress?.([]);
     const stored = plans.get(planId);
     if (!stored || stored.status !== 'open') return answer({ outcome: 'uncertain', reply: '这份计划已经处理过或已失效，我没有重复执行。' });
@@ -404,7 +435,6 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
     if (plan.tool === 'task.create') {
       await through(steps[2], () => world.createTask(plan.args));
       steps[3].state = 'active';
-    report();
       report();
       const account = accountOf(plan.args.accountRefs[0], world.accounts());
       const created = world.tasks().find(task => task.name === plan.args.name && (!account || ('account_id' in task && task.account_id === account.id)) && task.enabled);
@@ -430,22 +460,36 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
       const taskId = updatePlan.args.taskId;
       const before = taskId ? world.tasks().find(task => task.id === taskId) : undefined;
       if (!before) { fail(steps[2], '找不到要修改的任务'); return done({ outcome: 'failed', reply: '找不到要修改的任务，我没有保存任何改动。' }); }
-      await through(steps[2], () => world.updateTask(taskId!, updatePlan.args.patch));
+      if (stored.version !== JSON.stringify(before) || this.scenario === 'failure') {
+        fail(steps[2], '未提交修改');
+        return done({ outcome: 'failed', reply: this.scenario === 'failure' ? '保存失败（演示），原计划没有改变。' : '原计划已经变化，没有覆盖新设置。请查看任务后重新修改。' });
+      }
+      const { patch } = updatePlan.args;
+      try { await through(steps[2], () => world.updateTask(before.id, patch)); }
+      catch { fail(steps[2], '保存失败'); return done({ outcome: 'failed', reply: '本地保存失败，原计划没有改变。' }); }
       steps[3].state = 'active';
       report();
       const after = world.tasks().find(task => task.id === taskId);
-      const applied = !!after && (updatePlan.args.patch.times === undefined || after.schedule.times.join() === updatePlan.args.patch.times.join()) && (updatePlan.args.patch.cloud === undefined || after.cloud === updatePlan.args.patch.cloud);
+      const applied = this.scenario !== 'unknown' && !!after && (!patch.times || after.schedule.times.join() === patch.times.join())
+        && (!patch.weekdays || after.schedule.weekdays.join() === patch.weekdays.join()) && (patch.cloud === undefined || after.cloud === patch.cloud);
       await wait(180);
       if (!applied || !after) {
+        memory.applied = null;
         fail(steps[3], '没有读到新设置');
         return done({ outcome: 'uncertain', reply: '修改已提交，但重新读取时没有看到新设置。我没有重复保存，请先打开任务确认。' });
       }
       steps[3].state = 'done';
       report();
-      memory.applied = { taskId: before.id, undo: { ...(updatePlan.args.patch.times ? { times: before.schedule.times } : {}), ...(updatePlan.args.patch.cloud !== undefined ? { cloud: before.cloud } : {}) } };
+      memory.applied = plan.goal.startsWith('撤销对') ? null : { taskId: before.id, version: JSON.stringify(after), undo: {
+        ...(patch.times && { times: before.schedule.times }), ...(patch.weekdays && { weekdays: before.schedule.weekdays }),
+        ...(patch.cloud !== undefined && { cloud: before.cloud }),
+      } };
+      const next = nextOccurrence(after);
       return done({
-        outcome: 'success', reply: '「' + after.name + '」已按计划改好，我重新读过，新设置已生效。',
-        results: [{ tool: 'task.update', title: '修改结果', fetchedAt: clock(), rows: plan.changes.map(change => ({ title: change.label, value: change.before + ' → ' + change.after })), note: '只改了这项任务，其他计划不变。不满意可以让我撤销。' }],
+        outcome: 'success', reply: (memory.applied ? '已改为' : '已恢复为') + weekdayLabel(after.schedule.weekdays) + ' ' + timesText(after.schedule.times),
+        results: [{ tool: 'task.update', title: '修改结果', fetchedAt: clock(), rows: [
+          { id: after.id, title: after.name, value: place(after) + ' · ' + (after.enabled ? '下次 ' + next.day + ' ' + next.time : '已暂停') },
+        ] }],
       });
     }
 
@@ -489,6 +533,7 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
   }
 
   return {
+    scenario: 'normal',
     send,
     /** 用户在计划卡上改了字段：重新校验并更新计划，不产生副作用 */
     async preview(planId, args) {
@@ -522,7 +567,10 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
         };
         const changes: AgentChange[] = [];
         if (patch.name !== undefined && patch.name !== task.name) changes.push({ field: 'name', label: '任务名称', before: task.name, after: patch.name, source: 'user' });
-        if (patch.times) changes.push({ field: 'times', label: '执行时间', before: timesText(task.schedule.times), after: timesText(patch.times), source: 'user' });
+        const unchanged = task.schedule.times.filter(time => patch.times?.includes(time));
+  if (patch.times) changes.push({ field: 'times', label: '执行时间',
+    before: timesText(task.schedule.times.filter(time => !unchanged.includes(time))),
+    after: timesText(patch.times.filter(time => !unchanged.includes(time))), source: 'user' });
         if (patch.weekdays) changes.push({ field: 'weekdays', label: '重复', before: weekdayLabel(task.schedule.weekdays), after: weekdayLabel(patch.weekdays), source: 'user' });
         if (patch.cloud !== undefined) changes.push({ field: 'cloud', label: '执行位置', before: place(task), after: patch.cloud ? '云端' : '本机', source: 'user' });
         stored.plan = { ...storedUpdate, editable, changes, args: { ...storedUpdate.args, patch }, location: patch.cloud === undefined ? place(task) : patch.cloud ? '云端' : '本机' };
@@ -532,7 +580,10 @@ export function createMockRuntime(world: MockWorld): MockRuntime {
     confirm,
     async cancel(planId) {
       const stored = plans.get(planId);
-      if (stored && stored.status === 'open') stored.status = 'cancelled';
+      if (stored && stored.status === 'open') {
+        stored.status = 'cancelled';
+        if (stored.memory.draft === planId) stored.memory.draft = undefined;
+      }
     },
   };
 }

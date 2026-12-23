@@ -356,7 +356,7 @@ export function input(selector: string): HTMLInputElement {
 
 /** 像用户那样往输入框里打字：走 React 监听的 input 事件 */
 export async function type(field: HTMLInputElement, value: string) {
-  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  const set = Object.getOwnPropertyDescriptor(field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value")!.set!;
   await act(async () => {
     set.call(field, value);
     field.dispatchEvent(new Event("input", { bubbles: true }));

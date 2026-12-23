@@ -1951,3 +1951,209 @@ fn run_tool_reports_a_skip_reason_instead_of_uncertainty() {
     vault::delete(KEY_SERVICE, KEY_ID).unwrap();
     std::fs::remove_dir_all(&f.dir).unwrap();
 }
+
+#[test]
+fn selected_slot_corrections_preserve_other_runs_and_reject_stale_writes() {
+    let _guard = serial();
+    let f = fixture(vec![]);
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    f.state.config.lock().unwrap().tasks = vec![config::TaskConfig {
+        id: "step-1".into(),
+        name: "工作日刷步".into(),
+        enabled: true,
+        cloud: false,
+        schedule: config::Schedule {
+            times: vec!["08:30".into(), "12:39".into(), "22:49".into()],
+            weekdays: (0..=6).collect(),
+            jitter_mins: 0,
+        },
+        spec: TaskSpec::ZeppStep {
+            account_id: "acc-1".into(),
+            step: config::StepSettings::default(),
+        },
+    }];
+
+    let submit = |text: &str, slot: Option<&str>, plan: Option<&str>| {
+        runtime::send_with(
+            &f.state,
+            &f.mem,
+            "slots",
+            text,
+            "plan",
+            Some(runtime::Selection::Task(runtime::TaskSelection {
+                task_id: "step-1".into(),
+                slot: slot.map(String::from),
+                plan_id: plan.map(String::from),
+            })),
+            &|_| {},
+        )
+    };
+    let request = "改成晚上八点，周末不跑";
+    let ask = submit(request, None, None).unwrap();
+    assert_eq!(ask.outcome, Outcome::NeedInput);
+    assert!(ask.plan.is_none());
+    assert_eq!(ask.results[0].rows.len(), 3);
+    assert!(submit(request, Some("00:15"), None).is_err());
+    let first = submit(request, Some("22:49"), None).unwrap().plan.unwrap();
+    assert_eq!(first.args["times"], json!(["08:30", "12:39", "20:00"]));
+    let plan = submit("还是八点半吧", None, Some(&first.id))
+        .unwrap()
+        .plan
+        .unwrap();
+    assert_eq!(first.id, plan.id);
+    assert_eq!(plan.args["times"], json!(["08:30", "12:39", "20:30"]));
+    assert_eq!(plan.args["weekdays"], json!([1, 2, 3, 4, 5]));
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times[2],
+        "22:49"
+    );
+    let done = runtime::confirm(&f.state, &f.mem, &plan.id).unwrap();
+    assert_eq!(done.outcome, Outcome::Success);
+    assert!(submit("还是九点半", None, Some(&plan.id)).is_err());
+    assert!(runtime::confirm(&f.state, &f.mem, &plan.id).is_err());
+    for selection in [
+        runtime::Selection::Run {
+            run_id: "r1".into(),
+        },
+        runtime::Selection::Task(runtime::TaskSelection {
+            task_id: "other".into(),
+            slot: None,
+            plan_id: None,
+        }),
+    ] {
+        let result = runtime::send_with(
+            &f.state,
+            &f.mem,
+            "slots",
+            "撤销这次修改",
+            "plan",
+            Some(selection),
+            &|_| {},
+        );
+        assert!(result.is_err());
+    }
+    let undo = send(&f, "slots", "撤销这次修改").plan.unwrap();
+    assert_eq!(undo.args["times"], json!(["08:30", "12:39", "22:49"]));
+    f.state.config.lock().unwrap().tasks[0].enabled = false;
+    assert_eq!(
+        runtime::confirm(&f.state, &f.mem, &undo.id)
+            .unwrap()
+            .outcome,
+        Outcome::Failed
+    );
+    assert!(send(&f, "slots", "撤销这次修改").plan.is_none());
+    assert_eq!(
+        f.state.config.lock().unwrap().tasks[0].schedule.times[2],
+        "20:30"
+    );
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+#[test]
+fn selected_task_limits_model_tools_and_local_fallback() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call(
+            "task__update",
+            json!({ "taskRef": "t1", "enabled": false, "inferred": [] }),
+        ),
+        say("请先切换任务。"),
+    ]);
+    let task = config::TaskConfig {
+        id: "private-first".into(),
+        name: "晨间任务".into(),
+        enabled: true,
+        cloud: false,
+        schedule: config::Schedule {
+            times: vec!["08:00".into()],
+            weekdays: vec![1],
+            jitter_mins: 0,
+        },
+        spec: TaskSpec::ZeppStep {
+            account_id: "acc-1".into(),
+            step: config::StepSettings::default(),
+        },
+    };
+    let other = config::TaskConfig {
+        id: "private-second".into(),
+        name: "傍晚任务".into(),
+        ..task.clone()
+    };
+    f.state.config.lock().unwrap().tasks = vec![task, other];
+    let submit = |text: &str| {
+        runtime::send_with(
+            &f.state,
+            &f.mem,
+            "selected",
+            text,
+            "plan",
+            Some(runtime::Selection::Task(runtime::TaskSelection {
+                task_id: "private-second".into(),
+                slot: None,
+                plan_id: None,
+            })),
+            &|_| {},
+        )
+    };
+    let reply = submit("暂停它").unwrap();
+    assert!(reply.plan.is_none());
+    let bodies = f.fake.bodies();
+    assert!(bodies[0].contains("选中的任务是 t2"));
+    assert!(bodies.iter().all(|body| !body.contains("private-second")));
+    vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    let list = submit("看看它的安排").unwrap();
+    assert_eq!(list.results[0].rows.len(), 1);
+    assert_eq!(
+        list.results[0].rows[0].id.as_deref(),
+        Some("private-second")
+    );
+    assert!(submit("暂停晨间任务").is_err());
+    assert_eq!(
+        submit("暂停").unwrap().plan.unwrap().args["taskId"],
+        "private-second"
+    );
+    f.state.config.lock().unwrap().tasks.pop();
+    assert!(submit("暂停").is_err());
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+#[test]
+fn selected_run_uses_only_the_requested_sanitized_record() {
+    let _guard = serial();
+    let f = fixture(vec![
+        tool_call("run__list", json!({ "limit": 5 })),
+        say("这次登录失败。"),
+    ]);
+    crate::run_log::append(&f.dir, run_record_with_site_body()).unwrap();
+    let mut other = run_record_with_site_body();
+    other.id = "r2".into();
+    other.task_name = "无关记录".into();
+    crate::run_log::append(&f.dir, other).unwrap();
+    let ask = |id: &str| {
+        runtime::send_with(
+            &f.state,
+            &f.mem,
+            "selected-run",
+            "这次为什么失败？",
+            "logs",
+            Some(runtime::Selection::Run { run_id: id.into() }),
+            &|_| {},
+        )
+    };
+    assert!(ask("missing").is_err());
+    for mode in [Mode::Model, Mode::Local] {
+        let turn = ask("r1").unwrap();
+        assert_eq!(turn.mode, mode);
+        assert_eq!(turn.results[0].rows.len(), 1);
+        assert_eq!(turn.results[0].rows[0].id.as_deref(), Some("r1"));
+        vault::delete(KEY_SERVICE, KEY_ID).unwrap();
+    }
+    for body in f.fake.bodies() {
+        assert!(
+            !body.contains("SENTINEL")
+                && !body.contains("无关记录")
+                && !body.contains("zepp-step-1")
+        );
+    }
+    std::fs::remove_dir_all(&f.dir).unwrap();
+}

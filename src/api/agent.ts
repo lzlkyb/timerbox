@@ -267,7 +267,7 @@ export interface AgentQuota {
  * 一轮对话进行到哪一步。后端在过程中推一次，界面据此更新玥玥的状态；
  * 真正的内容仍以 `send` 的返回为准。
  */
-export type AgentProgress =
+export type AgentProgress = { requestId?: string } & (
   | { step: "thinking" }
   | { step: "reading"; tool: string }
   | { step: "planning" }
@@ -275,7 +275,7 @@ export type AgentProgress =
   | { step: "local" }
   | { step: "fallback"; reason: string }
   /** 模型正在逐段吐出回复文字（流式输出），界面先显示，最终以 send 返回为准 */
-  | { step: "delta"; text: string };
+  | { step: "delta"; text: string });
 
 /** 后端推送过程事件的频道名，与 `commands::agent_cmds::AGENT_PROGRESS_EVENT` 一致。 */
 export const AGENT_PROGRESS_EVENT = "agent-progress";
@@ -345,9 +345,17 @@ export interface AgentTestResult {
   message: string;
 }
 
+export type AgentRequest = {
+  sessionId: string;
+  text: string;
+  page: AgentPage;
+  requestId?: string;
+  selection?: { taskId: string; slot?: string; planId?: string } | { runId: string };
+}
+
 /** 界面只依赖这个接口：设计稿给内存实现，真实应用走 Tauri。 */
 export interface AgentRuntimeClient {
-  send(input: { sessionId: string; text: string; page: AgentPage }): Promise<AgentTurn>;
+  send(input: AgentRequest): Promise<AgentTurn>;
   /** 让正在跑的这轮在下一个检查点停下；已经读到的结果仍会返回 */
   stop?(sessionId: string): Promise<void>;
   preview(planId: string, args: TaskCreateArgs | TaskUpdateArgs): Promise<AgentPlan>;

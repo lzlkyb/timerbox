@@ -1,10 +1,13 @@
 import { createRoot } from 'react-dom/client';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Clock3, Cloud, FileText, Play, Plus, RotateCcw, Search, Settings2, ShieldCheck, UsersRound, X } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Check, Cloud, Play, Plus, RotateCcw, Search, Settings2, ShieldCheck, UsersRound, X, PanelLeftClose, PanelLeftOpen, Wifi, Minus, Square, Copy, Maximize2, ChevronDown, CircleHelp, Sun, Moon, Download, RefreshCw, CircleCheck, CircleAlert } from 'lucide-react';
 import '../../src/tokens.css';
 import '../../src/App.css';
+import '../../src/styles/shell.css';
 import './preview.css';
+import { petAvatar } from '../../src/agent/petClips';
 import './plan-preview.css';
+import '../../src/styles/workspace.css';
 import logo from '../../public/timerbox.svg?raw';
 import TaskCard from '../../src/TaskCard';
 import ScheduleOverview from '../../src/ScheduleOverview';
@@ -16,7 +19,7 @@ import { VIEWS, THEME_ICONS, type NewCheckin } from '../../src/App/meta';
 import { MODE_LABEL, MODE_HINT, THEME_MODES, applyTheme, type ThemeMode } from '../../src/theme';
 import { api, KIND_LABEL, type Account, type CheckinResult, type DailyBinding, type RunRecord, type Schedule, type SiteConnection, type SiteTemplate, type Status, type TaskConfig, type TaskKind } from '../../src/api';
 import { taskKey, type CloudSnapshot } from '../../src/planState';
-import type { AgentResultAction } from '../../src/api/agent';
+import Yue from './Yue';
 import { previewSchedule } from '../../src/timeEditor';
 import { defaultStepSettings } from '../../src/zeppPlan';
 import Editor from './Editor';
@@ -25,7 +28,7 @@ import PetStageLive from './PetStageLive';
 import { approachPet, dispatch as petEvent } from './petStore';
 import type { PetState } from '../../src/api/agent';
 import { createMockRuntime, type MockWorld } from './mockRuntime';
-import UpgradePages from './UpgradePages';
+import UpgradePages, { SETTINGS_SECTIONS, type SettingsSectionId } from './UpgradePages';
 
 const KEY = 'timerbox.design.current-ui.v1';
 const PLAN_KEY = 'timerbox.design.plan-ui.v1';
@@ -121,6 +124,10 @@ export function PreviewApp() {
   const taskRef = useRef(tasks); taskRef.current = tasks;
   const [accounts, setAccounts] = useState(planOnly ? planAccounts : sampleAccounts);
   const [view, setView] = useState('plan');
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('appearance');
+  const [settingsSearch, setSettingsSearch] = useState('');
+  const [settingsTarget, setSettingsTarget] = useState('');
+  const previousView = useRef('plan');
   const [mode, setMode] = useState<ThemeMode>('light');
   const [reduceMotion, setReduceMotion] = useState(false);
   const [query, setQuery] = useState('');
@@ -128,11 +135,32 @@ export function PreviewApp() {
   const [editing, setEditing] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
+  const agentOpener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    // 显示面板会隐藏首页人物，必须在它重新可见后才能恢复键盘焦点。
+    if (!agentOpen && document.activeElement === document.body && !document.querySelector('dialog[open]')) {
+      agentOpener.current?.focus({ preventScroll: true });
+    }
+  }, [agentOpen]);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => window.innerWidth <= 760);
+  useEffect(() => {
+    const narrow = window.matchMedia?.('(max-width: 760px)');
+    const sync = () => setSidebarCollapsed(narrow.matches);
+    narrow?.addEventListener?.('change', sync);
+    return () => narrow?.removeEventListener?.('change', sync);
+  }, []);
+  const [windowPlatform, setWindowPlatform] = useState<'windows' | 'mac'>('windows');
+  const [windowMaximized, setWindowMaximized] = useState(false);
+  const [windowFullscreen, setWindowFullscreen] = useState(false);
+  const [updateState, setUpdateState] = useState<'available' | 'downloading' | 'ready' | 'idle'>('available');
   const [newCheckin, setNewCheckin] = useState<NewCheckin | null>(null);
   const [toast, setToast] = useState<{ text: string; tone?: string } | null>(null);
   const [note, setNote] = useState('');
   const [reset, setReset] = useState(false);
   const [running, setRunning] = useState<string | null>(null);
+  function enterSettings() { if (view !== 'settings') previousView.current = view; setSettingsSearch(''); setSettingsTarget(''); setView('settings'); }
+  function returnFromSettings() { setSettingsSearch(''); setSettingsTarget(''); setView(previousView.current); }
+  function openSetting(section: SettingsSectionId, target = '') { setSettingsSection(section); setSettingsTarget(target); setSettingsSearch(''); }
   const [logs, setLogs] = useState<RunRecord[]>(planOnly ? sampleLogs : []);
   const logRef = useRef(logs); logRef.current = logs;
   const accountsRef = useRef(accounts); accountsRef.current = accounts;
@@ -153,7 +181,6 @@ export function PreviewApp() {
     window.addEventListener('pointerdown', wake); window.addEventListener('keydown', wake);
     return () => { window.removeEventListener('pointerdown', wake); window.removeEventListener('keydown', wake); };
   }, [petEvent]);
-  useEffect(() => { petEvent({ type: 'panel', open: agentOpen, now: Date.now() }); }, [agentOpen, petEvent]);
   useEffect(() => () => { clearTimeout(toastTimer.current); clearTimeout(runTimer.current); }, []);
   useEffect(() => {
     if (!creating) return;
@@ -225,13 +252,14 @@ export function PreviewApp() {
     void execute(0);
   }
   function openAgent() {
-    // 先让玥玥招一下手，抬手那一帧出现后再打开面板
-    petEvent({ type: 'greet', greeting: 'greet', now: Date.now() });
-    window.setTimeout(() => setAgentOpen(true), 420);
+    if (!agentOpen) agentOpener.current = document.activeElement as HTMLElement;
+    // 初次挂载时不发送关闭事件，以免取消用户刚触发的招手。
+    petEvent({ type: 'panel', open: true, now: Date.now() });
+    setAgentOpen(true);
   }
   function closeAgent() {
-    // 先告诉状态机面板关了、对话里的状态都结束了，告别动作才排得进来
-    (['listening', 'thinking', 'speaking', 'executing'] as PetState[]).forEach(state => petEvent({ type: 'leave', state, now: Date.now() }));
+    // 收起只结束对话表情，执行中的计划继续走完回读。
+    (['listening', 'speaking'] as PetState[]).forEach(state => petEvent({ type: 'leave', state, now: Date.now() }));
     petEvent({ type: 'panel', open: false, now: Date.now() }); petEvent({ type: 'greet', greeting: 'bye', now: Date.now() });
     setAgentOpen(false);
   }
@@ -285,21 +313,69 @@ export function PreviewApp() {
   function include(t: TaskConfig, f: string) { return f === 'all' || f === 'local' && !t.cloud || f === 'cloud' && t.cloud || f === 'paused' && !t.enabled || f === 'attention' && needsAttention(t); }
   const visible = tasks.filter(t => include(t, filter) && (t.name + (t.kind === 'zepp-step' ? accounts.find(a => a.id === t.account_id)?.user : t.kind)).toLowerCase().includes(query.trim().toLowerCase()));
   const selected = tasks.find(t => t.id === editing);
-  return <div className={'app' + (planOnly ? ' plan-preview' : '')}>
-    <header className="topbar"><div className="topbar-inner shell-width">
-      <div className="brand"><img className="brand-mark" src={'data:image/svg+xml,' + encodeURIComponent(logo)} alt=""/><span>TimerBox</span></div>
-      <nav className="workspace-nav" aria-label="主导航">{VIEWS.map(({ id, label, icon: Icon }) => <button key={id} aria-current={view === id ? 'page' : undefined} onClick={() => setView(id)}><Icon size={17}/>{label}</button>)}</nav>
-      <div className="topbar-right"><button className="btn btn-ghost btn-sm cloud-entry" aria-current={view === 'cloud' ? 'page' : undefined} onClick={() => setView('cloud')}><Cloud size={15}/>云端</button>{!planOnly && <div className="upgrade-utilities" aria-label="设计稿补充页面"><button aria-current={view === 'membership' ? 'page' : undefined} onClick={() => setView('membership')}><ShieldCheck size={17}/>会员</button><button aria-current={view === 'admin' ? 'page' : undefined} onClick={() => setView('admin')}><UsersRound size={17}/>管理</button></div>}
-        <div className="theme-switch" role="group" aria-label="界面主题">{THEME_MODES.map(m => { const Icon = THEME_ICONS[m]; return <button key={m} aria-pressed={mode === m} title={MODE_HINT[m]} onClick={() => setMode(m)}><Icon size={14}/><span>{MODE_LABEL[m]}</span></button>; })}</div>
+  const notice = toast && !editing && <div className="prototype-toast" role={toast.tone === 'error' ? 'alert' : 'status'}><Check size={16}/>{toast.text}<button className="icon-btn" aria-label="关闭提示" onClick={() => setToast(null)}><X size={14}/></button></div>;
+  return <div className={'app shell-redesign' + (agentOpen ? ' chatting' : '') + (planOnly ? ' plan-preview' : '') + (view === 'settings' ? ' settings-mode' : '') + (sidebarCollapsed ? ' sidebar-collapsed' : ' sidebar-expanded') + (windowMaximized ? ' window-maximized' : '') + (windowFullscreen ? ' window-fullscreen' : '')} data-platform={windowPlatform} data-window-mode={windowFullscreen ? 'fullscreen' : windowMaximized ? 'zoomed' : 'windowed'}>
+    <aside className="app-sidebar" aria-label="应用侧边栏">
+      <div className="sidebar-brand titlebar-drag-zone" data-tauri-drag-region="false" onDoubleClick={e => { if (!(e.target as HTMLElement).closest('button')) setWindowMaximized(v => !v); }}>
+        <img className="brand-mark" src={'data:image/svg+xml,' + encodeURIComponent(logo)} alt=""/><span className="sidebar-brand-name">TimerBox</span>
       </div>
-    </div></header>
-    <main className="app-main"><div className="shell-width workspace">
+      {view === 'settings' ? <div className="settings-sidebar-mode">
+        <button className="settings-back sidebar-nav-button" aria-label="返回工作区" title={sidebarCollapsed ? '返回工作区' : undefined} onClick={returnFromSettings}><PanelLeftOpen size={16}/><span>返回工作区</span></button>
+        {sidebarCollapsed ? <button className="settings-search-collapsed" aria-label="搜索设置" title="搜索设置" onClick={() => setSidebarCollapsed(false)}><Search size={16}/></button> : <label className="settings-search"><Search size={14}/><input aria-label="搜索设置" type="search" placeholder="搜索设置…" value={settingsSearch} onChange={e => setSettingsSearch(e.target.value)} onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          document.querySelector<HTMLButtonElement>('.settings-search-result')?.click();
+        }}/>{settingsSearch && <button type="button" aria-label="清空设置搜索" onClick={() => setSettingsSearch('')}>×</button>}</label>}
+        <nav className="settings-directory" aria-label="设置目录">
+          {SETTINGS_SECTIONS.map(section => { const matches = section.items.filter(item => (section.label + ' ' + item[1] + ' ' + item[2]).toLowerCase().includes(settingsSearch.trim().toLowerCase())); if (settingsSearch && !matches.length) return null; return <div className="settings-directory-group" key={section.id}>
+            {!sidebarCollapsed && <div className="settings-directory-label">{section.label}</div>}
+            {settingsSearch ? matches.map(([target, label]) => <button key={target} className="settings-directory-item settings-search-result" aria-label={'搜索结果：' + label} title={sidebarCollapsed ? label : undefined} onClick={() => openSetting(section.id, target)}><Search size={15}/><span>{label}</span><small>{section.label}</small></button>) : <button className="settings-directory-item" aria-current={settingsSection === section.id ? 'page' : undefined} aria-label={section.label} title={sidebarCollapsed ? section.label + ' · ' + section.summary : undefined} onClick={() => openSetting(section.id)}><Settings2 size={16}/><span>{section.label}</span>{!sidebarCollapsed && <small>{section.summary}</small>}</button>}
+          </div>; })}
+          {settingsSearch && !SETTINGS_SECTIONS.some(section => section.items.some(item => (section.label + ' ' + item[1] + ' ' + item[2]).toLowerCase().includes(settingsSearch.trim().toLowerCase()))) && <p className="settings-search-empty">没有匹配项，试试“主题”或“免打扰”。</p>}
+        </nav>
+      </div> : <>
+      <div className="sidebar-caption">工作区</div>
+      <nav className="sidebar-nav" aria-label="主导航">
+        {[...VIEWS.filter(item => item.id !== 'settings'), { id: 'cloud', label: '云端', icon: Cloud }].map(({ id, label, icon: Icon }) => <button key={id} aria-label={label} aria-current={view === id ? 'page' : undefined} title={sidebarCollapsed ? label : undefined} onClick={() => setView(id as string)}><Icon size={17}/><span>{label}</span>{id === 'plan' && tasks.some(needsAttention) && <i className="sidebar-alert" aria-label="有待处理事项"/>}{id === 'cloud' && <small className="sidebar-tier">PRO</small>}</button>)}
+      </nav>
+      {!planOnly && <nav className="sidebar-nav sidebar-extra" aria-label="设计稿补充页面"><button aria-label="会员" aria-current={view === 'membership' ? 'page' : undefined} onClick={() => setView('membership')}><ShieldCheck size={17}/><span>会员</span></button><button aria-label="管理" aria-current={view === 'admin' ? 'page' : undefined} onClick={() => setView('admin')}><UsersRound size={17}/><span>管理</span></button></nav>}
+      <div className="sidebar-spacer"/>
+      <div className="sidebar-ai-wrap"><button aria-label="与盒仔玥玥对话" className="sidebar-ai" title={sidebarCollapsed ? '和盒仔玥玥聊聊' : undefined} onClick={openAgent}><img className="sidebar-ai-avatar" src={petAvatar} alt=""/><span className="sidebar-ai-copy"><strong>盒仔玥玥</strong><small>点我聊聊 · AI 管家</small></span><span className="sidebar-ai-presence"/></button></div>
+      <div className="sidebar-bottom">
+        <div className="sidebar-settings-row">
+        <button className="sidebar-settings-link" aria-label="设置" aria-current={view === 'settings' ? 'page' : undefined} title={sidebarCollapsed ? '设置' : undefined} onClick={enterSettings}><Settings2 size={17}/><span>设置</span></button>
+        </div>
+        <button className={'sidebar-update-badge update-slot update-slot-' + updateState} aria-label={updateState === 'available' ? '发现新版本，查看更新' : updateState === 'downloading' ? '更新下载中，查看进度' : updateState === 'ready' ? '更新已就绪，查看详情' : '检查软件更新'} title={updateState === 'available' ? '发现新版本 v0.7.0 · 点击查看更新' : updateState === 'downloading' ? '正在下载更新 · 68%' : updateState === 'ready' ? '更新已就绪 · 点击查看' : 'v0.6.0 · 点击检查更新'} onClick={() => { const next = updateState === 'available' ? 'downloading' : updateState === 'downloading' ? 'ready' : updateState === 'ready' ? 'idle' : 'available'; setUpdateState(next); notify(next === 'downloading' ? '正在下载 v0.7.0 · 68%' : next === 'ready' ? '更新已就绪，可重启安装' : next === 'idle' ? '当前已是最新版本 v0.7.0' : '发现新版本 v0.7.0'); }}>
+          <span className="update-slot-icon">{updateState === 'downloading' ? <RefreshCw size={15}/> : updateState === 'ready' ? <CircleCheck size={15}/> : updateState === 'idle' ? <CircleAlert size={15}/> : <Download size={15}/>}</span>
+          <span className="sidebar-update-copy"><strong>{updateState === 'available' ? '发现新版本' : updateState === 'downloading' ? '正在下载更新' : updateState === 'ready' ? '更新已就绪' : '当前已是最新'}</strong><small>{updateState === 'available' ? 'v0.7.0 · 点击查看' : updateState === 'downloading' ? '安装包下载中' : updateState === 'ready' ? '重启后完成更新' : 'TimerBox v0.6.0'}</small></span>
+          <span className="sidebar-update-value">{updateState === 'available' ? '更新' : updateState === 'downloading' ? '68%' : updateState === 'ready' ? '重启' : '检查'}</span>
+        </button>
+        <button className="sidebar-settings-link" title={sidebarCollapsed ? '连接状态：运行正常' : undefined} onClick={() => { enterSettings(); openSetting('about','diagnostics'); notify('本地服务运行正常 · 点击设置查看详情'); }}><Wifi size={17}/><span className="sidebar-status-label"><i/>本地服务运行正常</span><ChevronDown className="sidebar-status-chevron" size={14}/></button>
+        {!planOnly && <button className="sidebar-settings-link" title={sidebarCollapsed ? '重置演示' : undefined} onClick={() => setReset(true)}><RotateCcw size={17}/><span>重置演示</span></button>}
+      </div>
+      <div className="sidebar-version"><span className="sidebar-version-label">TimerBox 0.6.0</span><button className="sidebar-help icon-btn" aria-label="设计稿说明" title="使用演示数据，不连接服务端" onClick={() => setNote('这是基于当前真实页面组件制作的本地交互设计稿。任务、账号和窗口操作均为演示，不会写入正式应用。')}><CircleHelp size={15}/></button></div>
+      </>}
+    </aside>
+    <div className="app-frame">
+    <header className="topbar shell-topbar" data-tauri-drag-region="false">
+      <div className="shell-topbar-left titlebar-drag-zone" data-tauri-drag-region="false" onDoubleClick={e => { if (!(e.target as HTMLElement).closest('button')) setWindowMaximized(v => !v); }}>
+        <button className="sidebar-collapse icon-btn" aria-label={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} aria-expanded={!sidebarCollapsed} title={sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'} onClick={() => setSidebarCollapsed(v => !v)}>{sidebarCollapsed ? <PanelLeftOpen size={17}/> : <PanelLeftClose size={17}/>}</button>
+        {view !== 'settings' && <><span className="topbar-kicker">TimerBox</span><span className="topbar-separator">/</span><strong>{view === 'plan' ? '工作台' : view === 'accounts' ? '账号' : view === 'logs' ? '执行日志' : view === 'cloud' ? '云端中心' : view === 'membership' ? '会员中心' : '管理'}</strong></>}
+      </div>
+      <div className="topbar-center-status"><span className="service-live-dot"/>本地任务服务正常</div>
+      <button className="shell-theme-toggle" aria-label={mode === 'dark' ? '切换浅色' : '切换深色'} title={mode === 'dark' ? '切换浅色' : '切换深色'} onClick={() => setMode(mode === 'dark' ? 'light' : 'dark')}>{mode === 'dark' ? <Sun size={16}/> : <Moon size={16}/>}</button>
+      <div className={'window-chrome window-chrome-' + windowPlatform} aria-label={windowPlatform === 'mac' ? 'macOS 窗口控件预览' : '窗口控件'}>
+        {windowPlatform === 'mac' ? <><div className="mac-traffic"><button className="traffic-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => notify('窗口将隐藏到托盘；本设计稿中保留当前页面')}/><button className="traffic-minimize" aria-label="最小化" title="最小化" onClick={() => notify('窗口已最小化到 Dock（交互预览）')}/><button className="traffic-zoom" aria-label={windowMaximized ? '还原窗口' : '缩放窗口'} title={windowMaximized ? '还原' : '缩放'} onClick={() => setWindowMaximized(v => !v)}/></div><button className="mac-fullscreen" title={windowFullscreen ? '退出全屏' : '进入全屏'} aria-label={windowFullscreen ? '退出全屏' : '进入全屏'} onClick={() => setWindowFullscreen(v => !v)}><Maximize2 size={15}/></button></> : <><button title="最小化" aria-label="最小化" onClick={() => notify('窗口已最小化（交互预览）')}><Minus size={15}/></button><button title={windowMaximized ? '还原' : '最大化'} aria-label={windowMaximized ? '还原窗口' : '最大化窗口'} onClick={() => setWindowMaximized(v => !v)}>{windowMaximized ? <Copy size={14}/> : <Square size={13}/>}</button><button className="window-close" title="关闭窗口" aria-label="关闭窗口" onClick={() => notify('窗口关闭遵循托盘和未保存内容规则（交互预览）')}><X size={16}/></button><button className="platform-switch" aria-label="切换 macOS 窗口预览" title="切换 macOS 窗口预览" onClick={() => { setWindowPlatform('mac'); setWindowFullscreen(false); }}><span>macOS</span></button></>}
+        {windowPlatform === 'mac' && <button className="platform-switch mac-platform-switch" title="切换 Windows 窗口预览" onClick={() => setWindowPlatform('windows')}>Win</button>}
+      </div>
+    </header>
+    <main className="app-main shell-main"><div className="shell-width workspace">
       <section id="view-plan" hidden={view !== 'plan'} aria-label="任务计划">
-        <div className="page-head"><div className="plan-title"><h1>任务计划</h1><time>{new Date().toLocaleDateString('zh-CN',{ month:'long', day:'numeric', weekday:'long' })}</time>{!planOnly && <p className="upgrade-page-description">安排自动执行，随时查看进度与结果。</p>}</div><div className="page-actions">
+        <div className="page-head"><div className="plan-title"><h1 className="workspace-title">今日计划</h1><time>{new Date().toLocaleDateString('zh-CN',{ month:'long', day:'numeric', weekday:'long' })}</time></div><div className="page-actions">
           <button className="btn btn-ghost" disabled={!!running || !tasks.some(t => t.enabled && !t.cloud)} onClick={() => run(tasks.filter(t => t.enabled && !t.cloud))}><Play size={15}/>执行本机任务</button>
           <button className="btn btn-primary" onClick={() => { createDirtyRef.current = false; setCreating(true); }}><Plus size={16}/>新建任务</button>
         </div></div>
-        <div className="schedule-pet-anchor"><ScheduleOverview tasks={tasks} remote={[]} device={device} cloudData={cloudData} status={status} last={logs[0] || null} showBrandMarkers={planOnly} onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/><PetStageLive view={view} pending={tasks.filter(needsAttention).map(t => '「' + t.name + '」待处理')} onGreet={approachPet} onOpen={openAgent}/></div>
+        <div className="schedule-pet-anchor"><ScheduleOverview tasks={tasks} remote={[]} device={device} cloudData={cloudData} status={status} last={logs[0] || null} showBrandMarkers onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/>{view === 'plan' && <PetStageLive view={view} pending={tasks.filter(needsAttention).map(t => '「' + t.name + '」待处理')} onGreet={approachPet} onOpen={openAgent}><Yue paused={agentOpen || reduceMotion || !!selected || creating}/></PetStageLive>}</div>
         <div className="task-list-toolbar"><div className="task-filter" role="group" aria-label="筛选任务">{filters.map(([f,label]) => <button key={f} className={f === 'attention' && tasks.some(needsAttention) ? 'has-attention' : undefined} aria-pressed={filter === f} data-count={tasks.filter(t => include(t,f)).length} onClick={() => setFilter(f)}>{label}</button>)}</div>
           <label className="task-search"><Search size={15}/><input type="search" aria-label="搜索任务或账号" placeholder="搜索任务或账号" value={query} onChange={e => setQuery(e.target.value)}/></label></div>
         <div className="plan-workspace"><div className="panel task-list">
@@ -319,19 +395,18 @@ export function PreviewApp() {
         onAdd={() => { if (!draftUser.trim()) return; setAccounts(a => [...a, { id: crypto.randomUUID(), user: draftUser, password: '', enabled: true }]); setDraftUser(''); setDraftPassword(''); setShowAccount(false); notify('演示账号已添加'); }}
         onSavePassword={() => notify('设计稿不保存账号密码')} onToggle={(user, enabled) => { setAccounts(a => a.map(x => x.user === user ? { ...x, enabled } : x)); notify('账号状态已更新'); }} onRemove={() => notify('本次设计稿暂不演示移除账号')} confirmRemove={null}/>
       <LogsView active={view === 'logs'} logs={logs} last={logs[0] || null} tasks={tasks} onViewTask={openTask} onClear={() => { setLogs([]); notify('演示日志已清空'); }}/>
-      {['cloud','membership','admin','settings'].includes(view) && <UpgradePages page={view} navigate={setView} notify={notify} reduce={reduceMotion} setReduce={setReduceMotion}/>}
-    </div></main>
-    <footer className="app-footer"><div className="footer-inner shell-width"><span className="footer-status"><Clock3 size={14}/>{tasks.filter(t => t.enabled).length} 项定时计划 · {accounts.filter(a => a.enabled).length} 个已启用账号{planOnly ? ' · ' + connections.length + ' 个站点账号' : ''}</span><div className="footer-actions">
-      {!planOnly && <><span className="prototype-meta">全局升级设计稿 · 演示数据</span><button className="footer-button" onClick={() => setReset(true)}><RotateCcw size={14}/>重置演示</button></>}<button className="footer-button" onClick={() => setView('logs')}><FileText size={14}/>日志文件</button>{planOnly && <button className="footer-button" onClick={() => notify('请在客户端设置页检查更新') }><RotateCcw size={14}/>软件更新</button>}</div></div></footer>
+      {['cloud','membership','admin','settings'].includes(view) && <UpgradePages page={view} navigate={setView} notify={notify} reduce={reduceMotion} setReduce={setReduceMotion} settingsSection={settingsSection} settingsTarget={settingsTarget} mode={mode} setMode={setMode}/>}
+    </div>
+      {view !== 'plan' && <div className="pet-dock"><PetStageLive floating view={view} onGreet={approachPet} onOpen={openAgent}><Yue paused={agentOpen || reduceMotion || !!selected || creating}/></PetStageLive></div>}
+    </main>
+    </div>
     {creating && <TaskCreateModal accounts={accounts} tasks={tasks} templates={templates} onTemplates={() => {}} newCheckin={newCheckin} onNewCheckin={setNewCheckin} onAddTask={addTask} onReload={async () => {}} onCreateCheckin={async plan => { await addTask('site-checkin', undefined, undefined, plan); }} onClose={closeCreate} onNotify={notify} checkinForm={checkinForm}/>}
-    {view !== 'plan' && <PetStageLive floating view={view} onGreet={approachPet} onOpen={openAgent}/>}
-    <AgentPanel open={agentOpen} page={view === 'plan' || view === 'accounts' || view === 'logs' || view === 'settings' ? view : 'plan'} source="demo" runtime={runtime}
-      accounts={accounts} taskCount={tasks.length} enabledTaskCount={tasks.filter(t => t.enabled).length} accountCount={accounts.filter(a => a.enabled).length}
-      onClose={closeAgent} onOpenTask={id => { closeAgent(); if (id) openTask(id); }} onOpenResult={(action: AgentResultAction) => { closeAgent(); if (action.page === 'logs') setView('logs'); else if (action.id) openTask(action.id); }} onOpenLogs={() => { closeAgent(); setView('logs'); }} onNotify={notify}/>
+    <AgentPanel open={agentOpen} notice={notice} page={view} runtime={runtime} accounts={accounts} tasks={tasks} collapsed={sidebarCollapsed} reduce={reduceMotion}
+      onClose={closeAgent} onOpenSettings={() => { closeAgent(); enterSettings(); openSetting('pet', 'model'); }} onOpenTask={id => { closeAgent(); openTask(id); }} onOpenLogs={() => { closeAgent(); setView('logs'); }} onNotify={notify}/>
     {selected && <Editor key={selected.id} task={selected} accounts={accounts} close={() => setEditing(null)} save={async value => { await persist(taskRef.current.map(t => t.id === value.id ? value : t)); notify('已保存，新的计划已生效'); }} remove={() => { void persist(taskRef.current.filter(t => t.id !== selected.id)).then(() => { setEditing(null); notify('任务已删除'); }).catch(() => notify('删除失败，请重试','error')); }}/ >}
     {note && <BaseDialog className="prototype-confirm" aria-label="设计稿范围" onDismiss={() => setNote('')}><h2>交互设计稿</h2><p>{note}</p><div className="modal-actions"><button className="btn btn-primary" onClick={() => setNote('')}>知道了</button></div></BaseDialog>}
     {reset && <BaseDialog className="prototype-confirm" aria-label="重置演示" onDismiss={() => setReset(false)}><h2>恢复初始演示数据？</h2><p>此设计稿中保存的任务修改会被清除。</p><div className="modal-actions"><button className="btn btn-ghost" onClick={() => setReset(false)}>取消</button><button className="btn btn-primary" onClick={() => { void persist(structuredClone(planOnly ? planInitial : initial)).then(() => { setReset(false); setAccounts(planOnly ? planAccounts : sampleAccounts); setLogs(planOnly ? sampleLogs : []); setFilter('all'); setQuery(''); notify('已恢复初始演示数据'); }).catch(() => notify('重置失败，请重试', 'error')); }}>恢复初始数据</button></div></BaseDialog>}
-    {toast && !editing && <div className={'prototype-toast' + (agentOpen ? ' is-beside-agent' : '')} role={toast.tone === 'error' ? 'alert' : 'status'}><Check size={16}/>{toast.text}<button className="icon-btn" aria-label="关闭提示" onClick={() => setToast(null)}><X size={14}/></button></div>}
+    {!agentOpen && notice}
   </div>;
 }
 createRoot(document.getElementById('root')!).render(<PreviewApp/>);

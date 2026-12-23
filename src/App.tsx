@@ -40,6 +40,8 @@ import { isMacRuntime } from "./App/macWindow";
 import "./App.css";
 import "./styles/shell.css";
 import "./styles/workspace.css";
+import Yue from "./agent/Yue";
+import "./agent/yue.css";
 
 export default function App() {
   const { toast, notify: rawNotify } = useToast();
@@ -131,7 +133,7 @@ export default function App() {
   const checkinForm = useRef<HTMLFormElement>(null);
   // 运行时只建一次：它只是把调用转给 Tauri 命令，不保存状态
   const runtime = useMemo(() => createAgentRuntime(), []);
-  const agentTimer = useRef<number | undefined>(undefined);
+  const agentOpener = useRef<HTMLElement | null>(null);
 
   const tasks = useTaskActions({
     cfg: data.cfg,
@@ -208,14 +210,11 @@ export default function App() {
     setAiFocus(value => value + 1);
   }
 
-  /**
-   * 打开玥玥的会话面板：先让角色招一下手，抬手那一帧出现后再把面板滑进来。
-   * 顺手读一次 AI 设置，面板副标题才能如实写「模型服务 · xxx」还是「本地规则」。
-   */
+  /** 打开后立即允许输入，招手和读取模型设置都不阻塞会话。 */
   function openAgent() {
     petEvent({ type: "greet", greeting: "greet", now: Date.now() });
-    window.clearTimeout(agentTimer.current);
-    agentTimer.current = window.setTimeout(() => setAgentOpen(true), 420);
+    agentOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setAgentOpen(true);
     api.agentGetSettings().then((settings) => {
       setAgentSource(settings.mode === "model" ? "model" : "local");
       setAgentModel(settings.mode === "model"
@@ -229,7 +228,7 @@ export default function App() {
 
   /** 关面板：先松开对话里的状态、告诉状态机面板关了，告别动作才排得进来 */
   function closeAgent() {
-    (["listening", "thinking", "speaking", "executing"] as PetState[]).forEach((state) => {
+    (["listening", "speaking"] as PetState[]).forEach((state) => {
       petEvent({ type: "leave", state, now: Date.now() });
     });
     petEvent({ type: "panel", open: false, now: Date.now() });
@@ -240,8 +239,13 @@ export default function App() {
   // 每次进入应用都从干净的玥玥状态开始（上一个窗口卸载后状态机还在模块里）
   useEffect(() => {
     resetPet();
-    return () => window.clearTimeout(agentTimer.current);
   }, []);
+  useEffect(() => {
+    if (!agentOpen) {
+      agentOpener.current?.focus({ preventScroll: true });
+      agentOpener.current = null;
+    }
+  }, [agentOpen]);
   // 首页只有一个定时器，在 petStore 里；这里只把用户活动告诉状态机
   useEffect(() => {
     const wake = () => petEvent({ type: "activity", now: Date.now() });
@@ -346,7 +350,7 @@ export default function App() {
   const managing = view === "cloud" && admin && adminSection;
 
   return (
-    <div data-screen={managing ? "admin" : view} className={`app shell-redesign ${collapsed ? "sidebar-collapsed" : "sidebar-expanded"}`} data-platform={isMacRuntime() ? "mac" : "desktop"}>
+    <div data-screen={managing ? "admin" : view} className={`app shell-redesign ${agentOpen ? "chatting" : ""} ${collapsed ? "sidebar-collapsed" : "sidebar-expanded"}`} data-platform={isMacRuntime() ? "mac" : "desktop"}>
       <aside className="app-sidebar" aria-label="应用侧边栏" id="app-sidebar">
         <div className="sidebar-brand" onMouseDown={onTitlebarDrag} data-tauri-drag-region="false">
           <img className="brand-mark" src={`${import.meta.env.BASE_URL}timerbox.svg`} alt="" draggable={false} />
@@ -580,7 +584,7 @@ export default function App() {
             onRemoveConnection={(c) => void site.removeConnection(c)}
             onNotify={notify}
             onPendingChange={reportPlanPending}
-            pet={<PetStageLive view={view} pending={petPending} onGreet={greet} onOpen={openAgent} />}
+            pet={<PetStageLive view={view} pending={petPending} onGreet={greet} onOpen={openAgent}><Yue paused={agentOpen || view !== "plan"}/></PetStageLive>}
             onRunRemote={(deviceId, id) => {
               return api.triggerRemoteCloudTask(deviceId, id)
                 .then((result) => {
@@ -707,7 +711,7 @@ export default function App() {
           )}
         </div>
         {data.ready && floatingPet && view !== "plan" && <div className="pet-dock">
-          <PetStageLive floating view={view} pending={petPending} onGreet={greet} onOpen={openAgent} />
+          <PetStageLive floating view={view} pending={petPending} onGreet={greet} onOpen={openAgent}><Yue paused={agentOpen}/></PetStageLive>
         </div>}
         </main>
       </div>
@@ -720,9 +724,7 @@ export default function App() {
         modelName={agentModel}
         runtime={runtime}
         accounts={cfg.accounts}
-        taskCount={cfg.tasks.length}
-        enabledTaskCount={enabledTasks.length}
-        accountCount={enabledAccounts}
+        collapsed={collapsed}
         onClose={closeAgent}
         onOpenTask={(id) => { closeAgent(); if (id) viewTask(id); }}
         onOpenResult={(action) => {

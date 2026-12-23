@@ -1,0 +1,161 @@
+/* 右边两列留给人物和时间表，宽度跟随实际工作区，开聊后由任务标题收回。 */
+#view-plan .schedule-pet-anchor { --figure:clamp(88px,14cqw,108px); --inset:clamp(14px,3cqw,22px); --agenda:104px; }
+#view-plan .schedule-board-brands {
+  grid-template-columns:auto minmax(0,1fr) var(--agenda); grid-template-rows:auto auto;
+  align-items:center; gap:0 14px; padding:0 var(--inset) 10px; min-height:0;
+}
+#view-plan .next-execution { grid-area:1/1; min-width:0; min-height:var(--figure); align-content:center; }
+#view-plan .next-info { border-top:0; grid-area:1/2; grid-template-columns:minmax(0,1fr); margin:0; padding-left:14px; }
+#view-plan .next-info b { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#view-plan .agenda-open { grid-area:1/3; justify-self:end; align-self:start; margin-top:15px; white-space:nowrap; }
+#view-plan .pet-stage.is-anchored { --pet-size:var(--figure); right:calc(var(--inset) + var(--agenda) + 6px); top:0; bottom:auto; }
+@container workspace (width > 475px) {
+  .shell-redesign:not(.chatting) #view-plan .schedule-pet-anchor:has(.is-anchored) .next-info { margin-right:var(--figure); }
+}
+.chatting #view-plan .next-execution { min-height:82px; }
+.chatting #view-plan .agenda-open { margin-top:0; align-self:center; }
+/* 正式组件每加一排增加 23px。标记高 26px，留出 5px 间隔，整排放到时间线之上。 */
+#view-plan .day-plot { grid-area:2/1/3/-1; margin:calc(40px + (var(--slot-margin) - 42px) * 31 / 23) 10px 0; height:56px; }
+#view-plan .day-slot-branded { transform:translate(var(--slot-shift),calc(-100% - 9px - var(--slot-rise) * 31 / 23)); }
+#view-plan .day-slot-logos { background:var(--surface-1); }
+#view-plan .day-now { top:-2px; height:0; pointer-events:none; }
+#view-plan .day-now::after { top:-4px; }
+#view-plan .day-now span { top:32px; left:50%; line-height:16px; }
+#view-plan .axis-labels { margin-top:1px; line-height:15px; }
+#view-plan .axis-labels span::before { margin-bottom:4px; }
+#view-plan .task-list-toolbar { margin-top:12px; }
+#view-plan .task-result { grid-area:auto; }
+#view-plan .workspace-scenery { width:clamp(380px,60%,530px); }
+@container workspace (max-width:590px) {
+  #view-plan .schedule-board-brands { column-gap:9px; }
+  #view-plan .next-info { padding-left:9px; }
+  #view-plan .next-info b { font-size:14px; }
+  #view-plan .next-execution strong { font-size:30px; }
+  #view-plan .agenda-open { margin-top:9px; }
+  #view-plan .task-search { flex:1 1 124px; }
+  #view-plan .task-search input { width:0; flex:1; }
+  #view-plan .task-filter button { padding-inline:6px; }
+}
+@container workspace (max-width:475px) {
+  #view-plan .next-info { grid-area:2/1/3/-1; display:flex; gap:8px; align-items:center; padding:0; border:0; }
+  #view-plan .next-info span { flex:none; }
+  #view-plan .day-plot { grid-row:3; }
+  #view-plan .page-head { flex-wrap:wrap; }
+  #view-plan .task-column-head { display:none; }
+  #view-plan .task-head { grid-template-columns:minmax(0,1fr) auto; }
+  #view-plan .task-actions { grid-area:1/2; }
+  #view-plan .task-result { grid-area:2/2; }
+}
+.pet-stage[data-reaction=tilt]:has(.yue-art) .pet-breathe { animation:none; }
+/* 分层站姿与整身手势互斥，眨眼和注视只替换面部。 */
+.yue-art { transition:none; }
+.yue-layer { position:absolute; inset:0; background-repeat:no-repeat; }
+.pet-stage:has(.yue-art) .pet-status, .pet-stage:has(.yue-art) .pet-speech:not(.is-on),
+.pet-stage:has(.yue-art):is([data-clip="look"],[data-clip="greet"],[data-clip="bye"]) .pet-speech { display:none; }
+.pet-stage.is-floating:has(.yue-art) .pet-speech { max-width:calc(100% - var(--pet-size) * .78); }
+.pet-stage.is-floating:has(.pet-speech.is-on) .yue-hint { display:none; }
+.yue-hint { position:absolute; right:86%; top:22%; padding:6px 10px; white-space:nowrap; background:var(--surface-elevated); color:var(--accent-ink); border:1px solid var(--accent-line); border-radius:12px 12px 3px; box-shadow:var(--shadow-panel); font-size:12px; }
+.is-anchored .yue-hint { left:calc(100% + 13px); right:auto; top:56%; border-radius:12px 12px 12px 3px; }
+.chatting .pet-stage:has(.yue-art) { visibility:hidden; }
+.chatting .pet-stage:has(.yue-art) * { pointer-events:none; }
+.yue-choices { flex-wrap:wrap; }
+.yue-choices .btn { flex:1; }
+.yue-panel .agent-field { grid-template-columns:minmax(0,1fr) auto; gap:4px; }
+.yue-panel .agent-field > :nth-child(2) { grid-row:2; grid-column:1/-1; }
+.yue-panel .agent-field .agent-source { justify-self:end; }
+.yue-panel .agent-field-days { justify-content:space-between; }
+.yue-panel .agent-field-days button { flex:1; }
+.yue-panel .agent-plan-fields { gap:12px; }
+.yue-face { display:block; position:relative; overflow:hidden; flex:none; width:38px; height:38px; border-radius:50%; background:var(--accent-soft); }
+.yue-face .yue-art { inset:-6% auto auto -35%; width:170%; height:170%; }
+.yue-intro .yue-face { width:136px; height:136px; margin:auto; background:transparent; border-radius:0; }
+.yue-intro .yue-art { inset:0; width:100%; height:100%; }
+
+/* 至少为工作区保留 520px，抽屉和并排共用同一条对话。 */
+.shell-redesign:has(.yue-overlay.is-docked) { grid-template-columns:var(--sidebar-width) minmax(0,1fr) clamp(360px,calc(100vw - var(--sidebar-width) - 520px),420px); }
+.yue-overlay.is-docked { position:relative; z-index:auto; min-width:0; background:transparent; }
+/* 首帧就贴齐右边并遮住底层任务，避免输入框聚焦时抽屉仍在平移。 */
+.yue-panel { position:relative; width:min(408px,100%); animation:none; }
+.is-docked .yue-panel { width:100%; box-shadow:none; }
+.yue-head, .yue-context, .yue-label, .yue-actions, .yue-row, .yue-choices { display:flex; align-items:center; gap:8px; }
+.yue-head { min-height:62px; padding:10px 14px 10px 18px; border-bottom:1px solid var(--border-subtle); }
+.yue-head h2 { margin:0; font-size:16px; white-space:nowrap; color:var(--text-strong); }
+.yue-head [aria-expanded] { margin-left:auto; }
+.yue-context { min-width:0; padding:4px 8px; background:var(--surface-2); border:1px solid var(--border-subtle); color:var(--text-2); font-size:12px; border-radius:8px; }
+.yue-context span, .yue-row strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.yue-context svg { flex:none; }
+.yue-context:enabled:hover { background:var(--accent-soft); color:var(--accent-ink); }
+.yue-options { position:absolute; z-index:3; top:62px; right:14px; max-height:calc(100% - 70px); overflow:auto; display:grid; gap:4px; width:252px; padding:12px; border:1px solid var(--border); background:var(--surface-elevated); border-radius:14px; box-shadow:var(--shadow-float); font-size:13px; }
+.yue-options :is(button,label) { display:flex; align-items:center; justify-content:space-between; padding:8px; border-radius:7px; color:var(--text-2); background:none; border:0; }
+.yue-options button:hover { background:var(--surface-2); }
+.yue-options :is(b,small) { margin-inline:8px; }
+.yue-options small { color:var(--text-3); margin-bottom:6px; }
+.yue-panel .agent-body { padding:18px; overflow-anchor:none; }
+.yue-intro { text-align:center; gap:9px; max-width:308px; }
+.yue-panel:has(.yue-intro) .agent-body { background:radial-gradient(ellipse 75% 38% at 50% 36%,var(--accent-soft),transparent); }
+.yue-intro h3 { font-size:19px; margin:0; color:var(--text-strong); }
+.yue-intro p { margin:0; font-size:13px; color:var(--text-3); }
+.yue-intro .agent-prompts { margin-top:16px; }
+.yue-intro .agent-prompts button { padding:13px 15px; border-radius:12px; box-shadow:var(--workspace-shade); }
+.yue-intro .agent-prompts strong { flex:1; }
+.yue-intro .agent-prompts svg:first-child { color:var(--accent-ink); }
+.yue-panel .agent-turn { flex:none; }
+.yue-panel .agent-turn + .agent-turn { padding-top:12px; border:none; }
+.yue-panel .agent-message { align-items:center; margin-bottom:12px; }
+.yue-panel .agent-bubble p { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; line-height:1.65; }
+.yue-panel .agent-message-assistant .agent-bubble { padding:0; border:none; background:none; }
+.yue-panel .agent-message .icon-btn { opacity:0; }
+.yue-panel .agent-message:is(:hover,:focus-within) .icon-btn { opacity:1; }
+.yue-panel :is(.agent-plan-card,.agent-result-card,.agent-state-bar) { margin:0; }
+.yue-panel .agent-state-bar { animation:yue-progress .01s .35s backwards; }
+@keyframes yue-progress { from { opacity:0; } }
+.yue-row { padding-right:8px; gap:2px; border-top:1px solid var(--border-subtle); }
+.yue-row .agent-task-row { min-width:0; grid-template-columns:minmax(0,1fr) auto; border:0; }
+.yue-row .agent-task-row[aria-pressed=true] { color:var(--accent-ink); background:var(--accent-soft); }
+.yue-row .agent-task-row > span { display:grid; gap:3px; }
+.yue-row small, .yue-plan small { color:var(--text-3); font-size:12px; }
+.yue-row b { font-size:12px; font-variant-numeric:tabular-nums; }
+.yue-plan { display:grid; gap:12px; padding:16px; font-size:14px; border:1px solid var(--accent-line); background:var(--surface-1); border-radius:14px; overflow-wrap:anywhere; box-shadow:var(--shadow-panel); }
+.yue-label { color:var(--accent-ink); font-size:12px; font-weight:600; }
+.yue-plan[data-phase=succeeded] .yue-label { color:var(--ok); }
+.yue-plan:is([data-phase=failed],[data-phase=uncertain]) .yue-label { color:var(--warn); }
+.yue-plan p { margin:0; line-height:1.6; }
+.yue-change { display:grid; align-items:center; grid-template-columns:56px 1fr 16px 1fr; gap:8px; font-size:13px; font-variant-numeric:tabular-nums; }
+.yue-change span, .yue-change svg { color:var(--text-3); }
+.yue-change b { color:var(--accent-ink); }
+.yue-actions { justify-content:flex-end; padding-top:10px; border-top:1px solid var(--border-subtle); }
+.yue-compose { position:relative; padding:10px 16px 14px; }
+.yue-compose form { display:flex; align-items:flex-end; padding:8px; gap:8px; border:1px solid var(--border); border-radius:14px; box-shadow:var(--shadow-panel); background:var(--surface-1); }
+.yue-compose form:focus-within { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.yue-compose textarea { flex:1; min-width:0; margin:5px 4px; background:none; color:var(--text); resize:none; min-height:0; padding:0; border:none; outline:0; font:inherit; font-size:14px; line-height:22px; }
+.yue-compose form .btn { width:32px; height:32px; min-height:0; padding:0; border-radius:10px; }
+.yue-panel .agent-plan-foot { position:static; }
+.yue-panel .agent-compose-meta .agent-input-presence { display:inline; margin:0; color:var(--text-3); }
+.yue-compose .yue-latest { display:flex; margin:0 auto 8px; background:var(--surface-elevated); }
+.yue-head, .yue-compose, .yue-intro { flex:none; }
+.yue-compose > .agent-text-button { margin-bottom:8px; }
+@media (max-height:620px) {
+  .yue-head { min-height:52px; padding-block:6px; }
+  .yue-intro .yue-face { width:98px; height:98px; }
+  .yue-intro .agent-prompts { margin-top:8px; }
+  .yue-panel .agent-body { padding:12px 16px; }
+  .yue-compose { padding-block:6px 10px; }
+}
+@media (prefers-reduced-motion:reduce) { .yue-panel { animation:none; } }
+
+.pet-stage:has(.yue-art[data-still=true]) :is(.pet-breathe,.pet-shadow) { animation:none; }
+.yue-panel .agent-plan-fields[hidden] { display:none; }
+.yue-panel .yue-diff { display:grid; gap:10px; margin-block:10px; overflow-wrap:anywhere; }
+.yue-diff .agent-text-button { justify-self:start; }
+.yue-panel .agent-compose-meta { flex-wrap:wrap; gap:4px 10px; justify-content:space-between; }
+.yue-panel .agent-mode { max-width:54%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.yue-panel .agent-message .icon-btn { flex:none; }
+.yue-panel .agent-bubble, .yue-row .agent-task-row > span { min-width:0; }
+.yue-row .agent-task-row b { max-width:112px; white-space:normal; overflow-wrap:anywhere; }
+.yue-panel .agent-undo { margin:0; }
+.yue-panel .yue-actions { gap:8px; margin:10px 0; border:none; padding:0; }
+.yue-row > .icon-btn { flex:none; }
+.yue-row > .icon-btn[aria-pressed=true] { color:var(--accent-ink); background:var(--accent-soft); }
+.yue-options b, .yue-panel .agent-fact, .yue-panel .agent-card-label, .yue-panel .agent-plan-card { overflow-wrap:anywhere; }
+.yue-panel .agent-card-footer { flex-wrap:wrap; }
+.shell-redesign:has(#view-settings[data-reduced-motion=true]) .yue-panel { animation:none; }

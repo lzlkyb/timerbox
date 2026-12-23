@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
 import type {
-  AgentPage, AgentPlan, AgentSettingsPatch, AgentSettingsView, AgentTestResult, AgentTurn, TaskCreateArgs, TaskUpdateArgs,
+  AgentRequest, AgentPlan, AgentSettingsPatch, AgentSettingsView, AgentTestResult, AgentTurn, TaskCreateArgs, TaskUpdateArgs,
 } from "./agent";
 import type { AdminBillingAppeal, AdminBillingOrder, AdminCodeBatchDetail, AdminDailyClose, AdminMembershipCode, AdminMembershipCodeBatch, AdminUnmatchedTxn, BillingAppeal, ClaimScanResult, RefundEligibility, AppCloudDashboard, AppConfig, BillingOrder, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, CloudQuotaError, MembershipDowngrade, MembershipKeepResult, MembershipNoticePage, MembershipHistoryPage, MembershipPlan, MembershipStatus, ProbeReport, RedeemPreview, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
 
@@ -607,7 +607,7 @@ export const api = {
   /** 用保存的设置和密钥真发一条很短的请求 */
   agentTestConnection: () => invoke<AgentTestResult>("agent_test_connection"),
   /** 一轮对话。只读工具直接执行；写工具只返回计划，等确认 */
-  agentSend: (input: { sessionId: string; text: string; page: AgentPage }) =>
+  agentSend: (input: AgentRequest) =>
     invoke<AgentTurn>("agent_send", input),
   /** 让正在跑的这轮在下一个检查点停下；已经读到的结果仍会返回 */
   agentStop: (sessionId: string) => invoke<void>("agent_stop", { sessionId }),

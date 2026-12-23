@@ -1,6 +1,4 @@
 /* Scoped to the plan proposal; production components and the other demos stay intact. */
-.plan-preview #view-plan .page-head { margin-bottom:16px; padding-bottom:16px; border-bottom:1px solid var(--border-subtle); }
-.plan-preview #view-plan .plan-title h1 { font-size:30px; letter-spacing:-.035em; }
 .plan-preview .schedule-pet-anchor { margin-bottom:16px; }
 .plan-preview .schedule-board {
   min-height:158px; padding:21px 25px 16px; gap:0 23px; border-radius:19px;
@@ -107,7 +105,6 @@
   .plan-preview .brand { grid-column:1; grid-row:1; }
   .plan-preview .topbar-right { grid-column:1; grid-row:2; justify-self:stretch; width:100%; min-width:0; margin:0; justify-content:space-between; }
   .plan-preview .workspace-nav { grid-column:1; grid-row:3; width:100%; flex-wrap:nowrap; }
-  .plan-preview #view-plan .plan-title h1 { font-size:25px; }
   .plan-preview .schedule-board {
     width:min(100%,calc(100vw - 44px)); min-height:145px; min-width:0; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto auto auto;
     align-items:start; gap:0 10px; padding:15px 12px 12px;

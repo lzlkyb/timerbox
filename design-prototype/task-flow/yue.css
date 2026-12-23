@@ -1,0 +1,4 @@
+@import '../../src/agent/yue.css';
+.yue-options select { width:112px; min-height:32px; padding:4px; background:var(--surface-1); border:1px solid var(--border); color:var(--text); border-radius:6px; }
+.yue-panel .prototype-toast { position:static; flex:none; max-width:none; margin:0 16px; padding:6px 10px; font-size:13px; box-shadow:none; }
+.yue-panel .prototype-toast button { margin-left:auto; }

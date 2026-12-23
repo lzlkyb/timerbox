@@ -8,7 +8,6 @@ import {
 
 setupAppTest();
 
-/** 等真实计时器走过「先招手再开面板」的 420ms */
 async function wait(ms: number) {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
   await settle();
@@ -18,7 +17,6 @@ async function openAgent() {
   const stage = host.querySelector<HTMLButtonElement>(".pet-stage");
   expect(stage, "页面上没有盒仔玥玥的角色舞台").not.toBeNull();
   await press(stage, "盒仔玥玥");
-  await wait(460);
   const panel = host.querySelector<HTMLElement>(".agent-panel");
   expect(panel, "点了角色后应打开会话面板").not.toBeNull();
   return panel!;
@@ -43,7 +41,7 @@ const plan: AgentPlan = {
 };
 
 describe("盒仔玥玥接入正式应用", () => {
-  it("切换动作时短暂保留并淡出上一组帧，避免整张精灵图硬切", async () => {
+  it("切换动作只绘制一张身体底图，避免两个轮廓重叠", async () => {
     await mount();
     const stage = host.querySelector<HTMLButtonElement>(".pet-stage")!;
     await act(async () => {
@@ -52,8 +50,37 @@ describe("盒仔玥玥接入正式应用", () => {
     await settle();
 
     expect(stage.dataset.clip).toBe("look");
-    expect(stage.querySelector(".pet-body-frame.is-exiting")).not.toBeNull();
-    expect(stage.querySelectorAll(".pet-body-frame")).toHaveLength(2);
+    expect(stage.querySelector(".pet-body-frame.is-exiting")).toBeNull();
+    expect(stage.querySelectorAll(".pet-body-frame")).toHaveLength(1);
+  });
+
+  it("点击立即聚焦，输入法和换行不发送，选时和改口只保留最新一张卡", async () => {
+    await mount();
+    const panel = await openAgent();
+    const field = input(".yue-compose textarea");
+    expect(document.activeElement).toBe(field);
+    expect(panel.querySelector(".yue-art")?.getAttribute("data-act")).not.toBe("listening");
+    await press(panel.querySelector<HTMLButtonElement>(".agent-prompts button"), "查看安排");
+    await press(panel.querySelector<HTMLButtonElement>(".yue-row .agent-task-row"), "选中任务");
+    expect(panel.querySelector(".yue-context")?.textContent).toContain(zepp.name);
+    backend.aiTurn = { mode: "local", outcome: "need_input", results: [{ tool: "task.select_slot", title: zepp.name, fetchedAt: "09:00", rows: [{ id: zepp.id, title: "22:49" }] }] };
+    await type(field, "改成晚上八点，周末不跑");
+    const enter = (init: KeyboardEventInit) => act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...init })); });
+    await enter({ isComposing: true });
+    await enter({ shiftKey: true });
+    expect(calls("agent_send")).toHaveLength(1);
+    await enter({});
+    expect(argsOf("agent_send", 1).selection).toEqual({ taskId: zepp.id });
+    const update: AgentPlan = { ...plan, tool: "task.update", target: zepp.name, args: { taskId: zepp.id, taskRef: "t1" } };
+    backend.aiTurn = { mode: "local", outcome: "awaiting_confirm", plan: update };
+    await press(panel.querySelector<HTMLButtonElement>(".yue-choices button"), "选择时段");
+    expect(argsOf("agent_send", 2).selection).toMatchObject({ taskId: zepp.id, slot: "22:49" });
+    await type(field, "还是八点半吧");
+    await enter({});
+    expect(argsOf("agent_send", 3).selection).toMatchObject({ planId: update.id, taskId: zepp.id });
+    expect(panel.querySelectorAll(".agent-plan-card")).toHaveLength(1);
+    expect(panel.querySelector(".agent-turn:last-child .agent-plan-card")).not.toBeNull();
+    expect(calls("agent_confirm")).toHaveLength(0);
   });
 
   it("高风险删除首次确认后保留计划并要求第二次确认", async () => {
@@ -66,8 +93,8 @@ describe("盒仔玥玥接入正式应用", () => {
     backend.aiTurn = { mode: "local", outcome: "awaiting_confirm", reply: "请检查删除计划。", plan: deletePlan };
     await mount();
     const panel = await openAgent();
-    await type(input(".agent-compose input"), "删除刷步");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await type(input(".yue-compose textarea"), "删除刷步");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
     let finishFirst!: (turn: AgentTurn) => void;
     backend.aiConfirm = new Promise<AgentTurn>(resolve => { finishFirst = resolve; });
     await press([...panel.querySelectorAll<HTMLButtonElement>(".agent-plan-card button")].find(button => button.textContent?.includes("确认删除")), "确认删除");
@@ -100,18 +127,18 @@ describe("盒仔玥玥接入正式应用", () => {
     await mount();
     const panel = await openAgent();
     expect(calls("agent_get_settings").length).toBeGreaterThan(0);
-    expect(panel.querySelector(".agent-context")?.textContent).toContain("正在查看：任务计划");
+    expect(panel.querySelector(".yue-context")?.textContent).toContain("任务计划");
     expect(panel.querySelector(".agent-compose-meta")?.textContent).toContain("本地规则");
 
-    await type(input(".agent-compose input"), "看看今天的执行安排");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await type(input(".yue-compose textarea"), "看看今天的执行安排");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
 
     expect(argsOf("agent_send")).toMatchObject({ text: "看看今天的执行安排", page: "plan" });
     expect(typeof argsOf("agent_send").sessionId).toBe("string");
-    expect(panel.querySelector(".agent-state-bar")?.textContent).toContain("已读取当前工作区");
+    expect(panel.querySelector(".agent-reply-source")).toBeNull();
     expect(panel.querySelector(".agent-result-card")?.textContent).toContain("今天的任务");
 
-    await press(panel.querySelector<HTMLButtonElement>(".agent-task-row"), "打开任务");
+    await press(panel.querySelector<HTMLButtonElement>(".yue-row .icon-btn"), "打开任务");
     expect(host.querySelector(".agent-panel")).toBeNull();
     expect(host.querySelector("#view-plan")?.hasAttribute("hidden")).toBe(false);
   });
@@ -121,10 +148,10 @@ describe("盒仔玥玥接入正式应用", () => {
     await mount();
     const panel = await openAgent();
 
-    await type(input(".agent-compose input"), "创建一个刷步任务");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await type(input(".yue-compose textarea"), "创建一个刷步任务");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
     expect(panel.querySelector(".agent-plan-card")?.textContent).toContain("创建一个刷步任务");
-    expect(panel.querySelector(".agent-state-line")?.textContent).toContain("计划已整理好，等你确认");
+    expect(panel.querySelector('.agent-plan-card[data-phase="open"]')).not.toBeNull();
 
     // 改任务名：每次修改都交给运行时重新校验
     const nameInput = panel.querySelector<HTMLInputElement>('.agent-plan-card input[aria-label="任务名称"]')!;
@@ -139,7 +166,7 @@ describe("盒仔玥玥接入正式应用", () => {
     expect(argsOf("agent_confirm")).toEqual({ planId: "plan-1" });
     // 确认后先看到四步进度，返回后以真实结果为准
     expect(panel.querySelector(".agent-stepper")?.textContent).toContain("保存任务");
-    expect(panel.querySelector(".agent-state-line")?.textContent).toContain("已完成 · 结果已核对");
+    expect(panel.querySelector('.agent-plan-card[data-phase="succeeded"]')).not.toBeNull();
     expect(panel.querySelector(".agent-result-card")?.textContent).toContain("任务已创建");
     // 保存任务后外壳重新读配置，任务列表跟着更新
     expect(calls("get_config").length).toBeGreaterThan(configCallsBefore);
@@ -151,11 +178,11 @@ describe("盒仔玥玥接入正式应用", () => {
     await mount();
     const panel = await openAgent();
 
-    await type(input(".agent-compose input"), "看看今天的执行安排");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await type(input(".yue-compose textarea"), "看看今天的执行安排");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
     expect(panel.querySelector(".agent-state-line")?.textContent).toContain("正在理解你说的话");
 
-    await emit("agent-progress", { step: "reading", tool: "task.list" });
+    await emit("agent-progress", { requestId: argsOf("agent_send").requestId, step: "reading", tool: "task.list" });
     expect(panel.querySelector(".agent-state-line")?.textContent).toContain("正在读取：任务列表");
 
     await press(panel.querySelector<HTMLButtonElement>('button[aria-label="停下这一轮"]'), "停");
@@ -163,17 +190,37 @@ describe("盒仔玥玥接入正式应用", () => {
 
     await act(async () => { finish({ mode: "local", outcome: "answered", reply: "看完了。" }); });
     await settle();
-    expect(panel.querySelector(".agent-state-line")?.textContent).not.toContain("正在读取");
+    expect(panel.querySelector(".agent-state-line")).toBeNull();
     expect(panel.querySelector(".agent-body")?.textContent).toContain("看完了。");
   });
 
-  it("模型可用时副标题写明模型名；「模型设置」跳到设置页的 AI 管家", async () => {
+  it("收起后继续接收当前回复，停止时保留已收到的文字和下一条草稿", async () => {
+    let finish!: (turn: AgentTurn) => void;
+    backend.aiSend = new Promise<AgentTurn>(resolve => { finish = resolve; });
+    await mount();
+    const panel = await openAgent();
+    await press(panel.querySelector<HTMLButtonElement>(".agent-prompts button"), "查看安排");
+    await type(input(".yue-compose textarea"), "我还有个问题");
+    await press(panel.querySelector<HTMLButtonElement>('[aria-label="关闭盒仔玥玥"]'), "收起");
+    expect(calls("agent_stop")).toHaveLength(0);
+    await emit("agent-progress", { requestId: argsOf("agent_send").requestId, step: "delta", text: "今天已完成两次" });
+    const restored = await openAgent();
+    expect(restored.querySelector(".agent-streaming")?.textContent).toContain("今天已完成两次");
+    await press(restored.querySelector<HTMLButtonElement>('[aria-label="停下这一轮"]'), "停");
+    await act(async () => { finish({ mode: "model", outcome: "cancelled", reply: "已停止" }); });
+    await settle();
+    expect(restored.querySelector(".agent-body")?.textContent).toContain("今天已完成两次");
+    expect(input(".yue-compose textarea").value).toBe("我还有个问题");
+  });
+
+  it("模型可用时标明模型名；「模型设置」跳到设置页的 AI 管家", async () => {
     backend.aiCloud = { model: "agnes-3.0-flash", dailyLimit: 300 };
     await mount();
     const panel = await openAgent();
     expect(panel.querySelector(".agent-compose-meta")?.textContent).toContain("模型服务 · agnes-3.0-flash");
 
-    const settings = [...panel.querySelectorAll<HTMLButtonElement>(".agent-compose-meta button")].find((b) => b.textContent === "模型设置")!;
+    await press(panel.querySelector<HTMLButtonElement>('[aria-label="更多选项"]'), "更多选项");
+    const settings = [...panel.querySelectorAll<HTMLButtonElement>(".yue-options button")].find((b) => b.textContent === "模型设置")!;
     await press(settings, "模型设置");
     expect(host.querySelector(".agent-panel")).toBeNull();
     expect(host.querySelector("#view-settings")?.hasAttribute("hidden")).toBe(false);
@@ -185,8 +232,8 @@ describe("盒仔玥玥接入正式应用", () => {
     await mount();
     const panel = await openAgent();
 
-    await type(input(".agent-compose input"), "谢谢你！");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await type(input(".yue-compose textarea"), "谢谢你！");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
 
     expect(calls("agent_send")).toHaveLength(1);
     expect(argsOf("agent_send").text).toBe("谢谢你！");
@@ -198,8 +245,8 @@ describe("盒仔玥玥接入正式应用", () => {
     await mount();
     const panel = await openAgent();
 
-    await type(input(".agent-compose input"), "看看今天的安排");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await type(input(".yue-compose textarea"), "看看今天的安排");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
 
     expect(panel.querySelector(".agent-reply-source")?.textContent).toBe("本地规则 · 模型不可用");
     expect(panel.querySelector(".agent-message-assistant .agent-bubble")?.textContent).toContain("连接超时");
@@ -211,12 +258,14 @@ describe("盒仔玥玥接入正式应用", () => {
     await mount();
     const panel = await openAgent();
 
-    await type(input(".agent-compose input"), "帮我总结今天");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
-    await emit("agent-progress", { step: "delta", text: "今天有" });
+    await type(input(".yue-compose textarea"), "帮我总结今天");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
+    await emit("agent-progress", { requestId: "stale", step: "delta", text: "过期内容" });
+    expect(panel.querySelector(".agent-streaming")).toBeNull();
+    await emit("agent-progress", { requestId: argsOf("agent_send").requestId, step: "delta", text: "今天有" });
     expect(panel.querySelector(".agent-state-line")?.textContent).toContain("正在回复");
     expect(panel.querySelector(".agent-streaming")?.textContent).toContain("今天有");
-    await emit("agent-progress", { step: "delta", text: " 3 项任务" });
+    await emit("agent-progress", { requestId: argsOf("agent_send").requestId, step: "delta", text: " 3 项任务" });
     expect(panel.querySelector(".agent-streaming")?.textContent).toContain("今天有 3 项任务");
 
     await act(async () => {
@@ -231,6 +280,7 @@ describe("盒仔玥玥接入正式应用", () => {
     await settle();
     expect(panel.querySelector(".agent-streaming")).toBeNull();
     expect(panel.querySelector(".agent-body")?.textContent).toContain("今天有 3 项任务，下一项 08:30 执行。");
+    await press(panel.querySelector<HTMLButtonElement>('[aria-label="更多选项"]'), "更多选项");
     expect(panel.querySelector(".agent-quota")?.textContent).toContain("云端今日剩余 41 / 300 次");
   });
 
@@ -271,8 +321,8 @@ describe("盒仔玥玥接入正式应用", () => {
     await mount();
     const panel = await openAgent();
 
-    await type(input(".agent-compose input"), "创建一个刷步任务");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await type(input(".yue-compose textarea"), "创建一个刷步任务");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
     const card = panel.querySelector(".agent-plan-card");
     expect(card?.getAttribute("data-phase")).toBe("open");
     expect(card?.textContent).toContain("秒内有效");
@@ -284,22 +334,25 @@ describe("盒仔玥玥接入正式应用", () => {
     expect(panel.querySelector(".agent-plan-card")?.getAttribute("data-phase")).toBe("expired");
     expect(panel.querySelector(".agent-plan-card")?.textContent).toContain("计划已过期");
     expect(panel.querySelector(".agent-plan-card")?.querySelector(".agent-plan-actions")).toBeNull();
-    expect(panel.querySelector(".agent-state-line")?.textContent).toContain("计划已过期");
     expect(host.querySelector(".pet-stage")?.getAttribute("data-state")).not.toBe("waitConfirm");
   });
 
-  it("确认执行中遮罩和 Esc 都关不掉面板，结果回来后可以正常关闭", async () => {
+  it("确认执行中不能从旧消息、设置、遮罩和 Esc 关闭面板，结果回来后可以正常关闭", async () => {
     let finish!: (turn: AgentTurn) => void;
-    backend.aiTurn = { mode: "local", outcome: "awaiting_confirm", reply: "计划已整理好，请确认。", plan };
     backend.aiConfirm = new Promise<AgentTurn>((resolve) => { finish = resolve; });
     await mount();
     const panel = await openAgent();
-
-    await type(input(".agent-compose input"), "创建一个刷步任务");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await press(panel.querySelector<HTMLButtonElement>(".agent-prompts button"), "查看安排");
+    backend.aiTurn = { mode: "local", outcome: "awaiting_confirm", reply: "计划已整理好，请确认。", plan };
+    await type(input(".yue-compose textarea"), "创建一个刷步任务");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
     await press([...panel.querySelectorAll<HTMLButtonElement>(".agent-plan-card button")].find((b) => b.textContent?.includes("确认并启用")), "确认并启用");
     expect(calls("agent_confirm")).toHaveLength(1);
 
+    expect(panel.querySelector<HTMLButtonElement>('.yue-row [aria-label^="打开任务"]')?.disabled).toBe(true);
+    await press(panel.querySelector<HTMLButtonElement>('[aria-label="更多选项"]'), "更多选项");
+    expect([...panel.querySelectorAll<HTMLButtonElement>(".yue-options button")].find(b => b.textContent === "模型设置")?.disabled).toBe(true);
+    await press(panel.querySelector<HTMLButtonElement>('[aria-label="更多选项"]'), "收起选项");
     await act(async () => { host.querySelector<HTMLElement>(".agent-overlay")!.click(); });
     await settle();
     expect(host.querySelector(".agent-panel")).not.toBeNull();
@@ -335,8 +388,8 @@ describe("盒仔玥玥接入正式应用", () => {
     };
     await mount();
     const panel = await openAgent();
-    await type(input(".agent-compose input"), "看看今天的执行安排");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await type(input(".yue-compose textarea"), "看看今天的执行安排");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
     expect(host.querySelector(".pet-stage")?.getAttribute("data-state")).toBe("concern");
 
     await press(panel.querySelector<HTMLButtonElement>('button[aria-label="关闭盒仔玥玥"]'), "关闭");
@@ -360,9 +413,9 @@ describe("盒仔玥玥接入正式应用", () => {
     backend.aiTurn = { mode: "local", outcome: "awaiting_confirm", reply: "计划已整理好，请确认。", plan: updatePlan };
     await mount();
     const panel = await openAgent();
-    await type(input(".agent-compose input"), "把刷步改到 10 点");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
-    await press([...panel.querySelectorAll<HTMLButtonElement>(".agent-plan-card button")].find((b) => b.textContent?.includes("确认修改")), "确认修改");
+    await type(input(".yue-compose textarea"), "把刷步改到 10 点");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
+    await press([...panel.querySelectorAll<HTMLButtonElement>(".agent-plan-card button")].find((b) => b.textContent?.includes("保存修改")), "保存修改");
 
     const undoButton = [...panel.querySelectorAll<HTMLButtonElement>(".agent-undo button")].find((b) => b.textContent?.includes("撤销这次修改"));
     expect(undoButton).toBeDefined();
@@ -375,9 +428,9 @@ describe("盒仔玥玥接入正式应用", () => {
     const undoCard = cards[cards.length - 1];
     expect(undoCard.textContent).toContain("撤销对「刷步」的上一次修改");
 
-    await press([...undoCard.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("确认修改")), "确认修改");
+    await press([...undoCard.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("确认撤销")), "确认撤销");
     // 只有正常修改留下撤销按钮；撤销计划本身成功不再冒出新的撤销入口
-    expect(panel.querySelectorAll(".agent-undo button")).toHaveLength(1);
+    expect(panel.querySelectorAll(".agent-undo button")).toHaveLength(0);
   });
 
   it("修改计划卡可编辑现有任务字段并重新预览", async () => {
@@ -396,9 +449,10 @@ describe("盒仔玥玥接入正式应用", () => {
     backend.aiPreview = { ...updatePlan, editable: { ...updatePlan.editable!, times: ["10:30"] } };
     await mount();
     const panel = await openAgent();
-    await type(input(".agent-compose input"), "把刷步改到 10 点");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await type(input(".yue-compose textarea"), "把刷步改到 10 点");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
 
+    await press(panel.querySelector<HTMLButtonElement>(".yue-diff button"), "编辑计划");
     const timeInput = panel.querySelector<HTMLInputElement>('.agent-plan-card input[aria-label="执行时间 1"]')!;
     expect(timeInput.value).toBe("10:00");
     await type(timeInput, "10:30");
@@ -406,14 +460,14 @@ describe("盒仔玥玥接入正式应用", () => {
     expect(argsOf("agent_preview").args).toMatchObject({ taskRef: "刷步", taskId: zepp.id, times: ["10:30"] });
   });
 
-  it("执行记录结果行可以直达并定位日志详情", async () => {
+  it.each(["run.list", "task.get"])("%s 中的执行记录可以直达并定位日志详情", async tool => {
     backend.logs = [{
       id: "run-ai-result", time: "09:00", trigger: "手动", task_id: zepp.id, task_name: zepp.name,
       results: [], success: 1, failed: 0,
     }];
     backend.aiTurn = {
       mode: "local", outcome: "answered", reply: "最近执行记录如下。", results: [{
-        tool: "run.list", title: "最近执行记录", fetchedAt: "09:01", rows: [{
+        tool, title: "最近执行记录", fetchedAt: "09:01", rows: [{
           id: "run-ai-result", title: "刷步任务 · 主账号成功", subtitle: "09:00 · 手动", value: "成功 1 · 失败 0",
           action: { page: "logs", id: "run-ai-result" },
         }],
@@ -421,8 +475,12 @@ describe("盒仔玥玥接入正式应用", () => {
     };
     await mount();
     const panel = await openAgent();
-    await type(input(".agent-compose input"), "看看最近执行记录");
-    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+    await type(input(".yue-compose textarea"), "看看最近执行记录");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
+    await press(panel.querySelector<HTMLButtonElement>('[aria-label="围绕这条记录提问"]'), "选中记录");
+    await type(input(".yue-compose textarea"), "这次发生了什么？");
+    await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
+    expect(argsOf("agent_send", 1).selection).toEqual({ runId: "run-ai-result" });
     await press(panel.querySelector<HTMLButtonElement>(".agent-task-row"), "查看执行记录");
 
     expect(host.querySelector("#view-logs")?.hasAttribute("hidden")).toBe(false);

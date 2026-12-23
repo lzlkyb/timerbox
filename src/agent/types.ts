@@ -1,4 +1,4 @@
-import type { AgentPlan, AgentPage, AgentRuntimeClient, AgentStep, AgentTurn } from "../api/agent";
+import type { AgentPlan, AgentRequest, AgentRuntimeClient, AgentStep, AgentTurn } from "../api/agent";
 
 /**
  * 会话面板和计划卡认的运行时形状。
@@ -10,7 +10,7 @@ export type PlanLike = Omit<AgentPlan, "tool" | "args"> & { tool: string; args: 
 export type TurnLike = Omit<AgentTurn, "plan"> & { plan?: PlanLike };
 
 export interface RuntimeLike {
-  send(input: { sessionId: string; text: string; page: AgentPage }): Promise<TurnLike>;
+  send(input: AgentRequest): Promise<TurnLike>;
   stop?: AgentRuntimeClient["stop"];
   preview: (planId: string, args: Parameters<AgentRuntimeClient["preview"]>[1]) => Promise<PlanLike>;
   confirm: (planId: string, onProgress?: (steps: AgentStep[]) => void, tool?: string) => Promise<TurnLike>;

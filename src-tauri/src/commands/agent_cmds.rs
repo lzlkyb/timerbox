@@ -80,19 +80,35 @@ pub async fn agent_test_connection(app: AppHandle) -> Result<settings::AiTestRes
     .map_err(|e| e.to_string())
 }
 
+#[derive(Clone, serde::Serialize)]
+struct RequestProgress<'a> {
+    #[serde(rename = "requestId")]
+    request_id: Option<&'a str>,
+    #[serde(flatten)]
+    step: AgentProgress,
+}
+
 #[tauri::command]
 pub async fn agent_send(
     app: AppHandle,
     session_id: String,
     text: String,
     page: Option<String>,
+    selection: Option<runtime::Selection>,
+    request_id: Option<String>,
 ) -> Result<AgentTurn, String> {
     let emitter = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let progress = move |step: AgentProgress| {
             // 界面没开或已经关了，发不出去也不影响这一轮
-            let _ = emitter.emit(AGENT_PROGRESS_EVENT, &step);
+            let _ = emitter.emit(
+                AGENT_PROGRESS_EVENT,
+                RequestProgress {
+                    request_id: request_id.as_deref(),
+                    step,
+                },
+            );
         };
         runtime::send_with(
             &state,
@@ -100,6 +116,7 @@ pub async fn agent_send(
             &session_id,
             &text,
             page.as_deref().unwrap_or("plan"),
+            selection,
             &progress,
         )
     })
@@ -149,7 +166,13 @@ pub async fn agent_confirm(app: AppHandle, plan_id: String) -> Result<AgentTurn,
             },
             &runner,
             &|step| {
-                let _ = runner.emit(AGENT_PROGRESS_EVENT, &step);
+                let _ = runner.emit(
+                    AGENT_PROGRESS_EVENT,
+                    RequestProgress {
+                        request_id: Some(&plan_id),
+                        step,
+                    },
+                );
             },
         )
     })

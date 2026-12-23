@@ -68,6 +68,8 @@ pub struct Snapshot {
     /// 与 `accounts` 一一对应的真实 id。只在后端把别名换回 id，不进模型上下文
     account_ids: Vec<String>,
     pub tasks: Vec<TaskView>,
+    pub selected_id: Option<String>,
+    pub selected_run: Option<RunView>,
 }
 
 impl Snapshot {
@@ -201,6 +203,8 @@ pub fn build(
         account_ids: cfg.accounts.iter().map(|a| a.id.clone()).collect(),
         accounts,
         tasks,
+        selected_id: None,
+        selected_run: None,
     }
 }
 

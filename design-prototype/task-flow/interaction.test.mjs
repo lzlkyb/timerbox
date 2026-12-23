@@ -14,7 +14,7 @@ async function until(check, what, timeout = 5000) {
     await pause(30);
   }
 }
-async function start(saved, { clock = false, plan = false } = {}) {
+async function start(saved, { clock = false, plan = false, spots } = {}) {
   const errors = [];
   const console = new VirtualConsole();
   console.on('jsdomError', e => { if (e.type !== 'css-parsing') errors.push(e.message); });
@@ -31,6 +31,7 @@ async function start(saved, { clock = false, plan = false } = {}) {
       w.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms > 20000 ? 40 : ms, ...args);
       w.__advance = ms => { extra += ms; };
     }
+    if (spots) w.localStorage.setItem('timerbox.pet.spot.v1', JSON.stringify(spots));
     if (saved) w.localStorage.setItem(plan ? 'timerbox.design.plan-ui.v1' : 'timerbox.design.current-ui.v1', saved);
   }});
   await pause(60);
@@ -111,6 +112,38 @@ test('pet stage keeps the character in fixed layers and only the frame layer ani
   } finally { t.close(); }
 });
 
+test('a saved position over a task can be reset without changing tasks', async () => {
+  const t = await start(null, { spots: { plan: { x: 450, y: 340 } } });
+  try {
+    assert.ok(stage(t).classList.contains('is-floating'));
+    const before = t.saved();
+    t.d.querySelector('[aria-label="设置"]').click();
+    await until(() => t.d.querySelector('.settings-directory-item[aria-label="盒仔玥玥"]'), 'pet settings');
+    t.d.querySelector('.settings-directory-item[aria-label="盒仔玥玥"]').click();
+    await until(() => t.d.querySelector('[data-setting-id="position"]'), 'position controls');
+    await t.click('恢复默认位置');
+    await t.click('返回工作区');
+    await until(() => stage(t)?.classList.contains('is-anchored'), 'plan anchor');
+    assert.deepEqual(t.saved(), before);
+  } finally { t.close(); }
+});
+
+test('tilting replaces the whole silhouette and returns to the neutral frame', async () => {
+  const t = await start();
+  try {
+    const art = stage(t).querySelector('.yue-art');
+    const base = art.style.backgroundImage;
+    await pause(120);
+    stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseenter'));
+    await until(() => art.dataset.tilt === '1', 'head tilt');
+    assert.ok(!art.querySelector('.yue-layer'), 'no second head over the idle outline');
+    assert.ok(art.style.backgroundImage !== base);
+    stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseleave'));
+    await until(() => art.dataset.tilt === '0', 'neutral pose');
+    assert.ok(art.style.backgroundImage === base);
+  } finally { t.close(); }
+});
+
 test('approaching the stage plays one greeting and busy states ignore it', async () => {
   const t = await start();
   try {
@@ -120,7 +153,7 @@ test('approaching the stage plays one greeting and busy states ignore it', async
     await until(() => petState(t)[1] === "idle", "greeting to settle");
     assert.equal(petState(t)[1], 'idle');
     await openPanel(t);
-    await openPrompt(t, '创建一个新任务');
+    await openPrompt(t, '创建刷步任务');
     await until(() => lastPlan(t), 'the plan card');
     await say(t, '每天早上 9 点给主账号刷步');
     assert.deepEqual(petState(t), ['waitConfirm', 'waitConfirm']);
@@ -129,14 +162,13 @@ test('approaching the stage plays one greeting and busy states ignore it', async
   } finally { t.close(); }
 });
 
-test('clicking the stage greets first and then opens the conversation', async () => {
+test('clicking the stage focuses immediately without triggering listening', async () => {
   const t = await start();
   try {
     stage(t).click(); await pause(80);
-    assert.ok(panel(t) === null);
-    await until(() => petState(t)[1] === 'greet', 'the approach greeting');
-    await until(() => panel(t), 'the conversation to open');
-    await until(() => t.d.querySelector('.agent-live')?.textContent === '正在听', 'the pet to listen once the input is focused');
+    assert.ok(panel(t) && t.d.activeElement === askInput(t));
+    assert.equal(petState(t)[0], 'idle');
+    assert.equal(askInput(t).tagName, 'TEXTAREA');
     assert.ok(t.d.querySelector('.agent-mark-sprite').style.backgroundImage.startsWith('url("data:image/png;base64,'));
   } finally { t.close(); }
 });
@@ -158,16 +190,27 @@ test('the stage sleeps after three quiet minutes and wakes with a stretch', asyn
 
 // ---------- 会话时间线 ----------
 
-test('conversation opens with the current page, safe capability copy and three starting points', async () => {
+test('conversation opens with the current page, safe capability copy and two starting points', async () => {
   const t = await start();
   try {
     await openPanel(t);
-    assert.match(text(t, '.agent-context'), /正在查看：任务计划/);
-    assert.match(text(t, '.agent-body'), /密码、令牌和完整日志不会发送/);
-    assert.equal(t.d.querySelectorAll('.agent-prompts button').length, 3);
+    assert.match(text(t, '.yue-context'), /任务计划/);
+    assert.equal(t.d.querySelectorAll('.agent-prompts button').length, 2);
+    t.d.querySelector('[aria-label="更多选项"]').click(); await pause(25);
+    assert.match(text(t, '.yue-options'), /密码、令牌和完整日志不会发送/);
     assert.match(text(t, '.agent-compose-meta'), /演示数据/);
+    await t.click('主动提醒');
     await t.click('模型设置');
-    assert.match(text(t, '.prototype-toast'), /AI 管家/);
+    assert.equal(t.d.activeElement?.dataset.settingId, 'model');
+    const reminders = t.d.querySelector('[aria-label="主动提醒"]');
+    assert.equal(reminders.getAttribute('aria-checked'), 'true');
+    reminders.click(); await pause(25);
+    await t.click('返回工作区'); await openPanel(t);
+    t.d.querySelector('[aria-label="更多选项"]').click(); await pause(25);
+    assert.equal(t.d.querySelector('.yue-options button[aria-pressed]:nth-of-type(2)').getAttribute('aria-pressed'), 'false');
+    await say(t, '帮我创建一个新任务');
+    assert.match(reply(t), /哪种任务/);
+    assert.equal(lastPlan(t), undefined);
   } finally { t.close(); }
 });
 
@@ -175,16 +218,18 @@ test('a plain question goes through listening and thinking and comes back as an 
   const t = await start();
   try {
     await openPanel(t);
-    assert.equal(petState(t)[0], 'listening', 'the input is focused when the conversation opens');
+    assert.ok(t.d.activeElement === askInput(t));
+    assert.equal(petState(t)[0], 'idle');
     askInput(t).focus();
     await t.input(askInput(t), '你能做什么');
     assert.equal(petState(t)[0], 'listening');
     t.d.querySelector('[aria-label="发送消息"]').click();
     await until(() => t.d.querySelector('.agent-state-bar.is-working'), 'the working state bar');
-    assert.equal(petState(t)[0], 'thinking');
+    assert.notEqual(petState(t)[0], 'thinking');
+    await until(() => petState(t)[0] === 'thinking', 'delayed thinking pose');
     await until(() => reply(t).includes('查今天的安排'), 'the answer');
     assert.equal(cards(t, '.agent-result-card, .agent-plan-card').length, 0);
-    assert.match(text(t, '.agent-followup'), /还要继续处理吗/);
+    assert.equal(cards(t, '.agent-followup').length, 0);
     assert.doesNotMatch(text(t, '.agent-state-line'), /正在理解/);
     await until(() => petState(t)[0] === 'idle', 'the pet to settle after speaking');
   } finally { t.close(); }
@@ -207,8 +252,8 @@ test('querying the schedule returns a result card that locates tasks and keeps t
     await openPanel(t);
     await openPrompt(t, '查看今天的安排');
     await until(() => cards(t, '.agent-task-row').length === 3, 'three task rows');
-    assert.match(text(t, '.agent-result-card .agent-card-label'), /今天的执行安排/);
-    assert.match(reply(t), /今天有 3 项启用任务/);
+    assert.match(text(t, '.agent-result-card .agent-card-label'), /执行安排/);
+    assert.match(reply(t), /共 3 项启用任务/);
     const names = cards(t, '.agent-task-row strong').map(node => node.textContent);
     assert.deepEqual(names.sort(), ['AgentRouter · 每日核验', '每日刷步 · 主号', '每日刷步 · 备用号'].sort());
     assert.equal(t.saved(), null);
@@ -217,10 +262,12 @@ test('querying the schedule returns a result card that locates tasks and keeps t
     assert.ok([...lastTurn(t).querySelectorAll('.agent-task-row')].some(node => /备用号/.test(node.textContent)));
     assert.match(reply(t), /下一次在/);
     assert.match(text(t, '.agent-body'), /看看今天的执行安排/);
-    assert.match(text(t, '.agent-body'), /今天有 3 项启用任务/);
+    assert.match(text(t, '.agent-body'), /共 3 项启用任务/);
     // 从结果卡定位到任务
     const row = cards(t, '.agent-task-row').find(node => /主号/.test(node.textContent));
     row.click(); await pause(40);
+    assert.match(text(t, '.yue-context'), /主号/);
+    row.nextElementSibling.click(); await pause(40);
     assert.ok(panel(t) === null);
     assert.equal(t.d.querySelector('.plan-drawer .drawer-name')?.value, '每日刷步 · 主号');
   } finally { t.close(); }
@@ -230,14 +277,14 @@ test('recent runs come back as a card; real failures add a recovery entry and th
   const t = await start();
   try {
     await openPanel(t);
-    await openPrompt(t, '检查运行记录');
+    await say(t, '检查运行记录');
     await until(() => text(t, '.agent-result-card') && !text(t, '.agent-state-line').includes('正在理解'), 'the run list');
     assert.match(text(t, '.agent-result-card .agent-card-label'), /最近的执行记录/);
     assert.ok(cards(t, '.agent-fact').some(node => /2 天后到期/.test(node.textContent)));
     assert.equal(cards(t, '.agent-alert-card').length, 0);
     assert.doesNotMatch(reply(t), /没有成功/);
 
-    await say(t, '立即执行，演示失败');
+    await say(t, '立即执行主号，演示失败');
     await until(() => lastPlan(t), 'the run plan');
     assert.match(lastPlan(t).textContent, /演示失败/);
     await confirm(t, '确认执行');
@@ -261,7 +308,7 @@ test('creating a task asks for what is missing and later answers refill the same
   const t = await start();
   try {
     await openPanel(t);
-    await openPrompt(t, '创建一个新任务');
+    await openPrompt(t, '创建刷步任务');
     await until(() => lastPlan(t), 'the plan card');
     assert.match(lastPlan(t).textContent, /还缺：执行时间、账号/);
     assert.equal(lastPlan(t).querySelector('.agent-plan-actions .btn-primary').disabled, true);
@@ -272,8 +319,7 @@ test('creating a task asks for what is missing and later answers refill the same
     const timeField = () => lastPlan(t).querySelector('[aria-label^="执行时间"]');
     await until(() => timeField().value === '09:00', 'the time to be filled into the card');
     assert.match(lastPlan(t).textContent, /还缺：账号/);
-    // 玥玥先把问题说完（播报），然后听你回答；这时不是在等确认
-    await until(() => petState(t)[0] === 'listening', 'the pet to listen for the missing field');
+    await until(() => petState(t)[0] === 'idle', 'wait quietly until the next input');
     await say(t, '用备用账号');
     assert.equal(cards(t, '.agent-plan-card').length, 1);
     const accountField = () => lastPlan(t).querySelector('input[aria-label^="备用账号"]');
@@ -288,7 +334,7 @@ test('editing fields on the plan card re-validates and records the field as the 
   const t = await start();
   try {
     await openPanel(t);
-    await openPrompt(t, '创建一个新任务');
+    await openPrompt(t, '创建刷步任务');
     await until(() => lastPlan(t), 'the plan card');
     await say(t, '工作日早上 9 点给主账号刷步');
     const card = () => lastPlan(t);
@@ -321,7 +367,7 @@ test('confirming a plan shows progress and only celebrates after the saved task 
   const t = await start();
   try {
     await openPanel(t);
-    await openPrompt(t, '创建一个新任务');
+    await openPrompt(t, '创建刷步任务');
     await until(() => lastPlan(t), 'the plan card');
     await say(t, '工作日早上 9 点给主账号刷步');
     await t.click('确认并启用', lastPlan(t));
@@ -335,7 +381,7 @@ test('confirming a plan shows progress and only celebrates after the saved task 
     assert.match(text(t, '.agent-result-card'), /已重新读取/);
     assert.match(text(t, '.agent-result-card'), /已启用/);
     assert.equal(petState(t)[0], 'success');
-    assert.equal(t.d.querySelector('.agent-live').textContent, '完成啦');
+    assert.equal(t.d.querySelector('.yue-face .yue-art').dataset.act, 'success');
     assert.match(text(t, '.agent-state-line'), /已完成 · 结果已核对/);
     const task = t.saved().at(-1);
     assert.equal(task.kind, 'zepp-step'); assert.equal(task.account_id, 'acc-1'); assert.equal(task.enabled, true);
@@ -349,7 +395,7 @@ test('cancelling a plan saves nothing and releases the pet from waiting', async 
   const t = await start();
   try {
     await openPanel(t);
-    await openPrompt(t, '创建一个新任务');
+    await openPrompt(t, '创建刷步任务');
     await until(() => lastPlan(t), 'the plan card');
     await say(t, '每天早上 9 点给主账号刷步');
     await t.click('先不创建', lastPlan(t));
@@ -397,31 +443,114 @@ test('changing a task previews before and after, applies on confirm, and can be 
     await say(t, '把主号的刷步任务 8 点半改成 10 点');
     await until(() => lastPlan(t), 'the change plan');
     assert.match(lastPlan(t).textContent, /修改计划/);
-    assert.deepEqual([...lastPlan(t).querySelectorAll('[aria-label^="执行时间"]')].map(input => input.value), ['10:00', '12:39', '22:49']);
+    assert.equal(lastPlan(t).querySelector('[data-field=times] b').textContent, '10:00');
+    assert.match(lastPlan(t).textContent, /12:39 \/ 22:49 保持不变/);
     assert.match(lastPlan(t).textContent, /可撤销/);
     assert.equal(t.saved(), null);
-    await confirm(t, '确认修改');
+    await confirm(t, '保存修改');
     assert.equal(lastPlan(t).dataset.phase, 'succeeded');
     assert.deepEqual(t.saved()[0].schedule.times, ['10:00', '12:39', '22:49']);
     assert.match(text(t, '.agent-result-card'), /修改结果/);
     await t.click('撤销这次修改');
     await until(() => cards(t, '.agent-plan-card').length === 2, 'the undo plan');
-    assert.deepEqual([...lastPlan(t).querySelectorAll('[aria-label^="执行时间"]')].map(input => input.value), ['08:30', '12:39', '22:49']);
-    await confirm(t, '确认修改');
+    assert.equal(lastPlan(t).querySelector('[data-field=times] b').textContent, '08:30');
+    await confirm(t, '确认撤销');
     assert.deepEqual(t.saved()[0].schedule.times, ['08:30', '12:39', '22:49']);
     // 配置切换：预览变更、确认，再切回去
     await say(t, '把晚间刷步切到云端执行');
     await until(() => cards(t, '.agent-plan-card').length === 3, 'the cloud plan');
-    assert.match(lastPlan(t).textContent, /执行位置云端/);
+    assert.match(lastPlan(t).textContent, /执行位置本机云端/);
     assert.match(lastPlan(t).textContent, /暂停/);
     assert.equal(t.saved().find(task => task.name === '晚间刷步').cloud, false);
-    await confirm(t, '确认修改');
+    await confirm(t, '保存修改');
     assert.equal(t.saved().find(task => task.name === '晚间刷步').cloud, true);
     assert.equal(t.saved().find(task => task.name === '晚间刷步').enabled, false);
     await say(t, '把晚间刷步切回本机执行');
     await until(() => cards(t, '.agent-plan-card').length === 4, 'the switch back');
-    await confirm(t, '确认修改');
+    await confirm(t, '保存修改');
     assert.equal(t.saved().find(task => task.name === '晚间刷步').cloud, false);
+  } finally { t.close(); }
+});
+
+test('a correction keeps the chosen slot, weekdays and plan id until confirmed once', async () => {
+  const t = await start();
+  try {
+    await openPanel(t);
+    await say(t, '改成晚上八点，周末不跑');
+    assert.equal(lastPlan(t), undefined);
+    cards(t, '.agent-task-row').find(row => row.textContent.includes('主号')).click();
+    await until(() => cards(t, '.yue-choices button').length === 3, 'a choice of time');
+    await say(t, '22:49');
+    const id = lastPlan(t).dataset.id;
+    assert.match(lastPlan(t).textContent, /20:00/);
+    await say(t, '还是八点半吧');
+    assert.equal(lastPlan(t).dataset.id, id);
+    assert.equal(cards(t, '.yue-plan').length, 1);
+    assert.match(lastPlan(t).textContent, /20:30/);
+    assert.match(lastPlan(t).textContent, /工作日/);
+    await say(t, '谢谢');
+    assert.equal(lastPlan(t).dataset.phase, 'open');
+    assert.equal(t.saved(), null);
+    const save = lastPlan(t).querySelector('.btn-primary');
+    save.click(); save.click(); await pause(30);
+    assert.equal(lastPlan(t).dataset.phase, 'running');
+    t.d.querySelector('[aria-label="关闭盒仔玥玥"]').click(); await pause(40);
+    assert.ok(!panel(t));
+    await until(() => t.saved(), 'the save to finish while collapsed');
+    await openPanel(t);
+    await until(() => lastPlan(t).dataset.phase === 'succeeded', 'a single verified receipt');
+    assert.deepEqual(t.saved()[0].schedule, { times: ['08:30', '12:39', '20:30'], weekdays: [1,2,3,4,5], jitter_mins: 10 });
+    assert.equal(cards(t, '.yue-plan').length, 1);
+  } finally { t.close(); }
+});
+
+test('restoring the original slot clears the obsolete draft', async () => {
+  const t = await start();
+  try {
+    await openPanel(t);
+    await say(t, '把主号的 08:30 改成 10:00');
+    await say(t, '还是 08:30');
+    assert.match(reply(t), /无需保存/);
+    assert.equal(cards(t, '.yue-plan .btn-primary').length, 0);
+    assert.equal(t.saved(), null);
+  } finally { t.close(); }
+});
+
+for (const scenario of ['failure', 'unknown']) test('update receipt separates non-writes from unverified writes: ' + scenario, async () => {
+  const t = await start();
+  try {
+    await openPanel(t);
+    t.d.querySelector('[aria-label="更多选项"]').click(); await pause(25);
+    await t.change(t.d.querySelector('.yue-options select'), scenario);
+    await say(t, '把主号的 08:30 改成 10:00');
+    await confirm(t, '保存修改');
+    assert.equal(lastPlan(t).dataset.phase, scenario === 'failure' ? 'failed' : 'uncertain');
+    assert.match(lastPlan(t).textContent, scenario === 'failure' ? /原计划没有改变/ : /结果待核对/);
+    assert.doesNotMatch(lastPlan(t).textContent, /已核对|撤销这次修改|保存修改/);
+    assert.equal(t.saved()?.[0].schedule.times[0], scenario === 'failure' ? undefined : '10:00');
+    assert.equal(petState(t)[0], 'concern');
+  } finally { t.close(); }
+});
+
+test('composition and Shift+Enter do not send, stopping preserves the next draft', async () => {
+  const t = await start();
+  try {
+    await openPanel(t);
+    const w = t.dom.window, input = askInput(t);
+    const enter = props => input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...props }));
+    await t.input(input, '今天还有什么？');
+    input.dispatchEvent(new w.CompositionEvent('compositionstart', { bubbles: true }));
+    enter();
+    input.dispatchEvent(new w.CompositionEvent('compositionend', { bubbles: true }));
+    enter({ shiftKey: true }); await pause(30);
+    assert.equal(cards(t, '.agent-turn').length, 0);
+    enter(); await pause(30);
+    await t.input(input, '先写下一条');
+    t.d.querySelector('[aria-label="停下这一轮"]').click();
+    await until(() => reply(t).includes('已停止'), 'cancellation');
+    assert.equal(input.value, '先写下一条');
+    assert.equal(cards(t, '.agent-turn').length, 1);
+    assert.equal(cards(t, '.agent-result-card').length, 0);
   } finally { t.close(); }
 });
 
@@ -431,7 +560,7 @@ test('escape closes the conversation and gives focus back to the character', asy
     // 像键盘用户那样：焦点在角色上，按回车打开
     stage(t).focus(); stage(t).click();
     await until(() => panel(t), 'the conversation to open');
-    await until(() => petState(t)[0] === 'listening', 'the pet to listen');
+    assert.ok(t.d.activeElement === askInput(t));
     t.d.defaultView.dispatchEvent(new t.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await until(() => panel(t) === null, 'the conversation to close');
     // 比较结果是布尔值：让断言去打印两个 DOM 元素会把整页内容都摊开
@@ -446,8 +575,8 @@ test('a create request that happens to contain the word execute is not treated a
     await openPanel(t);
     await say(t, '创建一个每天 9 点执行的任务，给主账号刷步');
     await until(() => lastPlan(t), 'the plan card');
-    assert.match(lastPlan(t).textContent, /task\.create/);
-    assert.doesNotMatch(lastPlan(t).textContent, /task\.run/);
+    assert.equal(lastPlan(t).getAttribute('data-tool'), 'task.create');
+    assert.match(lastPlan(t).textContent, /确认并启用/);
   } finally { t.close(); }
 });
 
@@ -473,8 +602,8 @@ test('real app shell and create modal retain current component structure', async
   const t = await start();
   try {
     assert.equal(t.d.querySelectorAll('.task-head').length, 4);
-    assert.deepEqual([...t.d.querySelectorAll('.workspace-nav button')].map(b => b.textContent.trim()), ['计划','账号','执行日志','设置']);
-    assert.equal(t.d.querySelector('.cloud-entry')?.textContent.trim(), '云端');
+    assert.deepEqual([...t.d.querySelectorAll('.sidebar-nav[aria-label="主导航"] button span')].map(b => b.textContent.trim()), ['计划','账号','执行日志','云端']);
+    assert.ok(t.d.querySelector('.sidebar-bottom button[aria-label="设置"]'));
     assert.equal(t.d.querySelectorAll('#view-plan .upgrade-summary').length, 0);
     assert.equal(t.d.querySelector('.task-filter button[aria-pressed="true"]').getAttribute('data-count'), '4');
     assert.equal(t.d.querySelector('.task-filter button.has-attention'), null);
@@ -493,17 +622,19 @@ test('plan proposal consolidates nearby timeline times while preserving brand an
   try {
     const markers = [...t.d.querySelectorAll('.day-slot-branded')];
     assert.equal(markers.length, 5, 'nearby scheduled times share one readable marker');
-    assert.equal(t.d.querySelectorAll('.day-slot-brand').length, 9, 'markers show at most two real software logos');
+    assert.equal(t.d.querySelectorAll('.day-slot-brand').length, markers.length, 'each time group uses one logo and a count');
     assert.equal(t.d.querySelector('.day-plot-brands')?.getAttribute('aria-label'), '今日计划时点，不含随机延迟和重试');
     const nearbyTimes = markers.find(marker => marker.getAttribute('aria-label')?.startsWith('08:00–08:30'));
     assert.ok(nearbyTimes, 'the grouped marker explains its represented time range');
-    assert.equal(nearbyTimes.querySelectorAll('.day-slot-brand').length, 2);
+    assert.equal(nearbyTimes.querySelectorAll('.day-slot-brand').length, 1);
     const busyWindow = markers.find(marker => marker.getAttribute('aria-label')?.startsWith('09:00，'));
     assert.ok(busyWindow);
-    assert.equal(busyWindow.querySelectorAll('.day-slot-brand').length, 2);
-    assert.equal(busyWindow.querySelector('.day-slot-more')?.textContent, '+2');
+    assert.equal(busyWindow.querySelectorAll('.day-slot-brand').length, 1);
+    assert.equal(busyWindow.querySelector('.day-slot-more')?.textContent, '+3');
     nearbyTimes.click(); await pause(50);
     assert.equal(t.d.querySelector('.plan-drawer h2')?.textContent, '今日时间表');
+    assert.equal(t.d.querySelectorAll('.plan-drawer .agenda-row').length, 4);
+    await t.click('显示全天计划');
     assert.equal(t.d.querySelectorAll('.plan-drawer .agenda-row').length, 15);
     t.d.querySelector('.plan-drawer button[aria-label="关闭"]').click(); await pause(30);
     const single = markers.find(marker => marker.getAttribute('aria-label')?.startsWith('06:30'));
@@ -517,25 +648,105 @@ test('upgrade destinations, settings feedback and demo admin flows are reachable
   const t = await start();
   try {
     await t.click('会员');
-    assert.match(t.d.querySelector('.upgrade-head h1').textContent, /会员中心/);
+    assert.equal(t.d.querySelector('.upgrade-head'), null, 'top-level pages should open directly on their content');
+    assert.match(t.d.querySelector('.upgrade-member h2').textContent, /免费版/);
     await t.click('套餐比较');
     assert.match(t.d.querySelector('.upgrade-panel').textContent, /本地任务/);
     await t.click('管理');
-    assert.match(t.d.querySelector('.upgrade-head h1').textContent, /管理工作台/);
+    assert.equal(t.d.querySelector('.upgrade-head'), null);
+    assert.ok(t.d.querySelector('.upgrade-tabs button[aria-pressed="true"]'));
     await t.click('订单与资金');
     await t.click('演示确认核对');
     assert.match(t.d.querySelector('.prototype-toast').textContent, /演示核对已完成/);
     await t.click('设置');
+    assert.equal(t.d.querySelector('.upgrade-head'), null, 'settings categories should show their content without a duplicate page header');
+    assert.equal(t.d.querySelector('.topbar-kicker'), null, 'settings mode hides the redundant shell page title');
+    assert.equal(t.d.querySelector('.sidebar-nav[aria-label="主导航"]'), null, 'settings mode replaces the workspace navigation');
+    assert.equal(t.d.querySelectorAll('.settings-directory-item').length, 5);
+    assert.ok(t.d.querySelector('[aria-label="返回工作区"]'));
+    assert.equal(t.d.querySelector('.settings-content').getAttribute('aria-label'), '应用与外观');
     const reduce = t.d.querySelector('[aria-label="减少动画"]');
     assert.equal(reduce.getAttribute('aria-checked'), 'false');
     reduce.click(); await pause(35);
     assert.equal(reduce.getAttribute('aria-checked'), 'true');
     assert.equal(t.d.documentElement.dataset.reduceMotion, 'true');
     assert.match(t.d.querySelector('.upgrade-saved').textContent, /已保存/);
-    await t.click('云端');
-    assert.match(t.d.querySelector('.upgrade-head h1').textContent, /云端中心/);
+    t.d.querySelector('.settings-directory button[aria-label="任务执行"]').click(); await pause(25);
+    assert.equal(t.d.querySelector('.settings-content').getAttribute('aria-label'), '任务执行');
+    assert.ok(t.d.querySelector('[aria-label="账号执行间隔"]'));
+    const settingsSearch = t.d.querySelector('[aria-label="搜索设置"]');
+    await t.input(settingsSearch, '免打扰');
+    assert.equal(t.d.querySelectorAll('.settings-search-result').length, 1);
+    t.d.querySelector('[aria-label="搜索结果：免打扰时段"]').click(); await pause(25);
+    assert.equal(t.d.querySelector('.settings-content').getAttribute('aria-label'), '盒仔玥玥');
+    assert.ok(t.d.querySelector('[data-setting-id="quiet"]'));
+    assert.equal(t.d.activeElement?.dataset.settingId, 'quiet', 'search moves keyboard focus to the matching setting');
+    assert.equal(t.d.querySelector('[data-setting-id="quiet"]').dataset.located, 'true');
+    t.d.querySelector('.sidebar-collapse').click(); await pause(25);
+    assert.ok(t.d.querySelector('.settings-search-collapsed'));
+    t.d.querySelector('.settings-search-collapsed').click(); await pause(25);
+    assert.ok(t.d.querySelector('.settings-search input'), 'collapsed settings search expands the directory');
+    await t.input(t.d.querySelector('.settings-search input'), '不存在的设置');
+    assert.ok(t.d.querySelector('.settings-search-empty'));
+    await t.click('返回工作区');
+    assert.equal(t.d.querySelector('.upgrade-tabs button[aria-pressed="true"]')?.textContent, '订单与资金', 'return restores the workspace page and section that were open before Settings');
+    t.d.querySelector('.sidebar-nav[aria-label="主导航"] button[aria-label="云端"]').click(); await pause(30);
+    assert.equal(t.d.querySelector('.upgrade-head'), null);
+    assert.ok(t.d.querySelector('.upgrade-connection'), 'cloud page starts with its connection content');
     await t.click('任务', t.d.querySelector('.upgrade-tabs'));
     assert.match(t.d.querySelector('.upgrade-page').textContent, /AgentRouter 云端入口保持隐藏/);
+  } finally { t.close(); }
+});
+
+test('sidebar shell collapse, theme and macOS window controls remain interactive', async () => {
+  const t = await start();
+  try {
+    const sidebarToggle = t.d.querySelector('.shell-topbar-left .sidebar-collapse');
+    assert.ok(sidebarToggle, 'sidebar toggle belongs in the main title bar like CC Bridge');
+    assert.equal(t.d.querySelector('.sidebar-brand .sidebar-collapse'), null, 'brand icon must not share the toggle hit area');
+    const themeToggle = t.d.querySelector('.shell-theme-toggle');
+    assert.ok(themeToggle, 'theme quick toggle belongs in the title bar');
+    assert.equal(t.d.querySelector('.sidebar-theme'), null);
+    assert.equal(themeToggle.getAttribute('aria-label'), '切换深色');
+    themeToggle.click(); await pause(25);
+    assert.equal(t.d.documentElement.dataset.theme, 'dark');
+    assert.equal(themeToggle.getAttribute('aria-label'), '切换浅色');
+    themeToggle.click(); await pause(25);
+    assert.equal(t.d.documentElement.dataset.theme, 'light');
+
+    const updateSlot = t.d.querySelector('.update-slot');
+    assert.ok(updateSlot, 'update entry stays beside Settings');
+    assert.ok(updateSlot.classList.contains('sidebar-update-badge'));
+    assert.ok(updateSlot.previousElementSibling?.classList.contains('sidebar-settings-row'));
+    assert.ok(updateSlot.previousElementSibling?.querySelector('.sidebar-settings-link'));
+    assert.equal(updateSlot.getAttribute('aria-label'), '发现新版本，查看更新');
+    updateSlot.click(); await pause(25);
+    assert.equal(updateSlot.getAttribute('aria-label'), '更新下载中，查看进度');
+    updateSlot.click(); await pause(25);
+    assert.equal(updateSlot.getAttribute('aria-label'), '更新已就绪，查看详情');
+    updateSlot.click(); await pause(25);
+    assert.equal(updateSlot.getAttribute('aria-label'), '检查软件更新');
+
+    sidebarToggle.click(); await pause(25);
+    assert.ok(t.d.querySelector('.app').classList.contains('sidebar-collapsed'));
+    assert.equal(sidebarToggle.getAttribute('aria-label'), '展开侧边栏');
+    assert.equal(sidebarToggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(t.d.querySelector('.app').dataset.platform, 'windows');
+    assert.ok(t.d.querySelector('.sidebar-settings-row .sidebar-settings-link'));
+    assert.ok(t.d.querySelector('.sidebar-update-badge'));
+    t.d.querySelector('[aria-label="切换 macOS 窗口预览"]').click(); await pause(25);
+    assert.equal(t.d.querySelector('.app').dataset.platform, 'mac');
+    assert.equal(t.d.querySelectorAll('.mac-traffic button').length, 3);
+    const styles = readFileSync(new URL('preview.css', import.meta.url), 'utf8');
+    assert.ok(styles.includes('.window-chrome-mac .mac-traffic { position:fixed; top:19px; left:14px; z-index:50; }'));
+    assert.equal(t.d.querySelectorAll('.sidebar-collapsed .mac-traffic button').length, 3);
+    t.d.querySelector('.sidebar-collapse').click(); await pause(25);
+    assert.ok(t.d.querySelector('.sidebar-expanded .sidebar-brand'));
+    t.d.querySelector('.traffic-zoom').click(); await pause(25);
+    assert.equal(t.d.querySelector('.app').dataset.windowMode, 'zoomed');
+    t.d.querySelector('.mac-fullscreen').click(); await pause(25);
+    assert.equal(t.d.querySelector('.app').dataset.windowMode, 'fullscreen');
+    t.d.querySelector('.sidebar-ai').click(); await until(() => panel(t), 'sidebar AI entry to open conversation');
   } finally { t.close(); }
 });
 
@@ -633,7 +844,7 @@ test('search, paused filter, theme and log navigation remain interactive', async
     await t.click('已暂停', t.d.querySelector('.task-filter')); assert.equal(t.d.querySelectorAll('.task-head').length, 1);
     await t.click('全部', t.d.querySelector('.task-filter'));
     await t.input(t.d.querySelector('.task-search input'), '备用号'); assert.equal(t.d.querySelectorAll('.task-head').length, 1);
-    await t.click('深色'); assert.equal(t.d.documentElement.dataset.theme, 'dark');
+    t.d.querySelector('.shell-theme-toggle').click(); await pause(25); assert.equal(t.d.documentElement.dataset.theme, 'dark');
     await t.click('执行', t.d.querySelector('.task-actions')); await pause(900);
     await t.click('执行日志', t.d.querySelector('nav')); assert.match(t.d.querySelector('#view-logs').textContent, /每日刷步 · 备用号/);
   } finally { t.close(); }
@@ -679,12 +890,13 @@ test('input pauses quietly and quiet companion mode persists', async () => {
   const t = await start();
   try {
     await openPanel(t);
-    const field = t.d.querySelector('input[aria-label="向盒仔玥玥提问"]');
+    const field = askInput(t);
     await t.input(field, '我还在想');
     assert.match(t.d.querySelector('.agent-input-presence').textContent, /慢慢说/);
     await until(() => /写好后/.test(t.d.querySelector('.agent-input-presence').textContent), 'input to settle without submitting');
     assert.equal(t.d.querySelectorAll('.agent-message-user').length, 0);
     assert.equal(petState(t)[0], 'idle');
+    t.d.querySelector('[aria-label="更多选项"]').click(); await pause(25);
     const mode = t.d.querySelector('button[aria-label="安静陪伴"]');
     mode.click(); await pause(30);
     assert.equal(mode.getAttribute('aria-pressed'), 'true');

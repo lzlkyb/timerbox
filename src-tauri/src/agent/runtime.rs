@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use chrono::Local;
+use chrono::{Datelike, Local};
 use serde_json::{Value, json};
 
 use super::audit;
@@ -78,8 +78,7 @@ struct Memory {
 /// `task.update` 计划——照常预览、确认、回读核对，不另开一条写配置的路径。
 #[derive(Clone)]
 struct UndoRecord {
-    task_id: String,
-    task_name: String,
+    saved_task: config::TaskConfig,
     times: Option<Vec<String>>,
     weekdays: Option<Vec<u32>>,
     jitter_mins: Option<u32>,
@@ -90,6 +89,7 @@ struct UndoRecord {
 
 #[derive(Clone)]
 struct Pending {
+    original_task: Option<config::TaskConfig>,
     session: String,
     plan: AgentPlan,
     /// 生成计划时就换算好的账号 id；确认时不再重新解释别名
@@ -458,7 +458,25 @@ pub fn send(
     text: &str,
     page: &str,
 ) -> Result<AgentTurn, String> {
-    send_with(state, mem, session, text, page, &|_| {})
+    send_with(state, mem, session, text, page, None, &|_| {})
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSelection {
+    pub task_id: String,
+    pub slot: Option<String>,
+    pub plan_id: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub enum Selection {
+    Task(TaskSelection),
+    Run {
+        #[serde(rename = "runId")]
+        run_id: String,
+    },
 }
 
 /// 同上，`progress` 在每个阶段被调用一次：界面据此更新「正在理解 / 正在读本机」。
@@ -468,6 +486,7 @@ pub fn send_with(
     session: &str,
     text: &str,
     page: &str,
+    selection: Option<Selection>,
     progress: &dyn Fn(AgentProgress),
 ) -> Result<AgentTurn, String> {
     let text = text.trim();
@@ -488,7 +507,18 @@ pub fn send_with(
     if local_rules::wants_undo(text) {
         let (cfg, snap) = snapshot(state, page, &mem.mention(session, text));
         return Ok(match mem.undo_record(session) {
-            Some(record) => undo_turn(state, mem, &cfg, &snap, session, text, record),
+            Some(record) => {
+                // 撤销记录属于会话，不能越过用户后来选中的任务或只读记录。
+                match &selection {
+                    Some(Selection::Run { .. }) => {
+                        return Err("选中的执行记录只读，请先取消选择再撤销修改。".into());
+                    }
+                    Some(Selection::Task(task)) if task.task_id != record.saved_task.id => {
+                        return Err("上一次修改不属于选中的任务，请先切换任务。".into());
+                    }
+                    _ => undo_turn(state, mem, &cfg, &snap, session, text, record),
+                }
+            }
             None => AgentTurn::text(
                 Mode::Local,
                 None,
@@ -499,7 +529,55 @@ pub fn send_with(
     }
     let deadline = Instant::now() + TURN_BUDGET;
     let mention = mem.mention(session, text);
-    let (cfg, snap) = snapshot(state, page, &mention);
+    let (cfg, mut snap) = snapshot(state, page, &mention);
+    if let Some(Selection::Run { run_id }) = &selection {
+        let records = crate::run_log::load(&state.data_dir);
+        let record = records
+            .iter()
+            .find(|r| r.id == *run_id)
+            .ok_or("选中的执行记录已不存在，请重新选择。")?;
+        let run = context::run_views(std::slice::from_ref(record), 1).remove(0);
+        snap.system.push_str(&format!(
+            "\n用户选中了一条只读执行记录：{}",
+            context::for_model(&run, &["id", "taskId"])
+        ));
+        snap.selected_run = Some(run);
+    }
+    if let Some(Selection::Task(selection)) = &selection {
+        let task = snap
+            .tasks
+            .iter()
+            .find(|task| task.id == selection.task_id)
+            .ok_or("选中的任务已不存在，请重新选择。")?;
+        if snap.tasks.iter().any(|other| {
+            other.id != task.id
+                && (contains_reference(text, &other.reference)
+                    || (!other.name.is_empty()
+                        && text.contains(&other.name)
+                        && !text.contains(&task.name)))
+        }) {
+            return Err("消息和选中的任务不一致，请先切换任务。".into());
+        }
+        let scope = Call {
+            state,
+            mem,
+            cfg: &cfg,
+            snap: &snap,
+            session,
+            user_text: text,
+            model: "",
+            reply: None,
+        };
+        if let Some(turn) = selected_schedule(&scope, task, selection)? {
+            progress(AgentProgress::Local);
+            return Ok(turn);
+        }
+        // 即使模型返回别的短引用，也不能把操作指向选中范围之外的任务。
+        snap.system
+            .push_str(&format!("\n用户当前选中的任务是 {}。", task.reference));
+        snap.selected_id = Some(task.id.clone());
+        snap.tasks.retain(|item| item.id == selection.task_id);
+    }
     // 自己的密钥优先；没填就看已配对的云端愿不愿意转发；都不行只用本地规则，并说明原因
     let client = match settings::resolve(state, mem, &cfg.ai, settings::SEND_PROBE_TIMEOUT) {
         settings::Resolved::Local(reason) => {
@@ -977,6 +1055,17 @@ fn find_task<'a>(snap: &'a Snapshot, needle: &str) -> Result<&'a TaskView, Strin
     }
 }
 
+fn recent_runs(state: &AppState, snap: &Snapshot, limit: usize) -> Vec<RunView> {
+    if let Some(run) = &snap.selected_run {
+        return vec![run.clone()];
+    }
+    let mut records = crate::run_log::load(&state.data_dir);
+    if let Some(id) = &snap.selected_id {
+        records.retain(|run| run.task_id == *id);
+    }
+    context::run_views(&records, limit)
+}
+
 fn run_rows(runs: &[RunView]) -> Vec<AgentResultRow> {
     runs.iter()
         .map(|run| {
@@ -1103,6 +1192,9 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
         return ToolRun::Refused(format!("{} 不是已登记的工具，不能执行", call.name));
     };
     let def = registry::find(name).expect("tool_name 只返回已登记的工具");
+    if snap.selected_run.is_some() && name != registry::RUN_LIST {
+        return ToolRun::Refused("当前只查看选中的执行记录，请先取消选择再处理其他事项。".into());
+    }
     match name {
         registry::TASK_LIST => {
             let args: registry::TaskListArgs = match registry::parse_args(&def, &call.arguments) {
@@ -1151,7 +1243,7 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
                 Err(e) => return ToolRun::Refused(e),
             };
             let limit = args.limit.unwrap_or(10).clamp(1, 20);
-            let runs = context::run_views(&crate::run_log::load(&state.data_dir), limit);
+            let runs = recent_runs(state, snap, limit);
             let payload = json!({
                 "fetchedAt": now_label(),
                 "count": runs.len(),
@@ -1231,6 +1323,11 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
                 Ok(task) => task,
                 Err(e) => return ToolRun::Refused(e),
             };
+            if task.times.len() > 1 && args.times.as_ref().is_some_and(|times| times.len() == 1) {
+                return ToolRun::Refused(
+                    "这项任务有多个执行时间，请先选中任务并指定要替换的时段。".into(),
+                );
+            }
             let plan = plan_for_update(snap, task, &args);
             ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
         }
@@ -1364,6 +1461,12 @@ fn stage_plan_with(
     }
     record(scope.state, audit_time(), audit::Event::Created, &plan, "");
     scope.mem.stage(Pending {
+        original_task: scope
+            .cfg
+            .tasks
+            .iter()
+            .find(|task| plan.args["taskId"].as_str() == Some(&task.id))
+            .cloned(),
         session: scope.session.to_string(),
         plan,
         account_ids,
@@ -2181,6 +2284,11 @@ pub fn preview(
                 .iter()
                 .find(|task| task.id == expected_id)
                 .ok_or_else(|| "任务已不存在，请重新整理修改计划".to_string())?;
+            if pending.original_task.as_ref()
+                != cfg.tasks.iter().find(|item| item.id == expected_id)
+            {
+                return Err("任务设置已变化，请重新整理计划。".into());
+            }
             args.task_id = Some(expected_id.to_string());
             args.task_ref = task.reference.clone();
             args.inferred.clear();
@@ -3288,7 +3396,9 @@ fn confirm_update(state: &AppState, pending: &Pending) -> (AgentTurn, Option<Und
         };
         current != change.before
     });
-    if stale {
+    if stale
+        || pending.original_task.as_ref() != cfg.tasks.iter().find(|task| task.id == view_before.id)
+    {
         progress[1].state = StepState::Failed;
         progress[1].detail = Some("任务设置已变化，请重新整理计划".into());
         progress[2].state = StepState::Pending;
@@ -3328,22 +3438,23 @@ fn confirm_update(state: &AppState, pending: &Pending) -> (AgentTurn, Option<Und
         .iter()
         .position(|task| task.id == view_before.id)
         .map(|index| cfg.tasks[index].clone());
-    let undo = index_before.as_ref().map(|task| UndoRecord {
-        task_id: task.id.clone(),
-        task_name: task.name.clone(),
-        times: args.times.as_ref().map(|_| task.schedule.times.clone()),
-        weekdays: args
-            .weekdays
-            .as_ref()
-            .map(|_| task.schedule.weekdays.clone()),
-        jitter_mins: args.jitter_mins.map(|_| task.schedule.jitter_mins),
-        name: args.name.as_ref().map(|_| task.name.clone()),
-        account_refs: args
-            .account_refs
-            .as_ref()
-            .map(|_| view_before.account.clone().into_iter().collect()),
-        enabled: args.enabled.map(|_| task.enabled),
-    });
+    let undo = |saved_task| {
+        index_before.as_ref().map(|task| UndoRecord {
+            saved_task,
+            times: args.times.as_ref().map(|_| task.schedule.times.clone()),
+            weekdays: args
+                .weekdays
+                .as_ref()
+                .map(|_| task.schedule.weekdays.clone()),
+            jitter_mins: args.jitter_mins.map(|_| task.schedule.jitter_mins),
+            name: args.name.as_ref().map(|_| task.name.clone()),
+            account_refs: args
+                .account_refs
+                .as_ref()
+                .map(|_| view_before.account.clone().into_iter().collect()),
+            enabled: args.enabled.map(|_| task.enabled),
+        })
+    };
     let _ = &snapshot_before;
     let mut next_cfg = cfg.clone();
     let Some(index) = next_cfg
@@ -3442,6 +3553,7 @@ fn confirm_update(state: &AppState, pending: &Pending) -> (AgentTurn, Option<Und
             );
         }
     }
+    let expected_task = next_cfg.tasks[index].clone();
     let saved = crate::commands::save_config_core(state, next_cfg);
     let (cfg_after, next_runs_after) = loaded(state);
     let after_view = cfg_after
@@ -3474,7 +3586,11 @@ fn confirm_update(state: &AppState, pending: &Pending) -> (AgentTurn, Option<Und
             None,
         );
     };
-    let mut matches = true;
+    let observed = cfg_after
+        .tasks
+        .iter()
+        .find(|task| task.id == view_before.id);
+    let mut matches = observed == Some(&expected_task);
     let changed = |field: &str| {
         pending
             .plan
@@ -3571,31 +3687,23 @@ fn confirm_update(state: &AppState, pending: &Pending) -> (AgentTurn, Option<Und
             AgentTurn {
                 outcome: Outcome::Success,
                 reply: Some(format!(
-                    "「{}」已按计划改好并重新读取核对：{summary}。只改了这项任务，其他计划不变；不满意可以让我撤销。",
-                    after_view.name
+                    "「{}」已保存并回读核对：{summary}。下次执行：{}。{}",
+                    after_view.name,
+                    after_view.next_run,
+                    if pending.is_undo {
+                        "已撤销这次修改。"
+                    } else {
+                        "可以撤销这次修改。"
+                    }
                 )),
                 results: vec![card(registry::TASK_UPDATE, "修改结果", rows)],
                 progress,
                 ..base
             },
-            undo,
+            undo(expected_task),
         )
     } else {
-        let new_after = serde_json::to_value(&after_view).ok();
-        let current = new_after
-            .as_ref()
-            .and_then(|value| value.get("times"))
-            .and_then(Value::as_array)
-            .map(|times| {
-                times
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(" / ")
-            })
-            .unwrap_or_default();
-        let changed =
-            args.times.is_some() && current == pending_change_after(&pending.plan, "times");
+        let changed = observed != index_before.as_ref();
         progress[3].state = StepState::Failed;
         progress[3].detail = Some("回读与计划不一致".into());
         record(
@@ -3670,6 +3778,113 @@ pub fn cancel(state: &AppState, mem: &AgentState, plan_id: &str) -> Result<(), S
     Ok(())
 }
 
+fn choose_slot(task: &TaskView) -> AgentTurn {
+    let rows = task
+        .times
+        .iter()
+        .map(|time| row(Some(task.id.clone()), time.clone(), None, None, None))
+        .collect();
+    AgentTurn::text(
+        Mode::Local,
+        None,
+        Outcome::NeedInput,
+        format!(
+            "「{}」有多个执行时间，要替换哪一个？其他时间会保留。",
+            task.name
+        ),
+    )
+    .with_results(vec![card("task.select_slot", &task.name, rows)])
+}
+
+// 选中的时段和改口属于同一份草稿，不能让模型从历史文字重新猜测整张时间表。
+fn selected_schedule(
+    scope: &Call<'_>,
+    task: &TaskView,
+    selection: &TaskSelection,
+) -> Result<Option<AgentTurn>, String> {
+    let text = scope.user_text;
+    let draft = local_rules::parse_draft(text);
+    let intent = local_rules::route(text);
+    if !matches!(intent, Intent::Update | Intent::Schedule)
+        || local_rules::is_query(text)
+        || draft.unsupported.is_some()
+        || !draft.accounts.is_empty()
+        || (draft.times.is_empty() && draft.days.is_none())
+        || (intent == Intent::Schedule && selection.plan_id.is_none() && !text.contains("周末不"))
+    {
+        return Ok(None);
+    }
+    let mut args = if let Some(id) = &selection.plan_id {
+        let pending = scope.mem.open(id)?;
+        if pending.session != scope.session
+            || pending.is_undo
+            || pending.plan.tool != registry::TASK_UPDATE
+            || pending.original_task.as_ref()
+                != scope.cfg.tasks.iter().find(|item| item.id == task.id)
+        {
+            return Err("这份计划与当前任务不一致，请重新选择任务。".into());
+        }
+        serde_json::from_value(pending.plan.args).map_err(|_| "请重新整理计划。")?
+    } else {
+        TaskUpdateArgs {
+            task_ref: task.reference.clone(),
+            task_id: Some(task.id.clone()),
+            ..Default::default()
+        }
+    };
+    if let Some(days) = draft.days {
+        args.weekdays = Some(days.days);
+    }
+    if let [time] = draft.times.as_slice() {
+        let mut times = args.times.take().unwrap_or_else(|| task.times.clone());
+        let previous: Vec<_> = times.iter().filter(|t| !task.times.contains(t)).collect();
+        let slot = match (
+            selection.slot.as_ref(),
+            previous.as_slice(),
+            times.as_slice(),
+        ) {
+            (Some(slot), _, _) => slot,
+            (_, [changed], _) => *changed,
+            (_, _, [only]) => only,
+            _ => return Ok(Some(choose_slot(task))),
+        };
+        let index = times
+            .iter()
+            .position(|t| t == slot)
+            .ok_or("这个时段已变化，请重新查询任务。")?;
+        let mut replacement = time.clone();
+        if selection.plan_id.is_some() && !previous.is_empty() {
+            let carry = slot
+                .split(':')
+                .next()
+                .and_then(|h| h.parse().ok())
+                .and_then(local_rules::carry_period);
+            if let [corrected] = local_rules::parse_times_with(text, carry).as_slice() {
+                replacement = corrected.clone();
+            }
+        }
+        if &replacement != slot && times.contains(&replacement) {
+            return Err("这个执行时间已经存在，请换一个时间。".into());
+        }
+        times[index] = replacement;
+        times.sort();
+        args.times = Some(times);
+    } else if !draft.times.is_empty() {
+        return Err("请一次只调整一个时段，或在任务详情中编辑多个时间。".into());
+    }
+    if let Some(id) = &selection.plan_id {
+        let plan = preview(scope.state, scope.mem, id, TaskPlanArgs::Update(args))?;
+        return Ok(Some(planned_turn(
+            Mode::Local,
+            None,
+            plan,
+            Some("已更新这份计划，请核对后保存。"),
+        )));
+    }
+    let plan = plan_for_update(scope.snap, task, &args);
+    Ok(Some(stage_plan(scope, plan, Vec::new(), Mode::Local)))
+}
+
 /// 本地规则模式：模型没配置、不可用，或用户关闭了数据发送。
 fn local_turn(
     state: &AppState,
@@ -3679,6 +3894,23 @@ fn local_turn(
     session: &str,
     text: &str,
 ) -> AgentTurn {
+    if let Some(run) = &snap.selected_run {
+        let reply = format!(
+            "{} · {}，成功 {} 项，失败 {} 项。{}",
+            run.task_name,
+            run.time,
+            run.success,
+            run.failed,
+            run_summary(run)
+        );
+        return AgentTurn::text(Mode::Local, None, Outcome::Answered, reply).with_results(vec![
+            card(
+                registry::RUN_LIST,
+                "选中的执行记录",
+                run_rows(std::slice::from_ref(run)),
+            ),
+        ]);
+    }
     let intent = local_rules::route(text);
     // 有待处理的计划、这句话又不是在问别的：当成对这份计划的补充或修改。
     // 「改成 10 点」这类句子虽然被 route 归到「不能修改已有任务」，但有待确认的草稿时
@@ -3736,6 +3968,9 @@ fn local_turn(
             let draft = local_rules::parse_draft(text);
             if let Some(why) = draft.unsupported {
                 return AgentTurn::text(Mode::Local, None, Outcome::Answered, why);
+            }
+            if task.times.len() > 1 && draft.times.len() == 1 {
+                return choose_slot(task);
             }
             let times = (!draft.times.is_empty()).then_some(draft.times);
             let weekdays = draft.days.map(|days| days.days);
@@ -3828,7 +4063,7 @@ fn local_turn(
             return stage_plan(&scope, plan, account_ids, Mode::Local);
         }
         Intent::Runs => {
-            let runs = context::run_views(&crate::run_log::load(&state.data_dir), 10);
+            let runs = recent_runs(state, snap, 10);
             if runs.is_empty() {
                 ("最近还没有执行记录。".to_string(), Vec::new())
             } else {
@@ -3860,14 +4095,39 @@ fn local_turn(
         }
         Intent::Cannot(why) => (why.to_string(), Vec::new()),
         Intent::Schedule => {
-            let tasks = snap.tasks.clone();
+            if text.contains("今天的执行安排") {
+                let day = Local::now().weekday().num_days_from_sunday();
+                let today: Vec<_> = snap
+                    .tasks
+                    .iter()
+                    .filter(|task| task.enabled && task.weekdays.contains(&day))
+                    .cloned()
+                    .collect();
+                return AgentTurn::text(
+                    Mode::Local,
+                    None,
+                    Outcome::Answered,
+                    format!("今天有 {} 项启用的定时任务。", today.len()),
+                )
+                .with_results(vec![card(
+                    registry::TASK_LIST,
+                    "今天的安排",
+                    task_rows(&today),
+                )]);
+            }
+            let tasks = &snap.tasks;
             let enabled = tasks.iter().filter(|task| task.enabled).count();
             (
                 format!(
-                    "我读了本机的任务计划，共 {} 项，其中 {enabled} 项启用。",
+                    "读取了{}，共 {} 项，其中 {enabled} 项启用。",
+                    if snap.selected_id.is_some() {
+                        "选中的任务"
+                    } else {
+                        "本机的任务计划"
+                    },
                     tasks.len()
                 ),
-                vec![card(registry::TASK_LIST, "任务列表", task_rows(&tasks))],
+                vec![card(registry::TASK_LIST, "任务列表", task_rows(tasks))],
             )
         }
     };
@@ -3878,6 +4138,13 @@ fn local_turn(
 /// 对象有歧义时追问，避免本地意图解析选错任务后直接生成写计划。
 fn local_task_for_text<'a>(snap: &'a Snapshot, text: &str) -> Result<&'a TaskView, String> {
     let text = text.trim();
+    if let Some(id) = &snap.selected_id {
+        return snap
+            .tasks
+            .iter()
+            .find(|task| task.id == *id)
+            .ok_or_else(|| "选中的任务已不存在。".into());
+    }
     // 短引用是稳定标识，必须按 token 匹配：`t1` 不能命中 `t10`。
     let references = snap
         .tasks
@@ -3996,17 +4263,29 @@ fn undo_turn(
     text: &str,
     record: UndoRecord,
 ) -> AgentTurn {
-    let Some(task) = snap.tasks.iter().find(|task| task.id == record.task_id) else {
+    let Some(task) = snap
+        .tasks
+        .iter()
+        .find(|task| task.id == record.saved_task.id)
+    else {
         return AgentTurn::text(
             Mode::Local,
             None,
             Outcome::Answered,
             format!(
                 "找不到「{}」，它可能已经被删除，没法撤销。",
-                record.task_name
+                record.saved_task.name
             ),
         );
     };
+    if !cfg.tasks.contains(&record.saved_task) {
+        return AgentTurn::text(
+            Mode::Local,
+            None,
+            Outcome::Failed,
+            "任务在保存后又有变化，不能直接撤销。请先核对当前设置。".into(),
+        );
+    }
     let args = TaskUpdateArgs {
         task_ref: task.reference.clone(),
         name: record.name.clone(),
