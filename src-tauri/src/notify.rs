@@ -3,13 +3,25 @@
 //!
 //! 标题带任务名：多任务后托盘/通知里只说「执行失败」，分不清是刷步还是签到。
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
+
+// 任务完成和重启核实均可在主窗口关闭时发生，以后端持久化偏好为准。
+fn enabled(app: &AppHandle) -> bool {
+    app.state::<crate::app_state::AppState>()
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .task_notifications
+}
 
 /// 签到结果通知。只在该让人知道的结论上调用（待核实、需重新授权、站点异常、失败）。
 ///
 /// 锁屏只展示状态，账号、站点回执和读数留在应用内。
 pub fn checkin(app: &AppHandle, result: &crate::checkin::CheckinResult, trigger: &str) {
+    if !enabled(app) {
+        return;
+    }
     let title = format!("TimerBox · {} · {}", result.site, result.outcome.label());
     let body = format!("{trigger} · 请在执行日志查看详情");
     match app
@@ -25,6 +37,9 @@ pub fn checkin(app: &AppHandle, result: &crate::checkin::CheckinResult, trigger:
 }
 
 pub fn failure(app: &AppHandle, task_name: &str, trigger: &str, success: usize, failed: usize) {
+    if !enabled(app) {
+        return;
+    }
     let title = format!("TimerBox · {} 失败", task_name);
     let body = format!(
         "{} · 成功 {} / 失败 {}，请在执行日志查看详情",

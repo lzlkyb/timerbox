@@ -33,7 +33,7 @@ const filters = [["all", "全部"], ["local", "本地"], ["cloud", "云端"], ["
 type Filter = typeof filters[number][0];
 
 interface Props {
-  focusTask: { id?: string; cloud?: boolean } | null;
+  focusTask: { id?: string; cloud?: boolean; attention?: boolean } | null;
   accounts: Account[];
   active: boolean;
   tasks: AppConfig["tasks"];
@@ -175,13 +175,13 @@ export default function PlanView({
       task.kind === "daily-checkin" ? dailyDay : day);
     // 一条任务只报最要紧的那件待处理事项，气泡里不用罗列一串
     let attention: string | null = null;
-    if (handoffs?.[task.id]?.pending) attention = "正在切换执行位置";
+    if (handoffs?.[task.id]?.pending) attention = null;
     else if (site && site.state !== "bound") attention = site.state === "reauth" ? "需要重新授权" : "还没绑定站点账号";
     else if (task.enabled) {
       if (pending) attention = "等待首次核对";
       else if (task.kind === "manual-checkin" && task.confirmed_day !== day) attention = "今天还没确认";
       else if (zeppBlocked) attention = "账号不可用";
-      else if (statusOf.get(task.id)?.has_retry) attention = "等待重试";
+      else if (statusOf.get(task.id)?.has_retry) attention = null;
       else if (result.attention) attention = "需要查看";
     }
     const problem = attention !== null;
@@ -228,8 +228,12 @@ export default function PlanView({
   useEffect(() => {
     if (!focusTask) return;
     setSelected(null);
-    setFilter(focusTask.cloud ? "cloud" : "all");
+    setFilter(focusTask.attention ? "attention" : focusTask.cloud ? "cloud" : "all");
     setQuery("");
+    if (focusTask.attention) {
+      const frame = requestAnimationFrame(() => document.querySelector<HTMLButtonElement>("#view-plan .task-filter [aria-pressed=true]")?.focus());
+      return () => cancelAnimationFrame(frame);
+    }
     if (!focusTask.id) return;
     const frame = requestAnimationFrame(() => {
       const row = [...document.querySelectorAll<HTMLElement>("[data-task-id]")].find(e => e.dataset.taskId === focusTask.id);
@@ -242,7 +246,7 @@ export default function PlanView({
   return (
     <section id="view-plan" hidden={!active} aria-labelledby="plan-heading">
       <div className="page-head">
-        <div className="plan-title"><h1 id="plan-heading">任务计划</h1>
+        <div className="plan-title"><h1 id="plan-heading" className="workspace-title">今日计划</h1>
           <time dateTime={day}>{new Date(day + "T12:00:00").toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" })}</time>
         </div>
         <div className="page-actions">
@@ -278,7 +282,7 @@ export default function PlanView({
           <div className="task-filter" role="group" aria-label="筛选任务">
             {filters.map(([value, label]) => {
               const count = [...localRows, ...remoteRows].filter(row => include(row, value)).length;
-              return <button key={value} type="button" aria-pressed={filter === value} data-count={count}
+              return <button key={value} type="button" aria-pressed={filter === value} data-count={count} data-filter={value}
                 aria-label={label + " " + count + " 项"} onClick={() => { setFilter(value); setSelected(null); }}>{label}</button>;
             })}
           </div>
@@ -309,7 +313,7 @@ export default function PlanView({
           {localVisible.length + remoteVisible.length === 0 && !showAddTask && (
             <div className="empty">
               <CalendarClock size={24} aria-hidden="true" />
-              <strong>{tasks.length || remote.length ? "没有符合筛选条件的任务" : "还没有任务"}</strong>
+              <strong>{tasks.length || remote.length ? filter === "attention" && !query ? "已全部处理" : "没有符合筛选条件的任务" : "还没有任务"}</strong>
               <span>{tasks.length || remote.length ? "切换执行位置筛选，查看其他任务。" : "新建任务后，可以为它设置执行时间。"}</span>
               {tasks.length || remote.length ? (
                 <button type="button" className="btn btn-ghost btn-sm" onClick={reset}>

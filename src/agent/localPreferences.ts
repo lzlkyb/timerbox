@@ -5,6 +5,7 @@ export const SAFE_HISTORY_LIMIT = 100;
 export const SAFE_HISTORY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type LocalPreferences = {
+  floatingPet?: boolean;
   allowSend: boolean;
   proactiveReminders: boolean;
   companionMode: "quiet" | "lively";
@@ -34,6 +35,7 @@ function parsePrefs(raw: string | null): LocalPreferences {
     const value = JSON.parse(raw) as Partial<LocalPreferences>;
     const dnd = value.doNotDisturb;
     return {
+      ...(value.floatingPet === true && { floatingPet: true }),
       companionMode: value.companionMode === "quiet" ? "quiet" : "lively",
       allowSend: value.allowSend === true, proactiveReminders: value.proactiveReminders === true,
       doNotDisturb: { enabled: dnd?.enabled === true, startHour: validHour(dnd?.startHour, 22), endHour: validHour(dnd?.endHour, 8) },
@@ -48,6 +50,7 @@ export function saveLocalPreferences(patch: Partial<LocalPreferences>, storage?:
   const current = loadLocalPreferences(storage);
   const dnd = patch.doNotDisturb;
   const next: LocalPreferences = {
+    ...((patch.floatingPet ?? current.floatingPet) && { floatingPet: true }),
     allowSend: patch.allowSend ?? current.allowSend,
     proactiveReminders: patch.proactiveReminders ?? current.proactiveReminders,
     companionMode: patch.companionMode ?? current.companionMode,

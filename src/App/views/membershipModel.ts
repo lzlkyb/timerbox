@@ -7,11 +7,13 @@ import type { BillingOrder, MembershipPlan, MembershipStatus } from "../../api";
 /** 会员中心分区：概览（会员卡 + 用量）/ 套餐比较 / 订单记录 / 推荐有礼 */
 export type MembershipTab = "overview" | "plans" | "orders" | "referral";
 
+export type RenewalQuote = { tier: string; cents: number; periodEnd: number };
+
 /**
- * 打开会员中心弹框时直接落到哪：
+ * 打开会员中心时直接落到哪：
  * 分区名、直接弹出「兑换会员码」/「通知记录」、或「一键续费」（打开后按当前档月付价下单）。
  */
-export type MembershipOpenTarget = MembershipTab | "redeem" | "notices" | "renew";
+export type MembershipOpenTarget = MembershipTab | "redeem" | "notices" | RenewalQuote;
 
 export const TIER_LABELS: Record<string, string> = {
   free: "Free",
@@ -169,7 +171,7 @@ export interface PeriodOption {
 
 export const PERIODS: PeriodOption[] = [
   { months: 1, label: "月付", short: "1 个月", discount: null },
-  { months: 3, label: "季付", short: "3 个月", discount: "95 折" },
+  { months: 3, label: "季付", short: "3 个月", discount: "9.5 折" },
   { months: 6, label: "半年付", short: "6 个月", discount: "9 折" },
   { months: 12, label: "年付", short: "12 个月", discount: "8 折" },
 ];

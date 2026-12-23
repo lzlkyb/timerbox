@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn task_notifications_default_on_and_preserve_opt_out() {
+    let mut cfg: AppConfig = serde_json::from_str("{}").unwrap();
+    assert!(cfg.task_notifications);
+    cfg.task_notifications = false;
+    let saved = serde_json::to_string(&cfg).unwrap();
+    let restored: AppConfig = serde_json::from_str(&saved).unwrap();
+    assert!(!restored.task_notifications);
+}
+
+#[test]
 pub(super) fn defaults_are_reasonable() {
     let c = AppConfig::default();
     assert_eq!(c.tasks.len(), 1);

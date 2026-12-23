@@ -33,6 +33,11 @@ describe("defaultPetSpot", () => {
 describe("clampPetSpot", () => {
   const bounds = { left: 8, top: 64, right: 1032, bottom: 668 };
 
+  it("展开侧栏后旧位置不会盖住导航和窗口控件", () => {
+    const expanded = petBounds({ w: 980, h: 760 }, { sidebar: 200, top: 52, footer: 0 }, petStageSize(980));
+    expect(clampPetSpot({ x: 64, y: 8 }, expanded)).toEqual({ x: 208, y: 60 });
+  });
+
   it("越界的坐标会被拉回可用区域", () => {
     expect(clampPetSpot({ x: -50, y: -20 }, bounds)).toEqual({ x: 8, y: 64 });
     expect(clampPetSpot({ x: 5000, y: 5000 }, bounds)).toEqual({ x: 1032, y: 668 });

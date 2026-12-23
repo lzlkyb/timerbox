@@ -3,7 +3,8 @@ import "./secondary.css";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { cloudLabel, cloudProgress, nextCloudTime, snapshots, taskKey, type CloudTask } from "../../planState";
 import { triggerLabel } from "../../api/labels";
-import { CircleAlert, RefreshCw, ShieldCheck, LogOut } from "lucide-react";
+import type { AppCloudDashboard } from "../../api";
+import { ChevronRight, Cloud, Monitor, CircleAlert, RefreshCw, ShieldCheck, LogOut } from "lucide-react";
 import CloudAccess from "./CloudAccess";
 import CloudAdminView from "./CloudAdminView";
 import MembershipSummary from "./MembershipSummary";
@@ -15,10 +16,10 @@ type Section = "overview" | "tasks" | "devices" | "runs" | "jobs" | "admin";
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "overview", label: "概览" },
-  { id: "tasks", label: "任务" },
+  { id: "tasks", label: "同步任务" },
   { id: "devices", label: "设备" },
   { id: "runs", label: "执行记录" },
-  { id: "jobs", label: "云端作业" },
+  { id: "jobs", label: "调度诊断" },
 ];
 
 function time(ts: number | null | undefined) {
@@ -45,13 +46,15 @@ interface Props {
   onNotify?: (msg: string, tone?: "info" | "error") => void;
   /** 递增信号：顶栏「云端」入口要求回到概览并定位会员摘要卡 */
   focusSignal?: number;
+  adminFocus?: number;
+  onAdminChange?: (selected: boolean) => void;
   /** 打开本机统一执行日志；由父组件接线后，云端记录也能回到同一查看入口 */
-  onOpenLogs?: (run?: { task_local_id: string }) => void;
+  onOpenLogs?: (run?: AppCloudDashboard["runs"][number]) => void;
   /** 打开会员中心弹框：会员操作（套餐、订单、推荐、通知、兑换、续费）统一在弹框里完成 */
   onOpenMembership: (target: MembershipOpenTarget) => void;
 }
 
-export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNotify, focusSignal = 0, onOpenLogs, onOpenMembership }: Props) {
+export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNotify, focusSignal = 0, adminFocus = 0, onAdminChange, onOpenLogs, onOpenMembership }: Props) {
   const state = cloud.cloud;
   const dashboard = state?.account_email && cloud.dashboard?.email !== state.account_email ? null : cloud.dashboard;
   const adminReady = dashboard?.is_admin === true && dashboard.admin_api === true;
@@ -61,6 +64,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
   const [section, setSection] = useState<Section>("overview");
   // 账号或权限变化后「管理」分区可能消失：停留在旧分区会显示空白，回退到概览
   const current: Section = sections.some((item) => item.id === section) ? section : "overview";
+  useEffect(() => { onAdminChange?.(current === "admin"); }, [current, onAdminChange]);
   const loading = cloud.refreshing;
   const [signOutError, setError] = useState("");
   const error = signOutError || cloud.dashboardError;
@@ -73,6 +77,10 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
     if (!focusSignal) return;
     setSection("overview");
   }, [focusSignal]);
+
+  useEffect(() => {
+    if (adminFocus) setSection("admin");
+  }, [adminFocus]);
 
   function selectSection(next: Section, issues = false, device: number | null = null) {
     setIssuesOnly(issues);
@@ -111,6 +119,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
   }
 
   async function signOut() {
+    if (!window.confirm("退出后，已托管任务仍由云端执行。本机任务不受影响。确认退出吗？")) return;
     try {
       await cloud.logout();
       setError("");
@@ -158,7 +167,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
     <section className="secondary" id="view-cloud" hidden={!active} aria-labelledby="cloud-center-heading">
       <div className="page-head cloud-center-head">
         <div>
-          <h1 id="cloud-center-heading">云端中心</h1>
+          <h1 className="workspace-title" id="cloud-center-heading">云端中心</h1>
           <p>{accountReady ? "退出账号后，已托管任务继续执行。" : "本地任务始终可用。登录后可查看云端任务和设备。"}</p>
         </div>
         {accountReady && (
@@ -229,35 +238,37 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
           {error && <p className="secondary-alert" role="alert">{error}{dashboard && " · 以下为上次获取的数据"}</p>}
           {loading && !dashboard ? <div className="panel cloud-center-empty">正在读取云端信息…</div> : null}
           {dashboard && current === "overview" && (
-            <>
+            <div className="workspace-cloud">
+              {runIssues.length + jobIssues.length === 0 && !dashboard.membership && <p className="hint">近期异常：暂无</p>}
+              {jobIssues.length > 0 && <div className="workspace-issue">
+                <CircleAlert size={18} />云端作业 · {jobIssues.length} 条异常
+                <button className="btn btn-ghost btn-sm" onClick={() => selectSection("jobs", true)}>定位作业</button>
+              </div>}
+              {runIssues.slice(0, 3).map(run => <div className="workspace-issue" key={run.id}>
+                <CircleAlert size={18} />
+                <div><b>{run.account || run.task_local_id} · {run.detail || run.outcome_label || cloudLabel(run.outcome)}</b>
+                  <small>{time(run.created_at)} · {run.outcome_label || cloudLabel(run.outcome)}</small></div>
+                {onOpenLogs && <button className="btn btn-sm btn-ghost" onClick={() => onOpenLogs(run)}>查看回执 <ChevronRight size={14} /></button>}
+              </div>)}
+              {runIssues.length > 1 && <button className="btn btn-sm btn-ghost" onClick={() => selectSection("runs", true)}>查看全部异常（{runIssues.length}）</button>}
               {dashboard.membership && (
                 <MembershipSummary
                   status={dashboard.membership}
                   unread={dashboard.unread_notices ?? 0}
                   focusSignal={focusSignal}
+                  onViewTasks={onViewCloudTasks}
+                  onViewDevices={() => selectSection("devices")}
                   onOpen={onOpenMembership}
                 />
               )}
-              <div className="cloud-stat-grid">
-                <button className="panel cloud-stat" onClick={() => selectSection("tasks")}><span>正在云端执行</span><strong className="secondary-blue">{hosted.length}</strong><small>已启用的云端任务；共同步 {dashboard.tasks.length} 项 <span aria-hidden="true">查看 →</span></small></button>
-                <button className="panel cloud-stat" onClick={() => selectSection("devices")}><span>已连接设备</span><strong>{dashboard.devices.length}</strong><small>查看设备与关联任务 <span aria-hidden="true">查看 →</span></small></button>
-                <button className="panel cloud-stat" onClick={() => selectSection("jobs")}>
-                  <span>{quota ? "今日云端用量" : "近期云端作业"}</span>
-                  <strong>{quota ? quota.used + " / " + quota.limit : jobs.length}</strong>
-                  <small>{quota
-                    ? `${quota.timezone === "Asia/Shanghai" ? "按北京时间统计" : "按 " + quota.timezone + " 统计"}${quota.reset_at ? ` · ${time(quota.reset_at)} 重置` : ""}`
-                    : "查看作业与重试"} <span aria-hidden="true">查看 →</span></small>
-                </button>
+              <div className="panel workspace-devices">
+                <button title={"共同步 " + dashboard.tasks.length + " 项"} onClick={onViewCloudTasks ?? (() => selectSection("tasks"))}><Cloud size={18} />查看云端计划<b>已启用 {hosted.length} 项</b><ChevronRight size={16} /></button>
+                {!dashboard.membership && quota && <button onClick={() => selectSection("jobs")}>今日云端用量<b>{quota.used} / {quota.limit} · {quota.timezone}{quota.reset_at && " · " + time(quota.reset_at) + " 重置"}</b></button>}
+                {dashboard.devices.map(device => <button key={device.id} onClick={() => selectSection("devices")}>
+                  <Monitor size={18} />{device.name}<b>上次在线　{time(device.last_seen_at)}</b><ChevronRight size={16} />
+                </button>)}
               </div>
-              <div className="panel cloud-list cloud-issues">
-                <h2>近期异常</h2>
-                {jobIssues.length + runIssues.length === 0 && <p className="cloud-center-empty">最近的作业和执行记录中暂无异常。</p>}
-                {jobIssues.length > 0 && <div className="cloud-list-row"><span>云端作业 · {jobIssues.length} 条异常</span>
-                  <button className="btn btn-ghost btn-sm" onClick={() => selectSection("jobs", true)}>定位作业</button></div>}
-                {runIssues.length > 0 && <div className="cloud-list-row"><span>执行记录 · {runIssues.length} 条异常</span>
-                  <button className="btn btn-ghost btn-sm" onClick={() => selectSection("runs", true)}>定位记录</button></div>}
-              </div>
-            </>
+            </div>
           )}
           {dashboard && current === "tasks" && (
             <div className="panel cloud-list">
@@ -297,12 +308,12 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
           {dashboard && current === "runs" && (
             <div className="panel cloud-list">
               <h2>执行记录 <span className="tag">普通查看</span> {issueToggle}</h2>
-              <p className="cloud-center-hint">查看任务结果、触发方式和账号摘要。需要排查排队、重试或调度时，请打开云端作业中的高级诊断。</p>
+              <p className="cloud-center-hint">查看任务结果、触发方式和账号摘要。需要排查排队、重试或调度时，请打开调度诊断。</p>
               {onOpenLogs && <button className="btn btn-ghost btn-sm" onClick={() => onOpenLogs()}>打开统一日志</button>}
               {(issuesOnly ? runIssues : runs).map(run => <div className="cloud-list-row" key={run.id}>
                 <div>{recordTitle(run)}<small>{time(run.created_at)} · {run.trigger_label ?? triggerLabel(run.trigger)}{run.account && " · " + run.account}{run.detail && " · " + run.detail}</small></div>
                 <ResultBadge status={run.outcome} label={run.outcome_label} />
-                {onOpenLogs && <button className="btn btn-ghost btn-sm" onClick={() => onOpenLogs({ task_local_id: run.task_local_id })}>在统一日志中查找</button>}
+                {onOpenLogs && <button className="btn btn-ghost btn-sm" onClick={() => onOpenLogs(run)}>在统一日志中查找</button>}
               </div>)}
               {!(issuesOnly ? runIssues : runs).length && <p className="cloud-center-empty">暂无符合条件的执行记录。</p>}
             </div>

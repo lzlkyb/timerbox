@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CircleAlert, Clock3, FileText, Cloud } from "lucide-react";
+import { useSyncExternalStore, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CircleAlert, Cloud, PanelLeftClose, PanelLeftOpen, Settings2, Sun, Moon, ShieldCheck, UsersRound } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { api, type DailySite } from "./api";
 import type { AgentPage, PetState } from "./api/agent";
 import AgentPanel from "./agent/AgentPanel";
+import { loadLocalPreferences, subscribeLocalAgentStorage } from "./agent/localPreferences";
 import PetStageLive from "./agent/PetStageLive";
 import { createAgentRuntime } from "./agent/runtime";
 import { approachPet, dispatch as petEvent, resetPet } from "./agent/petStore";
@@ -11,9 +12,9 @@ import UpdatePanel from "./UpdatePanel";
 import UpgradeWelcomeBar from "./update/UpgradeWelcomeBar";
 import pkg from "../package.json";
 import { markSeen, unreadCount } from "./changelog";
-import { MODE_HINT, MODE_LABEL, THEME_MODES, useTheme } from "./theme";
+import { useTheme } from "./theme";
 import { useUpdate } from "./useUpdate";
-import { THEME_ICONS, VIEWS, type NewCheckin, type View } from "./App/meta";
+import { VIEWS, type NewCheckin, type View } from "./App/meta";
 import { useAccountsSection } from "./App/useAccountsSection";
 import { useAppData } from "./App/useAppData";
 import { useCloud } from "./App/useCloud";
@@ -24,16 +25,21 @@ import { useTitlebarDrag } from "./App/useTitlebarDrag";
 import { useToast, type Notify } from "./App/useToast";
 import WindowControls from "./App/WindowControls";
 import AccountsView from "./App/views/AccountsView";
-import LogsView from "./App/views/LogsView";
+import LogsView, { type LogTarget } from "./App/views/LogsView";
 import PlanView from "./App/views/PlanView";
 import SettingsView from "./App/views/SettingsView";
 import CloudCenterView from "./App/views/CloudCenterView";
 import MembershipUpgradeDialog from "./App/views/MembershipUpgradeDialog";
-import type { MembershipOpenTarget, MembershipTab } from "./App/views/membershipModel";
+import type { MembershipOpenTarget, MembershipTab, RenewalQuote } from "./App/views/membershipModel";
 import { CloudTierBadge } from "./App/views/TierBadge";
 import { expiryReminder, membershipBadge } from "./App/views/membershipModel";
 import type { TaskCreatePreset } from "./App/views/TaskCreateModal";
+import SettingsDirectory, { type SettingsCategory, type SettingsLocation } from "./App/SettingsDirectory";
+import { petAvatar } from "./agent/petClips";
+import { isMacRuntime } from "./App/macWindow";
 import "./App.css";
+import "./styles/shell.css";
+import "./styles/workspace.css";
 
 export default function App() {
   const { toast, notify: rawNotify } = useToast();
@@ -57,25 +63,51 @@ export default function App() {
     void api.logCloudSystemEvent(category, detail).then(() => data.refreshLogs()).catch(() => {});
   }, [cloud.cloud?.logged_in, cloud.dashboardError, data.refreshLogs]);
 
-  const [focusTask, setFocusTask] = useState<{ id?: string; cloud?: boolean } | null>(null);
+  const [focusTask, setFocusTask] = useState<{ id?: string; cloud?: boolean; attention?: boolean } | null>(null);
   // 从任务卡超额引导跳到云端中心时记下原任务：付款/兑换到账后回到它继续操作
   const [returnTask, setReturnTask] = useState<{ id: string; name: string } | null>(null);
-  // 会员中心弹框（唯一会员操作界面）：任务卡超额引导带原任务（到账后回到它），新建任务里的入口不带；
-  // 点顶栏档位徽章直接开会员卡概览（tab = overview），其余入口默认落在套餐比较；
+  // 新建任务时用上下文弹窗保留草稿，其他入口进入会员页：任务卡超额引导带原任务（到账后回到它），新建任务里的入口不带；
+  // 点侧栏档位徽章直接开会员卡概览（tab = overview），其余入口默认落在套餐比较；
   // dialog 让概览里的「兑换会员码 / 通知记录」直达对应内部弹窗，renew 用于到期条一键续费
   const [upgrade, setUpgrade] = useState<{
     task?: { id: string; name: string };
     tab?: MembershipTab;
     dialog?: "redeem" | "notices";
-    renew?: boolean;
+    renew?: RenewalQuote;
+    fromEditor?: boolean;
   } | null>(null);
-  // 递增一次 = 顶栏「云端」入口要求云端中心回到概览并定位到会员卡
+  // 递增一次 = 侧栏「云端」入口要求云端中心回到概览并定位到会员卡
   const [cloudFocus, setCloudFocus] = useState(0);
-  const [focusRun, setFocusRun] = useState<{ id: string } | null>(null);
-  const [focusLogQuery, setFocusLogQuery] = useState<string | null>(null);
+  const [focusRun, setFocusRun] = useState<LogTarget | null>(null);
   const [focusConnectionId, setFocusConnectionId] = useState<string | null>(null);
   function viewTask(id: string) { navigate("plan"); setFocusTask({ id }); }
-  const [view, setView] = useState<View | "cloud">("plan");
+  const [view, setView] = useState<View | "cloud" | "membership">("plan");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem("timerbox.sidebarCollapsed") === "true"; }
+    catch { return false; }
+  });
+  const [narrow, setNarrow] = useState(() => window.innerWidth <= 760);
+  const [expandNarrow, setExpandNarrow] = useState(false);
+  useEffect(() => {
+    function resize() {
+      setNarrow(window.innerWidth <= 760);
+      if (window.innerWidth > 760) setExpandNarrow(false);
+    }
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  const collapsed = narrow ? !expandNarrow : sidebarCollapsed;
+  function collapseSidebar(next: boolean) {
+    // 窄窗临时展开不改写正常窗口的偏好。
+    if (narrow) return setExpandNarrow(!next);
+    setSidebarCollapsed(next);
+    try { localStorage.setItem("timerbox.sidebarCollapsed", String(next)); } catch { /* 仅本次生效 */ }
+  }
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("appearance");
+  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation | null>(null);
+  const previousWorkspace = useRef<{ view: Exclude<View, "settings"> | "cloud" | "membership"; top: number }>({ view: "plan", top: 0 });
+  const [adminFocus, setAdminFocus] = useState(0);
+  const [adminSection, setAdminSection] = useState(false);
   // 有没看过的更新说明时，在「设置」上挂一个点；点进去即标记已读
   const [unread, setUnread] = useState(() => unreadCount());
   // 递增一次 = 请设置页展开并滚到更新历史（独立信号，不复用已读状态）
@@ -135,48 +167,45 @@ export default function App() {
   // 更新状态机。传入 notify 以便失败时复用同一个 toast 通道
   const update = useUpdate(notify);
   // 界面主题：自动 / 浅色 / 深色，选择存 localStorage，首帧由 theme-boot.js 应用
-  const { mode, setMode } = useTheme();
+  const { mode, setMode, dark } = useTheme();
   // 无边框窗口的顶栏自己接管拖拽（内置 drag region 会在激活那一下就把窗口拖走）
   const onTitlebarDrag = useTitlebarDrag();
 
-  function navigate(next: View | "cloud") {
+  function navigate(next: Exclude<View, "settings"> | "cloud" | "membership") {
     if (view === next) return;
+    if (next !== "logs") setFocusRun(null);
+    if (next !== "membership") setUpgrade(null);
     if (next !== "cloud") setReturnTask(null);
     if (main.current) main.current.scrollTop = 0;
     setView(next);
-    // 有没看过的说明时直接把它摆到眼前，比弹一个会被忽略的 toast 有用
-    if (next === "settings" && unread > 0) {
-      setAboutFocus((value) => value + 1);
-      markSeen();
-      setUnread(0);
-    }
   }
 
-  /**
-   * 升级欢迎条上的「查看更新内容」。
-   *
-   * 不复用 `navigate`：它在 `view === next` 时早退，而升级后用户很可能本来就停在
-   * 设置页 —— 那样点了会毫无反应。这里直接用递增信号驱动展开。
-   */
-  function openHistory() {
+  function selectSettings(category: SettingsCategory, target?: SettingsLocation["target"]) {
+    if (view !== "settings") {
+      previousWorkspace.current = { view, top: main.current?.scrollTop ?? 0 };
+      setView("settings");
+    }
+    setSettingsCategory(category);
+    setSettingsLocation(target ? { target } : null);
     if (main.current) main.current.scrollTop = 0;
-    setView("settings");
-    setAboutFocus((value) => value + 1);
-    // 用户正在看历史，等同于已读
+  }
+
+  function returnToWorkspace() {
+    const { view: back, top } = previousWorkspace.current;
+    setView(back);
+    requestAnimationFrame(() => { if (main.current) main.current.scrollTop = top; });
+  }
+
+  function openHistory() {
+    selectSettings("about");
+    setAboutFocus(value => value + 1);
     markSeen();
     setUnread(0);
   }
 
-  /** 从会话面板跳到设置页的「AI 管家」：复用设置页，但不顺手展开更新历史 */
   function openAgentSettings() {
-    if (main.current) main.current.scrollTop = 0;
-    setReturnTask(null);
-    setView("settings");
-    setAiFocus((value) => value + 1);
-    if (unread > 0) {
-      markSeen();
-      setUnread(0);
-    }
+    selectSettings("pet");
+    setAiFocus(value => value + 1);
   }
 
   /**
@@ -244,33 +273,35 @@ export default function App() {
   const enabledTasks = cfg.tasks.filter((t) => t.enabled && t.schedule.times.length > 0);
   const boundSites = cfg.site_connections.filter((c) => c.auth_state === "ok").length;
   // 会话面板带入哪一段上下文：云端中心也算一个页面
-  const agentPage: AgentPage =
+  const agentPage: AgentPage = view === "membership" ? "cloud" :
     view === "accounts" || view === "logs" || view === "settings" || view === "cloud" ? view : "plan";
   const greet = () => approachPet();
   // 这次启动读配置时出的状况：读不出来时界面上的账号和任务只是个替身，必须说清楚
   const configNotes = data.status?.config_notes ?? [];
   const unverified = data.status?.unverified ?? [];
+  const floatingPet = useSyncExternalStore(subscribeLocalAgentStorage, () => !!loadLocalPreferences().floatingPet);
   const petPending = view === "plan"
     ? [...planPending, ...unverified.map(day => `${day.site} 有一次签到待核对`)]
     : [];
-  // 顶栏云端入口的档位徽章：只看 dashboard 内嵌的会员状态（旧服务端缺字段 / 未登录 → null，不额外请求）
+  // 侧栏云端入口的档位徽章：只看 dashboard 内嵌的会员状态（旧服务端缺字段 / 未登录 → null，不额外请求）
   const tierBadge = membershipBadge(cloud.dashboard?.membership);
 
-  // 点顶栏「云端」：进云端中心并回到概览、定位会员摘要卡（用户可能上次停在执行记录等分区）
+  // 点侧栏「云端」：进云端中心并回到概览、定位会员摘要卡（用户可能上次停在执行记录等分区）
   function openCloud() {
     navigate("cloud");
     setCloudFocus((value) => value + 1);
   }
 
-  // 云端中心会员摘要卡的入口：统一打开会员中心弹框并落到对应位置
+  // 云端中心会员摘要卡的入口：统一进入会员页并落到对应位置
   function openMembership(target: MembershipOpenTarget) {
+    navigate("membership");
     const task = returnTask ?? undefined;
     if (target === "redeem" || target === "notices") {
       setUpgrade({ tab: "overview", dialog: target, task });
       return;
     }
-    if (target === "renew") {
-      setUpgrade({ tab: "overview", renew: true, task });
+    if (typeof target === "object") {
+      setUpgrade({ tab: "overview", renew: target, task });
       return;
     }
     setUpgrade({ tab: target, task });
@@ -304,53 +335,45 @@ export default function App() {
     });
   }, [expiryMembership, expiryEmail]);
 
+  const service = !data.ready ? "正在读取配置" : !data.status ? "本地状态未知"
+    : configNotes.length ? "配置需要检查" : data.running ? "任务执行中" : "本地服务运行正常";
+  const summary = data.ready ? `${enabledTasks.length} 项定时计划 · ${enabledAccounts} 个已启用账号${boundSites ? ` · ${boundSites} 个站点账号` : ""}` : service;
+  const toggleLabel = collapsed ? "展开侧边栏" : "收起侧边栏";
+  const themeLabel = dark ? "切换浅色" : "切换深色";
+  const settings = view === "settings";
+  const admin = cloud.dashboard?.is_admin && cloud.dashboard.admin_api && cloud.cloud?.logged_in &&
+    (!cloud.cloud.account_email || cloud.dashboard.email === cloud.cloud.account_email);
+  const managing = view === "cloud" && admin && adminSection;
+
   return (
-    <div className="app">
-      {/* 无边框窗口：这一行同时是标题栏。data-tauri-drag-region="false" 关掉
-          内置脚本，拖拽与双击最大化由 useTitlebarDrag 接管。 */}
-      <header
-        className="topbar"
-        data-tauri-drag-region="false"
-        onMouseDown={onTitlebarDrag}
-      >
-        <div className="topbar-inner shell-width">
-          <div className="brand">
-            <img className="brand-mark" src={`${import.meta.env.BASE_URL}timerbox.svg`} alt="" />
-            <span>TimerBox</span>
-          </div>
-          <nav className="workspace-nav" aria-label="工作区">
-            {VIEWS.map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                type="button"
-                aria-current={view === id ? "page" : undefined}
-                aria-controls={`view-${id}`}
-                onClick={() => navigate(id)}
-              >
-                <Icon size={16} aria-hidden="true" />
-                {label}
-                {id === "settings" && unread > 0 ? (
-                  <span
-                    className="nav-dot"
-                    title={`${unread} 项更新说明`}
-                    aria-label={`${unread} 项更新说明`}
-                  />
-                ) : null}
+    <div data-screen={managing ? "admin" : view} className={`app shell-redesign ${collapsed ? "sidebar-collapsed" : "sidebar-expanded"}`} data-platform={isMacRuntime() ? "mac" : "desktop"}>
+      <aside className="app-sidebar" aria-label="应用侧边栏" id="app-sidebar">
+        <div className="sidebar-brand" onMouseDown={onTitlebarDrag} data-tauri-drag-region="false">
+          <img className="brand-mark" src={`${import.meta.env.BASE_URL}timerbox.svg`} alt="" draggable={false} />
+          <span className="sidebar-brand-name">TimerBox</span>
+        </div>
+        {settings ? (
+          <SettingsDirectory category={settingsCategory} collapsed={collapsed} onExpand={() => collapseSidebar(false)}
+            onBack={returnToWorkspace} onSelect={selectSettings} />
+        ) : <>
+          <div className="sidebar-caption">工作区</div>
+          <nav className="sidebar-nav" aria-label="工作区">
+            {VIEWS.filter(item => item.id !== "settings").map(({ id, label, icon: Icon }) => (
+              <button key={id} title={label} aria-label={label} aria-controls={`view-${id}`}
+                aria-current={view === id ? "page" : undefined} onClick={() => navigate(id)}>
+                <Icon size={17} /><span>{label}</span>
               </button>
             ))}
-          </nav>
-          {planPending.length > 0 && <button type="button" className="btn btn-ghost btn-sm pending-entry" onClick={() => navigate("plan")} title={planPending.slice(0, 3).join("；")}><CircleAlert size={15} aria-hidden="true" />待处理 {planPending.length}</button>}
-          <div className="topbar-right">
             <button
               type="button"
-              className="btn btn-ghost btn-sm cloud-entry"
-              aria-current={view === "cloud" ? "page" : undefined}
+              className="cloud-entry"
+              aria-current={view === "cloud" && !managing ? "page" : undefined}
               aria-controls="view-cloud"
               title={tierBadge?.title ?? "云端"}
-              aria-label={tierBadge ? `云端，${tierBadge.title}` : undefined}
+              aria-label={tierBadge ? `云端，${tierBadge.title}` : collapsed ? "云端" : undefined}
               onClick={openCloud}
             >
-              <Cloud size={15} aria-hidden="true" />
+              <Cloud size={17} aria-hidden="true" />
               <span className="cloud-entry-label">云端</span>
               {tierBadge ? <span className="cloud-entry-short">{tierBadge.label}</span> : null}
               {cloud.dashboard && (cloud.dashboard.unread_notices ?? 0) > 0 ? (
@@ -366,37 +389,61 @@ export default function App() {
             {tierBadge ? (
               <button
                 type="button"
-                className="btn btn-ghost btn-sm cloud-tier-entry"
+                className="cloud-tier-entry" aria-controls="view-membership"
+                aria-current={view === "membership" ? "page" : undefined}
                 title={tierBadge.title}
                 aria-label={`会员中心：${tierBadge.title}`}
-                onClick={() => setUpgrade({ tab: "overview" })}
+                onClick={() => openMembership("overview")}
               >
-                <CloudTierBadge badge={tierBadge} />
+                <ShieldCheck size={17} /><span>会员</span><CloudTierBadge badge={tierBadge} />
               </button>
             ) : null}
-            <div className="theme-switch" role="group" aria-label="界面主题">
-              {THEME_MODES.map((m) => {
-                const Icon = THEME_ICONS[m];
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    aria-pressed={mode === m}
-                    title={MODE_HINT[m]}
-                    onClick={() => setMode(m)}
-                  >
-                    <Icon size={14} aria-hidden="true" />
-                    <span>{MODE_LABEL[m]}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <WindowControls />
+            {admin && <button aria-label="管理" title="管理" aria-current={managing ? "page" : undefined} onClick={() => {
+              navigate("cloud");
+              if (main.current) main.current.scrollTop = 0;
+              setAdminFocus(value => value + 1);
+            }}><UsersRound size={17} /><span>管理</span></button>}
+          </nav>
+          <div className="sidebar-spacer" />
+          <div className="sidebar-ai-wrap">
+            <button className="sidebar-ai" onClick={openAgent} aria-label="与盒仔玥玥对话" title="与盒仔玥玥对话">
+              <img className="sidebar-ai-avatar" src={petAvatar} alt="" />
+              <span className="sidebar-ai-copy"><strong>盒仔玥玥</strong><small>点我聊聊 · AI 管家</small></span>
+              <span className="sidebar-ai-presence" />
+            </button>
           </div>
+        </>}
+        {/* 更新对话框只挂载一次，切换目录时也能接收强制更新和安装进度。 */}
+        <div className="sidebar-bottom">
+          {!settings && <button className="sidebar-settings-link" aria-label="设置" title="设置" aria-controls="view-settings"
+            onClick={() => unread ? openHistory() : selectSettings("appearance")}>
+            <Settings2 size={17} /><span>设置</span>
+            {unread > 0 && <i className="sidebar-alert nav-dot" aria-label={`${unread} 项更新说明`} />}
+          </button>}
+          <UpdatePanel update={update} />
         </div>
-      </header>
-
-      <main className="app-main" ref={main}>
+      </aside>
+      <div className="app-frame">
+        <header className="shell-topbar" data-tauri-drag-region="false" onMouseDown={onTitlebarDrag}>
+          <div className="shell-topbar-left">
+            <button className="sidebar-collapse" aria-controls="app-sidebar" aria-expanded={!collapsed} aria-label={toggleLabel}
+              title={toggleLabel} onClick={() => collapseSidebar(!collapsed)}>
+              {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+            </button>
+            {!settings && collapsed && <strong>{{ membership: "会员中心", plan: "计划", accounts: "账号", logs: "执行日志", cloud: managing ? "管理" : "云端中心" }[view]}</strong>}
+          </div>
+          <button className="topbar-center-status" title={summary} aria-label={service + "，查看诊断"}
+            onClick={() => selectSettings("about", "diagnostics")}>
+            {data.status && !configNotes.length && <i className="service-live-dot" />}{service}
+          </button>
+          {planPending.length > 0 && <button className="btn btn-ghost btn-sm pending-entry" onClick={() => { navigate("plan"); setFocusTask({ attention: true }); }}
+            title={planPending.slice(0, 3).join("；")}><CircleAlert size={15} />待处理 {planPending.length}</button>}
+          <button className="shell-theme-toggle" aria-label={themeLabel} title={themeLabel} onClick={() => setMode(dark ? "light" : "dark")}>
+            {dark ? <Sun size={16} /> : <Moon size={16} />}
+          </button>
+          <WindowControls />
+        </header>
+        <main className="app-main shell-main" ref={main}>
         <div className="shell-width workspace">
           {!data.ready ? (
             <div className="panel app-loading" role="status">
@@ -521,7 +568,10 @@ export default function App() {
               setReturnTask({ id: task.id, name: task.name });
               navigate("cloud");
             }}
-            onUpgradeMember={(task) => setUpgrade({ task: task ? { id: task.id, name: task.name } : undefined })}
+            onUpgradeMember={(task) => {
+              if (task) navigate("membership");
+              setUpgrade(task ? { task: { id: task.id, name: task.name } } : { fromEditor: true });
+            }}
             upgrading={upgrade != null}
             cloud={cloud}
             confirmRemove={tasks.confirmRemove}
@@ -600,10 +650,14 @@ export default function App() {
             confirmRemove={accounts.confirmRemove}
           />
 
-          <LogsView tasks={cfg.tasks} focusRun={focusRun} focusQuery={focusLogQuery} onViewTask={viewTask} active={view === "logs"} logs={data.logs} last={data.last} onClear={doClearLogs} />
+          <LogsView tasks={cfg.tasks} focusRun={focusRun} onViewTask={viewTask} active={view === "logs"} logs={data.logs} last={data.last} onClear={doClearLogs} />
 
           <SettingsView mode={mode} onModeChange={setMode} onOpenCloud={() => navigate("cloud")}
+            category={settingsCategory}
+            location={settingsLocation}
             active={view === "settings"}
+            notifications={cfg.task_notifications ?? true}
+            onNotifications={tasks.setTaskNotifications}
             autostart={cfg.autostart}
             onAutostart={(v) => void tasks.toggleAutostart(v)}
             gapSeconds={cfg.sleep_gap_secs}
@@ -615,75 +669,53 @@ export default function App() {
             update={update}
           />
 
+          {upgrade && (
+            <MembershipUpgradeDialog
+              inline={!upgrade.fromEditor}
+              active={view === "membership"}
+              cloud={cloud}
+              initialTab={upgrade.tab ?? "plans"}
+              initialDialog={upgrade.dialog}
+              autoRenew={upgrade.renew}
+              returnTask={upgrade.task ?? null}
+              onReturnTask={upgrade.task ? () => {
+                const back = upgrade.task!;
+                setUpgrade(null);
+                setReturnTask(null);
+                if (view !== "plan") navigate("plan");
+                setFocusTask({ id: back.id });
+                notify(`会员权益已到账，已回到「${back.name}」继续操作`);
+              } : undefined}
+              onClose={() => {
+                setUpgrade(null);
+                setReturnTask(null);
+                // 弹框里可能刚付完款或改了订阅：关掉后让云端中心的会员摘要卡跟上
+                void cloud.refreshDashboard().catch(() => {});
+              }}
+              onNotify={notify}
+            />
+          )}
           <CloudCenterView onViewCloudTasks={() => { navigate("plan"); setFocusTask({ cloud: true }); }}
             active={view === "cloud"}
-            focusSignal={cloudFocus}
+            adminFocus={adminFocus} focusSignal={cloudFocus} onAdminChange={setAdminSection}
             cloud={cloud}
-            onOpenLogs={(run) => { setFocusLogQuery(run?.task_local_id ?? null); navigate("logs"); }}
+            onOpenLogs={(run) => { setFocusRun(run ? { id: "cloud-" + run.id, cloudRun: run } : null); navigate("logs"); }}
             onOpenMembership={openMembership}
             onNotify={notify}
           />
             </>
           )}
         </div>
-      </main>
-
-      <footer className="app-footer">
-        <div className="footer-inner shell-width">
-          <span className="footer-status">
-            <Clock3 size={14} aria-hidden="true" />
-            {data.ready
-              ? `${enabledTasks.length} 项定时计划 · ${enabledAccounts} 个已启用账号${
-                  boundSites > 0 ? ` · ${boundSites} 个站点账号` : ""
-                }`
-              : "正在读取配置…"}
-          </span>
-          <div className="footer-actions">
-            <button
-              className="footer-button"
-              title="用记事本打开日志文件"
-              onClick={() => api.openLogFile().catch((e) => notify(`打开日志失败: ${e}`, "error"))}
-            >
-              <FileText size={14} aria-hidden="true" />日志文件
-            </button>
-            <UpdatePanel update={update} />
-          </div>
-        </div>
-      </footer>
-
-      {/* 计划页的角色在概览卡右上；其它页面固定在右上角，随手能叫出玥玥 */}
-      {data.ready && view !== "plan" && (
-        <PetStageLive floating view={view} pending={petPending} onGreet={greet} onOpen={openAgent} />
-      )}
-
-      {upgrade && (
-        <MembershipUpgradeDialog
-          cloud={cloud}
-          initialTab={upgrade.tab ?? "plans"}
-          initialDialog={upgrade.dialog}
-          autoRenew={upgrade.renew === true}
-          returnTask={upgrade.task ?? null}
-          onReturnTask={upgrade.task ? () => {
-            const back = upgrade.task!;
-            setUpgrade(null);
-            setReturnTask(null);
-            if (view !== "plan") navigate("plan");
-            setFocusTask({ id: back.id });
-            notify(`会员权益已到账，已回到「${back.name}」继续操作`);
-          } : undefined}
-          onClose={() => {
-            setUpgrade(null);
-            setReturnTask(null);
-            // 弹框里可能刚付完款或改了订阅：关掉后让云端中心的会员摘要卡跟上
-            void cloud.refreshDashboard().catch(() => {});
-          }}
-          onNotify={notify}
-        />
-      )}
+        {data.ready && floatingPet && view !== "plan" && <div className="pet-dock">
+          <PetStageLive floating view={view} pending={petPending} onGreet={greet} onOpen={openAgent} />
+        </div>}
+        </main>
+      </div>
 
       <AgentPanel
         open={agentOpen}
         page={agentPage}
+        membership={view === "membership"}
         source={agentSource}
         modelName={agentModel}
         runtime={runtime}

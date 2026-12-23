@@ -15,17 +15,18 @@ export default function Receipt({ control, title, subtitle, children, onDetails 
   children: ReactNode;
   onDetails: () => void;
 }) {
-  const [wide, setWide] = useState(() => window.matchMedia?.("(min-width: 940px)").matches ?? false);
+  const [wide, setWide] = useState(false);
   const panel = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
-    if (!window.matchMedia) return;
-    const query = window.matchMedia("(min-width: 940px)");
-    const resize = () => setWide(query.matches);
-    resize();
-    query.addEventListener("change", resize);
-    return () => query.removeEventListener("change", resize);
-  }, []);
-
+    // 侧栏开合也会改变任务列表可用宽度，不能只根据窗口判断。
+    const area = control.dock?.parentElement;
+    if (!area || typeof ResizeObserver === "undefined") return;
+    const measure = () => setWide(area.clientWidth >= 1016);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [control.dock]);
   useLayoutEffect(() => {
     if (!wide) panel.current?.scrollIntoView?.({ block: "nearest" });
   }, [wide]);

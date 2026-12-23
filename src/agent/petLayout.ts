@@ -18,11 +18,14 @@ export function viewportSize(): { w: number; h: number } {
   return { w, h };
 }
 
-/** 顶栏和页脚占用的高度：舞台的可用区要从它们之间算，别被顶栏和页脚盖住 */
-export function chromeHeight(): { top: number; footer: number } {
+interface PetChrome { top: number; footer: number; sidebar?: number }
+
+/** 以当前壳体的实际边界为准，窄窗手动展开时侧栏宽度也会变化。 */
+export function chromeHeight(): PetChrome {
   if (typeof document === "undefined") return { top: 0, footer: 0 };
   return {
-    top: document.querySelector(".topbar")?.getBoundingClientRect().height ?? 0,
+    top: document.querySelector(".shell-topbar, .topbar")?.getBoundingClientRect().height ?? 0,
+    sidebar: document.querySelector(".app-sidebar")?.getBoundingClientRect().right ?? 0,
     footer: document.querySelector(".app-footer")?.getBoundingClientRect().height ?? 0,
   };
 }
@@ -42,9 +45,9 @@ export interface PetBounds {
   bottom: number;
 }
 
-export function petBounds(viewport: { w: number; h: number }, chrome: { top: number; footer: number }, size: { w: number; h: number }): PetBounds {
+export function petBounds(viewport: { w: number; h: number }, chrome: PetChrome, size: { w: number; h: number }): PetBounds {
   const margin = 8;
-  const left = margin;
+  const left = (chrome.sidebar ?? 0) + margin;
   const top = Math.max(0, chrome.top) + margin;
   const right = Math.max(left, viewport.w - margin - size.w);
   const bottom = Math.max(top, viewport.h - Math.max(0, chrome.footer) - margin - size.h);

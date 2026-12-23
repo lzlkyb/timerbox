@@ -1,0 +1,166 @@
+[
+  {
+    "tier": "free",
+    "name": "Free",
+    "subtitle": "免费版",
+    "monthly_price_cents": 0,
+    "max_tasks": 1,
+    "max_accounts": 3,
+    "max_devices": 1,
+    "daily_runs": 30,
+    "log_retention_days": 7,
+    "webhook": false,
+    "batch_create": false,
+    "support_hours": 0,
+    "sort_order": 0,
+    "periods": []
+  },
+  {
+    "tier": "starter",
+    "name": "Starter",
+    "subtitle": "轻享版",
+    "monthly_price_cents": 390,
+    "max_tasks": 5,
+    "max_accounts": 8,
+    "max_devices": 1,
+    "daily_runs": 80,
+    "log_retention_days": 15,
+    "webhook": false,
+    "batch_create": false,
+    "support_hours": 0,
+    "sort_order": 1,
+    "periods": [
+      {
+        "months": 1,
+        "price_cents": 390,
+        "first_price_cents": 99
+      },
+      {
+        "months": 3,
+        "price_cents": 1112,
+        "first_price_cents": null
+      },
+      {
+        "months": 6,
+        "price_cents": 2106,
+        "first_price_cents": null
+      },
+      {
+        "months": 12,
+        "price_cents": 3744,
+        "first_price_cents": null
+      }
+    ]
+  },
+  {
+    "tier": "plus",
+    "name": "Plus",
+    "subtitle": "个人版",
+    "monthly_price_cents": 690,
+    "max_tasks": 15,
+    "max_accounts": 20,
+    "max_devices": 3,
+    "daily_runs": 200,
+    "log_retention_days": 30,
+    "webhook": true,
+    "batch_create": true,
+    "support_hours": 48,
+    "sort_order": 2,
+    "periods": [
+      {
+        "months": 1,
+        "price_cents": 690,
+        "first_price_cents": 190
+      },
+      {
+        "months": 3,
+        "price_cents": 1967,
+        "first_price_cents": null
+      },
+      {
+        "months": 6,
+        "price_cents": 3726,
+        "first_price_cents": null
+      },
+      {
+        "months": 12,
+        "price_cents": 6624,
+        "first_price_cents": null
+      }
+    ]
+  },
+  {
+    "tier": "pro",
+    "name": "Pro",
+    "subtitle": "畅享版",
+    "monthly_price_cents": 1290,
+    "max_tasks": 40,
+    "max_accounts": 50,
+    "max_devices": 5,
+    "daily_runs": 400,
+    "log_retention_days": 60,
+    "webhook": true,
+    "batch_create": true,
+    "support_hours": 24,
+    "sort_order": 3,
+    "periods": [
+      {
+        "months": 1,
+        "price_cents": 1290,
+        "first_price_cents": 390
+      },
+      {
+        "months": 3,
+        "price_cents": 3677,
+        "first_price_cents": null
+      },
+      {
+        "months": 6,
+        "price_cents": 6966,
+        "first_price_cents": null
+      },
+      {
+        "months": 12,
+        "price_cents": 12384,
+        "first_price_cents": null
+      }
+    ]
+  },
+  {
+    "tier": "max",
+    "name": "Max",
+    "subtitle": "专业版",
+    "monthly_price_cents": 2490,
+    "max_tasks": 100,
+    "max_accounts": 100,
+    "max_devices": 10,
+    "daily_runs": 800,
+    "log_retention_days": 90,
+    "webhook": true,
+    "batch_create": true,
+    "support_hours": 12,
+    "sort_order": 4,
+    "periods": [
+      {
+        "months": 1,
+        "price_cents": 2490,
+        "first_price_cents": 690
+      },
+      {
+        "months": 3,
+        "price_cents": 7097,
+        "first_price_cents": null
+      },
+      {
+        "months": 6,
+        "price_cents": 13446,
+        "first_price_cents": null
+      },
+      {
+        "months": 12,
+        "price_cents": 23904,
+        "first_price_cents": null
+      }
+    ]
+  }
+]

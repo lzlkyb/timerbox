@@ -75,6 +75,22 @@ async function choose(selector: string, value: string) {
 }
 
 describe("云端中心管理员分区", () => {
+  it("侧栏选中项跟随管理分区和云端概览切换", async () => {
+    backend.cloud = cloudState({ logged_in: true, paired: true, account_email: "admin@example.com", device_id: 1 });
+    backend.cloudDashboard = { email: "admin@example.com", is_admin: true, admin_api: true, tasks: [], devices: [], runs: [], jobs: [] };
+    backend.cloudAdmin = adminOverview();
+    await openCloudCenter();
+    const active = () => host.querySelector(".sidebar-nav [aria-current=page]");
+    const admin = host.querySelector<HTMLButtonElement>('.sidebar-nav [aria-label="管理"]');
+    await press(admin, "管理");
+    expect(active()).toBe(admin);
+    expect(host.querySelector("#cloud-tab-admin")?.getAttribute("aria-selected")).toBe("true");
+    await click("云端");
+    expect(active()?.classList.contains("cloud-entry")).toBe(true);
+    await press(host.querySelector<HTMLButtonElement>("#cloud-tab-admin"), "管理");
+    expect(active()).toBe(admin);
+  });
+
   it("首次加载失败时能从错误页重试", async () => {
     backend.cloud = cloudState({ logged_in: true, paired: true, account_email: "admin@example.com", device_id: 1 });
     backend.cloudDashboard = { email: "admin@example.com", is_admin: true, admin_api: true, tasks: [], devices: [], runs: [], jobs: [] };
@@ -116,7 +132,8 @@ describe("云端中心管理员分区", () => {
     expect(calls("get_cloud_admin_overview")).toHaveLength(1);
     const page = host.querySelector("#view-cloud")!;
     expect(page.textContent).toContain("近 7 天新增");
-    expect(page.textContent).toContain("每日执行 · 14 天");
+    expect(page.textContent).toContain("每日执行 · 1 天");
+    expect(page.textContent).toContain("2 次成功 / 1 天");
     expect(page.textContent).toContain("没有到期作业积压");
     expect(page.textContent).toContain("后台循环");
     expect(page.textContent).toContain("任务调度");

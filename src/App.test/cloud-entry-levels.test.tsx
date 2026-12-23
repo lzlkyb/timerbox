@@ -12,11 +12,12 @@ describe("云端入口与查看层级", () => {
   it("设置页默认收起连接配置，并把日常入口指向云端中心", async () => {
     await mount();
     await click("设置");
+    await click("云端");
     await settle();
 
     const advanced = host.querySelector<HTMLDetailsElement>("#view-settings details.cloud-panel");
     expect(advanced?.open).toBe(false);
-    expect(host.querySelector("#cloud-heading")?.textContent).toContain("高级配置");
+    expect(advanced?.querySelector("summary")?.textContent).toContain("高级配置");
 
     await press(button("打开云端中心"), "打开云端中心");
     expect(host.querySelector("#view-cloud")?.hasAttribute("hidden")).toBe(false);
@@ -48,9 +49,9 @@ describe("云端入口与查看层级", () => {
       root.render(<CloudCenterView active cloud={cloud} onOpenMembership={vi.fn()} />);
     });
     await settle();
-    const stat = [...host.querySelectorAll<HTMLButtonElement>(".cloud-stat")].find((item) => item.textContent?.includes("正在云端执行"));
-    expect(stat?.textContent).toContain("1");
-    expect(stat?.textContent).toContain("共同步 2 项");
+    const stat = host.querySelector<HTMLButtonElement>(".workspace-devices button");
+    expect(stat?.textContent).toContain("已启用 1 项");
+    expect(stat?.title).toContain("共同步 2 项");
   });
 
   it("执行记录是普通查看，作业是高级诊断，并提供统一日志回调", async () => {
@@ -81,7 +82,7 @@ describe("云端入口与查看层级", () => {
     await press(button("打开统一日志"), "打开统一日志");
     expect(onOpenLogs).toHaveBeenCalledTimes(1);
     await press(button("在统一日志中查找"), "在统一日志中查找");
-    expect(onOpenLogs).toHaveBeenLastCalledWith({ task_local_id: "task-1" });
+    expect(onOpenLogs).toHaveBeenLastCalledWith(expect.objectContaining({ id: "run-1", task_local_id: "task-1" }));
 
     await press(host.querySelector<HTMLButtonElement>("#cloud-tab-jobs"), "云端作业");
     expect(host.querySelector("#cloud-panel-jobs")?.textContent).toContain("高级诊断");

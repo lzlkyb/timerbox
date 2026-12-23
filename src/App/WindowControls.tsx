@@ -9,7 +9,7 @@ import {
 } from "./macWindow";
 
 /**
- * 自绘标题栏右侧的窗口按钮。
+ * 自绘标题栏窗口按钮。
  *
  * **关闭必须走 `win.close()`，不能写 `win.hide()`。**
  * 后端在 `CloseRequested` 里决定「隐藏还是销毁」：Windows 上未提交输入时隐藏
@@ -76,6 +76,7 @@ function useWindowState(): WindowState {
     return () => {
       alive = false;
       clearTimeout(timer);
+      void unlisten.then(stop => stop()).catch(() => {});
       stopMode?.();
     };
   }, []);
@@ -102,59 +103,39 @@ export default function WindowControls() {
   const transitioning = mode === "entering" || mode === "exiting";
   const fullscreen = mode === "fullscreen";
 
+  if (mac) {
+    // Overlay 的系统按钮由宿主隐藏。三色灯和右侧全屏共用同一份原生窗口过渡状态。
+    return <div className="window-controls" data-tauri-drag-region="false">
+      <div className="mac-traffic">
+        <button className="traffic-close" title="关闭窗口（保留在菜单栏）" aria-label="关闭窗口"
+          onClick={() => run(win => win.close())}><X size={10} /></button>
+        <button className="traffic-minimize" title="最小化" aria-label="最小化"
+          onClick={() => macAction("minimize")}><Minus size={10} /></button>
+        <button className="traffic-zoom" disabled={mode !== "windowed"}
+          title={maximized ? "还原" : "缩放"} aria-label={maximized ? "还原窗口" : "缩放窗口"}
+          onClick={() => macAction("toggle-maximize")}>
+          {maximized ? <Minimize2 size={9} /> : <Maximize2 size={9} />}
+        </button>
+      </div>
+      <button className="win-btn" disabled={transitioning}
+        title={fullscreen ? "退出全屏 (⌃⌘F)" : "进入全屏 (⌃⌘F)"} aria-label={fullscreen ? "退出全屏" : "进入全屏"}
+        onClick={() => macAction("toggle-fullscreen")}>
+        {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+      </button>
+    </div>;
+  }
+
   return (
     <div className="window-controls" data-tauri-drag-region="false">
-      <button
-        type="button"
-        className="win-btn"
-        title="最小化"
-        aria-label="最小化"
-        onClick={() => (mac ? macAction("minimize") : run((win) => win.minimize()))}
-      >
-        <Minus size={14} aria-hidden="true" />
+      <button className="win-btn" title="最小化" aria-label="最小化" onClick={() => run(win => win.minimize())}>
+        <Minus size={14} />
       </button>
-
-      {/* 全屏时不显示最大化：mac 的「最大化」与「全屏」是两个不同的窗口态，
-          同时摆两个按钮只会让右上角变挤。 */}
-      {(!mac || mode === "windowed") && (
-        <button
-          type="button"
-          className="win-btn"
-          title={maximized ? "还原" : "最大化"}
-          aria-label={maximized ? "还原窗口" : "最大化窗口"}
-          onClick={() =>
-            mac ? macAction("toggle-maximize") : run((win) => win.toggleMaximize())
-          }
-        >
-          {maximized ? <Copy size={12} aria-hidden="true" /> : <Square size={12} aria-hidden="true" />}
-        </button>
-      )}
-
-      {mac && (
-        <button
-          type="button"
-          className="win-btn"
-          disabled={transitioning}
-          title={fullscreen ? "退出全屏 (⌃⌘F)" : "进入全屏 (⌃⌘F)"}
-          aria-label={fullscreen ? "退出全屏" : "进入全屏"}
-          onClick={() => macAction("toggle-fullscreen")}
-        >
-          {fullscreen ? (
-            <Minimize2 size={13} aria-hidden="true" />
-          ) : (
-            <Maximize2 size={13} aria-hidden="true" />
-          )}
-        </button>
-      )}
-
-      <button
-        type="button"
-        className="win-btn win-close"
-        title={mac ? "关闭窗口（保留在菜单栏）" : "关闭"}
-        aria-label="关闭窗口"
-        onClick={() => run((win) => win.close())}
-      >
-        <X size={15} aria-hidden="true" />
+      <button className="win-btn" title={maximized ? "还原" : "最大化"} aria-label={maximized ? "还原窗口" : "最大化窗口"}
+        onClick={() => run(win => win.toggleMaximize())}>
+        {maximized ? <Copy size={12} /> : <Square size={12} />}
+      </button>
+      <button className="win-btn win-close" title="关闭" aria-label="关闭窗口" onClick={() => run(win => win.close())}>
+        <X size={15} />
       </button>
     </div>
   );

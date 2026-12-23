@@ -53,6 +53,7 @@ async function openSettings(ai: Partial<AgentSettingsView> = {}, cloud: AgentClo
   backend.ai = withAiMode({ ...aiDefaults(), ...ai });
   await mount();
   await click("设置");
+  await click("盒仔玥玥");
 }
 
 it("没有可用模型时说明原因，不催用户去配密钥；保存密钥后输入框清空、页面上找不到密钥。配置过不等于连得上，先说已配置", async () => {

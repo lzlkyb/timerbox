@@ -40,7 +40,7 @@ async function emit(state: UpdateState) {
   await act(async () => { mocks.handlers.get("update:state")!({ payload: state }); });
 }
 async function click(text: string) {
-  const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
+  const button = [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text || b.getAttribute("aria-label") === text);
   expect(button, `找不到按钮：${text}`).toBeDefined();
   await act(async () => { button!.click(); });
 }

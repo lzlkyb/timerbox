@@ -1,0 +1,178 @@
+/* 仅作用于交互稿优化视图。 */
+html[data-review=new]{
+  --rv-bg:linear-gradient(118deg,#fff3da 0%,#f6f2eb 40%,#f1eff4 100%);
+  --rv-paper:#fffdfbdf;--rv-gold:#995008;--rv-shade:0 4px 16px #69441108,0 1px 2px #553b1f09;
+  &[data-theme=dark]{--rv-bg:linear-gradient(125deg,#342a21,#201f20 60%,#25242c);--rv-paper:#292827ed;--rv-gold:#ffc66d;--rv-shade:none}
+  & .shell-redesign{background:var(--rv-bg)}
+  & :is(.app-sidebar,.shell-topbar,.app-frame,.shell-main){background:transparent;border-color:transparent}
+  & .app-sidebar{padding-inline:10px;scrollbar-width:none}
+  & .sidebar-collapsed .app-sidebar{padding-inline:7px}
+  & .shell-main{background:color-mix(in srgb,var(--surface-2) 78%,transparent);border:1px solid var(--border-subtle);border-radius:18px 0 0;margin:0;scrollbar-width:none}
+  & .shell-main>.workspace{padding:16px 20px 24px;max-width:1420px}
+  & .sidebar-nav button{color:var(--text-2);border-radius:10px;min-height:41px}
+  & .sidebar-nav button[aria-current=page]{background:var(--rv-paper);box-shadow:var(--rv-shade);color:var(--rv-gold)}
+  & :is(.topbar-kicker,.topbar-separator,.sidebar-status,.sidebar-version,.sidebar-nav .sidebar-alert,.pet-dock,.sidebar-expanded .shell-topbar-left strong,[data-screen=plan] .sidebar-ai-wrap,.pet-status,.pet-speech){display:none!important}
+  & .topbar-center-status{margin-left:15px;margin-right:auto;cursor:pointer;color:var(--text-2);visibility:visible;font-size:12px;gap:8px}
+  & .pending-entry{color:var(--warn);background:var(--rv-paper);border:1px solid var(--warn-line);border-radius:16px}
+  & .rv-title{font-size:20px;letter-spacing:-.5px;color:var(--text-strong);font-weight:680}
+  & .page-head{padding:0;margin:0 0 14px;border:0;min-height:36px}
+  & .btn{min-height:34px;padding:6px 12px;border-radius:9px}
+  & .btn-sm{min-height:30px;padding:5px 9px}
+  & .btn-primary{background:linear-gradient(#ffce80,#ffb954);color:#452700;border:1px solid #e9983366;box-shadow:inset 0 1px #fff7,0 2px 5px #a2601410}
+  & .btn-primary:hover{filter:brightness(1.05)}
+  & .btn-ghost{background:var(--rv-paper)}
+  & .panel{border:1px solid var(--border-subtle);border-radius:14px;box-shadow:var(--rv-shade);background:var(--rv-paper)}
+  & .schedule-board-brands .day-now{pointer-events:none;z-index:1}
+  & .schedule-board-brands .day-slot-branded{z-index:2}
+  & .schedule-board-brands{overflow:hidden;grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:auto auto;padding:17px 21px 8px;gap:0 16px;border-radius:16px;background:linear-gradient(102deg,#fffaf0 5%,#ffeed1 58%,#ffe2bd);border:1px solid #d5a56959;box-shadow:inset 0 1px #fff9,0 4px 14px #7b4d1510;color:#462d1a}
+  & .plan-landscape{display:none}
+  & .rv-scenery{position:absolute;right:0;top:0;width:60%;height:100%;z-index:-1;mask-image:linear-gradient(to right,transparent,#000 48%)}
+  &[data-theme=dark] .schedule-board{background:linear-gradient(115deg,#302821,#453021 75%,#704325)}
+  &[data-theme=dark] .rv-scenery{opacity:.48}
+  & .schedule-board-brands .next-execution{min-width:98px}
+  & .schedule-board-brands .next-execution strong{font-size:34px;font-weight:700;letter-spacing:-1.5px}
+  & .schedule-board-brands .next-info{grid-area:1/2;margin:0 108px 0 0;padding-left:16px;min-height:0}
+  & .schedule-board-brands .next-info b{font-size:17px;line-height:1.4}
+  & .schedule-board-brands .agenda-open{grid-area:1/3;padding:6px 10px;background:var(--rv-paper);color:var(--rv-gold);font-size:12px}
+  & .shell-main .schedule-pet-anchor>.pet-stage.is-anchored{--pet-size:103px;bottom:auto;right:133px;top:-6px;width:var(--pet-size);height:var(--pet-size)}
+  & .shell-main .schedule-board-brands .day-plot{margin-top:calc(var(--slot-margin) - 9px);height:50px}
+  & .list-section{margin-top:15px}
+  & .task-list-toolbar{margin-bottom:10px}
+  & .task-filter button{padding:7px 9px;border-radius:8px;font-size:13px}
+  & .task-filter button[aria-pressed=true]{background:var(--rv-paper);color:var(--rv-gold);box-shadow:0 0 0 1px var(--border-subtle),var(--rv-shade)}
+  & .task-filter button:not([data-count]):after{display:none}
+  & .task-search{min-height:34px;background:var(--rv-paper);border-radius:10px}
+  & :is(.task-head,.task-column-head){grid-template-columns:minmax(0,1.38fr) minmax(0,1fr) minmax(0,1fr) 124px;gap:10px;padding:8px 14px}
+  & .task-head{min-height:68px}
+  & .task-column-head{background:color-mix(in srgb,var(--surface-2) 56%,transparent);min-height:34px}
+  & .task-name{font-size:14px}
+  & .task-identity{gap:10px}
+  & .task-meta strong{font-size:15px;font-variant-numeric:tabular-nums}
+  & .task-result strong{font-size:14px;line-height:1.4}
+  & :is(.task-meta,.task-result) span{font-size:12px}
+  & .task-tags{gap:7px;flex-wrap:wrap}
+  & .task-location button{font-size:11px;padding:2px 6px;border:0;background:var(--surface-2)}
+  & .task-location button[aria-pressed=true]{color:var(--cloud-text);background:var(--cloud-bg)}
+  & .task-actions .btn{padding-inline:5px;min-height:32px;white-space:nowrap}
+  & .plan-workspace:has(.receipt-dock:not(:empty)){grid-template-columns:minmax(0,1fr) 320px;gap:16px}
+  & .plan-workspace:has(.receipt-dock:not(:empty)) :is(.task-column-head span:nth-child(2),.task-meta){display:grid}
+  & .task-receipt{background:var(--stage);box-shadow:none}
+  & .task-receipt .drawer-result{padding:9px 12px;margin:8px 0}
+  & :is(.account-section-nav,.account-summary,.account-issue-count,.logs-lead,.log-filter-panel .secondary-options,.cloud-center-head p,.agent-workspace-glance,.agent-mode,.agent-state-line small,.agent-input-presence){display:none}
+  & .account-toolbar{margin-block:0 12px}
+  & .rv-assets details+details{border-top:1px solid var(--border-subtle)}
+  & .rv-assets summary{display:grid;grid-template-columns:36px minmax(0,1fr) 21% 20% 18px;gap:12px;align-items:center;list-style:none;padding:12px 16px;cursor:pointer}
+  & .rv-assets summary:hover,& .rv-assets [open] summary{background:var(--stage)}
+  & .rv-assets [open] summary>svg:last-child{transform:rotate(180deg)}
+  & .rv-assets summary span{display:grid;gap:4px;overflow-wrap:anywhere}
+  & :is(.rv-assets,.rv-cloud) b{font-weight:640;font-size:14px;font-variant-numeric:tabular-nums}
+  & :is(.rv-assets,.rv-cloud) small{display:flex;align-items:center;gap:5px;color:var(--text-3);font-size:12px}
+  & .rv-plus{color:var(--ok)}
+  & .rv-detail{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;padding:0 16px 12px 64px;background:var(--stage);font-size:12px;color:var(--text-2)}
+  & .rv-detail p{line-height:1.8;margin:0}
+  & .rv-detail .btn+.btn{margin-left:6px}
+  & #view-logs .page-head .secondary-line>small:first-of-type{display:none}
+  & .rv-logs-filter{margin:0 0 10px;display:flex;gap:6px}
+  & .rv-export{position:relative}
+  & .rv-export>div{position:absolute;right:0;top:calc(100% + 6px);z-index:20;display:grid;gap:6px;padding:9px;background:var(--surface-1);box-shadow:0 6px 25px #40200821;border-radius:12px;border:1px solid var(--border);min-width:170px}
+  & .log-list .log-item{padding:10px 16px}
+  & .rv-cloud{display:grid;gap:16px}
+  & .rv-member,& .rv-issue{background:var(--rv-paper);border-radius:15px;border:1px solid var(--border-subtle);padding:18px;box-shadow:var(--rv-shade)}
+  & .rv-member header,& .rv-issue,& .rv-devices button{display:flex;align-items:center;gap:12px}
+  & .rv-issue{color:var(--warn);background:var(--warn-soft);border-color:var(--warn-line);padding-block:13px}
+  & .rv-issue small,& .rv-member header small{margin-top:5px}
+  & .rv-cloud .btn,& .rv-devices b{margin-left:auto}
+  & .rv-member header b{font-size:18px}
+  & .rv-limits{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:16px}
+  & .rv-cloud button:not(.btn){font:inherit;color:var(--text-2);background:transparent;border:0;cursor:pointer;padding:10px 12px;border-radius:10px;text-align:left}
+  & .rv-limits b{display:inline-block;font-size:22px;margin-top:4px}
+  & .rv-limits i,& .rv-limits em{display:block;background:var(--border-subtle);height:5px;border-radius:5px;margin-top:9px}
+  & .rv-limits em{background:#df9338;min-width:2px}
+  & .rv-devices button:not(.btn){width:100%;padding:16px 18px}
+  & .rv-devices button+button{border-top:1px solid var(--border-subtle);border-radius:0}
+  & .rv-cloud button:not(.btn):hover{background:var(--warn-soft)}
+  & [data-screen=admin] :is(.cloud-center-head,.cloud-account-strip,.cloud-section-nav,.cloud-admin-section-head p){display:none}
+  & .cloud-admin-nav{display:grid;grid-template-columns:repeat(3,1fr);background:var(--rv-paper);border-radius:14px;gap:4px;padding:6px}
+  & .cloud-admin-nav [aria-selected=true]{background:var(--warn-soft);color:var(--rv-gold)}
+  & .membership-metrics:has(+ .membership-details){display:none}
+  & .membership-usage-grid{gap:16px 26px;padding-block:10px}
+  & #view-membership{
+    & .rv-member-tabs{display:flex;gap:6px;margin-bottom:16px}
+    & .rv-member-tabs button{padding:8px 14px}
+    & .membership-card{background:linear-gradient(108deg,var(--rv-paper),var(--stage) 45%,var(--warn-soft));border-color:color-mix(in srgb,var(--warn-line) 58%,var(--border-subtle));padding:22px;gap:18px}
+    & .membership-tier-line strong{font-size:21px}
+    & .membership-card-main{align-items:center}
+    & .membership-usage{margin-top:16px;padding:20px 22px}
+    & .membership-usage-head h2{font-size:16px}
+    & .membership-usage-grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:18px;gap:22px 35px}
+    & .membership-usage-row{grid-template-columns:1fr auto;gap:9px}
+    & .membership-usage-row progress,& .membership-usage-row [role=progressbar]{grid-row:2;grid-column:1/-1;width:100%}
+    & .membership-usage-row strong{font-size:14px}
+    & .rv-tier-chip{display:none}
+    & .membership-orders h2 .secondary-link,& button[aria-label="收起套餐比较"]{display:none}
+    & .membership-referral{padding:18px 20px;line-height:1.65}
+    & .membership-referral :is(h2,h3){font-size:15px;margin:0 0 6px}
+    & .membership-referral :is(p,ul){margin:0;color:var(--text-3);font-size:13px}
+    & .membership-referral ul{padding-left:18px}
+    & .membership-section-head,& .membership-referral-code,& .membership-referral-link{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;overflow-wrap:anywhere}
+    & .membership-section-head .membership-expiring-actions button+button{display:none}
+    & .membership-referral-code{margin-top:16px;padding:14px;border-radius:10px;background:var(--stage)}
+    & .membership-referral-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:18px 0}
+    & .membership-referral-stats span{display:block;color:var(--text-3);font-size:12px}
+    & .membership-referral-stats strong{font-size:19px}
+    & :is(.membership-referral-list,.membership-referral-rule){border-top:1px solid var(--border-subtle);padding-top:12px;margin-top:12px}
+    @container workspace (max-width:720px){
+      & .membership-card,& .membership-usage{margin-top:10px;padding:14px 16px;gap:10px}
+      & .rv-member-tabs{margin-bottom:10px}
+      & .membership-usage-grid{gap:14px 24px;margin:0;padding:4px 0}
+      & .membership-usage-row{gap:4px}
+      & .membership-card-main{gap:10px}
+      & .membership-plan-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+    }
+  }
+  & .cloud-admin-trends{margin-top:12px}
+  & .task-list-toolbar{background:color-mix(in srgb,var(--surface-2) 87%,transparent);backdrop-filter:blur(12px);border-radius:12px}
+  & .task-head:has(.task-result[aria-expanded=true]){background:var(--stage);box-shadow:inset 3px 0 var(--accent)}
+  & .cloud-admin-details{background:var(--rv-paper);padding:14px;border-radius:14px}
+  @media(max-width:870px){
+    & .shell-main>.workspace{padding-inline:12px}
+    & .task-filter button{padding-inline:6px}
+    & .task-identity{gap:6px}
+    & .task-tags{gap:4px}
+    & .task-location button{gap:2px;padding:2px 4px}
+    & :is(.task-head,.task-column-head){grid-template-columns:minmax(0,1.45fr) minmax(0,1fr) minmax(0,1fr) 121px;padding-inline:10px;gap:7px}
+    & .schedule-board-brands .next-info{margin-right:88px}
+    & .shell-main .schedule-board-brands{grid-template-columns:auto minmax(0,1fr) auto;gap:0 10px}
+    & .shell-main .schedule-pet-anchor>.pet-stage.is-anchored{right:115px;--pet-size:87px}
+    & .rv-assets summary{padding-inline:12px;gap:8px}
+  }
+  @media(max-height:650px){
+    & .shell-main>.workspace{padding-top:9px}
+    & .page-head{margin-bottom:8px}
+    & .schedule-board-brands{padding-block:11px 5px;min-height:146px}
+    & .shell-main .schedule-board-brands .day-plot{margin-top:calc(var(--slot-margin) - 18px);height:47px}
+    & .list-section{margin-top:9px}
+    & .task-list-toolbar{padding-block:3px;margin-bottom:6px}
+    & .task-head{min-height:62px;padding-block:6px}
+  }
+  @container workspace (max-width:575px){
+    & .shell-main .schedule-board-brands .next-info{grid-area:1/2;margin:0 80px 0 0;padding:0}
+    & .shell-main .schedule-board-brands .agenda-open{grid-area:1/3}
+    & .shell-main .task-head,& .shell-main .task-column-head{display:grid;grid-template-columns:1.45fr 1fr 1fr 100px}
+    & .shell-main .task-name{font-size:13px}
+    & .shell-main .task-meta strong{font-size:13px}
+    & .shell-main .task-tags>span{font-size:11px}
+    & .shell-main .task-identity .site-logo{--site-logo-size:26px}
+    & .shell-main .task-actions{grid-column:auto;grid-row:auto}
+    & .shell-main .task-actions .btn{padding-inline:4px}
+    & .shell-main .task-actions .btn svg{display:none}
+    & .rv-limits{grid-template-columns:1fr 1fr}
+  }
+  @container workspace (min-width:975px){
+    & .cloud-admin{display:grid;grid-template-columns:175px minmax(0,1fr);gap:18px;align-items:start}
+    & .cloud-admin>:not(nav){grid-column:2}
+    & .shell-main .cloud-admin-nav{grid-column:1;grid-row:1/10;grid-template-columns:1fr;position:sticky;top:10px}
+    & .cloud-admin-nav button{padding:10px}
+    & .cloud-admin-nav button:is(:nth-child(2),:nth-child(4),:nth-child(8)){border-top:1px solid var(--border-subtle);margin-top:4px}
+  }
+}

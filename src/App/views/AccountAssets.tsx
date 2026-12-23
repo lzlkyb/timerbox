@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
-import type { RunRecord, SiteConnection, TaskConfig } from "../../api";
-import { accountUsage, summarizeUsage } from "../../accountUsage";
+import { useState } from "react";
+import type { RunRecord } from "../../api";
+import { type AccountUsageItem, summarizeUsage } from "../../accountUsage";
 import { balanceText, creditText, dollarText } from "../../执行明细";
 import SiteLogo from "../../brand/SiteLogo";
 import { siteBrand } from "../../brand/sites";
@@ -13,13 +13,28 @@ export function localDay() {
 const usdTemplates = ["agentrouter.daily-login", "agentrouter-audit-checkin", "agentrouter-claim-checkin"];
 const numeric = (value: number) => value.toLocaleString("zh-CN", { maximumFractionDigits: 4 });
 
+export function accountBalance(records: RunRecord[]) {
+  const reading = records.find(record => {
+    const after = record.checkin?.balance?.after;
+    return after && Number.isSafeInteger(after.quota) && after.quota >= 0 && after.per_unit > 0;
+  });
+  const balance = reading?.checkin?.balance?.after;
+  const usd = reading?.checkin && usdTemplates.includes(reading.checkin.template_id);
+  const creditsReading = records.find(record => {
+    const credits = record.checkin?.balance?.credits;
+    return credits && Number.isFinite(credits.remaining) && credits.remaining >= 0;
+  });
+  const credits = creditsReading?.checkin?.balance?.credits;
+  const amount = !balance ? null : usd ? dollarText(balance.quota / balance.per_unit) : numeric(balance.quota) + " 额度";
+  const readAt = credits ? credits.at || creditsReading?.time : reading?.checkin?.balance?.after_at || reading?.time;
+  return { amount, credits, readAt };
+}
+
 interface Props {
-  logs: RunRecord[];
+  accounts: AccountUsageItem[];
   query?: string;
   accountKey?: string;
   onViewLog?: (id: string) => void;
-  tasks?: TaskConfig[];
-  connections?: SiteConnection[];
 }
 
 /** 资产列表默认只露前 5 个账号：账号一多，卡片堆满整屏反而找不到想看的那一个。 */
@@ -29,9 +44,7 @@ const PAGE = 5;
  * 账号用量与资产：全部账号汇总和单账号筛选共用 accountResults 的账号归属；
  * 缺失的余额/积分显示「未知」，不当作 0，也不跨平台相加积分。
  */
-export default function AccountAssets({ logs, query = "", accountKey = "", onViewLog, tasks, connections }: Props) {
-  const day = localDay();
-  const accounts = useMemo(() => accountUsage(logs, day, { tasks, connections }), [logs, day, tasks, connections]);
+export default function AccountAssets({ accounts, query = "", accountKey = "", onViewLog }: Props) {
   const [expanded, setExpanded] = useState(false);
   const term = query.trim().toLowerCase();
   const matching = accounts.filter(group => (!accountKey || group.key === accountKey) && (!term || [group.label, ...group.records.map(row => row.task_name)].some(label => label.toLowerCase().includes(term))));
@@ -56,17 +69,7 @@ export default function AccountAssets({ logs, query = "", accountKey = "", onVie
     </div>}
     {matching.length > 0 && <div className="asset-list">
       {visible.map(group => {
-        const reading = group.records.find(record => {
-          const after = record.checkin?.balance?.after;
-          return after && Number.isSafeInteger(after.quota) && after.quota >= 0 && after.per_unit > 0;
-        });
-        const balance = reading?.checkin?.balance?.after;
-        const usd = reading?.checkin && usdTemplates.includes(reading.checkin.template_id);
-        const creditsReading = group.records.find(record => {
-          const credits = record.checkin?.balance?.credits;
-          return credits && Number.isFinite(credits.remaining) && credits.remaining >= 0;
-        });
-        const credits = creditsReading?.checkin?.balance?.credits;
+        const { amount, credits, readAt } = accountBalance(group.records);
         const rewardSummary = [...group.rewards].map(([unit, value]) => ({ unit, ...value }));
         // 余额和积分已经在上面的指标里展示，详情行里不再重复一遍。
         // 刷步类记录没有 checkin 回执：相关字段留空，只展示次数、结果与授权状态。
@@ -76,7 +79,6 @@ export default function AccountAssets({ logs, query = "", accountKey = "", onVie
             ? { ...latestCheckin, balance: { ...latestCheckin.balance, credits: null } }
             : latestCheckin)
           : "";
-        const readAt = credits?.at || creditsReading?.time || "";
         return <article className="account-asset" key={group.key}>
           <div className="asset-title">
             {latestCheckin && siteBrand(latestCheckin.template_id) && <SiteLogo brand={siteBrand(latestCheckin.template_id)!} size="xs" />}
@@ -93,9 +95,9 @@ export default function AccountAssets({ logs, query = "", accountKey = "", onVie
               <small>累计执行</small>
               <span>{group.totalRuns} 次</span>
             </span>
-            {balance && <span className="asset-metric">
+            {amount && <span className="asset-metric">
               <small>余额</small>
-              <b>{usd ? dollarText(balance.quota / balance.per_unit) : numeric(balance.quota)}{!usd && <i> 额度</i>}</b>
+              <b>{amount}</b>
             </span>}
             {credits && <span className="asset-metric">
               <small>剩余积分</small>

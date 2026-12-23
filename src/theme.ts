@@ -59,12 +59,14 @@ export function applyTheme(mode: ThemeMode) {
 export function useTheme() {
   const [mode, setModeState] = useState<ThemeMode>(readMode);
 
+  const [systemDark, setSystemDark] = useState(systemPrefersDark);
   useEffect(() => {
     applyTheme(mode);
     // 「自动」要跟着系统设置实时切换（比如日落时 Windows 自动转深色）
     if (mode !== "system" || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => applyTheme("system");
+    setSystemDark(mq.matches);
+    const onChange = () => { setSystemDark(mq.matches); applyTheme("system"); };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
   }, [mode]);
@@ -78,5 +80,5 @@ export function useTheme() {
     setModeState(next);
   }, []);
 
-  return { mode, setMode };
+  return { mode, setMode, dark: mode === "system" ? systemDark : mode === "dark" };
 }

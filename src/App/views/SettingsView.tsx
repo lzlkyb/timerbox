@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { CircleCheck } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { MODE_LABEL, THEME_MODES, type ThemeMode } from "../../theme";
 import "./secondary.css";
@@ -13,12 +12,17 @@ import ConfirmDialog from "../../ConfirmDialog";
 import SettingsAbout from "./SettingsAbout";
 import AiSettings from "./AiSettings";
 import { isMacRuntime } from "../macWindow";
+import type { SettingsCategory, SettingsLocation } from "../SettingsDirectory";
 
 interface Props {
+  category: SettingsCategory;
+  location?: SettingsLocation | null;
   active: boolean;
   mode?: ThemeMode;
   onModeChange?: (mode: ThemeMode) => void;
   onOpenCloud?: () => void;
+  notifications: boolean;
+  onNotifications: (enabled: boolean) => Promise<boolean>;
   autostart: boolean;
   onAutostart: (enabled: boolean) => void;
   gapSeconds: number;
@@ -34,8 +38,9 @@ interface Props {
 
 /** 设置：开机自启、任务内账号间隔、云端控制面，以及关于与更新历史 */
 export default function SettingsView({
+  category, location,
   active, mode, onModeChange, onOpenCloud,
-  autostart,
+  notifications, onNotifications, autostart,
   onAutostart,
   gapSeconds,
   onGapChange,
@@ -54,6 +59,7 @@ export default function SettingsView({
   const [notice, setNotice] = useState("");
   const [savedNotice, setSavedNotice] = useState("");
   const savedTimer = useRef<number | undefined>(undefined);
+  const [savingNotifications, setSavingNotifications] = useState(false);
   const [sending, setSending] = useState(false);
 
   async function testNotification() {
@@ -80,6 +86,38 @@ export default function SettingsView({
 
   useEffect(() => () => window.clearTimeout(savedTimer.current), []);
 
+  const root = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const panel = root.current;
+    if (!active || !location || !panel) return;
+    let timer: number | undefined;
+    let row: HTMLElement | null = null;
+    // 玥玥的表单在读取模型配置后才挂载，定位请求要等到对应的行出现。
+    const locate = () => {
+      const target = location.target === "pair" && state?.paired ? "connection" : location.target;
+      row = panel.querySelector<HTMLElement>('[data-setting="' + target + '"]');
+      if (!row) return;
+      observer.disconnect();
+      const details = row.closest("details");
+      if (details) details.open = true;
+      const control = row.querySelector<HTMLElement>("input:enabled, select:enabled, button[aria-pressed=true]")
+        ?? row.querySelector<HTMLElement>("button:enabled");
+      row.tabIndex = -1;
+      (control ?? row).focus({ preventScroll: true });
+      row.scrollIntoView?.({ block: "center", behavior: reduced || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      row.dataset.located = "true";
+      timer = window.setTimeout(() => row?.removeAttribute("data-located"), 2400);
+    };
+    const observer = new MutationObserver(locate);
+    observer.observe(panel, { childList: true, subtree: true });
+    locate();
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+      row?.removeAttribute("data-located");
+    };
+  }, [active, location, state?.paired]);
+
   async function doUnpair() {
     try {
       await cloud.unpair();
@@ -89,20 +127,11 @@ export default function SettingsView({
   }
 
   return (
-    <section className="secondary" data-reduced-motion={reduced} id="view-settings" hidden={!active} aria-labelledby="settings-heading">
-      <div className="page-head">
-        <h1 id="settings-heading">设置</h1>
-      </div>
+    <section ref={root} className="secondary settings-content" data-settings-category={category}
+      data-reduced-motion={reduced} id="view-settings" hidden={!active} aria-label="设置">
       <p className="settings-save-status" role="status" aria-live="polite">{savedNotice}</p>
-      <p className="page-lead">管理应用行为和外观。云端日常操作请前往云端中心。</p>
-      <nav className="settings-section-nav" aria-label="设置分区">
-        {[['settings-common', '常用'], ['settings-appearance', '外观'], ['settings-advanced', '高级'], ['cloud-heading', '云端'], ['settings-about', '关于与诊断']].map(([id, label]) => (
-          <button key={id} type="button" onClick={() => document.getElementById(id)?.scrollIntoView?.({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" })}>{label}</button>
-        ))}
-      </nav>
-      <h2 className="secondary-heading" id="settings-common">常用</h2>
-      <div className="panel settings-list">
-        <div className="setting-row">
+      <div className="panel settings-list" hidden={category !== "appearance"}>
+        <div className="setting-row" data-setting="startup">
           <div>
             <label htmlFor="autostart">启动与托盘</label>
             <p id="autostart-hint">{mac ? "登录 Mac 后自动启动。关闭窗口后仍在后台运行，按 ⌘Q 退出。" : "登录 Windows 后自动启动。关闭窗口后仍在托盘运行，可从托盘菜单退出。"}</p>
@@ -116,29 +145,16 @@ export default function SettingsView({
             </span>
           </label>
         </div>
-        <div className="setting-row">
-          <div>
-            <strong>通知</strong>
-            <p>任务失败、需要核实或重新授权时提醒。通知权限由 {mac ? "macOS" : "Windows"} 管理。</p>
-            {notice && <p role="status">{notice}</p>}
-          </div>
-          <button className="btn btn-ghost btn-sm" disabled={sending} onClick={() => void testNotification()}>发送测试通知</button>
-        </div>
-      </div>
-      <h2 className="secondary-heading" id="settings-appearance">外观</h2>
-      <div className="panel settings-list">
-        {mode && onModeChange && <div className="setting-row theme-picker">
-          <strong>界面主题</strong>
-          <div className="theme-choices" role="group" aria-label="外观主题">
+        {mode && onModeChange && <div className="setting-row" data-setting="theme">
+          <div><strong>界面主题</strong><p>选择你偏好的明暗显示方式。</p></div>
+          <div className="settings-theme-options" role="group" aria-label="外观主题">
             {THEME_MODES.map(value => <button key={value} aria-pressed={mode === value} onClick={() => { onModeChange(value); announceSaved("主题已更新"); }}>
-              <span className="theme-preview" data-mode={value} aria-hidden="true" />
               <span>{value === "system" ? "跟随系统" : MODE_LABEL[value]}
-                {mode === value && <CircleCheck size={15} aria-hidden="true" />}
               </span>
             </button>)}
           </div>
         </div>}
-        <div className="setting-row">
+        <div className="setting-row" data-setting="motion">
           <div><label htmlFor="motion">减少动画</label><p>关闭页面切换、面板进入和按钮按压动效。</p></div>
           <span className="switch">
             <input id="motion" type="checkbox" role="switch" checked={reduced} onChange={event => {
@@ -150,10 +166,29 @@ export default function SettingsView({
             <span className="track" />
           </span>
         </div>
+        <div className="setting-row" data-setting="notification">
+          <div>
+            <label htmlFor="task-notifications">任务通知</label>
+            <p>本机任务失败、需要核实或重新授权时提醒。通知权限由 {mac ? "macOS" : "Windows"} 管理。</p>
+            {notice && <p role="status">{notice}</p>}
+          </div>
+          <div className="secondary-line">
+            <button className="btn btn-ghost btn-sm" disabled={sending} onClick={() => void testNotification()}>发送测试通知</button>
+            <span className="switch">
+              <input id="task-notifications" type="checkbox" role="switch" checked={notifications}
+                disabled={savingNotifications} onChange={async event => {
+                  setSavingNotifications(true);
+                  const saved = await onNotifications(event.target.checked);
+                  setSavingNotifications(false);
+                  if (saved) announceSaved("通知偏好已保存");
+                }} />
+              <span className="track" />
+            </span>
+          </div>
+        </div>
       </div>
-      <h2 className="secondary-heading" id="settings-advanced">高级</h2>
-      <div className="panel settings-list">
-        <div className="setting-row">
+      <div className="panel settings-list" hidden={category !== "execution"}>
+        <div className="setting-row" data-setting="gap">
           <div>
             <label htmlFor="account-gap">任务内账号间隔</label>
             <p id="account-gap-hint">两次账号执行之间的等待时间，可降低请求过于频繁的概率。范围 0–{GAP_LIMIT} 秒。</p>
@@ -180,25 +215,34 @@ export default function SettingsView({
         </div>
       </div>
 
-      <AiSettings active={active} focusSignal={aiFocus} />
+      <div hidden={category !== "pet"}>
+        <AiSettings active={active && category === "pet"} focusSignal={aiFocus} />
+      </div>
 
-      <details className="panel settings-list cloud-panel">
-        <summary className="setting-row">
-          <div>
-            <strong id="cloud-heading">高级配置：云端连接与配对</strong>
-            <p id="cloud-hint">连接状态、服务器地址和手动配对设置。日常查看任务与记录请使用云端中心。</p>
+      <div hidden={category !== "cloud"} className="panel settings-list cloud-panel">
+        <div className="setting-row" data-setting="connection">
+          <div><strong id="cloud-heading">连接状态</strong>
+            <p>{state?.paired ? "此设备已配对，可同步任务计划。" : state ? "设备未配对，可在云端中心登录并连接。" : "正在读取设备状态。"}</p>
           </div>
-          <span className={`cloud-badge ${state?.paired ? "ok" : ""}`}>{state?.paired ? "已连接" : "未连接"}</span>
-        </summary>
-        {onOpenCloud && <div className="cloud-advanced-actions"><button className="btn btn-ghost btn-sm" onClick={onOpenCloud}>打开云端中心</button></div>}
+          {onOpenCloud && <button className="btn btn-ghost btn-sm" onClick={onOpenCloud}>打开云端中心</button>}
+        </div>
+        {state?.paired && <div className="setting-row" data-setting="server">
+          <div><strong>云端服务器</strong><p>{state.origin || state.default_origin}</p></div>
+          <span className="cloud-badge ok">已连接</span>
+        </div>}
+        {!state?.paired && <div className="setting-row" data-setting="sync">
+          <div><strong>任务同步</strong><p>配对后可将本机任务计划同步到云端。</p></div><span className="cloud-badge">未连接</span>
+        </div>}
+        <details className="cloud-panel" open={state?.paired || undefined}>
+        <summary className="setting-row"><strong>高级配置：云端连接与配对</strong></summary>
         <p className="cloud-note">只有在任务卡上开启「由云端执行」的任务，才会把登录信息加密上传。</p>
 
         {state?.insecure && <CloudInsecureNotice />}
 
-        {!state && <div className="setting-row"><span role="status">{cloud.msg ? "未能获取连接状态" : "正在读取连接状态…"}</span><button className="btn btn-ghost btn-sm" onClick={cloud.reload}>重新读取</button></div>}
+        {!state && <div className="setting-row" data-setting="server"><span role="status">{cloud.msg ? "未能获取连接状态" : "正在读取连接状态…"}</span><button className="btn btn-ghost btn-sm" onClick={cloud.reload}>重新读取</button></div>}
         {state && !state.paired && (
           <>
-            <div className="setting-row">
+            <div className="setting-row" data-setting="server">
               <div>
                 <label htmlFor="cloud-origin">服务器</label>
                 {state?.default_is_placeholder ? (
@@ -235,7 +279,7 @@ export default function SettingsView({
                 )}
               </div>
             </div>
-            <div className="setting-row">
+            <div className="setting-row" data-setting="pair">
               <div>
                 <label htmlFor="cloud-code">配对码</label>
                 <p id="cloud-code-hint">
@@ -271,7 +315,7 @@ export default function SettingsView({
         )}
 
         {state?.paired && (
-          <div className="setting-row">
+          <div className="setting-row" data-setting="sync">
             <div>
               <span className="cloud-line">账号 {state.email}</span>
               <p>
@@ -289,7 +333,7 @@ export default function SettingsView({
           </div>
         )}
 
-        {active && state && <CloudVersion cloud={cloud} state={state} />}
+        {active && category === "cloud" && state && <CloudVersion cloud={cloud} state={state} />}
 
         {state?.revoked_notice ? (
           <p className="cloud-notice" role="status">
@@ -320,10 +364,11 @@ export default function SettingsView({
           </p>
         ) : null}
         <p className="cloud-note">同步会更新云端任务计划；云端中心的「刷新」只重新读取状态和记录。开启「由云端执行」的任务可在电脑关机时按计划运行，结果会回到「执行日志」。</p>
-      </details>
-
-      <h2 className="secondary-heading" id="settings-about">关于与诊断</h2>
-      <SettingsAbout focusSignal={aboutFocus} update={update} />
+        </details>
+      </div>
+      <div hidden={category !== "about"}>
+        <SettingsAbout focusSignal={aboutFocus} update={update} />
+      </div>
 
       {confirmUnpair && (
         <ConfirmDialog

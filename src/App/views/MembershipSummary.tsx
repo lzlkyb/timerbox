@@ -24,9 +24,11 @@ interface Props {
   status: MembershipStatus;
   /** 未读站内通知条数（来自 dashboard.unread_notices） */
   unread?: number;
-  /** 递增信号：顶栏点「云端」进来时聚焦会员摘要卡（与弹框内会员卡分工） */
+  /** 递增信号：顶栏点「云端」进来时聚焦会员摘要卡（与会员页内会员卡分工） */
   focusSignal?: number;
-  /** 打开会员中心弹框并落在指定位置 */
+  /** 打开会员中心并落在指定位置 */
+  onViewTasks?: () => void;
+  onViewDevices?: () => void;
   onOpen: (target: MembershipOpenTarget) => void;
 }
 
@@ -41,10 +43,10 @@ function nearLimit(used: number, limit: number): boolean {
 
 /**
  * 云端中心概览里的只读会员摘要卡：档位、到期、占用指标与入口链接。
- * 会员操作（套餐比较、订单、推荐、通知、保留项、兑换、支付）统一收进会员中心弹框，
- * 避免云端中心与弹框两套会员页面并行。
+ * 会员操作（套餐比较、订单、推荐、通知、保留项、兑换、支付）统一收进会员中心，
+ * 避免云端中心与会员页两套会员页面并行。
  */
-export default function MembershipSummary({ status, unread = 0, focusSignal = 0, onOpen }: Props) {
+export default function MembershipSummary({ status, unread = 0, focusSignal = 0, onViewTasks, onViewDevices, onOpen }: Props) {
   const cardRef = useRef<HTMLElement>(null);
   const handledFocus = useRef(0);
   const alive = useRef(true);
@@ -72,7 +74,8 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
   const suspended = status.suspended === true;
   const suspendNote = (status.suspended_note ?? "").trim();
   const suspendNoteShown = suspendNote.length > 120 ? `${suspendNote.slice(0, 120)}…` : suspendNote;
-  const renewPlan = expiring ? plans.find((p) => p.tier === effTier) : undefined;
+  const renewPlan = expiring && status.membership_enabled ? plans.find((p) => p.tier === effTier) : undefined;
+  const periodEnd = status.current_period_end;
   const renewCents = renewPlan ? periodPriceCents(renewPlan, 1, firstEligible(status, 1)) : null;
 
 
@@ -130,11 +133,6 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
     const card = cardRef.current;
     if (!card) return;
     handledFocus.current = focusSignal;
-    const scroller = card.closest<HTMLElement>(".app-main");
-    if (scroller) {
-      const top = scroller.scrollTop + card.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
-      scroller.scrollTop = Math.max(0, top);
-    }
     card.focus?.({ preventScroll: true });
   }, [focusSignal]);
 
@@ -175,18 +173,7 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
             </p>
           </div>
         </div>
-        <div className="membership-card-actions">
-          <button
-            className={"btn btn-sm " + (legacy ? "btn-ghost" : "btn-primary")}
-            type="button"
-            onClick={() => onOpen("plans")}
-          >
-            {legacy ? "查看套餐对比" : active ? "续费 / 升级" : "升级会员"}
-          </button>
-          <button className="btn btn-ghost btn-sm" type="button" onClick={() => onOpen("redeem")}>
-            <Ticket size={14} aria-hidden="true" />兑换会员码
-          </button>
-        </div>
+        <button className="btn btn-ghost btn-sm" onClick={() => onOpen("overview")}>会员中心 ↗</button>
       </div>
       {suspended && (
         <div className="membership-expiring" role="status">
@@ -199,11 +186,11 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
           </span>
         </div>
       )}
-      {expiring && status.current_period_end && (
+      {expiring && periodEnd && (
         <div className="membership-expiring" role="status">
           <CircleAlert size={15} aria-hidden="true" />
           <span>
-            {left === 0 ? "会员今天到期" : `会员 ${left} 天后到期`}（{fmtDate(status.current_period_end)}）。到期后回落到 {expiryTierLabel}：{expiryLine}；
+            {left === 0 ? "会员今天到期" : `会员 ${left} 天后到期`}（{fmtDate(periodEnd)}）。到期后回落到 {expiryTierLabel}：{expiryLine}；
             {expiryWillPause > 0
               ? `你当前 ${downgrade?.cloud_tasks ?? usage.cloud_tasks} 个云端任务，将有 ${expiryWillPause} 个超出上限、到期后暂停（由你选择保留项，不静默删除）`
               : "当前云端任务在额度内，到期不受影响"}
@@ -213,7 +200,7 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
           </span>
           <div className="membership-expiring-actions">
             {renewCents != null && (
-              <button className="btn btn-primary btn-sm" type="button" onClick={() => onOpen("renew")}>
+              <button className="btn btn-primary btn-sm" type="button" onClick={() => onOpen({ tier: effTier, cents: renewCents, periodEnd })}>
                 {`续费 1 个月 ${yuan(renewCents)}`}
               </button>
             )}
@@ -255,15 +242,11 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
           {tierName(status.tier)}（{tierSub(status.tier)}）来自早期方案，权益长期有效、无需续费；可点「查看套餐对比」了解各档差异。
         </p>
       )}
-      <div className="membership-metrics">
-        <Metric label="云端任务" value={`${usage.cloud_tasks} / ${ent.cloud_tasks}`} warn={nearLimit(usage.cloud_tasks, ent.cloud_tasks)} />
-        <Metric label="云端账号" value={`${usage.cloud_accounts} / ${ent.cloud_accounts}`} warn={nearLimit(usage.cloud_accounts, ent.cloud_accounts)} />
-        <Metric label="绑定设备" value={`${usage.devices} / ${ent.devices}`} warn={nearLimit(usage.devices, ent.devices)} />
-        <Metric
-          label="今日执行"
-          value={`${usage.daily_cloud_runs.used} / ${ent.daily_cloud_runs}`}
-          warn={nearLimit(usage.daily_cloud_runs.used, ent.daily_cloud_runs)}
-        />
+      <div className="workspace-limits membership-metrics">
+        <Metric label="云端任务" used={usage.cloud_tasks} limit={ent.cloud_tasks} onClick={onViewTasks ?? (() => onOpen("overview"))} />
+        <Metric label="云端账号" used={usage.cloud_accounts} limit={ent.cloud_accounts} onClick={() => onOpen("overview")} />
+        <Metric label="绑定设备" used={usage.devices} limit={ent.devices} onClick={onViewDevices ?? (() => onOpen("overview"))} />
+        <Metric label="今日执行" used={usage.daily_cloud_runs.used} limit={ent.daily_cloud_runs} onClick={() => onOpen("overview")} />
       </div>
       {alerts.full.length > 0 && (
         <p className="membership-usage-warn is-full" role="status">
@@ -282,9 +265,22 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
           <span>{alerts.near.join(" ")}</span>
         </p>
       )}
+      <details className="membership-details">
+        <summary>会员快捷操作</summary>
       <p className="membership-summary-note">本地功能始终免费，不受会员影响。</p>
       <div className="membership-card-foot">
-        <div className="membership-card-links">
+        <div className="membership-card-links membership-card-actions">
+          <button
+            className={"btn btn-sm " + (legacy ? "btn-ghost" : "btn-primary")}
+            type="button"
+            onClick={() => onOpen("plans")}
+          >
+            {legacy ? "查看套餐对比" : active ? "续费 / 升级" : "升级会员"}
+          </button>
+          <button className="btn btn-ghost btn-sm" type="button" onClick={() => onOpen("redeem")}>
+            <Ticket size={14} aria-hidden="true" />兑换会员码
+          </button>
+
           <button className="secondary-link" type="button" onClick={() => onOpen("orders")}>订单记录</button>
           <button className="secondary-link" type="button" onClick={() => onOpen("referral")}>推荐有礼</button>
           <button className="secondary-link" type="button" onClick={() => onOpen("notices")}>
@@ -293,15 +289,16 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
           <button className="secondary-link" type="button" onClick={() => onOpen("overview")}>会员详情</button>
         </div>
       </div>
+      </details>
     </section>
   );
 }
 
-function Metric({ label, value, warn = false }: { label: string; value: string; warn?: boolean }) {
-  return (
-    <div className="membership-metric">
-      <span>{label}</span>
-      <strong className={warn ? "is-warn" : undefined}>{value}</strong>
-    </div>
-  );
+function Metric({ label, used, limit, onClick }: { label: string; used: number; limit: number; onClick: () => void }) {
+  const percent = limit > 0 ? Math.min(100, used / limit * 100) : 0;
+  return <button className="membership-metric" onClick={onClick}>
+    <small>{label}</small>
+    <span><b className={nearLimit(used, limit) ? "is-warn" : undefined}>{used}</b> / {limit}</span>
+    <i><em style={{ width: percent + "%" }} /></i>
+  </button>;
 }

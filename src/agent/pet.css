@@ -7,7 +7,8 @@
  */
 .pet-stage {
   /* 一格 256 缩到 158：人物可见高度约 141px */
-  --pet-size: 158px;
+  --floating-pet-size: 158px;
+  --pet-size: var(--floating-pet-size);
   /* 脚底线在格子里的高度：241 / 256 */
   --pet-foot: 94.14%;
   position: absolute;
@@ -78,14 +79,14 @@
 /* 呼吸已包含在素材内，不再叠加整体位移，脚底与影子保持稳定。 */
 
 @media (max-width: 900px) {
-  .pet-stage { --pet-size: 122px; width: 190px; height: 150px; }
+  .pet-stage { --floating-pet-size: 122px; width: 190px; height: 150px; }
   .schedule-pet-anchor > .pet-stage.is-anchored { bottom: 48px; }
   /* 窄窗口：舞台矮，状态语放到头顶上方左侧 */
   .pet-status { top: 0; }
   .pet-speech { top: 32px; font-size: 11px; }
 }
 @media (max-width: 580px) {
-  .pet-stage { --pet-size: 94px; width: 150px; height: 122px; }
+  .pet-stage { --floating-pet-size: 94px; width: 150px; height: 122px; }
 
   .schedule-pet-anchor > .pet-stage.is-anchored { right: 14px; bottom: 48px; }
   .pet-speech { display: none; }

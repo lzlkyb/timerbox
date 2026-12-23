@@ -107,6 +107,7 @@ describe("交互控件升级", () => {
   it("设置页账号间隔带单位，越界时就地提示且不落盘", async () => {
     await mount();
     await click("设置");
+    await click("任务执行");
     const field = input("#account-gap");
     expect(field.getAttribute("inputmode")).toBe("numeric");
     expect(host.querySelector("#account-gap-unit")?.textContent).toBe("秒");
@@ -121,6 +122,7 @@ describe("交互控件升级", () => {
   it("设置页修改账号间隔后显示已保存反馈", async () => {
     await mount();
     await click("设置");
+    await click("任务执行");
     const field = input("#account-gap");
     await type(field, "30");
     await act(async () => { field.focus(); field.blur(); });

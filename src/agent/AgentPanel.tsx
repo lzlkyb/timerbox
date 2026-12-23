@@ -6,7 +6,6 @@ import { clipFor, petAvatar, type PetCue } from "./petClips";
 import PlanCard, { type PlanPhase } from "./PlanCard";
 import type { PlanLike, RuntimeLike, TurnLike } from "./types";
 import { dispatch as petEvent, usePetVisual } from "./petStore";
-import { socialReaction } from "./companionInteraction";
 import { loadLocalPreferences, saveLocalPreferences, subscribeLocalAgentStorage, saveSafeHistoryEntry, type SafeHistoryTool } from "./localPreferences";
 import "./agent.css";
 import "./agent-upgrade.css";
@@ -60,11 +59,12 @@ function quotaText(quota: AgentQuota | null): string | null {
  * 查询、创建、修改、执行都走同一套结构；面板关了再开，时间线和上下文还在。
  */
 export default function AgentPanel({
-  open, page, source = "local", modelName, runtime, accounts, taskCount, enabledTaskCount, accountCount,
+  open, page, membership, source = "local", modelName, runtime, accounts, taskCount, enabledTaskCount, accountCount,
   onClose, onOpenTask, onOpenResult, onOpenLogs, onOpenSettings, onRefresh, onNotify,
 }: {
   open: boolean;
   page: AgentPage;
+  membership?: boolean;
   /** 这一份会话由什么在回答：正式软件传 model / local，设计稿是 demo */
   source?: "demo" | "model" | "local";
   /** 使用模型服务时的模型名，显示在副标题与输入区下方 */
@@ -224,7 +224,8 @@ export default function AgentPanel({
   useEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
-    if (nearBottom.current) body.scrollTop = body.scrollHeight;
+    if (!entries.length) body.scrollTop = 0;
+    else if (nearBottom.current) body.scrollTop = body.scrollHeight;
   }, [entries, plans, busy, open]);
   function onScroll() {
     const body = bodyRef.current;
@@ -234,17 +235,6 @@ export default function AgentPanel({
   async function ask(raw: string) {
     const text = raw.trim();
     if (!text || busy) return;
-    const social = socialReaction(text);
-    if (social) {
-      stopListening();
-      setInput("");
-      const id = ++seq.current;
-      const reply = social === "thanks" ? "嘿嘿，收到你的夸夸啦，我会一直在这里陪你。" : "晚安呀，今天辛苦啦。想聊或需要我帮忙时，随时叫我。";
-      setEntries(items => [...items, { id, kind: "ask", text, reply: { mode: "local", outcome: "success", reply }, planIds: [] }]);
-      speak(reply);
-      petEvent({ type: "reaction", kind: social, now: Date.now() });
-      return;
-    }
     stopListening();
     setInput("");
     const id = ++seq.current;
@@ -438,6 +428,9 @@ export default function AgentPanel({
   }
 
   const bubble = (text: string) => <div className="agent-message agent-message-assistant"><span className="agent-avatar"><img className="pet-avatar-art" src={petAvatar} alt=""/></span><div className="agent-bubble"><p>{text}</p></div></div>;
+  const turnSource = (reply: TurnLike) => reply.notice?.startsWith("模型暂时不可用")
+    ? "本地规则 · 模型不可用"
+    : reply.mode === "model" ? `模型${reply.model ? ` · ${reply.model}` : ""}` : "本地规则";
   const replyBlock = (id: number, reply: TurnLike | undefined, error?: string) => error
     ? <div className="agent-message agent-message-assistant"><span className="agent-avatar"><img className="pet-avatar-art" src={petAvatar} alt=""/></span><div className="agent-bubble"><p role="alert">{error}</p></div></div>
     : !reply
@@ -448,8 +441,8 @@ export default function AgentPanel({
         </>
         : bar("正在理解，并读取当前工作区…", "working")
       : <>
-        {bar(reply.outcome === "answered" ? "已读取当前工作区" : reply.outcome === "need_input" ? "还差一点信息" : reply.outcome === "awaiting_confirm" ? "已整理成计划，等你确认" : reply.outcome === "success" ? "已执行并回读核对" : reply.outcome === "uncertain" ? "结果待核对" : "有需要处理的事", reply.outcome === "success" ? "success" : reply.outcome === "failed" || reply.outcome === "uncertain" ? "alert" : undefined)}
-        {reply.reply && <div className="agent-message agent-message-assistant"><span className="agent-avatar"><img className="pet-avatar-art" src={petAvatar} alt=""/></span><div className="agent-bubble"><p>{reply.reply}</p>{reply.notice && <small>{reply.notice}</small>}</div></div>}
+        {bar(reply.outcome === "answered" ? (reply.results?.length ? "已读取当前工作区" : "已回复") : reply.outcome === "need_input" ? "还差一点信息" : reply.outcome === "awaiting_confirm" ? "已整理成计划，等你确认" : reply.outcome === "success" ? "已执行并回读核对" : reply.outcome === "uncertain" ? "结果待核对" : "有需要处理的事", reply.outcome === "success" ? "success" : reply.outcome === "failed" || reply.outcome === "uncertain" ? "alert" : undefined)}
+        {reply.reply && <div className="agent-message agent-message-assistant"><span className="agent-avatar"><img className="pet-avatar-art" src={petAvatar} alt=""/></span><div className="agent-bubble"><small className="agent-reply-source">{turnSource(reply)}</small><p>{reply.reply}</p>{reply.notice && <small>{reply.notice}</small>}</div></div>}
         {reply.results?.map(card => resultCard(id, card))}
       </>;
 
@@ -474,10 +467,10 @@ export default function AgentPanel({
 
       <div className="agent-context">
         <span className="agent-context-icon"><ListChecks size={14}/></span>
-        <div><strong>正在查看：{PAGE[page]}</strong><span>{taskCount} 项任务 · {accountCount} 个启用账号 · 本机工作区</span></div>
+        <div><strong>正在查看：{membership ? "会员中心" : PAGE[page]}</strong><span>{taskCount} 项任务 · {accountCount} 个启用账号 · 本机工作区</span></div>
       </div>
       <div className={"agent-state-line" + (busy === "confirm" ? " is-working" : lastOutcome === "success" ? " is-success" : lastEntry?.error || lastOutcome === "failed" || lastOutcome === "uncertain" ? " is-alert" : "")} role="status" aria-live="polite">
-        <span className="agent-state-dot"/><strong>{stateLabel()}</strong><small>查询、草稿、执行和结果都留在同一条会话里</small>
+        <span className="agent-state-dot"/><strong>{stateLabel()}</strong>
       </div>
 
       <div className="agent-body" ref={bodyRef} onScroll={onScroll}>

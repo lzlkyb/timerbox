@@ -1,5 +1,6 @@
+import { saveLocalPreferences } from "../agent/localPreferences";
 import { act } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentPlan, AgentTurn } from "../api";
 import {
   argsOf, backend, calls, click, config, emit, host, input, mount, press, settle, setupAppTest, type, zepp,
@@ -79,14 +80,15 @@ describe("盒仔玥玥接入正式应用", () => {
     expect(calls("agent_confirm")).toHaveLength(2);
   });
 
-  it("计划页把角色锚在概览卡右上，切到别的页面改成悬浮舞台", async () => {
+  it("计划页把角色锚在概览卡右上，其他页面默认只留侧栏入口", async () => {
     await mount();
     expect(host.querySelector("#view-plan .schedule-pet-anchor .pet-stage.is-anchored")).not.toBeNull();
     expect(host.querySelector(".pet-stage.is-floating")).toBeNull();
 
     await click("账号");
     expect(host.querySelector("#view-accounts")?.hasAttribute("hidden")).toBe(false);
-    expect(host.querySelector(".pet-stage.is-floating")).not.toBeNull();
+    expect(host.querySelector(".pet-stage.is-floating")).toBeNull();
+    expect(host.querySelector(".sidebar-ai")).not.toBeNull();
     // 计划页的锚定舞台留在被隐藏的计划页里，不跟着显示
     expect(host.querySelector("#view-plan")?.hasAttribute("hidden")).toBe(true);
 
@@ -178,6 +180,31 @@ describe("盒仔玥玥接入正式应用", () => {
     expect(document.activeElement?.classList.contains("ai-panel")).toBe(true);
   });
 
+  it("社交短句也调用对话运行时，并在这一轮标明模型来源", async () => {
+    backend.aiTurn = { mode: "model", model: "agnes-3.0-flash", outcome: "answered", reply: "不客气呀。" };
+    await mount();
+    const panel = await openAgent();
+
+    await type(input(".agent-compose input"), "谢谢你！");
+    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+
+    expect(calls("agent_send")).toHaveLength(1);
+    expect(argsOf("agent_send").text).toBe("谢谢你！");
+    expect(panel.querySelector(".agent-reply-source")?.textContent).toBe("模型 · agnes-3.0-flash");
+  });
+
+  it("模型不可用时清楚标明本地规则降级及原因", async () => {
+    backend.aiTurn = { mode: "local", outcome: "answered", reply: "今天有 3 项任务。", notice: "模型暂时不可用（连接超时），这次用本地规则处理。" };
+    await mount();
+    const panel = await openAgent();
+
+    await type(input(".agent-compose input"), "看看今天的安排");
+    await press(panel.querySelector<HTMLButtonElement>('.agent-compose button[type="submit"]'), "发送");
+
+    expect(panel.querySelector(".agent-reply-source")?.textContent).toBe("本地规则 · 模型不可用");
+    expect(panel.querySelector(".agent-message-assistant .agent-bubble")?.textContent).toContain("连接超时");
+  });
+
   it("流式回复边生成边显示，云端应答带回额度时显示今日剩余次数", async () => {
     let finish!: (turn: AgentTurn) => void;
     backend.aiSend = new Promise<AgentTurn>((resolve) => { finish = resolve; });
@@ -207,9 +234,19 @@ describe("盒仔玥玥接入正式应用", () => {
     expect(panel.querySelector(".agent-quota")?.textContent).toContain("云端今日剩余 41 / 300 次");
   });
 
-  it("计划页有待处理事项时角色旁出现气泡，提醒但不自动打开面板", async () => {
+  it("计划页默认只在顶栏显示待处理，开启主动提醒后空闲 8 秒才出现气泡", async () => {
     backend.config = config({ accounts: [], tasks: [zepp] });
     await mount();
+    expect(host.querySelector(".pending-entry")?.textContent).toContain("待处理 1");
+    expect(host.querySelector(".pet-speech.is-on")).toBeNull();
+    vi.useFakeTimers();
+    await act(async () => {
+      window.dispatchEvent(new Event("pointerdown"));
+      saveLocalPreferences({ proactiveReminders: true });
+    });
+    await act(async () => { vi.advanceTimersByTime(7999); });
+    expect(host.querySelector(".pet-speech.is-on")).toBeNull();
+    await act(async () => { vi.advanceTimersByTime(1); });
     const speech = host.querySelector(".pet-speech.is-on");
     expect(speech?.textContent).toContain("「刷步」账号不可用");
     expect(host.querySelector(".agent-panel")).toBeNull();
@@ -412,6 +449,7 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
   }
 
   it("非计划页默认落在右下角：不再用固定右上方的老位置", async () => {
+    saveLocalPreferences({ floatingPet: true });
     await mount();
     await click("账号");
     const stage = host.querySelector<HTMLElement>(".pet-stage.is-floating");
@@ -426,6 +464,7 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
   });
 
   it("拖过 4px 才算拖动：松手只记位置、不打开会话；没动够仍按点击开面板", async () => {
+    saveLocalPreferences({ floatingPet: true });
     await mount();
     await click("账号");
     const stage = host.querySelector<HTMLElement>(".pet-stage.is-floating")!;
@@ -451,6 +490,7 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
   });
 
   it("位置按页独立记忆：账号页拖过的位置不会带到日志页，切回来还在", async () => {
+    saveLocalPreferences({ floatingPet: true });
     await mount();
     await click("账号");
     const accounts = host.querySelector<HTMLElement>(".pet-stage.is-floating")!;
@@ -474,6 +514,7 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
   });
 
   it("计划页默认仍锚在概览卡插槽里；拖过之后才改成按坐标悬浮", async () => {
+    saveLocalPreferences({ floatingPet: true });
     await mount();
     expect(host.querySelector("#view-plan .schedule-pet-anchor .pet-stage.is-anchored")).not.toBeNull();
 
@@ -486,6 +527,7 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
   });
 
   it("设置 → AI 管家显示已自定义页数，点「恢复默认位置」清掉记忆并回到默认落点", async () => {
+    saveLocalPreferences({ floatingPet: true });
     await mount();
     await click("账号");
     const accounts = host.querySelector<HTMLElement>(".pet-stage.is-floating")!;
@@ -493,6 +535,7 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
     expect(localStorage.getItem("timerbox.pet.spot.v1")).not.toBeNull();
 
     await click("设置");
+    await click("盒仔玥玥");
     const settings = host.querySelector<HTMLElement>("#view-settings")!;
     const resetButton = [...settings.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("恢复默认位置"));
     expect(resetButton, "设置页应有「恢复默认位置」按钮").toBeDefined();
@@ -502,7 +545,7 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
     expect(localStorage.getItem("timerbox.pet.spot.v1")).toBeNull();
     expect(settings.textContent).toContain("当前都是默认位置");
 
-    await click("账号");
+    await click("返回工作区");
     const restored = host.querySelector<HTMLElement>(".pet-stage.is-floating")!;
     expect(parseFloat(restored.style.left)).toBe(1024 - 8 - 240);
     expect(parseFloat(restored.style.top)).toBe(768 - 8 - 186);

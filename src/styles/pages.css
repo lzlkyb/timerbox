@@ -368,9 +368,11 @@
 
 @media (max-width: 660px) {
   :root { --gutter: 15px; }
-  .topbar-inner { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; padding-block: 7px 4px; }
-  .theme-switch { grid-column: 2; grid-row: 1; }
-  .workspace-nav { grid-column: 1 / -1; }
+  .topbar-inner { flex-wrap: wrap; row-gap: 4px; padding-block: 7px 4px; }
+  .brand { flex: 1 1 auto; min-width: 0; }
+  .topbar-center { order: 3; flex: 1 0 100%; min-width: 0; }
+  .workspace-nav { flex: 1 1 auto; min-width: 0; }
+  .topbar-right { margin-inline-start: 0; }
   .workspace { padding-block-start: 18px; }
   .task-head { grid-template-columns: minmax(0, 1fr) auto; row-gap: 7px; }
   .task-column-head { display: none; }

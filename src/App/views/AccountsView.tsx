@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./secondary.css";
-import { Check, CircleAlert, ShieldCheck, Info, Plus, Trash2, UsersRound, Search, Gift } from "lucide-react";
+import { Check, CircleAlert, ShieldCheck, Info, Plus, Trash2, UsersRound, Search, Gift, Cloud, Monitor, ChevronDown } from "lucide-react";
 import { api, maskUser, type Account, type BindProgress, type DailySite, type RunRecord, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
 import AccountAddModal from "./AccountAddModal";
 import SiteLogo from "../../brand/SiteLogo";
 import { siteBrand } from "../../brand/sites";
 import { ZeppSteps } from "../../ZeppSteps";
-import AccountAssets from "./AccountAssets";
+import { accountUsage } from "../../accountUsage";
+import { creditText } from "../../执行明细";
+import { useLocalDay } from "../../useNow";
+import AccountAssets, { accountBalance } from "./AccountAssets";
 import PasswordField from "../../PasswordField";
 
 interface Props {
@@ -136,7 +139,7 @@ export default function AccountsView({
     const linked = tasks?.filter((t): t is SiteCheckinTask => t.kind === "site-checkin" && t.connection === connection.id) ?? [];
     const expired = connection.auth_state !== "ok" || linked.some(t => connection.paused_tasks.includes(t.id));
     return { connection, linked, expired };
-  });
+  }).sort((a, b) => Number(b.expired) - Number(a.expired));
   useEffect(() => {
     if (!active || !focusConnectionId || reauthStarted.current === focusConnectionId) return;
     const site = sites.find(item => item.connection.id === focusConnectionId);
@@ -164,6 +167,17 @@ export default function AccountsView({
     // 重新授权后旧回执属于原绑定，不能拿来充当新账号的身份。
     return binding ? bindingLabels.get(binding)?.checkin?.account : undefined;
   };
+  const day = useLocalDay();
+  const { groups, byBinding } = useMemo(() => {
+    const groups = accountUsage(logs, day, { tasks, connections });
+    const byBinding = new Map<string, (typeof groups)[number]>();
+    for (const group of groups) {
+      for (const record of group.records) {
+        if (record.binding_id && record.checkin) byBinding.set(record.binding_id, group);
+      }
+    }
+    return { groups, byBinding };
+  }, [logs, day, tasks, connections]);
   const visibleDaily = onlyExpired ? [] : daily.filter(t => matches(dailySite[t.site], t.name, dailyIdentity(t) || ""));
   const visibleSites = (onlyExpired ? expiredSites : sites).filter(({ connection, linked }) =>
     matches(templates.find(t => t.id === connection.template)?.label ?? connection.template, connection.account_label, ...linked.map(t => t.name)));
@@ -184,7 +198,7 @@ export default function AccountsView({
       <section className="secondary" id="view-accounts" hidden={!active} aria-labelledby="accounts-heading">
         <div className="page-head">
           <div>
-            <h1 id="accounts-heading">账号与授权</h1>
+            <h1 className="workspace-title" id="accounts-heading">账号与授权</h1>
             <p className="page-lead">集中检查任务账号和站点授权，异常项可以直接重新授权。</p>
           </div>
           <div className="page-actions">
@@ -193,12 +207,6 @@ export default function AccountsView({
             </button>
           </div>
         </div>
-        <nav className="account-section-nav" aria-label="账号分区">
-          {visibleDaily.length > 0 && <a href="#account-task-bound">任务账号 <span>{visibleDaily.length}</span></a>}
-          {visibleSites.length > 0 && <a href="#account-site-auth">站点授权 <span>{visibleSites.length}</span></a>}
-          {!onlyExpired && <a href="#account-zepp">Zepp Life <span>{visibleAccounts.length}</span></a>}
-        </nav>
-
         {(query || daily.length + sites.length + accounts.length > 0) && <div className="task-list-toolbar account-toolbar">
           <label className="task-search"><Search size={15} aria-hidden="true" />
             <input type="search" aria-label="搜索账号或关联任务" placeholder="搜索账号或关联任务" value={query} onChange={e => setQuery(e.target.value)} />
@@ -206,8 +214,6 @@ export default function AccountsView({
           {expiredSites.length > 0 && <button className="btn btn-ghost btn-sm" aria-pressed={onlyExpired} onClick={() => setIssuesOnly(!issuesOnly)}>
             <CircleAlert size={14} aria-hidden="true" />{onlyExpired ? "查看全部" : "只看异常"}
           </button>}
-          {expiredSites.length > 0 && <small className="account-issue-count">· {expiredSites.length}</small>}
-          <span className="account-summary">刷步账号 {visibleEnabledAccounts} / {visibleAccounts.length} 个已启用</span>
           {term && !visibleDaily.length && !visibleSites.length && !visibleAccounts.length && <small role="status">没有匹配的账号</small>}
           {term && !visibleDaily.length && !visibleSites.length && !visibleAccounts.length && <button className="btn btn-ghost btn-sm" type="button" onClick={() => { setQuery(""); setIssuesOnly(false); }}>清除搜索</button>}
         </div>}
@@ -221,19 +227,6 @@ export default function AccountsView({
           正在等待 {binding.site} 授权
           {onCancelBind && <button className="btn btn-ghost btn-sm" onClick={onCancelBind}>取消授权</button>}
         </div>}
-        {!onlyExpired && <AccountAssets logs={logs} query={query} tasks={tasks} connections={connections} onViewLog={onViewLog} />}
-        {visibleDaily.length > 0 && <>
-          <h2 className="secondary-heading" id="account-task-bound">按任务绑定的账号 · {visibleDaily.length}</h2>
-          <div className="panel">{visibleDaily.map(task => <article className="site-account" key={task.id}>
-            <div className="account-identity">
-              {siteBrand(task.site) ? <SiteLogo brand={siteBrand(task.site)!} /> : <span className="task-tile tile-daily-checkin"><Gift size={18} aria-hidden="true" /></span>}
-              <div><strong>{task.name}</strong><p>{dailySite[task.site]} · {task.cloud ? "云端" : "本机"} · {task.enabled ? task.schedule.times.join(" / ") || "未设时间" : "已暂停"}</p><p className="account-login-label">账号标识：{dailyIdentity(task) || "首次执行后显示账号回执"}</p>
-                {(task.site === "workbuddy" || task.site === "workbuddy-ai") && <WorkbuddyExpiry taskId={task.id} />}
-              </div>
-            </div>
-            {onViewTask && <button className="btn btn-ghost btn-sm" onClick={() => onViewTask(task.id)}>查看计划</button>}
-          </article>)}</div>
-        </>}
         {visibleSites.length > 0 && <>
           <h2 className="secondary-heading" id="account-site-auth">站点授权 · {visibleSites.length}</h2>
           <div className="panel">
@@ -269,6 +262,46 @@ export default function AccountsView({
             })}
           </div>
         </>}
+        {visibleDaily.length > 0 && <>
+          <h2 className="secondary-heading" id="account-task-bound">签到账号 · {visibleDaily.length}</h2>
+          <div className="workspace-assets panel">{visibleDaily.map(task => {
+            const binding = dailyBindings[task.id] || task.binding_id;
+            const group = binding ? byBinding.get(binding) : undefined;
+            const identity = dailyIdentity(task);
+            const { credits, amount, readAt } = accountBalance(group?.records ?? []);
+            const updated = readAt?.startsWith(day) ? readAt.slice(11, 16) : readAt?.slice(0, 16);
+            const rewards = Array.from(group?.rewards ?? []);
+            return <details key={task.id}>
+              <summary>
+                {siteBrand(task.site) ? <SiteLogo brand={siteBrand(task.site)!} /> : <Gift size={18} />}
+                <span><b>{task.name}</b><small>{task.cloud ? <Cloud size={13} /> : <Monitor size={13} />}
+                  {task.cloud ? "云端" : "本地"} · {task.enabled ? task.schedule.times.join(" / ") || "未设时间" : "已暂停"}</small>
+                  {identity && !task.name.includes(identity) && <small>{identity}</small>}</span>
+                <span><small>今日获得</small>{rewards.length ? rewards.map(([unit, value]) =>
+                  <b key={unit} className="workspace-plus">{value.today > 0 && "+"}{value.today.toLocaleString("zh-CN")} {unit}</b>) : "—"}</span>
+                <span><small>{credits ? "剩余积分" : "最近余额"}{updated && " · " + updated}</small>
+                  <b>{credits ? creditText(credits.remaining) : amount ?? "—"}</b></span>
+                <ChevronDown size={15} />
+              </summary>
+              <div className="workspace-detail">
+                <div><p className="account-login-label">{dailySite[task.site]} · 账号标识：{identity || "首次执行后显示账号回执"}</p>
+                  {(task.site === "workbuddy" || task.site === "workbuddy-ai") && <WorkbuddyExpiry taskId={task.id} />}
+                  {credits && <p>积分更新于 {readAt} · 积分有效期未返回</p>}
+                  {rewards.map(([unit, value]) => <p key={unit}>近期 7 天 +{value.week.toLocaleString("zh-CN")} {unit}</p>)}
+                  <p>本机保留 {group?.totalRuns ?? 0} 条记录</p>
+                </div>
+                <div>
+                  {group && onViewLog && <button className="btn btn-sm btn-ghost" onClick={() => onViewLog(group.latest.id)}>执行明细</button>}
+                  {onViewTask && <button className="btn btn-sm btn-ghost" onClick={() => onViewTask(task.id)}>查看计划</button>}
+                </div>
+              </div>
+            </details>;
+          })}</div>
+        </>}
+        {!onlyExpired && logs.length > 0 && <details className="account-history">
+          <summary>全部账号统计与历史记录</summary>
+          <AccountAssets accounts={groups} query={query} onViewLog={onViewLog} />
+        </details>}
         {!onlyExpired && (!term || visibleAccounts.length > 0) && <>
         <h2 className="secondary-heading" id="account-zepp">Zepp Life · {visibleEnabledAccounts} / {visibleAccounts.length} 已启用</h2>
         <div className="panel account-list">

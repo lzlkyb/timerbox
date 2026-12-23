@@ -113,6 +113,7 @@ export interface AppConfig {
   sleep_gap_secs: number;
   /** 开机自启（由软件维护注册表） */
   autostart: boolean;
+  task_notifications?: boolean;
   /** 站点授权。只经绑定/解绑命令增删；保存配置时后端以自己手里的为准 */
   site_connections: SiteConnection[];
   /** 用户添加的站点（探测生成、确认后保存）。由添加/移除站点命令维护 */

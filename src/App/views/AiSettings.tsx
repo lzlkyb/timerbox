@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type AgentSettingsPatch, type AgentSettingsView } from "../../api";
 import { resetPetSpots, usePetSpots } from "../../agent/petSpots";
 import { customPetPages } from "../../agent/petLayout";
+import { isMacRuntime } from "../macWindow";
 import { clearSafeHistory, loadSafeHistory, loadLocalPreferences, saveLocalPreferences, subscribeLocalAgentStorage, type SafeHistoryEntry } from "../../agent/localPreferences";
 
 const TIMEOUTS = [15, 30, 60, 120];
@@ -150,7 +151,6 @@ export default function AiSettings({ active, focusSignal = 0 }: { active: boolea
 
   return (
     <>
-      <h2 className="secondary-heading">AI 管家</h2>
       <div ref={panelRef} tabIndex={-1} className="panel settings-list cloud-panel ai-panel" aria-labelledby="ai-heading">
         <div className="setting-row">
           <div>
@@ -184,11 +184,11 @@ export default function AiSettings({ active, focusSignal = 0 }: { active: boolea
 
         {view && (
           <>
-            <div className="setting-row">
+            <div className="setting-row" data-setting="reminders">
               <div><strong>陪伴提醒</strong><p>玥玥只在你空闲且有待处理事项时提醒一次；不向模型发送提醒内容。</p></div>
               <label className="secondary-line">主动提醒<span className="switch"><input type="checkbox" role="switch" aria-label="开启主动提醒" checked={localPrefs.proactiveReminders} onChange={(event) => setLocalPrefs(saveLocalPreferences({ proactiveReminders: event.target.checked }))}/><span className="track" /></span></label>
             </div>
-            <div className="setting-row">
+            <div className="setting-row" data-setting="quiet">
               <div><strong>免打扰时段</strong><p>本机时间内隐藏主动提醒，状态会保存在本机。</p></div>
               <div className="ai-local-schedule"><label><input type="checkbox" aria-label="开启免打扰" checked={localPrefs.doNotDisturb.enabled} onChange={(event) => setLocalPrefs(saveLocalPreferences({ doNotDisturb: { ...localPrefs.doNotDisturb, enabled: event.target.checked } }))}/> 开启</label><label>从 <select aria-label="免打扰开始时间" value={localPrefs.doNotDisturb.startHour} onChange={(event) => setLocalPrefs(saveLocalPreferences({ doNotDisturb: { ...localPrefs.doNotDisturb, startHour: Number(event.target.value) } }))}>{Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{String(hour).padStart(2, "0")}:00</option>)}</select></label><label>到 <select aria-label="免打扰结束时间" value={localPrefs.doNotDisturb.endHour} onChange={(event) => setLocalPrefs(saveLocalPreferences({ doNotDisturb: { ...localPrefs.doNotDisturb, endHour: Number(event.target.value) } }))}>{Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{String(hour).padStart(2, "0")}:00</option>)}</select></label></div>
             </div>
@@ -197,7 +197,7 @@ export default function AiSettings({ active, focusSignal = 0 }: { active: boolea
               <button className="btn btn-ghost btn-sm" type="button" onClick={() => setSafeHistory(clearAndReadHistory())}>清除记录</button>
             </div>
             <div className="ai-audit-list" aria-label="本机安全历史">{safeHistory.length ? safeHistory.slice(-8).reverse().map((entry, index) => <div className="ai-audit-row" key={`${entry.at}-${index}`}><span>{new Date(entry.at).toLocaleString()}</span><strong>{entry.tool}</strong><span>{entry.outcome}</span></div>) : <p>没有保留的本机安全历史。</p>}</div>
-            <div className="setting-row">
+            <div className="setting-row" data-setting="history">
               <div>
                 <strong>AI 操作记录</strong>
                 <p>这里只显示最近的操作摘要和结果，不显示参数、密钥或账号凭据。</p>
@@ -209,7 +209,7 @@ export default function AiSettings({ active, focusSignal = 0 }: { active: boolea
                 <span>{entry.time}</span><strong>{entry.tool}</strong><span>{entry.event}</span><span>{entry.summary}</span>
               </div>)}
             </div>}
-            <div className="setting-row">
+            <div className="setting-row" data-setting="model">
               <div>
                 <label htmlFor="ai-preset">模型服务</label>
                 <p id="ai-preset-hint">
@@ -266,7 +266,7 @@ export default function AiSettings({ active, focusSignal = 0 }: { active: boolea
               </div>
             )}
 
-            <div className="setting-row">
+            <div className="setting-row" data-setting="key">
               <div>
                 <label htmlFor="ai-key">API Key</label>
                 <p id="ai-key-hint">
@@ -275,7 +275,7 @@ export default function AiSettings({ active, focusSignal = 0 }: { active: boolea
                     : view.source === "cloud"
                       ? "可选。现在用的是官方服务；填了自己的密钥会优先使用它。"
                       : "可选。连接云端账号后不填也能用模型。"}
-                  密钥只保存在 Windows 系统凭据里，不写入配置文件，也不会在这里显示。
+                  密钥只保存在 {isMacRuntime() ? "macOS 钥匙串" : "Windows 系统凭据"}里，不写入配置文件，也不会在这里显示。
                 </p>
               </div>
               <div className="cloud-input ai-key">
@@ -324,8 +324,12 @@ export default function AiSettings({ active, focusSignal = 0 }: { active: boolea
             <div className="setting-row">
               <div>
                 <strong>盒仔玥玥位置</strong>
+                <label className="secondary-line">在其他页面悬浮显示<span className="switch">
+                  <input type="checkbox" role="switch" aria-label="在其他页面悬浮显示" checked={!!localPrefs.floatingPet}
+                    onChange={event => setLocalPrefs(saveLocalPreferences({ floatingPet: event.target.checked }))} /><span className="track" />
+                </span></label>
                 <p>
-                  角色可以按住拖到任意位置，每个页面分别记住。任务计划页默认在概览卡右上，其它页面默认在右下角。
+                  角色可以按住拖到任意位置，每个页面分别记住。任务计划页默认在概览卡右上，开启悬浮后，其他页面默认在右下角。
                   {customPages > 0 ? `已自定义 ${customPages} 个页面。` : "当前都是默认位置。"}
                 </p>
               </div>
@@ -366,7 +370,7 @@ export default function AiSettings({ active, focusSignal = 0 }: { active: boolea
               </label>
             </div>
 
-            <div className="setting-row">
+            <div className="setting-row" data-setting="timeout">
               <div>
                 <label htmlFor="ai-timeout">等待时间</label>
                 <p>模型超过这个时间没有回应，就改用本地规则处理。</p>

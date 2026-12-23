@@ -21,6 +21,7 @@ type DragState = {
 };
 
 export type PetStageProps = {
+  children?: React.ReactNode;
   state: PetState;
   /** 叠在待机上的彩蛋或招呼 */
   cue?: PetCue | null;
@@ -58,7 +59,7 @@ function stageSize(el: HTMLElement | null): { w: number; h: number } {
  * 按下的点如果没动过 4px，仍按点击处理（开面板）。
  */
 export default function PetStage({
-  state, cue = null, reaction = null, status, speech = null, floating = false, spot = null, onMove, onOpen, onGreet, onAway,
+  children, state, cue = null, reaction = null, status, speech = null, floating = false, spot = null, onMove, onOpen, onGreet, onAway,
 }: PetStageProps) {
   const clip = clipFor(state, cue);
   const stageRef = useRef<HTMLButtonElement>(null);
@@ -76,8 +77,6 @@ export default function PetStage({
   const [dragging, setDragging] = useState(false);
   /** 窗口尺寸变化时重算默认落点 / 夹紧已记位置（只影响本组件） */
   const [, setTick] = useState(0);
-  const liveRef = useRef<Spot | null>(null);
-  liveRef.current = live;
   const frame = {
     animationName: clip.key === "idle" ? "pet-idle" : undefined, animationTimingFunction: clip.key === "idle" ? "steps(1, end)" : undefined,
     backgroundImage: 'url("' + clip.src + '")',
@@ -93,7 +92,7 @@ export default function PetStage({
 
   // Keep the previous sheet under the new one briefly so state changes do not look like a slide cut.
   useEffect(() => {
-    if (previousClipRef.current.key === clip.key) return;
+    if (children || previousClipRef.current.key === clip.key) return;
     setOutgoingClip(previousClipRef.current);
     previousClipRef.current = clip;
     window.clearTimeout(outgoingTimerRef.current);
@@ -111,14 +110,21 @@ export default function PetStage({
       if (!dragRef.current) setTick((value) => value + 1);
     };
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    const sidebar = document.querySelector(".app-sidebar");
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
+    if (sidebar) observer?.observe(sidebar);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      observer?.disconnect();
+    };
   }, [floating]);
 
   // 组件卸载时把还挂着的拖动监听摘掉（正常松手时已经摘过，这里是兜底）
   useEffect(() => () => cleanupDragRef.current?.(), []);
 
   function boundsFor() {
-    return petBounds(viewportSize(), chromeHeight(), stageSize(stageRef.current));
+    const viewport = viewportSize();
+    return petBounds(viewport, chromeHeight(), petStageSize(viewport.w));
   }
 
   function onPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
@@ -126,10 +132,17 @@ export default function PetStage({
     const el = stageRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    // 卡内锚定时矩形就是它此刻在屏幕上的位置：从这里起拖，视觉上不会跳一下
-    const origin = isFloating
-      ? (pos ?? liveRef.current ?? { x: Math.round(rect.left), y: Math.round(rect.top) })
-      : { x: Math.round(rect.left), y: Math.round(rect.top) };
+    // 卡内角色切到更大的悬浮舞台时，让人物中心仍在原处，不让它从指针下跳走。
+    const character = el.querySelector(".pet-character")?.getBoundingClientRect();
+    const size = petStageSize(window.innerWidth);
+    const floatingSize = parseFloat(getComputedStyle(el).getPropertyValue("--floating-pet-size"));
+    let origin = !rect.width && pos ? pos : { x: rect.left, y: rect.top };
+    if (character?.width && floatingSize) {
+      origin = {
+        x: character.left + character.width / 2 - size.w + floatingSize / 2,
+        y: character.top + character.height / 2 - size.h + floatingSize / 2,
+      };
+    }
     const drag: DragState = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -202,6 +215,7 @@ export default function PetStage({
     type="button"
     className={"pet-stage " + (isFloating ? "is-floating" : "is-anchored") + (dragging ? " is-dragging" : "")}
     data-state={state}
+    data-docked={floating && !spot && !live || undefined}
     data-clip={clip.key}
     data-reaction={reaction ?? undefined}
     style={style}
@@ -226,8 +240,8 @@ export default function PetStage({
     <span className="pet-character" aria-hidden="true">
       <span className="pet-shadow"/>
       <span className="pet-breathe">
-        {outgoingClip && <span className={"pet-body-frame pet-clip-" + (outgoingClip.loop ? "loop" : "once") + " is-exiting"} style={outgoingFrame}/>}
-        <span key={clip.key} className={"pet-body-frame pet-clip-" + (clip.loop ? "loop" : "once")} style={frame}/>
+        {children ?? <>{outgoingClip && <span className={"pet-body-frame pet-clip-" + (outgoingClip.loop ? "loop" : "once") + " is-exiting"} style={outgoingFrame}/>}
+        <span key={clip.key} className={"pet-body-frame pet-clip-" + (clip.loop ? "loop" : "once")} style={frame}/></>}
       </span>
     </span>
     <span className={"pet-speech" + (speech || reaction ? " is-on" : "")}>{dragging ? "轻轻放下我呀" : speech ?? (reaction ? ({ tilt: "在看你呢", nod: "嗯嗯，我在听", pat: "嘿嘿，摸摸头好舒服", thanks: "收到你的夸夸啦", night: "晚安呀，想聊时再叫我", guide: "看看这张计划，确认后我才会动手", reassure: "我还在处理，进度会留在对话里", land: "站稳啦，就在这里陪你" } as Record<PetReaction, string>)[reaction] : "点我聊天 · 按住可拖动")}</span>

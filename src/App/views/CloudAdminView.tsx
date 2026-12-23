@@ -274,7 +274,7 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
               <article><strong>{overview.stats.cloud_tasks}</strong><span>启用的云端任务</span></article>
               <article><strong>{overview.stats.runs_today}</strong><span>今日执行记录</span></article>
             </div>
-            <details className="cloud-admin-details">
+            <details open className="cloud-admin-details">
               <summary>查看趋势、队列与商业细项</summary>
               <div className="cloud-admin-kpis">
                 <article><strong>{overview.stats.new_tenants_7d}</strong><span>近 7 天新增用户</span></article>
@@ -283,7 +283,7 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
                 <article className={overview.stats.attention_runs_7d || overview.stats.due_jobs || overview.stats.failed_notifications ? "is-danger" : "is-quiet"}><strong>{overview.stats.attention_runs_7d + overview.stats.due_jobs + overview.stats.failed_notifications}</strong><span>需要处理 · 执行 / 队列 / 通知</span></article>
               </div>
             <div className="cloud-admin-trends">
-              <section className="cloud-admin-chart"><div className="cloud-admin-subhead"><div><h3>每日执行 · 14 天</h3><p>按北京时间统计</p></div><b>{overview.stats.successful_runs_7d}<small> 次成功 / 7 天</small></b></div><div role="list" aria-label="每日执行趋势">{(overview.trends ?? []).map((day) => {
+              <section className="cloud-admin-chart"><div className="cloud-admin-subhead"><div><h3>每日执行{overview.trends?.length ? " · " + overview.trends.length + " 天" : ""}</h3><p>按北京时间统计</p></div>{overview.trends?.length ? <b>{overview.trends.reduce((total, day) => total + day.successful_runs, 0)}<small> 次成功 / {overview.trends.length} 天</small></b> : <span>暂无趋势数据</span>}</div><div role="list" aria-label="每日执行趋势">{(overview.trends ?? []).map((day) => {
                 const max = Math.max(1, ...(overview.trends ?? []).map((item) => item.runs));
                 return <div className="cloud-admin-trend-row" role="listitem" aria-label={day.day + "：共 " + day.runs + " 次，成功 " + day.successful_runs + " 次，失败 " + day.failed_runs + " 次"} key={day.day} title={`${day.runs} 次 · 成功 ${day.successful_runs} · 失败 ${day.failed_runs}`}>
                   <time>{day.day.slice(5)}</time><i><b style={{ width: `${day.runs * 100 / max}%` }} /></i><span>{day.runs}</span>

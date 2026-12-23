@@ -334,7 +334,8 @@ export async function emit(name: string, payload: unknown) {
 }
 
 export function button(text: string): HTMLButtonElement | undefined {
-  return [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text);
+  return [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text ||
+    (b.classList.contains("settings-directory-item") && b.getAttribute("aria-label") === text));
 }
 
 export async function press(target: HTMLButtonElement | undefined | null, what: string) {

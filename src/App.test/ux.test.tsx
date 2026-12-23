@@ -127,14 +127,14 @@ describe("状态反馈", () => {
     await mount();
     expect(host.querySelector(".app-loading")?.textContent).toContain("正在读取配置");
     expect(host.textContent).not.toContain("还没有任务");
-    expect(host.querySelector(".footer-status")?.textContent).toContain("正在读取配置");
+    expect(host.querySelector(".topbar-center-status")?.getAttribute("title")).toContain("正在读取配置");
 
     await act(async () => { resolveConfig(backend.config); });
     await settle();
 
     expect(host.querySelector(".app-loading")).toBeNull();
     expect(host.textContent).toContain("刷步");
-    expect(host.querySelector(".footer-status")?.textContent).toContain("1 项定时计划");
+    expect(host.querySelector(".topbar-center-status")?.getAttribute("title")).toContain("1 项定时计划");
   });
 
   it("失败提示用 alert 语义与错误样式，和普通提示区分", async () => {
@@ -168,7 +168,9 @@ describe("添加账号弹窗", () => {
     await press(platform, "WorkBuddy 国际版");
 
     expect(host.querySelector("#task-create-title")?.textContent).toBe("新建任务");
-    expect(host.querySelector<HTMLSelectElement>('.checkin-form select')?.value).toBe("workbuddy-ai");
+    expect(host.querySelector(".checkin-form .site-select strong")?.textContent).toBe("WorkBuddy 国际版");
+    await click("更换平台");
+    expect(host.querySelector<HTMLSelectElement>(".checkin-form .site-select select")?.value).toBe("workbuddy-ai");
     expect(host.textContent).toContain("登录 WorkBuddy");
   });
 
@@ -283,6 +285,7 @@ describe("其它入口一致性", () => {
   it("配对码输入框回车即发起连接", async () => {
     await mount();
     await click("设置");
+    await click("云端");
     const code = input('input[aria-label="配对码"]');
     await type(code, "abcd2345");
     await act(async () => {
@@ -308,7 +311,7 @@ describe("其它入口一致性", () => {
     const tablist = host.querySelector('[role="tablist"]');
     expect(tablist).not.toBeNull();
     const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["概览", "任务", "设备", "执行记录", "云端作业"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["概览", "同步任务", "设备", "执行记录", "调度诊断"]);
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
     expect(host.querySelector("#cloud-panel-overview")?.getAttribute("role")).toBe("tabpanel");
 

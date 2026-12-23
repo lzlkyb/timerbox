@@ -20,16 +20,19 @@ it("同站点两个账号分别展示，按昵称搜索后能定位正确的计�
   backend.config = config({ tasks: [{ ...daily, id: "home", name: "个人账号" }, { ...daily, id: "work", name: "工作账号", cloud: true }] });
   await mount();
   await click("账号");
-  expect(host.querySelectorAll("#view-accounts article")).toHaveLength(2);
+  expect(host.querySelectorAll(".workspace-assets details")).toHaveLength(2);
   await type(input('#view-accounts input[type="search"]'), "工作");
-  expect(host.querySelectorAll("#view-accounts article")).toHaveLength(1);
-  expect(host.querySelector("#view-accounts article")?.textContent).toContain("WorkBuddy · 云端");
+  expect(host.querySelectorAll(".workspace-assets details")).toHaveLength(1);
+  const entry = host.querySelector<HTMLElement>(".workspace-assets summary")!;
+  expect(entry.textContent).toContain("云端");
+  await act(async () => entry.click());
+  expect(host.querySelector(".workspace-assets details[open]")?.textContent).toContain("WorkBuddy");
   await action("#view-accounts", "查看计划");
   await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   expect(document.activeElement?.closest(".task")?.getAttribute("data-task-id")).toBe("work");
 });
 
-it("账号搜索时标题与已启用汇总使用同一批筛选结果", async () => {
+it("账号搜索时仅在分区标题汇总已启用数量", async () => {
   backend.config = config({
     accounts: [
       { id: "acc-1", user: "13800001111", password: "", enabled: true },
@@ -44,7 +47,7 @@ it("账号搜索时标题与已启用汇总使用同一批筛选结果", async (
   await click("账号");
   await type(input('#view-accounts input[type="search"]'), "138");
   expect(host.querySelector("#account-zepp")?.textContent).toContain("Zepp Life · 1 / 1 已启用");
-  expect(host.querySelector("#view-accounts .account-summary")?.textContent).toContain("刷步账号 1 / 1 个已启用");
+  expect(host.querySelector("#view-accounts .account-summary")).toBeNull();
 });
 
 it("日志摘要不会把云端连接恢复事件计作任务成功", async () => {
@@ -54,8 +57,9 @@ it("日志摘要不会把云端连接恢复事件计作任务成功", async () =
   } as RunRecord];
   await mount();
   await click("执行日志");
-  expect(host.querySelector("#view-logs .log-summary")?.textContent).toContain("0任务成功");
-  expect(host.querySelector("#view-logs .log-summary")?.textContent).toContain("共 1 条记录");
+  expect(host.querySelector("#run-cloud-recovered .secondary-badge")?.textContent).toBe("连接恢复");
+  expect(button("全部 1")).toBeDefined();
+  expect(button("失败 0")).toBeDefined();
 });
 
 it("账号页的签到平台、站点授权与 Zepp 账号各显示对应官方标识", async () => {
@@ -68,7 +72,7 @@ it("账号页的签到平台、站点授权与 Zepp 账号各显示对应官方�
   await click("账号");
   const view = host.querySelector("#view-accounts")!;
   // 按任务绑定的 WorkBuddy 行
-  const dailyLogo = [...view.querySelectorAll("article.site-account .account-identity .site-logo img")]
+  const dailyLogo = [...view.querySelectorAll(".workspace-assets summary .site-logo img")]
     .map((img) => img.getAttribute("src") || "");
   expect(dailyLogo.some((src) => src.startsWith("data:image/svg+xml"))).toBe(true);
   // 站点授权行（AgentRouter）：使用中性标准边框，不加蓝色外环
@@ -131,14 +135,14 @@ it("日志按时间排序，待核实与失败分开，账号和设备必须命�
   await click("执行日志");
   const ids = () => [...host.querySelectorAll("#view-logs .log-item")].map(article => article.id);
   expect(ids()).toEqual(["run-second", "run-first"]);
-  expect(host.querySelector(".log-summary")?.textContent).toContain("任务成功");
-  expect(host.querySelector(".log-summary")?.textContent).toContain("失败记录");
-  expect(host.querySelector(".log-summary")?.textContent).toContain("待核实记录");
+  expect(button("全部 2")).toBeDefined();
+  expect(button("失败 1")).toBeDefined();
+  expect(button("待核实 1")).toBeDefined();
   const search = input('#view-logs input[type="search"]');
   await type(search, "AC***1");
   expect(ids()).toEqual(["run-first"]);
   await action("#view-logs", "筛选");
-  await action("#view-logs", "失败 1");
+  await action("#view-logs", "失败 0");
   expect(ids()).toEqual([]);
   await type(search, "");
   await action("#view-logs", "待核实 1");
@@ -165,10 +169,13 @@ it("日志筛选收进面板，已选条件显示可移除的 chips，无筛选�
   await action("#view-logs", "筛选");
   expect(host.querySelector("#log-filter-panel")).not.toBeNull();
   await action("#view-logs", "失败 1");
-  const chip = host.querySelector<HTMLButtonElement>('.filter-chip[aria-label="移除筛选 状态 失败"]')!;
-  expect(chip.textContent).toContain("状态：失败");
+  expect(host.querySelector(".filter-chip")).toBeNull();
   expect(button("清除筛选")).toBeDefined();
-  await press(chip, "移除状态筛选");
+  await action("#view-logs", "全部 2");
+  await select("筛选设备", "设备一");
+  const chip = host.querySelector<HTMLButtonElement>('.filter-chip[aria-label="移除筛选 设备"]')!;
+  expect(chip.textContent).toContain("设备：设备一");
+  await press(chip, "移除设备筛选");
   expect(host.querySelectorAll("#view-logs .log-item")).toHaveLength(2);
   expect(host.querySelector(".filter-chip")).toBeNull();
 });
@@ -197,7 +204,7 @@ it("同一账号反复授权仍算一个账号，日志筛选和资产卡不拆�
   }));
   await mount();
   await click("执行日志");
-  // 日志页默认不重复渲染账号资产卡片，只有按账号筛选时才出现该账号的摘要卡
+  // 账号筛选只改变结果集，资产统计集中放在账号页。
   expect(host.querySelectorAll("#view-logs .account-asset")).toHaveLength(0);
   await action("#view-logs", "筛选");
   const accountSelect = host.querySelector<HTMLSelectElement>('select[aria-label="筛选账号"]')!;
@@ -205,8 +212,7 @@ it("同一账号反复授权仍算一个账号，日志筛选和资产卡不拆�
   const target = accountSelect.options[1].value;
   await select("筛选账号", target);
   expect([...host.querySelectorAll("#view-logs .log-item")].map(row => row.id)).toEqual(["run-same-0", "run-same-1"]);
-  expect(host.querySelectorAll("#view-logs .account-asset")).toHaveLength(1);
-  expect(host.querySelector("#view-logs .account-asset h3")?.textContent).toBe("WorkBuddy · 相同昵称");
+  expect(host.querySelectorAll("#view-logs .account-asset")).toHaveLength(0);
   await click("账号");
   expect(host.querySelector("#view-accounts .account-login-label")?.textContent).toContain("首次执行后显示账号回执");
   expect(host.querySelectorAll("#view-accounts .account-asset")).toHaveLength(1);
@@ -243,9 +249,9 @@ it("账号资产默认收起到 5 行，可展开，WorkBuddy 显示剩余积分
 
 it("AgentRouter 账号资产余额按美元显示两位小数", async () => {
   const daily = { ...zepp, kind: "daily-checkin" as const, site: "agentrouter" as const };
-  backend.config = config({ tasks: [{ ...daily, id: "ar", name: "AgentRouter 签到" }] });
+  backend.config = config({ tasks: [{ ...daily, id: "ar", binding_id: "ar-me", name: "AgentRouter 签到" }] });
   backend.logs = [{
-    ...pending, id: "ar-0", task_id: "ar", task_name: "AgentRouter 签到",
+    ...pending, id: "ar-0", binding_id: "ar-me", task_id: "ar", task_name: "AgentRouter 签到",
     checkin: { ...signed, site: "AgentRouter", template_id: "agentrouter.daily-login", account: "me",
       outcome: { code: "checked-in", receipt: "签到成功" },
       balance: { after: { quota: 150_000, per_unit: 500_000 }, after_at: "2026-12-18 09:00:00" } },
@@ -254,6 +260,7 @@ it("AgentRouter 账号资产余额按美元显示两位小数", async () => {
   await click("账号");
   const asset = host.querySelector("#view-accounts .account-asset");
   expect(asset?.textContent).toContain("余额");
+  expect(host.querySelector(".workspace-assets summary")?.textContent).toContain("$0.30");
   expect(asset?.textContent).toContain("$0.30");
   expect(asset?.textContent).not.toContain("$0.300000");
 });
@@ -262,14 +269,15 @@ it("外观偏好生效，通知测试和诊断仅响应主动点击", async () =
   await mount();
   await click("设置");
   await action("#view-settings", "深色");
-  expect(host.querySelectorAll(".theme-preview")).toHaveLength(3);
-  expect(host.querySelector('.theme-choices [aria-pressed="true"]')?.textContent).toBe("深色");
+  expect(host.querySelectorAll(".settings-theme-options button")).toHaveLength(3);
+  expect(host.querySelector('.settings-theme-options [aria-pressed="true"]')?.textContent).toBe("深色");
   expect(document.documentElement.dataset.theme).toBe("dark");
   await act(async () => input("#motion").click());
   expect(localStorage.getItem("timerbox.reducedMotion")).toBe("true");
   expect(calls("plugin:notification|notify")).toHaveLength(0);
   await action("#view-settings", "发送测试通知");
   expect(calls("plugin:notification|notify")).toHaveLength(1);
+  await click("关于与诊断");
   await action("#view-settings", "打开日志文件");
   expect(calls("open_log_file")).toHaveLength(1);
   expect(host.querySelector("#view-settings")?.textContent).toContain("/tmp/timerbox.log");
@@ -305,6 +313,26 @@ it("账号页只列出绑定到该账号的刷步任务，搜索也按绑定归�
   expect(rows()[0].textContent).toContain("139***2222");
 });
 
+it.each([true, false])("云端回执只定位同一条执行记录，同任务的其他记录保持收起（已同步：%s）", async synced => {
+  const email = "a@example.com";
+  backend.cloud = cloudState({ logged_in: true, paired: true, account_email: email, device_id: 1, last_sync: 123 });
+  backend.cloudDashboard = {
+    email, is_admin: false, jobs: [], devices: [], tasks: [],
+    runs: [{ id: "abc", task_local_id: pending.task_id, device_id: 1, outcome: "needs_auth", detail: "会话过期", trigger: "自动", created_at: 123 }],
+  };
+  backend.logs = [{ ...pending, id: "cloud-other" }];
+  if (synced) backend.logs.push({ ...pending, id: "cloud-abc" });
+  await mount();
+  await click("云端");
+  await action("#view-cloud", "查看回执");
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  expect(document.activeElement?.id).toBe("run-cloud-abc");
+  expect(host.querySelector("#run-cloud-other details[open]")).toBeNull();
+  const target = host.querySelector("#run-cloud-abc")!;
+  if (synced) expect(target.querySelector("details[open]")).not.toBeNull();
+  else expect(target.textContent).toContain("本机暂无对应日志");
+});
+
 it("异机同 ID 的异常只关联来源设备，旧记录不猜，普通账号可回到云端计划", async () => {
   const email = "a@example.com";
   backend.cloud = cloudState({ logged_in: true, paired: true, account_email: email, device_id: 1, last_sync: 123 });
@@ -323,7 +351,7 @@ it("异机同 ID 的异常只关联来源设备，旧记录不猜，普通账号
   await click("云端");
   const page = host.querySelector("#view-cloud")!;
   expect(page.textContent).not.toContain("管理员");
-  await action("#view-cloud", "定位记录");
+  await action("#view-cloud", "查看全部异常（2）");
   expect(page.textContent).toContain("异机同名编号");
   expect(page.textContent).toContain("来源设备未知");
   expect(page.textContent).not.toContain("本机同名编号");
@@ -376,8 +404,7 @@ it("多账号用量：汇总 6 次、单账号筛选 3 次，缺失资产不显�
   const accountSelect = host.querySelector<HTMLSelectElement>('select[aria-label="筛选账号"]')!;
   const target = [...accountSelect.options].find(option => option.textContent?.includes("甲昵称"))!.value;
   await select("筛选账号", target);
-  const filtered = host.querySelector("#view-logs .account-assets .asset-summary")!;
-  expect(filtered.textContent).toContain("账号 1 个");
-  expect(filtered.textContent).toContain("今日执行合计 3 次");
-  expect(filtered.textContent).toContain("累计执行合计 3 次");
+  expect(host.querySelectorAll("#view-logs .log-item")).toHaveLength(3);
+  expect(button("全部 3")).toBeDefined();
+  expect(host.querySelector("#view-logs .account-assets")).toBeNull();
 });

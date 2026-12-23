@@ -337,6 +337,9 @@ pub struct AppConfig {
     /// 不直接读注册表是因为 exe 路径会随 debug→release 变化，需要能自愈。
     #[serde(default = "default_true")]
     pub autostart: bool,
+    /// 仅控制本机任务的系统通知。旧配置沿用原先的失败提醒行为。
+    #[serde(default = "default_true")]
+    pub task_notifications: bool,
     /// 窗口几何记忆。
     ///
     /// 纯附加字段：旧配置没有它时 `#[serde(default)]` 给出默认值，所以**不需要**
@@ -369,6 +372,7 @@ impl Default for AppConfig {
             site_templates: Vec::new(),
             sleep_gap_secs: default_gap(),
             autostart: true,
+            task_notifications: true,
             window: WindowPrefs::default(),
             ai: crate::agent::settings::AiSettings::default(),
         }

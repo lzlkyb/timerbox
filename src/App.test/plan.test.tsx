@@ -18,8 +18,8 @@ it("时间轴合并相邻计划，选择同名任务只展开对应回执，保�
   await mount();
   expect(host.querySelectorAll(".day-slot")).toHaveLength(1);
   expect(host.querySelector(".day-plot")?.classList.contains("day-plot-brands")).toBe(true);
-  expect(host.querySelectorAll(".day-slot-brand")).toHaveLength(2);
-  expect(host.querySelector(".day-slot-more")?.textContent).toBe("+2");
+  expect(host.querySelectorAll(".day-slot-brand")).toHaveLength(1);
+  expect(host.querySelector(".day-slot-more")?.textContent).toBe("+3");
   expect(host.querySelector(".day-slot-branded")?.getAttribute("aria-label")).toContain("08:30–09:20");
   await press(host.querySelector(".day-slot-branded"), "查看相近时点任务");
   await press(host.querySelectorAll<HTMLButtonElement>(".agenda-row button")[1], "查看第二项");

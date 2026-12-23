@@ -38,6 +38,7 @@ import {
   tierRank,
   tierSub,
   isLegacyTier,
+  type RenewalQuote,
   membershipActive,
   membershipBadge,
   tierArt,
@@ -45,7 +46,7 @@ import {
   yuan,
 } from "./membershipModel";
 import MembershipReferral from "./MembershipReferral";
-import { TierChip, TierEmblem } from "./TierBadge";
+import { TierEmblem } from "./TierBadge";
 import "./secondary.css";
 import "./membership.css";
 
@@ -58,11 +59,12 @@ interface Props {
   onReturnTask?: () => void;
   notify: (text: string) => void;
   /** 初始展开的分区：弹框升级入口直接落在套餐比较 */
+  inline?: boolean;
   initialTab?: Tab;
   /** 打开时直接弹出内部弹窗：概览链接「兑换会员码」「通知记录」直达 */
   initialDialog?: "redeem" | "notices";
   /** 打开后按当前档月付价直接下单（到期提醒条的一键续费；每次打开只执行一次） */
-  autoRenew?: boolean;
+  autoRenew?: RenewalQuote;
 }
 
 type Tab = "overview" | "plans" | "orders" | "referral";
@@ -75,7 +77,7 @@ function idemKey(): string {
 }
 
 /** 会员中心：通知横幅、会员卡、套餐比较、订单记录、额度用量与支付/兑换/通知弹窗。 */
-export default function MembershipPart({ accountEmail, onChanged, returnTaskName, onReturnTask, notify, initialTab = "overview", initialDialog, autoRenew = false }: Props) {
+export default function MembershipPart({ inline, accountEmail, onChanged, returnTaskName, onReturnTask, notify, initialTab = "overview", initialDialog, autoRenew }: Props) {
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [status, setStatus] = useState<MembershipStatus | null>(null);
   const [downgrade, setDowngrade] = useState<MembershipDowngrade | null>(null);
@@ -98,7 +100,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
   const msgTimer = useRef<number | undefined>(undefined);
   const seq = useRef(0);
   const alive = useRef(true);
-  const cardRef = useRef<HTMLElement>(null);
+  const header = useRef<HTMLElement>(null);
   const plansRef = useRef<HTMLDivElement>(null);
   const ordersRef = useRef<HTMLDivElement>(null);
   const referralRef = useRef<HTMLDivElement>(null);
@@ -184,6 +186,11 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
   }, [accountEmail, loadLocal, initialTab]);
 
   function scrollToTab(next: Tab) {
+    if (inline) {
+      const main = header.current?.closest(".shell-main");
+      if (main) main.scrollTop = 0;
+      return;
+    }
     const target =
       next === "orders" ? ordersRef.current
       : next === "referral" ? referralRef.current
@@ -194,8 +201,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
     target.focus?.();
   }
 
-  // 入口在会员卡，套餐 / 订单 / 推荐区块渲染在下方：点入口后把区块滚到眼前并聚焦，
-  // 否则内容已经出现但还在视口外，看起来像点了没反应
+  // 从编辑器临时升级时保留弹窗内的区块定位。
   useEffect(() => {
     if (tab === lastTabRef.current) return;
     lastTabRef.current = tab;
@@ -221,12 +227,20 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
     setDialog(initialDialog === "redeem" ? { kind: "redeem" } : { kind: "notices" });
   }, [initialDialog, status, accountEmail]);
 
-  // 到期提醒条的一键续费：弹框打开后按当前档月付价直接下单（等套餐与会员状态到位）
+  // 摘要与会员页分开读取，不能用刷新后的另一档、另一价格替用户下单。
   useEffect(() => {
-    if (!autoRenew || !status || !plans.length || renewRequested.current) return;
+    if (!autoRenew || !status || renewRequested.current) return;
     renewRequested.current = true;
-    void renewQuick();
-  }, [autoRenew, status, plans]);
+    const plan = plans.find(p => p.tier === autoRenew.tier);
+    if (!status.membership_enabled || !membershipActive(status) || !plan || status.tier !== autoRenew.tier ||
+        status.current_period_end !== autoRenew.periodEnd ||
+        periodPriceCents(plan, 1, firstEligible(status, 1)) !== autoRenew.cents) {
+      goTab("plans");
+      show("会员状态或套餐已变化，请重新确认续费方案");
+      return;
+    }
+    void buy(plan, 1);
+  }, [autoRenew, status, plans, show]);
 
   async function afterChange() {
     await loadLocal(false);
@@ -311,17 +325,6 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
     } finally {
       setBusyKey("");
     }
-  }
-
-  // 到期提醒条上的「续费 1 个月」：直接按当前档位月付价下单，不再让用户自己去套餐页找
-  async function renewQuick() {
-    if (busyKey) return;
-    const plan = plans.find((p) => p.tier === effTier);
-    if (!plan) {
-      goTab("plans");
-      return;
-    }
-    await buy(plan, 1);
   }
 
   async function cancelOrder(orderNo: string, close = false) {
@@ -422,6 +425,25 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
 
   return (
     <>
+      {inline && <>
+        <header className="page-head" ref={header}>
+          <h1 className="workspace-title">会员中心</h1>
+          <div className="page-actions">
+            <button className="btn btn-sm btn-ghost" onClick={() => void openNotices()}>
+              <Bell size={14} />通知记录{unread > 0 && "（" + unread + " 未读）"}
+            </button>
+            <button className="btn btn-sm btn-ghost" aria-label="刷新会员信息" disabled={!!busyKey} onClick={() => void refreshAll()}>
+              <RefreshCw size={14} />{busyKey === "refresh" ? "刷新中…" : "刷新"}
+            </button>
+          </div>
+        </header>
+        {returnTaskName && <p className="hint">升级会员后，回到「{returnTaskName}」继续设置云端执行。</p>}
+        <nav className="workspace-member-tabs task-filter" aria-label="会员分区">
+          {([["overview", "会员概览"], ["plans", "套餐对比"], ["orders", "订单记录"], ["referral", "推荐有礼"]] as const).map(([id, label]) => (
+            <button key={id} aria-pressed={tab === id} onClick={() => goTab(id)}>{label}</button>
+          ))}
+        </nav>
+      </>}
       {msg && (
         <p className="cloud-msg cloud-msg-success" role="status">
           {msg}
@@ -446,7 +468,8 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
         </div>
       )}
 
-      <section ref={cardRef} className="membership-card panel" aria-label="当前会员" tabIndex={-1}>
+      {(!inline || tab === "overview") && <>
+      <section className="membership-card panel" aria-label="当前会员" tabIndex={-1}>
         <div className="membership-card-main">
           <div className="membership-tier">
             <TierEmblem badge={cardEmblem} />
@@ -504,12 +527,12 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
                 : ""}。
             </span>
             <div className="membership-expiring-actions">
-              {renewCents != null && (
+              {renewPlan && renewCents != null && (
                 <button
                   className="btn btn-primary btn-sm"
                   type="button"
                   disabled={!status.membership_enabled || !!busyKey}
-                  onClick={() => void renewQuick()}
+                  onClick={() => void buy(renewPlan, 1)}
                 >
                   {busyKey === "buy-" + effTier + "-1" ? "下单中…" : `续费 1 个月 ${yuan(renewCents)}`}
                 </button>
@@ -533,12 +556,6 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
             </div>
           </div>
         )}
-        <div className="membership-metrics">
-          <Metric label="云端任务" value={`${usage.cloud_tasks} / ${ent.cloud_tasks}`} />
-          <Metric label="云端账号" value={`${usage.cloud_accounts} / ${ent.cloud_accounts}`} />
-          <Metric label="绑定设备" value={`${usage.devices} / ${ent.devices}`} />
-          <Metric label="今日执行" value={`${usage.daily_cloud_runs.used} / ${ent.daily_cloud_runs}`} />
-        </div>
         <details className="membership-details">
           <summary>
             权益详情
@@ -590,7 +607,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
             </p>
           </div>
         </details>
-        <div className="membership-card-foot">
+        {!inline && <div className="membership-card-foot">
           <div className="membership-card-links">
             <button className="secondary-link" type="button" onClick={() => goTab("orders")}>订单记录</button>
             <button className="secondary-link" type="button" onClick={() => goTab("referral")}>推荐有礼</button>
@@ -601,7 +618,7 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
               {busyKey === "refresh" ? "刷新中…" : "刷新会员信息"}
             </button>
           </div>
-        </div>
+        </div>}
       </section>
 
       {downgrade && (downgrade.over_limit || downgrade.paused_now > 0) && (
@@ -614,6 +631,9 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
           onPlans={() => goTab("plans")}
         />
       )}
+
+      <UsageCard status={status} onUpgrade={() => goTab("plans")} />
+      </>}
 
       {tab === "plans" && (
         <div ref={plansRef} className="membership-section-anchor" tabIndex={-1}>
@@ -648,8 +668,6 @@ export default function MembershipPart({ accountEmail, onChanged, returnTaskName
           <MembershipReferral onClose={() => setTab("overview")} notify={notify} />
         </div>
       )}
-
-      <UsageCard status={status} onUpgrade={() => goTab("plans")} />
 
       {effTier === "free" && tab === "overview" && (
         <div className="panel membership-upgrade-hint">
@@ -826,6 +844,8 @@ function PlanCompare({
   const period = periodOf(months);
   const firstOk = firstEligible(status, months);
   const ordered = useMemo(() => [...plans].sort((a, b) => a.sort_order - b.sort_order), [plans]);
+  const [selectedTier, setSelectedTier] = useState(currentTier);
+  const compactTier = ordered.find(plan => plan.tier === selectedTier)?.tier ?? ordered[0]?.tier;
   const currentPlan = ordered.find((p) => p.tier === currentTier);
   // 历史档来自 tenants.plan、不可购买：不让它落入「比当前档高/低」的购买比较
   const legacyCurrent = isLegacyTier(currentTier);
@@ -852,6 +872,10 @@ function PlanCompare({
           当前是{tierName(currentTier)}（{tierSub(currentTier)}），属于早期方案的长期有效权益，无需续费也不能回退；以下各档仅供对比。
         </p>
       )}
+      <div className="membership-tier-picker" role="group" aria-label="选择对比档位">
+        {ordered.map(plan => <button key={plan.tier} type="button" aria-pressed={plan.tier === compactTier}
+          onClick={() => setSelectedTier(plan.tier)}>{plan.name}</button>)}
+      </div>
       <div className="membership-plan-grid">
         {ordered.map((plan) => {
           const paid = plan.tier !== "free";
@@ -863,13 +887,14 @@ function PlanCompare({
           // 当前档必须还能续费：只有严格低于当前档的套餐才禁用；历史档不可购买
           const higher = legacyCurrent || tierRank(plan.tier) < tierRank(currentTier);
           const featured = plan.tier === "plus";
-          const disabled = !status.membership_enabled || higher || busyKey === "buy-" + plan.tier + "-" + months;
+          const disabled = !status.membership_enabled || higher || !p || !!busyKey;
           const delta = planDelta(plan, currentPlan);
           const saving = savingVsMonthly(plan, months);
           return (
             <article
               key={plan.tier}
               data-tier={plan.tier}
+              data-selected={plan.tier === compactTier}
               className={"membership-plan" + (featured ? " is-featured" : "") + (isCurrent ? " is-current" : "")}
               aria-current={isCurrent ? "true" : undefined}
             >
@@ -877,7 +902,7 @@ function PlanCompare({
                 ? <span className="membership-plan-flag is-current">当前套餐</span>
                 : featured && <span className="membership-plan-flag">主流推荐</span>}
               <header>
-                <h3><TierChip tier={plan.tier} />{plan.name} <small>{plan.subtitle}</small></h3>
+                <h3>{plan.name} <small>{plan.subtitle}</small></h3>
                 <p>{planBlurb(plan.tier)}</p>
               </header>
               <div className="membership-price">
@@ -933,6 +958,7 @@ function PlanCompare({
                         ? "历史权益无需购买"
                         : higher
                           ? "当前档位更高"
+                          : !p ? "暂不支持该周期"
                           : isCurrent
                             ? "续费此档"
                             : `订阅 ${plan.name}`}

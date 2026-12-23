@@ -75,6 +75,12 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
     if (group && slot.minute - group[0].minute < 52) group.push(slot);
     else groups.push([slot]);
   }
+  const [subset, setSubset] = useState<number | null>(null);
+  const selected = groups.find(group => group[0].minute === subset);
+  function openGroup(minute: number) {
+    setSubset(minute);
+    setOpen(true);
+  }
   let laneEnds: number[] = [];
   const brandMarkers = groups.map(group => {
     // A marker represents a short time window, so nearby logos no longer collide on the axis.
@@ -89,20 +95,13 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
   });
   const maxBrandLane = brandMarkers.reduce((max, marker) => Math.max(max, marker.lane), 0);
   return <section className={"schedule-board" + (showBrandMarkers ? " schedule-board-brands" : "")} aria-label="调度概览">
-    <svg className="plan-landscape" aria-hidden="true" viewBox="0 0 510 150" preserveAspectRatio="xMaxYMid slice">
-      <circle cx="338" cy="60" r="31" fill="currentColor" opacity=".72" />
-      {[45, 59, 74, 91, 110].map(r => <circle key={r} cx="338" cy="60" r={r} fill="none" stroke="currentColor" opacity=".28" />)}
-      <path d="M0 107Q80 105 152 77T292 66Q367 90 440 64T520 38V160H0Z" fill="var(--stage)" />
-      <path d="M0 107Q80 105 152 77T292 66Q367 90 440 64T520 38V160H0Z" fill="currentColor" opacity=".12" />
-      <path d="M92 110Q201 102 280 79T437 74T510 45V150H92Z" fill="currentColor" opacity=".18" />
-      <path d="M0 99Q144 69 255 88T438 79T530 67V150H0Z" fill="var(--stage)" />
-    </svg>
+    <Scenery />
     <div className="next-execution"><span><Clock3 size={14} /> 下次执行</span><strong>{clock || "—"}</strong></div>
     <div className="next-info">
       <b>{title?.name || localLabel || (status ? "暂无计划" : "正在读取计划…")}</b>
       <span>{title ? [title.source, clock ? context : localLabel].filter(Boolean).join(" · ") : "按计划自动运行"}</span>
     </div>
-    <button className="agenda-open" onClick={() => setOpen(true)}>今日时间表<ChevronRight size={16} /></button>
+    <button className="agenda-open" onClick={() => { setSubset(null); setOpen(true); }}>今日时间表<ChevronRight size={16} /></button>
     <div ref={plotRef} className={"day-plot" + (showBrandMarkers ? " day-plot-brands" : "")} style={showBrandMarkers ? { "--slot-margin": 42 + maxBrandLane * 23 + "px" } as CSSProperties : undefined} role="group" aria-label="今日计划时点，不含随机延迟和重试">
       <div className="day-elapsed" style={{ width: current }} />
       <time className="day-now" style={{ left: current }}><span>{now.toTimeString().slice(0, 5)}</span></time>
@@ -113,19 +112,19 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
           : (group[0].time === group[group.length - 1].time ? group[0].time : group[0].time + "–" + group[group.length - 1].time) + "，共 " + group.length + " 项任务";
         const shift = edge === "start" ? "0%" : edge === "end" ? "-100%" : "-50%";
         return <button key={first.minute} className="day-slot day-slot-branded" style={{ left: position(first.minute), "--slot-rise": lane * 23 + "px", "--slot-shift": shift, "--slot-width": badgeWidth + "px" } as CSSProperties}
-          aria-label={label} title={label} onClick={() => group.length === 1 ? onLocate(first.key) : setOpen(true)}>
+          aria-label={label} title={label} onClick={() => group.length === 1 ? onLocate(first.key) : openGroup(first.minute)}>
           <span className="day-slot-logos" aria-hidden="true">
-            {group.slice(0, 2).map((slot, index) => <span key={slot.key + "-" + index} className="day-slot-brand" data-source={slot.source.startsWith("云端") ? "cloud" : "local"}>
+            {group.slice(0, 1).map((slot, index) => <span key={slot.key + "-" + index} className="day-slot-brand" data-source={slot.source.startsWith("云端") ? "cloud" : "local"}>
               {slot.brand ? <SiteLogo brand={slot.brand} size="xs" /> : <span className="day-slot-fallback">{slot.name.trim().slice(0, 1) || "?"}</span>}
             </span>)}
-            {group.length > 2 && <span className="day-slot-more">+{group.length - 2}</span>}
+            {group.length > 1 && <span className="day-slot-more">+{group.length - 1}</span>}
           </span>
         </button>;
       }) : groups.map(group => {
         const first = group[0];
         const label = group.map(s => s.time + " " + s.name + " · " + s.source).join("，");
         return <button key={first.minute} className="day-slot" style={{ left: position(first.minute) }}
-          aria-label={label} title={label} onClick={() => group.length === 1 ? onLocate(first.key) : setOpen(true)}>
+          aria-label={label} title={label} onClick={() => group.length === 1 ? onLocate(first.key) : openGroup(first.minute)}>
           <span>{group.length > 1 && group.length}</span>
         </button>;
       })}
@@ -134,7 +133,8 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
     {open && <PlanDrawer title="今日时间表" close={() => setOpen(false)}>
       <p className="hint">{now.toLocaleDateString("zh-CN")} · 按计划设定时点排列，不含随机延迟和重试。</p>
       {!slots.length && <p>今日暂无本时区计划</p>}
-      {slots.map((t, i) => <div className="agenda-row" key={i}><b>{t.time}</b><div>{t.name}<div className="hint">{t.source} {t.zone} {t.reason}</div></div>
+      {selected && <button className="btn btn-sm btn-ghost" onClick={() => setSubset(null)}>显示全天计划</button>}
+      {(selected ?? slots).map((t, i) => <div className="agenda-row" key={i}><b>{t.time}</b><div>{t.name}<div className="hint">{t.source} {t.zone} {t.reason}</div></div>
         <button className="btn btn-ghost btn-sm" onClick={() => { setOpen(false); onLocate(t.key); }}>查看任务</button></div>)}
       {separate.length > 0 && <h3>其他时区及待同步计划</h3>}
       {separate.map((t, i) => <div className="agenda-row" key={i}><div>{t.name} · {t.source} {t.reason}
@@ -143,3 +143,9 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
     </PlanDrawer>}
   </section>;
 }
+
+function Scenery(){return <svg aria-hidden="true" className="workspace-scenery" viewBox="0 0 600 180" preserveAspectRatio="none">
+ <defs><linearGradient id="haze" x2="0" y2="1"><stop stopColor="#f9b572"/><stop offset="1" stopColor="#fff5d9"/></linearGradient><linearGradient id="hill" x2="1" y2=".1"><stop stopColor="#e29754" stopOpacity="0"/><stop offset=".9" stopColor="#ed995a"/></linearGradient></defs>
+ <circle cx="399" cy="77" r="106" fill="#fff6c9" opacity=".28"/><circle cx="399" cy="77" r="79" fill="#fff8de" opacity=".54"/><circle cx="399" cy="77" r="54" fill="#fff8df"/><path fill="url(#haze)" opacity=".85" d="M0 117 Q64 111 123 87 T222 83 Q269 102 318 76 T417 73 Q462 87 508 61 T600 41 V180H0Z"/>
+ <path fill="url(#hill)" opacity=".6" d="M0 134 Q97 70 186 95 T337 97 Q422 121 481 82 T600 74 V180H0Z"/><path fill="url(#hill)" opacity=".48" d="M0 116 Q64 110 151 124 T332 111 Q438 104 492 117 T600 85V180H0Z"/>
+ <g fill="none" stroke="#a46235" strokeWidth="1.6" strokeLinecap="round" opacity=".68"><path d="M244 45q6 -1 10 4q2 -6 9 -7M273 32q4 0 7 3q3 -5 8 -5M278 59q4 0 6 3q3 -4 7 -4"/></g></svg>}

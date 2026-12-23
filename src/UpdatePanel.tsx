@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ArrowUpCircle, ArrowUpRight, Download, X } from "lucide-react";
+import { ArrowUpCircle, ArrowUpRight, CircleCheck, CircleAlert, RefreshCw, Download, X } from "lucide-react";
 import { progressPercent, updateErrorHint, type UpdateState } from "./api";
 import pkg from "../package.json";
 import ReleaseNotes from "./ReleaseNotes";
@@ -133,14 +133,20 @@ export default function UpdatePanel({ update }: { update: UpdateController }) {
   const badge = phase === "available" ? "有新版本 " + version : phase === "staged" ? "已就绪 v" + version
     : phase === "downloading" && percent !== null ? "下载中 " + percent + "%" : busy ? busyLabel
     : upToDate ? "已是最新" : failed || ready ? title : "软件更新";
+  const stateClass = staged ? "ready" : downloading ? "downloading" : failed ? "failed" : phase;
+  const BadgeIcon = staged || upToDate ? CircleCheck : failed ? CircleAlert : busy ? RefreshCw : phase === "available" ? Download : ArrowUpCircle;
+  const detail = staged ? "重启后完成更新" : downloading ? "安装包下载中" : failed ? "点击查看详情" : "TimerBox " + versionText(current);
+  const action = staged ? "重启" : downloading && percent !== null ? percent + "%" : phase === "available" ? "更新" : failed || busy ? "查看" : "检查";
   return (
     <>
       {/* 保留触发按钮的 DOM，关闭弹框后焦点才能回到原处。 */}
-      <button className="update-badge" data-phase={phase} title={formatCheckedAt(lastCheckedAt)}
+      <button className={"update-badge sidebar-update-badge update-slot update-slot-" + stateClass} data-phase={phase}
+        title={badge + " · " + formatCheckedAt(lastCheckedAt)} aria-label={badge}
         aria-haspopup="dialog" aria-expanded={visible} tabIndex={visible ? -1 : 0}
         onClick={() => { setOpen(true); if (phase === "idle") check(); }}>
-        <ArrowUpCircle size={14} aria-hidden="true" />
-        {badge}
+        <span className="update-slot-icon"><BadgeIcon size={15} aria-hidden="true" /></span>
+        <span className="sidebar-update-copy"><strong>{badge}</strong><small>{detail}</small></span>
+        <span className="sidebar-update-value">{action}</span>
       </button>
       {visible && (
         <div className={blocked ? "update-gate" : "update-overlay"}

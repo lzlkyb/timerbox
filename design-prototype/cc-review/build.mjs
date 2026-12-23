@@ -1,0 +1,56 @@
+import { build } from 'vite';
+import react from '@vitejs/plugin-react';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+import { propose } from './proposal.mjs';
+const dir = fileURLToPath(new URL('.',import.meta.url));
+const root = resolve(dir, '../..');
+const read = file => readFileSync(resolve(dir,file),'utf8').replaceAll('\r','');
+// 已确认的双栏对照稿保留为快照。正式客户端接入后，直接用生产组件和相同的演示后端验收。
+const current = read("../../src/App.tsx").includes("./styles/workspace.css");
+const logo = 'data:image/svg+xml;base64,'+readFileSync(resolve(root,'public/timerbox.svg')).toString('base64');
+// 只用应用测试的模拟后端，不加载测试运行器和 DOM 补丁。
+function part(file, from, to) {
+  const code = read('../../src/App.test/'+file+'.tsx');
+  const a = code.indexOf(from), b=code.indexOf(to,a);
+  if(a<0||b<0) throw Error('Fixture changed: '+from);
+  return code.slice(a,b);
+}
+const fixture = [
+  'import {defaultStepSettings} from "../../src/zeppPlan";',
+  part('harness','export const tpl:', 'export let host:'),
+  part('harness','export async function answer(', 'export function setupAppTest('),
+  part('membership.test','function status(', 'function order(').replace('function status(', 'function member('),
+  part('cloudAdmin.test','function adminOverview(', 'async function openCloudCenter('),
+  'export { member, adminOverview };'
+].join('\n');
+const output = await build({configFile:false,root,publicDir:false,logLevel:'warn',
+  plugins:[{name:'isolated-review',enforce:'pre',
+    resolveId(id){
+      if(id.startsWith('@tauri-apps/')) return resolve(dir,'native.ts');
+      if(id==='review-fixtures') return resolve(dir,'fixture.ts');
+      if(id==='review-ui') return resolve(dir,'Review.tsx');
+    },
+    load(id){if(id===resolve(dir,'fixture.ts')) return fixture;},
+    transform(code,id){
+      const name=id.replaceAll('\\','/').split('/src/')[1];
+      if(!name || !name.endsWith('.tsx'))return;
+      const source = code.replaceAll('\r','').replace(/\x60\$\{import\.meta\.env\.BASE_URL\}timerbox\.svg\x60|import\.meta\.env\.BASE_URL \+ "timerbox.svg"/g, JSON.stringify(logo));
+      return current ? source : propose(name, source);
+    }},react()],
+  define:{'process.env.NODE_ENV':'"production"'},
+  build:{write:false,cssCodeSplit:false,lib:{entry:resolve(dir,'stage.tsx'),name:'TimerBoxReview',formats:['iife']}}
+});
+const files=(Array.isArray(output)?output[0]:output).output;
+const css=files.filter(f=>f.fileName.endsWith('.css')).map(f=>f.source).join('\n')+(current ? '' : '\n'+read('review.css'));
+const js=files.find(f=>f.type==='chunk').code.replace(/<\/script/gi,'<\\/script');
+const stage='<!doctype html><html lang="zh-CN" data-theme="light" data-review="new"><head><meta charset="utf-8"><style>'+css+'</style></head><body><div id="root"></div><script>'+js+'</script></body></html>';
+if(current){
+  writeFileSync(resolve(root, 'node_modules/.timer-current.html'), stage);
+  console.log('Built node_modules/.timer-current.html');
+}else{
+  const shell=read('viewer.html').replace('/*FRAME*/',()=>JSON.stringify(stage).replaceAll('<','\\u003c'));
+writeFileSync(resolve(dir,'../timerbox-review.html'),shell);
+  console.log('Built timerbox-review.html',Math.round(shell.length/1024),'KB');
+}

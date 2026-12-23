@@ -396,6 +396,7 @@ describe("云端控制面", () => {
     backend.cloud = cloudState({ default_is_placeholder: false });
     await mount();
     await click("设置");
+    await click("云端");
 
     expect(input('input[aria-label="云端服务器"]').placeholder).toBe(
       "https://timerbox.example.com",
@@ -422,6 +423,7 @@ describe("云端控制面", () => {
     await mount();
     expect(calls("test_cloud")).toHaveLength(0);
     await click("设置");
+    await click("云端");
     expect(argsOf("test_cloud")).toEqual({ origin: backend.cloud.origin });
     expect(host.textContent).toContain("云端版本 0.8.9");
     expect(host.textContent).toContain("API 1");
@@ -442,6 +444,7 @@ describe("云端控制面", () => {
     mocks.invoke.mockImplementation((name, args) => name === "test_cloud" && args.origin === "https://a.example" ? pending : answer(name, args));
     await mount();
     await click("设置");
+    await click("云端");
     expect(button("同步任务计划")?.disabled).toBe(false);
     backend.cloud = cloudState({ paired: true, origin: "https://b.example" });
     await emit("cloud-handoff", {});
@@ -462,6 +465,7 @@ describe("云端控制面", () => {
     mocks.invoke.mockImplementation((name, args) => name === "test_cloud" ? Promise.resolve({ ...meta, ...fields }) : answer(name, args));
     await mount();
     await click("设置");
+    await click("云端");
     expect(calls("test_cloud")).toHaveLength(0);
     await click("测试连接");
     expect(host.querySelector(".cloud-panel [role='alert']")?.textContent).toContain(reason);
@@ -476,6 +480,7 @@ describe("云端控制面", () => {
     mocks.invoke.mockImplementation((name, args) => name === "test_cloud" && args.origin === "https://a.example" ? pending : answer(name, args));
     await mount();
     await click("设置");
+    await click("云端");
     await click("测试连接");
     await type(input("#cloud-origin"), "https://b.example");
     await act(async () => { finish(meta); });
@@ -491,6 +496,7 @@ describe("云端控制面", () => {
     backend.cloudError = "云端地址不可用";
     await mount();
     await click("设置");
+    await click("云端");
 
     await click("测试连接");
 
@@ -510,6 +516,7 @@ describe("云端控制面", () => {
 
     await mount();
     await click("设置");
+    await click("云端");
     const origin = input('input[aria-label="云端服务器"]');
     origin.focus();
     await type(origin, "https://cloud.example");
@@ -533,6 +540,7 @@ describe("云端控制面", () => {
   it("官方服务器没配时提示填自己的地址，不给「恢复默认」", async () => {
     await mount();
     await click("设置");
+    await click("云端");
 
     expect(input('input[aria-label="云端服务器"]').placeholder).toBe("https://你的域名");
     expect(host.textContent).toContain("这个版本没有内置官方服务器地址");
@@ -542,6 +550,7 @@ describe("云端控制面", () => {
   it("配对成功后显示账号与设备；断开后回到未连接", async () => {
     await mount();
     await click("设置");
+    await click("云端");
     await type(input('input[aria-label="配对码"]'), "abcd2345");
     await click("连接");
 
@@ -580,6 +589,7 @@ describe("云端控制面", () => {
     });
     await mount();
     await click("设置");
+    await click("云端");
     await click("断开");
     await click("确认断开");
 
@@ -597,6 +607,7 @@ describe("云端控制面", () => {
     });
     await mount();
     await click("设置");
+    await click("云端");
 
     expect(host.textContent).toContain("设备令牌无效或已吊销");
   });
@@ -697,7 +708,7 @@ describe("由云端执行", () => {
 
     expect(calls("get_logs").length).toBeGreaterThan(fetched);
     await click("执行日志");
-    expect(host.textContent).toContain("云端 · 2026-12-12 08:30:05");
+    expect(host.textContent).toContain("2026-12-12 08:30:05 · 云端");
     expect(host.textContent).toContain("云端执行成功");
     expect(toast()).toBeNull();
   });
@@ -743,6 +754,7 @@ describe("由云端执行", () => {
     });
     await mount();
     await click("设置");
+    await click("云端");
 
     const line = () => host.querySelector(".cloud-error-row")?.textContent ?? "";
     expect(line()).toContain("云端登录信息没有更新：「刷步」：连不上云端");
@@ -777,6 +789,7 @@ describe("由云端执行", () => {
     expect(cloudSwitch().checked).toBe(false);
     expect(button("执行")?.disabled).toBe(false);
     await click("设置");
+    await click("云端");
     expect(host.textContent).toContain("未连接");
     expect(host.querySelector(".cloud-notice")?.textContent).toBe(notice);
   });
@@ -785,6 +798,7 @@ describe("由云端执行", () => {
     backend.cloud = cloudState({ revoked_notice: "设备已被吊销过" });
     await mount();
     await click("设置");
+    await click("云端");
     expect(host.textContent).toContain("设备已被吊销过");
 
     await type(input('input[aria-label="配对码"]'), "abcd2345");

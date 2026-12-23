@@ -225,5 +225,6 @@ export function useTaskActions({
     setTaskCloud,
     changeGap,
     toggleAutostart,
+    setTaskNotifications: (enabled: boolean) => persist({ ...cfgRef.current, task_notifications: enabled }),
   };
 }

@@ -639,7 +639,6 @@ export default function TaskCreateModal({
           {creating && kind === "zepp-step" && picked.length > 0 && times.length > 0 && (
             <p className="hint create-quota">
               将创建 {picked.length} 条任务，每天共 {picked.length * times.length} 次计划执行
-              {picked.length * times.length > 30 ? "；云端免费套餐每天 30 次，超出部分需升级或改用本机执行" : "（云端免费套餐每天 30 次）"}
             </p>
           )}
         </form>

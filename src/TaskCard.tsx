@@ -437,6 +437,13 @@ export default function TaskCard({
   const resultTime = useCloudResult ? displayTime(info.at) : record?.time.slice(5, 16);
   const context = useCloudResult ? info.retry : rest.join(" · ");
   const shortTime = task.schedule.times.length > 1 ? task.schedule.times.length + " 个时点" : timeText;
+  const currentResult = tone === "ok" && record && !record.failed && (record.checkin?.business_day || record.time.slice(0, 10)) === day ? record : null;
+  const balance = currentResult?.checkin?.balance;
+  const reward = outcome?.code === "checked-in" && !balance?.delayed ? balance?.reward : null;
+  const steps = currentResult?.results.length === 1 ? currentResult.results[0].cloud_step : null;
+  const resultLabel = reward && reward.amount > 0 && reward.amount <= Number.MAX_SAFE_INTEGER ? "+" + reward.amount + " " + reward.unit
+    : tone === "ok" && !record?.failed && context.includes("本次净增") ? context.split(" · ").find(text => text.includes("本次净增"))
+    : steps != null ? steps.toLocaleString("zh-CN") + " 步" : notice || headline;
   const account = bound?.account_label || target?.label || (task.kind === "zepp-step" ? zeppLabel : "") || siteLabel || (claiming ? "自动领取" : auditing ? "只核验到账" : KIND_LABEL[task.kind]);
 
   // 刷步设备状态：首次成功后显示绑定的设备，没绑上时明确提示
@@ -465,6 +472,14 @@ export default function TaskCard({
 
   const result = (open || receipt?.selected) && <div className="drawer-result">
     <strong className={tone}>{notice || (record && record.results.length > 1 ? summary : headline)}</strong>
+      {task.kind === "zepp-step" && task.enabled && timeText && (
+        <StepCompact
+          settings={stepSettingsOf(task as unknown as Record<string, unknown>)}
+          schedule={task.schedule}
+          taskId={task.id}
+          current={latestCurrent(record)}
+        />
+      )}
     {notice && <p>{pending ? progress : handingOff ? "等待交接回执，确认前本机暂停执行" : summary}</p>}
     {useCloudResult && <p>{resultTime} {info.retry} {info.detail}</p>}
     {record && <>
@@ -503,25 +518,17 @@ export default function TaskCard({
                   {cloudOffered && <ChevronDown size={11} aria-hidden="true" />}
                 </button>
               </div>}
-              <span>{account}</span>
+              {account !== "后台自动签到" && <span>{account}</span>}
             </div>
           </div>
         </div>
-        <button className="task-meta" onClick={showSchedule}>
+        <button className="task-meta" title={[weekdayText, timeText, jitterText].join(" · ")} onClick={showSchedule}>
           <strong>{next}</strong>
-          <span>{timeText ? [weekdayText, shortTime, task.schedule.jitter_mins ? jitterText : ""].filter(Boolean).join(" · ") : "未设置执行时间"}</span>
-          {task.kind === "zepp-step" && task.enabled && timeText && (
-            <StepCompact
-              settings={stepSettingsOf(task as unknown as Record<string, unknown>)}
-              schedule={task.schedule}
-              taskId={task.id}
-              current={latestCurrent(record)}
-            />
-          )}
+          {task.enabled && <span>{timeText ? weekdayText + " · " + (task.schedule.times.length > 1 ? shortTime : task.schedule.jitter_mins ? "随机延迟" : "准点") : "未设置时间"}</span>}
         </button>
-        <button className="task-result" aria-expanded={receipt?.selected} title="查看执行回执" onClick={receipt?.toggle ?? (() => setOpen(true))}>
-          <strong className={tone}>{tone === "ok" ? <CircleCheck size={14} aria-hidden="true" /> : tone === "warn" ? <CircleAlert size={14} aria-hidden="true" /> : <History size={14} aria-hidden="true" />}{notice || headline}</strong>
-          <span>{[resultTime, notice ? (record || useCloudResult ? summary : "") : context].filter(Boolean).join(" · ") || (task.enabled ? "查看详情" : "定时执行已关闭")}</span>
+        <button className="task-result" aria-expanded={receipt?.selected} title={"查看执行回执 · " + summary} onClick={receipt?.toggle ?? (() => setOpen(true))}>
+          <strong className={tone}>{tone === "ok" ? <CircleCheck size={14} aria-hidden="true" /> : tone === "warn" ? <CircleAlert size={14} aria-hidden="true" /> : <History size={14} aria-hidden="true" />}{resultLabel}</strong>
+          <span>{resultTime || (!task.enabled ? "已暂停" : context || "查看详情")}</span>
         </button>
         <div className="task-actions">
           {handingOff || cloudPending || (uncertain && !auditing && !siteAudit) ? (
