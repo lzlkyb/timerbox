@@ -216,7 +216,7 @@ TIMERBOX_METRICS_TOKEN=<openssl rand -hex 24 生成>
 | 应用 | `docker compose exec app curl -fsS localhost:3000/healthz` | `ok` |
 | HTTPS | `curl -I https://域名` | `200` + HSTS 头 |
 | 证书 | `curl -vI https://域名 2>&1 \| grep expire` | 有效期 90 天 |
-| 指标鉴权 | `curl -o /dev/null -w '%{http_code}' https://域名/metrics` | **404**（未带 token） |
+| 指标鉴权 | `curl -o /dev/null -w '%{http_code}' https://域名/metrics` | **401**（已配 token 但未带）；未配 token 时为 **404**（端点不存在） |
 | 指标可用 | 带 Bearer 头访问 | `200` |
 | 登录 | 浏览器打开 | 能进看板 |
 | 端口隔离 | 从外网访问 `IP:3000` | **不通**（只在容器内网） |

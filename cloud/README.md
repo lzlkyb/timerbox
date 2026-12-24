@@ -105,7 +105,7 @@ python3 -I ops/release.py verify
 | `TIMERBOX_ADMIN_EMAIL` / `TIMERBOX_ADMIN_PASSWORD` | — | 首次启动创建管理员 |
 | `TIMERBOX_REGISTRATION` | `invite` | `invite` / `open` / `closed`；页面上的设置优先 |
 | `TIMERBOX_SMTP_URL` / `TIMERBOX_SMTP_FROM` | — | 系统发信邮箱，开放注册必需；必须同时给 |
-| `TIMERBOX_METRICS_TOKEN` | — | `/metrics` 的 Bearer 口令。**不配就不提供该端点（404）**；指标含租户数、设备数与失败率，不要裸奔 |
+| `TIMERBOX_METRICS_TOKEN` | — | `/metrics` 的 Bearer 口令。**不配就不提供该端点（404）**；配了但请求未带/带错令牌返回 **401**（带 `WWW-Authenticate: Bearer`）；指标含租户数、设备数与失败率，不要裸奔 |
 | `TIMERBOX_AI_UPSTREAM_KEY` | — | 云端自带模型服务的上游密钥（桌面端「AI 管家」用）。**不配就不提供转发接口**，`/api/meta` 里也没有 `ai`。密钥只在环境变量里，不进库、不进日志 |
 | `TIMERBOX_AI_UPSTREAM_BASE` | Agnes AI 地址 | 上游的 OpenAI 兼容基址。生产必须是 https，本机地址可以用 http |
 | `TIMERBOX_AI_MODEL` | `agnes-3.0-flash` | 转发时用的模型名。客户端请求里的模型名一律被换成它 |
