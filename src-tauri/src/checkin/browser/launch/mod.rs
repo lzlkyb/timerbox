@@ -202,22 +202,8 @@ pub fn find_browser() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-pub fn launch(opts: &LaunchOptions) -> Result<BrowserProcess> {
-    // 单元测试不得启动浏览器：见 browser::browser_tests_enabled。
-    #[cfg(test)]
-    if !super::browser_tests_enabled() {
-        return Err(anyhow!(
-            "测试没有启用浏览器（需要 TIMERBOX_BROWSER_TESTS=1），已拒绝启动"
-        ));
-    }
-    let exe = find_browser().ok_or_else(|| anyhow!("没有找到 Microsoft Edge 或 Chrome"))?;
-    std::fs::create_dir_all(opts.profile_dir)
-        .with_context(|| format!("创建浏览器配置目录失败: {}", opts.profile_dir.display()))?;
-    let port_file = opts.profile_dir.join("DevToolsActivePort");
-    // 上次异常退出可能留下旧文件。不先删掉就可能读到已失效的端口，
-    // 表现为「浏览器起来了但连不上」。
-    let _ = std::fs::remove_file(&port_file);
-
+/// 组装浏览器启动参数（拆出来便于单测守卫关键参数，不用真的开浏览器）。
+fn launch_args(opts: &LaunchOptions) -> Vec<String> {
     let mut args: Vec<String> = vec![
         // 0 = 随机端口，写进 DevToolsActivePort。不用固定端口：既避免与别的
         // 调试会话撞车，也不给本机其它进程留下一个可猜的入口。
@@ -228,6 +214,11 @@ pub fn launch(opts: &LaunchOptions) -> Result<BrowserProcess> {
         // 隔离的配置目录不该挂上 Windows 账号
         "--disable-sync".into(),
         "--disable-background-networking".into(),
+        // 新版 Chromium 开启远程调试端口时会把 navigator.webdriver 置为 true。
+        // 星驰登录页挂着 Cloudflare Turnstile，检测到自动化标记会直接报「验证失败」，
+        // 用户连人工验证都过不了。这里只去掉浏览器自带的自动化标记；人机验证仍然
+        // 由用户在窗口里亲自完成。
+        "--disable-blink-features=AutomationControlled".into(),
     ];
     if opts.headless {
         args.extend(
@@ -249,6 +240,26 @@ pub fn launch(opts: &LaunchOptions) -> Result<BrowserProcess> {
         args.push("--no-proxy-server".into());
     }
     args.push("about:blank".into());
+    args
+}
+
+pub fn launch(opts: &LaunchOptions) -> Result<BrowserProcess> {
+    // 单元测试不得启动浏览器：见 browser::browser_tests_enabled。
+    #[cfg(test)]
+    if !super::browser_tests_enabled() {
+        return Err(anyhow!(
+            "测试没有启用浏览器（需要 TIMERBOX_BROWSER_TESTS=1），已拒绝启动"
+        ));
+    }
+    let exe = find_browser().ok_or_else(|| anyhow!("没有找到 Microsoft Edge 或 Chrome"))?;
+    std::fs::create_dir_all(opts.profile_dir)
+        .with_context(|| format!("创建浏览器配置目录失败: {}", opts.profile_dir.display()))?;
+    let port_file = opts.profile_dir.join("DevToolsActivePort");
+    // 上次异常退出可能留下旧文件。不先删掉就可能读到已失效的端口，
+    // 表现为「浏览器起来了但连不上」。
+    let _ = std::fs::remove_file(&port_file);
+
+    let args = launch_args(opts);
 
     let mut cmd = Command::new(&exe);
     // 三个流都必须接到 null：接了管道又不读，浏览器写满缓冲区后会整个卡住。

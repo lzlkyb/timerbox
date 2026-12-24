@@ -71,6 +71,51 @@ pub(super) fn session_is_not_stored_in_plaintext_in_the_profile() {
     );
 }
 
+/// 应用拉起的浏览器不能把自己标成自动化：开启远程调试端口时 Chromium 会把
+/// `navigator.webdriver` 置为 true，星驰登录页的 Cloudflare Turnstile 会因此报
+/// 「验证失败」，用户自己点也过不去。
+#[test]
+pub(super) fn launched_browser_does_not_flag_itself_as_automation() {
+    if !guard() {
+        return;
+    }
+    let sb = sandbox(Kind::Relogin, Vec::new());
+    let profile = browser::profile_dir(&sb.dir, "webdriver-check");
+    let mut browser = Browser::open(&LaunchOptions {
+        profile_dir: &profile,
+        headless: true,
+        user_agent: None,
+        no_proxy: true,
+    })
+    .expect("浏览器应能启动");
+    let mut flow = Flow::new(
+        &mut browser.cdp,
+        sb.tpl,
+        vec![sb.tpl.self_api.clone()],
+        None,
+    );
+    let (session, target) = main_page(flow.cdp).unwrap();
+    flow.attach(&session, &target, TargetKind::Main, false);
+    flow.navigate(&session, &format!("{}/", sb.site.origin))
+        .unwrap();
+    flow.wait_ready(&session, std::time::Duration::from_secs(10))
+        .expect("模拟站点应能打开");
+    let wd = flow
+        .eval(
+            &session,
+            "navigator.webdriver",
+            std::time::Duration::from_secs(5),
+        )
+        .expect("应能读到 navigator.webdriver");
+    assert_eq!(
+        wd.as_bool(),
+        Some(false),
+        "应用拉起的浏览器把 navigator.webdriver 标成了 true：{wd:?}"
+    );
+    drop(flow);
+    browser.close();
+}
+
 /// 真实站点只读预检：只打开登录页核对入口，不点任何按钮、不登录、不带任何账号。
 ///
 /// 默认不跑 —— 它访问公网。需要同时开两个开关：

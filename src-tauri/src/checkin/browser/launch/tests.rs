@@ -24,6 +24,28 @@ fn port_file_requires_port_and_devtools_path() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 远程调试端口会让新版 Chromium 把 `navigator.webdriver` 置为 true，星驰登录页的
+/// Cloudflare Turnstile 会因此报「验证失败」。启动参数必须带上禁用自动化标记的开关。
+#[test]
+fn launch_args_suppress_the_automation_flag() {
+    let dir = std::env::temp_dir().join("timerbox_launch_args");
+    let args = launch_args(&LaunchOptions {
+        profile_dir: &dir,
+        headless: false,
+        user_agent: None,
+        no_proxy: false,
+    });
+    assert!(
+        args.iter()
+            .any(|a| a == "--disable-blink-features=AutomationControlled"),
+        "缺少禁用自动化标记的参数，Turnstile 会判定自动化并验证失败：{args:?}"
+    );
+    assert!(
+        args.iter().any(|a| a == "--remote-debugging-port=0"),
+        "读取 localStorage 依赖远程调试端口，不能丢：{args:?}"
+    );
+}
+
 /// 浏览器在 Windows 上是一定存在的（Win10/11 自带 Edge）。这里只验证「找得到」，
 /// 不启动它 —— 测试里没有显式启用浏览器时 launch 会直接拒绝。
 #[test]
