@@ -2,6 +2,8 @@
 
 ## 未发布
 
+## 0.10.0
+
 - WorkBuddy 积分余额读取修复（无迁移、无新路由、旧客户端兼容）：优先取账单汇总的 `TotalCredits`；没有时按 `CreditGroups` 求和，其次按 `Packages` 求和，`CapacityUnit` 的 `credit` 与 `credits` 两种写法都计入（国际版的奖励分组返回单数 `credit`，原实现把 624.81 算成 374.81）。
 
 - 会员权益「人工支持」替换为「官方云端 AI 每日次数」（新增迁移 `0035_ai_daily_limit.sql` 只追加列 `membership_plans.ai_daily_limit`、无新路由、旧客户端兼容）：Free 30 / Starter 80 / Plus 200 / Pro 400 / Max 800，历史档 `legacy_pro` 300 / `legacy_invite` 500 次/日；会员开关关闭时 Free 记 0，沿用全局 `TIMERBOX_AI_DAILY_LIMIT`。`/api/app/membership` 与套餐列表追加 `ai_daily_limit`，`support_hours` 保留给旧客户端但固定返回 0，不再承诺人工支持；官方 AI 转发按有效档位上限计次，并回传 `x-ai-daily-limit` / `x-ai-remaining`；观察模式差异项由 `support_hours` 改为 `ai_daily_limit`。桌面端套餐对比、会员详情与 AI 设置同步展示档位次数，旧服务端没有该字段时对应行自动隐藏；用户自填 API Key 走本地直连不受此限。
