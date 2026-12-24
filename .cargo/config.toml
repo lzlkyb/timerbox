@@ -1,0 +1,4 @@
+[env]
+# `npm run tauri dev` 通过 Cargo 编译桌面端；把当前云端入口注入开发构建，
+# 这样本地已配对设备启动后能直接同步。发布构建仍可用同名环境变量覆盖。
+TIMERBOX_CLOUD_ORIGIN = { value = "https://timerbox.ccbridges.xyz", force = false }
