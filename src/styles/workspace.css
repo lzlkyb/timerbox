@@ -83,6 +83,18 @@
   & .workspace-issue,& .workspace-devices button{display:flex;align-items:center;gap:12px}
   & .workspace-issue{color:var(--warn);background:var(--warn-soft);border-color:var(--warn-line);padding-block:13px}
   & .workspace-issue small{margin-top:5px}
+  & .issue-board{display:grid;gap:10px;align-items:stretch}
+  & .issue-board-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  & .issue-board-head strong{font-weight:640}
+  & .issue-board-head small{flex:1 1 180px}
+  & .issue-board-head .btn{margin-left:auto}
+  & .issue-board .issue-row{display:flex;align-items:center;gap:10px;min-width:0}
+  & .issue-board .issue-row + .issue-row{border-top:1px dashed color-mix(in srgb,var(--warn-line) 70%,transparent);padding-top:10px}
+  & .issue-board .issue-row > :is(svg,button){flex:none}
+  & .issue-board .issue-row > :is(div,span){flex:1;min-width:0;overflow-wrap:anywhere}
+  & .issue-board .issue-row .btn{margin-left:0}
+  & .issue-board .issue-job-summary{font-size:13px}
+  & .issue-board > .btn{margin-left:0;justify-self:start}
   & .workspace-cloud .btn,& .workspace-devices b{margin-left:auto}
   & .workspace-limits{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:16px}
   & .workspace-cloud button:not(.btn){font:inherit;color:var(--text-2);background:transparent;border:0;cursor:pointer;padding:10px 12px;border-radius:10px;text-align:left}

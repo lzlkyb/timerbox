@@ -7,6 +7,10 @@ use axum::routing::{delete, get, post};
 use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+/// 一次确认忽略的异常条数上限。
+const ACK_MAX_ITEMS: usize = 200;
 
 pub(super) fn routes() -> axum::Router<AppState> {
     axum::Router::new()
@@ -23,6 +27,7 @@ pub(super) fn routes() -> axum::Router<AppState> {
         .route("/api/app/tasks", get(tasks))
         .route("/api/app/runs", get(runs))
         .route("/api/app/jobs", get(jobs))
+        .route("/api/app/issues/ack", post(ack_issues))
         .route(
             "/api/app/devices/{device}/tasks/{task}/trigger",
             post(trigger),
@@ -334,9 +339,23 @@ async fn dashboard(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Res
         Ok(rows) => rows,
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取云端作业失败"),
     };
-    // 编码值保持原样（旧客户端仍按它判断），额外附中文 label 供桌面端直接展示。
-    let runs: Vec<Value> = runs.into_iter().map(run_with_labels).collect();
-    let jobs: Vec<Value> = jobs.into_iter().map(job_with_labels).collect();
+    // 编码值保持原样（旧客户端仍按它判断），额外附中文 label 与确认忽略时间供桌面端展示。
+    let run_acks = ack_times(&state.pool, auth.tenant, "run").await;
+    let job_acks = ack_times(&state.pool, auth.tenant, "job").await;
+    let runs: Vec<Value> = runs
+        .into_iter()
+        .map(|run| {
+            let acked_at = run_acks.get(&run.id).copied();
+            run_with_labels(run, acked_at)
+        })
+        .collect();
+    let jobs: Vec<Value> = jobs
+        .into_iter()
+        .map(|job| {
+            let acked_at = job_acks.get(&job.id).copied();
+            job_with_labels(job, acked_at)
+        })
+        .collect();
     // 每日执行按租户统一计量时区核算（方案 §4.2），reset_at 是下一次额度重置时间
     let now = Utc::now().timestamp();
     let quota = match crate::quota::for_tenant(&state.pool, auth.tenant).await {
@@ -447,16 +466,18 @@ async fn tasks(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Respons
     }
 }
 
-fn run_with_labels(run: crate::models::Run) -> Value {
+fn run_with_labels(run: crate::models::Run, acked_at: Option<i64>) -> Value {
     let outcome_label = crate::labels::outcome_label(&run.outcome);
     let trigger_label = crate::labels::trigger_label(&run.trigger);
     let mut value = serde_json::to_value(&run).unwrap_or(Value::Null);
     value["outcome_label"] = json!(outcome_label);
     value["trigger_label"] = json!(trigger_label);
+    // 新字段：旧服务端不返回该键，新桌面端据此判断是否支持云端确认；旧客户端忽略。
+    value["acked_at"] = json!(acked_at);
     value
 }
 
-fn job_with_labels(job: crate::executor::Job) -> Value {
+fn job_with_labels(job: crate::executor::Job, acked_at: Option<i64>) -> Value {
     let status_label = crate::labels::job_status_label(&job.status);
     let trigger_label = crate::labels::trigger_label(&job.trigger);
     let kind_label = crate::labels::kind_label(&job.kind);
@@ -464,7 +485,98 @@ fn job_with_labels(job: crate::executor::Job) -> Value {
     value["status_label"] = json!(status_label);
     value["trigger_label"] = json!(trigger_label);
     value["kind_label"] = json!(kind_label);
+    value["acked_at"] = json!(acked_at);
     value
+}
+
+/// 读取租户对某类异常（run / job）的确认时间；读取失败时降级为无确认，不影响主列表。
+async fn ack_times(
+    pool: &sqlx::SqlitePool,
+    tenant: crate::models::TenantId,
+    kind: &str,
+) -> HashMap<String, i64> {
+    sqlx::query_as::<_, (String, i64)>(
+        "SELECT ref_id, acked_at FROM issue_acks WHERE tenant_id = ? AND kind = ?",
+    )
+    .bind(tenant.0)
+    .bind(kind)
+    .fetch_all(pool)
+    .await
+    .map(|rows| rows.into_iter().collect())
+    .unwrap_or_else(|e| {
+        tracing::warn!("读取异常确认状态失败: {e}");
+        HashMap::new()
+    })
+}
+
+#[derive(Deserialize)]
+struct AckRequest {
+    #[serde(default)]
+    items: Vec<AckItem>,
+}
+
+#[derive(Deserialize)]
+struct AckItem {
+    kind: String,
+    id: String,
+}
+
+/// 确认忽略异常（幂等）。只写入属于本租户的 run / job；不存在或属于其他账号的 ID 静默跳过。
+async fn ack_issues(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(req): axum::Json<AckRequest>,
+) -> Response {
+    if req.items.is_empty() || req.items.len() > ACK_MAX_ITEMS {
+        return json_error(StatusCode::BAD_REQUEST, "一次可忽略 1–200 条异常");
+    }
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut acked = 0usize;
+    let now = Utc::now().timestamp();
+    for item in req.items {
+        let kind = match item.kind.as_str() {
+            "run" | "job" => item.kind.as_str(),
+            _ => return json_error(StatusCode::BAD_REQUEST, "异常类型只能是 run 或 job"),
+        };
+        let id = item.id.trim();
+        if id.is_empty() || !seen.insert((kind.to_string(), id.to_string())) {
+            continue;
+        }
+        // 归属校验：只确认本租户的记录，避免通过返回差异探测他人 ID。
+        let exists = if kind == "run" {
+            sqlx::query_scalar::<_, i64>("SELECT 1 FROM runs WHERE id = ? AND tenant_id = ?")
+                .bind(id)
+                .bind(auth.tenant.0)
+                .fetch_optional(&state.pool)
+                .await
+        } else {
+            sqlx::query_scalar::<_, i64>("SELECT 1 FROM cloud_jobs WHERE id = ? AND tenant_id = ?")
+                .bind(id)
+                .bind(auth.tenant.0)
+                .fetch_optional(&state.pool)
+                .await
+        };
+        match exists {
+            Ok(Some(_)) => {}
+            Ok(None) => continue,
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "校验云端异常失败"),
+        }
+        let result = sqlx::query(
+            "INSERT OR IGNORE INTO issue_acks (tenant_id, kind, ref_id, acked_at, acked_device_id) \
+             VALUES (?, ?, ?, ?, NULL)",
+        )
+        .bind(auth.tenant.0)
+        .bind(kind)
+        .bind(id)
+        .bind(now)
+        .execute(&state.pool)
+        .await;
+        match result {
+            Ok(done) => acked += done.rows_affected() as usize,
+            Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "保存异常确认失败"),
+        }
+    }
+    axum::Json(json!({ "acked": acked })).into_response()
 }
 
 async fn runs(
@@ -475,7 +587,16 @@ async fn runs(
     let repo = TenantRepo::new(&state.pool, auth.tenant);
     match repo.runs(q.limit.unwrap_or(50)).await {
         Ok(rows) => {
-            axum::Json(rows.into_iter().map(run_with_labels).collect::<Vec<_>>()).into_response()
+            let acks = ack_times(&state.pool, auth.tenant, "run").await;
+            axum::Json(
+                rows.into_iter()
+                    .map(|run| {
+                        let acked_at = acks.get(&run.id).copied();
+                        run_with_labels(run, acked_at)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .into_response()
         }
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取执行记录失败"),
     }
@@ -484,7 +605,16 @@ async fn runs(
 async fn jobs(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
     match crate::executor::recent_jobs(&state.pool, auth.tenant, 100).await {
         Ok(rows) => {
-            axum::Json(rows.into_iter().map(job_with_labels).collect::<Vec<_>>()).into_response()
+            let acks = ack_times(&state.pool, auth.tenant, "job").await;
+            axum::Json(
+                rows.into_iter()
+                    .map(|job| {
+                        let acked_at = acks.get(&job.id).copied();
+                        job_with_labels(job, acked_at)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .into_response()
         }
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取云端作业失败"),
     }

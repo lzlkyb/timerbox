@@ -399,6 +399,24 @@ pub async fn get_app_cloud_dashboard(
     .map_err(|e| format!("读取云端中心失败: {e}"))?
 }
 
+/// 确认忽略云端异常（执行记录 / 云端作业）。只转发当前账号的确认请求；
+/// 旧服务端不支持该接口时返回错误，桌面端已先写本地忽略，不阻塞界面。
+#[tauri::command]
+pub async fn ack_app_cloud_issues(
+    state: State<'_, AppState>,
+    items: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let st = store::load(&state.data_dir);
+    if st.account_token.is_empty() {
+        return Err("请先登录云端账号".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        CloudClient::new(&st.server_origin(), &st.account_token)?.app_ack_issues(&items)
+    })
+    .await
+    .map_err(|e| format!("忽略云端异常失败: {e}"))?
+}
+
 /// 通过个人会话触发账号下其他设备的任务。
 #[tauri::command]
 pub async fn trigger_remote_cloud_task(

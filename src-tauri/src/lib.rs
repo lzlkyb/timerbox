@@ -434,6 +434,7 @@ pub fn run() {
             commands::cloud_connect_device,
             commands::cloud_logout,
             commands::get_app_cloud_dashboard,
+            commands::ack_app_cloud_issues,
             commands::get_cloud_admin_overview,
             commands::create_cloud_invite,
             commands::set_cloud_tenant_status,

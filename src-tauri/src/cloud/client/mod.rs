@@ -339,6 +339,12 @@ impl CloudClient {
         self.get("/api/app/dashboard")
     }
 
+    /// 确认忽略云端异常（执行记录 / 云端作业）。旧服务端没有该路由时返回错误，
+    /// 由调用方决定是否退回本地忽略。
+    pub fn app_ack_issues(&self, items: &Value) -> Result<Value, String> {
+        self.post("/api/app/issues/ack", &json!({ "items": items }))
+    }
+
     pub fn app_trigger_task(&self, device_id: i64, task_id: &str) -> Result<Value, String> {
         self.post(
             &format!(

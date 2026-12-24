@@ -2,6 +2,7 @@ import { act } from "react";
 import { expect, it, vi } from "vitest";
 import type { RunRecord, ZeppStepTask } from "../api";
 import LogsView from "../App/views/LogsView";
+import { issueStorageKey } from "../App/views/cloudIssues";
 import { localDay } from "../App/views/AccountAssets";
 import {
   argsOf, backend, button, calls, checkin, click, cloudState, config, connection, host, input,
@@ -318,7 +319,7 @@ it.each([true, false])("云端回执只定位同一条执行记录，同任务�
   backend.cloud = cloudState({ logged_in: true, paired: true, account_email: email, device_id: 1, last_sync: 123 });
   backend.cloudDashboard = {
     email, is_admin: false, jobs: [], devices: [], tasks: [],
-    runs: [{ id: "abc", task_local_id: pending.task_id, device_id: 1, outcome: "needs_auth", detail: "会话过期", trigger: "自动", created_at: 123 }],
+    runs: [{ id: "abc", task_local_id: pending.task_id, device_id: 1, outcome: "needs_auth", detail: "会话过期", trigger: "自动", created_at: Math.floor(Date.now() / 1000) }],
   };
   backend.logs = [{ ...pending, id: "cloud-other" }];
   if (synced) backend.logs.push({ ...pending, id: "cloud-abc" });
@@ -335,9 +336,10 @@ it.each([true, false])("云端回执只定位同一条执行记录，同任务�
 
 it("异机同 ID 的异常只关联来源设备，旧记录不猜，普通账号可回到云端计划", async () => {
   const email = "a@example.com";
+  const now = Math.floor(Date.now() / 1000);
   backend.cloud = cloudState({ logged_in: true, paired: true, account_email: email, device_id: 1, last_sync: 123 });
   const task = { local_id: zepp.id, kind: zepp.kind, enabled: true, executor: "cloud" as const, schedule: null, updated_at: 1 };
-  const run = { task_local_id: zepp.id, outcome: "needs_auth", detail: "会话过期", trigger: "自动", created_at: 123 };
+  const run = { task_local_id: zepp.id, outcome: "needs_auth", detail: "会话过期", trigger: "自动", created_at: now };
   backend.cloudDashboard = {
     email, is_admin: false, jobs: [],
     devices: [{ id: 2, name: "电脑二", created_at: 1, last_seen_at: null }],
@@ -407,4 +409,108 @@ it("多账号用量：汇总 6 次、单账号筛选 3 次，缺失资产不显�
   expect(host.querySelectorAll("#view-logs .log-item")).toHaveLength(3);
   expect(button("全部 3")).toBeDefined();
   expect(host.querySelector("#view-logs .account-assets")).toBeNull();
+});
+
+it("云端概览合并近期异常，可单条忽略并在执行记录保留", async () => {
+  const email = "a@example.com";
+  const now = Math.floor(Date.now() / 1000);
+  backend.cloud = cloudState({ logged_in: true, paired: true, account_email: email, device_id: 1, last_sync: 123, origin: "https://a.example" });
+  backend.cloudDashboard = {
+    email, is_admin: false, tasks: [], devices: [], jobs: [],
+    runs: [
+      { id: "r1", device_id: 1, task_local_id: "zepp-step", outcome: "failed", detail: "网络错误", trigger: "schedule", created_at: now },
+      { id: "r2", device_id: 1, task_local_id: "zepp-step", outcome: "needs_auth", detail: "授权过期", trigger: "schedule", created_at: now - 60 },
+      { id: "r3", device_id: 1, task_local_id: "zepp-step", outcome: "checked", detail: "签到成功", trigger: "schedule", created_at: now - 120 },
+    ],
+  };
+  await mount();
+  await click("云端");
+  const page = host.querySelector("#view-cloud")!;
+  expect(page.textContent).toContain("近期异常 2 条");
+  expect(page.textContent).toContain("网络错误");
+  await press(page.querySelector<HTMLButtonElement>('[data-dismiss-kind="run"][data-dismiss-id="r1"]'), "忽略");
+  expect(page.textContent).toContain("近期异常 1 条");
+  expect(page.textContent).not.toContain("网络错误");
+  expect(JSON.parse(localStorage.getItem(issueStorageKey("https://a.example", email)) ?? "{}")).toEqual({ run: ["r1"], job: [] });
+  // 旧服务端没有 acked_at 字段：只做本地忽略，不发送确认请求
+  expect(calls("ack_app_cloud_issues")).toHaveLength(0);
+  await action("#view-cloud", "执行记录");
+  const row = page.querySelector<HTMLElement>('.cloud-list-row[data-issue-id="r1"]');
+  expect(row?.textContent).toContain("网络错误");
+  expect(row?.textContent).toContain("已忽略");
+});
+
+it("云端支持确认时全部忽略会提交确认，刷新后仍保持忽略", async () => {
+  const email = "a@example.com";
+  const now = Math.floor(Date.now() / 1000);
+  backend.cloud = cloudState({ logged_in: true, paired: true, account_email: email, device_id: 1, last_sync: 123, origin: "https://a.example" });
+  backend.cloudDashboard = {
+    email, is_admin: false, tasks: [], devices: [],
+    runs: [
+      { id: "r1", device_id: 1, task_local_id: "zepp-step", outcome: "failed", detail: "网络错误", trigger: "schedule", created_at: now, acked_at: null },
+      { id: "r2", device_id: 1, task_local_id: "zepp-step", outcome: "needs_auth", detail: "授权过期", trigger: "schedule", created_at: now - 60, acked_at: null },
+    ],
+    jobs: [
+      { id: "j1", device_id: 1, task_local_id: "zepp-step", kind: "zepp-step", business_day: "2026-12-24", status: "failed", detail: "重试耗尽", trigger: "schedule", updated_at: now, acked_at: null },
+    ],
+  };
+  await mount();
+  await click("云端");
+  const page = host.querySelector("#view-cloud")!;
+  expect(page.textContent).toContain("近期异常 3 条");
+  expect(page.textContent).toContain("云端作业 · 1 条异常");
+  await action("#view-cloud", "全部忽略");
+  expect(page.querySelector(".issue-board")).toBeNull();
+  const ackCalls = calls("ack_app_cloud_issues");
+  expect(ackCalls).toHaveLength(1);
+  expect((ackCalls[0][1] as { items: { kind: string; id: string }[] }).items).toEqual([
+    { kind: "run", id: "r1" },
+    { kind: "run", id: "r2" },
+    { kind: "job", id: "j1" },
+  ]);
+  await action("#view-cloud", "刷新云端");
+  expect(page.querySelector(".issue-board")).toBeNull();
+});
+
+it("忽略记录按账号隔离，其他账号的忽略不影响当前账号", async () => {
+  const email = "a@example.com";
+  const now = Math.floor(Date.now() / 1000);
+  localStorage.setItem(issueStorageKey("https://a.example", "other@example.com"), JSON.stringify({ run: ["r1"], job: [] }));
+  backend.cloud = cloudState({ logged_in: true, paired: true, account_email: email, device_id: 1, last_sync: 123, origin: "https://a.example" });
+  backend.cloudDashboard = {
+    email, is_admin: false, tasks: [], devices: [], jobs: [],
+    runs: [{ id: "r1", device_id: 1, task_local_id: "zepp-step", outcome: "failed", detail: "网络错误", trigger: "schedule", created_at: now }],
+  };
+  await mount();
+  await click("云端");
+  const page = host.querySelector("#view-cloud")!;
+  expect(page.textContent).toContain("近期异常 1 条");
+  await press(page.querySelector<HTMLButtonElement>('[data-dismiss-kind="run"][data-dismiss-id="r1"]'), "忽略");
+  expect(page.querySelector(".issue-board")).toBeNull();
+  expect(JSON.parse(localStorage.getItem(issueStorageKey("https://a.example", "other@example.com")) ?? "{}")).toEqual({ run: ["r1"], job: [] });
+  expect(JSON.parse(localStorage.getItem(issueStorageKey("https://a.example", email)) ?? "{}")).toEqual({ run: ["r1"], job: [] });
+});
+
+it("超过 72 小时或已有更新成功记录的异常不占概览提醒", async () => {
+  const email = "a@example.com";
+  const now = Math.floor(Date.now() / 1000);
+  backend.cloud = cloudState({ logged_in: true, paired: true, account_email: email, device_id: 1, last_sync: 123 });
+  backend.cloudDashboard = {
+    email, is_admin: false, tasks: [], devices: [], jobs: [],
+    runs: [
+      { id: "old", device_id: 1, task_local_id: "zepp-step", outcome: "failed", detail: "旧失败", trigger: "schedule", created_at: now - 73 * 3600 },
+      { id: "recovered", device_id: 1, task_local_id: "zepp-step", outcome: "failed", detail: "已被覆盖", trigger: "schedule", created_at: now - 3600 },
+      { id: "ok", device_id: 1, task_local_id: "zepp-step", outcome: "checked", detail: "成功", trigger: "schedule", created_at: now - 60 },
+      { id: "fresh", device_id: 1, task_local_id: "other-task", outcome: "failed", detail: "新失败", trigger: "schedule", created_at: now - 30 },
+    ],
+  };
+  await mount();
+  await click("云端");
+  const page = host.querySelector("#view-cloud")!;
+  expect(page.textContent).toContain("近期异常 1 条");
+  expect(page.textContent).toContain("新失败");
+  expect(page.textContent).not.toContain("旧失败");
+  expect(page.textContent).not.toContain("已被覆盖");
+  await action("#view-cloud", "执行记录");
+  expect(page.textContent).toContain("旧失败");
 });

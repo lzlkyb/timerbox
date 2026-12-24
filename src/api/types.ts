@@ -516,6 +516,8 @@ export interface AppCloudDashboard {
     trigger: string;
     /** 服务端附带的触发方式中文名；旧服务端不返回。 */
     trigger_label?: string;
+    /** 云端确认忽略的时间（Unix 秒）；新服务端返回，旧服务端没有该字段。 */
+    acked_at?: number | null;
     created_at: number;
   }[];
   jobs: {
@@ -536,8 +538,16 @@ export interface AppCloudDashboard {
     /** 服务端附带的类型中文名；旧服务端不返回。 */
     kind_label?: string;
     detail: string;
+    /** 云端确认忽略的时间（Unix 秒）；新服务端返回，旧服务端没有该字段。 */
+    acked_at?: number | null;
     updated_at: number;
   }[];
+}
+
+/** 确认忽略一条云端异常（执行记录或云端作业）。 */
+export interface AppCloudIssueAck {
+  kind: "run" | "job";
+  id: string;
 }
 
 /** 云端管理员概览。字段名与云端 JSON 一致（snake_case）。 */

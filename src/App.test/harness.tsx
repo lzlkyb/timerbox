@@ -549,6 +549,20 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         runs: [],
         jobs: [],
       };
+    case "ack_app_cloud_issues": {
+      const items = (args.items ?? []) as { kind: "run" | "job"; id: string }[];
+      const dash = backend.cloudDashboard;
+      if (dash) {
+        const ackedAt = Math.floor(Date.now() / 1000);
+        const hit = (kind: "run" | "job", id: string) => items.some((item) => item.kind === kind && item.id === id);
+        backend.cloudDashboard = {
+          ...dash,
+          runs: dash.runs.map((run) => (hit("run", run.id) ? { ...run, acked_at: run.acked_at ?? ackedAt } : run)),
+          jobs: dash.jobs.map((job) => (hit("job", job.id) ? { ...job, acked_at: job.acked_at ?? ackedAt } : job)),
+        };
+      }
+      return { acked: items.length };
+    }
     case "get_cloud_admin_overview":
       if (backend.cloudAdminError) throw backend.cloudAdminError;
       return JSON.parse(JSON.stringify(backend.cloudAdmin ?? {

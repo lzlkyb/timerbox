@@ -3,7 +3,7 @@ import "./secondary.css";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { cloudLabel, cloudProgress, nextCloudTime, snapshots, taskKey, type CloudTask } from "../../planState";
 import { triggerLabel } from "../../api/labels";
-import type { AppCloudDashboard } from "../../api";
+import { api, type AppCloudDashboard } from "../../api";
 import { ChevronRight, Cloud, Monitor, CircleAlert, RefreshCw, ShieldCheck, LogOut } from "lucide-react";
 import CloudAccess from "./CloudAccess";
 import CloudAdminView from "./CloudAdminView";
@@ -11,6 +11,19 @@ import MembershipSummary from "./MembershipSummary";
 import type { MembershipOpenTarget } from "./membershipModel";
 import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
+import {
+  addIgnoredMany,
+  isIgnored,
+  isIssue,
+  issueStorageKey,
+  loadIgnored,
+  pruneIgnored,
+  saveIgnored,
+  serverSupportsIssueAcks,
+  visibleIssues,
+  type IgnoredIssues,
+  type IssueKind,
+} from "./cloudIssues";
 
 type Section = "overview" | "tasks" | "devices" | "runs" | "jobs" | "admin";
 
@@ -24,10 +37,6 @@ const SECTIONS: { id: Section; label: string }[] = [
 
 function time(ts: number | null | undefined) {
   return ts ? new Date(ts * 1000).toLocaleString() : "从未连接";
-}
-
-function isIssue(status: string) {
-  return ["failed", "needs-auth", "uncertain", "unconfirmed", "needs-verification", "refused", "retryable", "site-rejected", "quota-full"].includes(status.replace(/_/g, "-"));
 }
 
 function ResultBadge({ status, label }: { status: string; label?: string }) {
@@ -67,6 +76,14 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
   useEffect(() => { onAdminChange?.(current === "admin"); }, [current, onAdminChange]);
   const loading = cloud.refreshing;
   const [signOutError, setError] = useState("");
+  const accountKey = issueStorageKey(
+    state?.origin || state?.default_origin,
+    dashboard?.email || state?.account_email,
+  );
+  const [ignored, setIgnored] = useState<IgnoredIssues>(() => loadIgnored(window.localStorage, accountKey));
+  useEffect(() => {
+    setIgnored(loadIgnored(window.localStorage, accountKey));
+  }, [accountKey]);
   const error = signOutError || cloud.dashboardError;
   const needsLogin = /登录|会话|401/i.test(cloud.dashboardError ?? "");
   const panelRef = useRef<HTMLDivElement>(null);
@@ -140,8 +157,24 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
   const runs = dashboard?.runs ?? [];
   const jobIssues = jobs.filter(job => isIssue(job.status));
   const runIssues = runs.filter(run => isIssue(run.outcome));
+  const visible = visibleIssues({ runs, jobs, ignored, now: Date.now() });
+  const visibleRuns = visible.runs;
+  const visibleJobs = visible.jobs;
+  const visibleTotal = visibleRuns.length + visibleJobs.length;
+  const serverAcks = serverSupportsIssueAcks(runs, jobs);
   const devices = new Map(dashboard?.devices.map(d => [d.id, d.name]));
   const stale = !!(error || state?.last_error || !state?.last_sync);
+
+  /** 忽略只隐藏概览提醒，不删记录、不影响调度；新服务端同时写确认，换设备也生效。 */
+  function dismissIssues(items: { kind: IssueKind; id: string }[]) {
+    if (!items.length) return;
+    setIgnored(prev => {
+      const next = pruneIgnored(addIgnoredMany(prev, items), runs, jobs);
+      saveIgnored(window.localStorage, accountKey, next);
+      return next;
+    });
+    if (serverAcks) void api.ackAppCloudIssues(items).catch(() => {});
+  }
 
 
   function taskTitle(task: CloudTask) {
@@ -239,18 +272,38 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
           {loading && !dashboard ? <div className="panel cloud-center-empty">正在读取云端信息…</div> : null}
           {dashboard && current === "overview" && (
             <div className="workspace-cloud">
-              {runIssues.length + jobIssues.length === 0 && !dashboard.membership && <p className="hint">近期异常：暂无</p>}
-              {jobIssues.length > 0 && <div className="workspace-issue">
-                <CircleAlert size={18} />云端作业 · {jobIssues.length} 条异常
-                <button className="btn btn-ghost btn-sm" onClick={() => selectSection("jobs", true)}>定位作业</button>
+              {visibleTotal === 0 && !dashboard.membership && <p className="hint">近期异常：暂无</p>}
+              {visibleTotal > 0 && <div className="workspace-issue issue-board" role="group" aria-label="近期异常">
+                <div className="issue-board-head">
+                  <CircleAlert size={18} aria-hidden="true" />
+                  <strong>近期异常 {visibleTotal} 条</strong>
+                  <small>仅显示最近 72 小时内、且之后没有成功记录的异常</small>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => dismissIssues([
+                      ...visibleRuns.map(run => ({ kind: "run" as const, id: run.id })),
+                      ...visibleJobs.map(job => ({ kind: "job" as const, id: job.id })),
+                    ])}
+                  >全部忽略</button>
+                </div>
+                {visibleJobs.length > 0 && <div className="issue-row issue-job-summary">
+                  <span>云端作业 · {visibleJobs.length} 条异常</span>
+                  <button className="btn btn-ghost btn-sm" onClick={() => selectSection("jobs", true)}>定位作业</button>
+                </div>}
+                {visibleRuns.slice(0, 3).map(run => <div className="issue-row" key={run.id} data-issue-kind="run" data-issue-id={run.id}>
+                  <CircleAlert size={16} aria-hidden="true" />
+                  <div><b>{run.account || run.task_local_id} · {run.detail || run.outcome_label || cloudLabel(run.outcome)}</b>
+                    <small>{time(run.created_at)} · {run.outcome_label || cloudLabel(run.outcome)}</small></div>
+                  {onOpenLogs && <button className="btn btn-sm btn-ghost" onClick={() => onOpenLogs(run)}>查看回执 <ChevronRight size={14} /></button>}
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    data-dismiss-kind="run"
+                    data-dismiss-id={run.id}
+                    onClick={() => dismissIssues([{ kind: "run", id: run.id }])}
+                  >忽略</button>
+                </div>)}
+                {runIssues.length > 1 && <button className="btn btn-sm btn-ghost" onClick={() => selectSection("runs", true)}>查看全部异常（{runIssues.length}）</button>}
               </div>}
-              {runIssues.slice(0, 3).map(run => <div className="workspace-issue" key={run.id}>
-                <CircleAlert size={18} />
-                <div><b>{run.account || run.task_local_id} · {run.detail || run.outcome_label || cloudLabel(run.outcome)}</b>
-                  <small>{time(run.created_at)} · {run.outcome_label || cloudLabel(run.outcome)}</small></div>
-                {onOpenLogs && <button className="btn btn-sm btn-ghost" onClick={() => onOpenLogs(run)}>查看回执 <ChevronRight size={14} /></button>}
-              </div>)}
-              {runIssues.length > 1 && <button className="btn btn-sm btn-ghost" onClick={() => selectSection("runs", true)}>查看全部异常（{runIssues.length}）</button>}
               {dashboard.membership && (
                 <MembershipSummary
                   status={dashboard.membership}
@@ -310,11 +363,15 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
               <h2>执行记录 <span className="tag">普通查看</span> {issueToggle}</h2>
               <p className="cloud-center-hint">查看任务结果、触发方式和账号摘要。需要排查排队、重试或调度时，请打开调度诊断。</p>
               {onOpenLogs && <button className="btn btn-ghost btn-sm" onClick={() => onOpenLogs()}>打开统一日志</button>}
-              {(issuesOnly ? runIssues : runs).map(run => <div className="cloud-list-row" key={run.id}>
-                <div>{recordTitle(run)}<small>{time(run.created_at)} · {run.trigger_label ?? triggerLabel(run.trigger)}{run.account && " · " + run.account}{run.detail && " · " + run.detail}</small></div>
-                <ResultBadge status={run.outcome} label={run.outcome_label} />
-                {onOpenLogs && <button className="btn btn-ghost btn-sm" onClick={() => onOpenLogs(run)}>在统一日志中查找</button>}
-              </div>)}
+              {(issuesOnly ? runIssues : runs).map(run => {
+                const ignoredRow = isIgnored(ignored, "run", run.id) || run.acked_at != null;
+                return <div className="cloud-list-row" key={run.id} data-issue-kind="run" data-issue-id={run.id} data-ignored={ignoredRow ? "true" : undefined}>
+                  <div>{recordTitle(run)}<small>{time(run.created_at)} · {run.trigger_label ?? triggerLabel(run.trigger)}{run.account && " · " + run.account}{run.detail && " · " + run.detail}</small></div>
+                  {ignoredRow && <span className="tag">已忽略</span>}
+                  <ResultBadge status={run.outcome} label={run.outcome_label} />
+                  {onOpenLogs && <button className="btn btn-ghost btn-sm" onClick={() => onOpenLogs(run)}>在统一日志中查找</button>}
+                </div>;
+              })}
               {!(issuesOnly ? runIssues : runs).length && <p className="cloud-center-empty">暂无符合条件的执行记录。</p>}
             </div>
           )}
@@ -322,12 +379,16 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
             <div className="panel cloud-list">
               <h2>云端作业 <span className="tag">高级诊断</span> {issueToggle}</h2>
               <p className="cloud-center-hint">用于排查队列、重试、调度和作业状态；日常查看结果请使用执行记录或统一日志。</p>
-              {(issuesOnly ? jobIssues : jobs).map(job => <div className="cloud-list-row" key={job.id}>
-                <div>{recordTitle(job)}<small>{job.business_day} · 更新于 {time(job.updated_at)}{job.detail && " · " + job.detail}</small>
-                  {job.status === "queued" && !!job.attempts && !!job.run_at && <small>下次重试 {time(job.run_at)}</small>}
-                </div>
-                <ResultBadge status={job.status} label={job.status_label} />
-              </div>)}
+              {(issuesOnly ? jobIssues : jobs).map(job => {
+                const ignoredRow = isIgnored(ignored, "job", job.id) || job.acked_at != null;
+                return <div className="cloud-list-row" key={job.id} data-issue-kind="job" data-issue-id={job.id} data-ignored={ignoredRow ? "true" : undefined}>
+                  <div>{recordTitle(job)}<small>{job.business_day} · 更新于 {time(job.updated_at)}{job.detail && " · " + job.detail}</small>
+                    {job.status === "queued" && !!job.attempts && !!job.run_at && <small>下次重试 {time(job.run_at)}</small>}
+                  </div>
+                  {ignoredRow && <span className="tag">已忽略</span>}
+                  <ResultBadge status={job.status} label={job.status_label} />
+                </div>;
+              })}
               {!(issuesOnly ? jobIssues : jobs).length && <p className="cloud-center-empty">暂无符合条件的云端作业。</p>}
             </div>
           )}

@@ -3,7 +3,7 @@ import type { TaskCreatePlan } from "../App/views/TaskCreateModal";
 import type {
   AgentRequest, AgentPlan, AgentSettingsPatch, AgentSettingsView, AgentTestResult, AgentTurn, TaskCreateArgs, TaskUpdateArgs,
 } from "./agent";
-import type { AdminBillingAppeal, AdminBillingOrder, AdminCodeBatchDetail, AdminDailyClose, AdminMembershipCode, AdminMembershipCodeBatch, AdminUnmatchedTxn, BillingAppeal, ClaimScanResult, RefundEligibility, AppCloudDashboard, AppConfig, BillingOrder, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, CloudQuotaError, MembershipDowngrade, MembershipKeepResult, MembershipNoticePage, MembershipHistoryPage, MembershipPlan, MembershipStatus, ProbeReport, RedeemPreview, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
+import type { AdminBillingAppeal, AdminBillingOrder, AdminCodeBatchDetail, AdminDailyClose, AdminMembershipCode, AdminMembershipCodeBatch, AdminUnmatchedTxn, BillingAppeal, ClaimScanResult, RefundEligibility, AppCloudDashboard, AppCloudIssueAck, AppConfig, BillingOrder, CloudAdminInvite, CloudAdminOverview, CloudAdminRotate, CloudMeta, CloudState, ForceUpdatePolicy, CloudQuotaError, MembershipDowngrade, MembershipKeepResult, MembershipNoticePage, MembershipHistoryPage, MembershipPlan, MembershipStatus, ProbeReport, RedeemPreview, RunRecord, Schedule, SiteTemplate, Status, TaskKind, UpdateActivity, UpdateState, ZeppTaskPlan } from "./types";
 
 export const api = {
   getConfig: async () => {
@@ -209,6 +209,9 @@ export const api = {
   cloudConnectDevice: () => invoke<CloudState>("cloud_connect_device"),
   cloudLogout: () => invoke<CloudState>("cloud_logout"),
   getAppCloudDashboard: () => invoke<AppCloudDashboard>("get_app_cloud_dashboard"),
+  /** 确认忽略云端异常（执行记录 / 云端作业），旧服务端不支持时由调用方退回本地忽略 */
+  ackAppCloudIssues: (items: AppCloudIssueAck[]) =>
+    invoke<{ acked: number }>("ack_app_cloud_issues", { items }),
   // ---------- 会员中心（云端中心） ----------
   getMembershipPlans: () => invoke<MembershipPlan[]>("get_membership_plans"),
   getMembershipStatus: () => invoke<MembershipStatus>("get_membership_status"),
