@@ -42,13 +42,13 @@ previews/<action>.gif                浅底循环预览（21 个；blink 0.6s，
 | look-user | 10 | 2560×256 | 1.6s 播一次（转头看向用户） | feet | 0.1233 | 3.7 / 0.6 / 0.2 | 14.5 / 9.5 |
 | bye-wave | 10 | 2560×256 | 1.1s 播一次（双手挥别） | feet | 0.1229 | 4.6 / 1.0 / 4.5 | 3.5 / 23.9 |
 | breath | 8 | 2048×256 | 2.6s 循环，脚底不动 | feet | 0.1228 | 1.1 / 0.9 / 1.2 | 3.5 / 12.3 |
-| blink | 6 | 1536×256 | 0.6s 播一次（独立眨眼层） | feet | 0.1245（同 idle） | 同 idle-loop（直接取 idle 01/04/05/05/04/01） | 0.0 / 2.5 |
+| blink | 6 | 1536×256 | 0.6s 播一次（整身眨眼备用组，界面未接入） | feet | 0.1245（同 idle） | 同 idle-loop（直接取 idle 01/04/05/05/04/01，注意 04 实为单眼 wink） | 0.0 / 2.5 |
 
 - 首尾帧差为第 01 与最后一帧的平均 RGB 绝对差；循环动作（含 sleep、breath）应接近或小于相邻帧差。第二批里 sit-toy / roll-play / hand-suck / stretch 是「一段叙事」的一次性动作，首尾姿态本就不同（从坐/躺回到站），所以首尾差大于相邻均值属正常；`roll-play` 的躺姿旋转帧相邻差较大（最大 116），是侧躺打滚本身的大幅位移。
 - `sit-toy`、`hand-suck`、`stretch`、`roll-play` 为坐/躺姿，头顶落在 y 39–149 随动作变化，脚底仍统一为 y=241；`sleep` 为侧躺抱枕，横向铺满 x 2–253（左右各保留 2px 透明安全边，最紧的是 sleep-06）。
 - `celebrate` 第 04/05/06 帧在基线上分别上移 8/14/12px 表现跳起，落地帧 07 回到 y=241，包围盒底因此出现 227/229/233/241 四个落点。
 - `wait-confirm` 为坐姿，角色较矮（头顶 y 30～45），脚底仍落在 y=241。
-- `blink` 与 `idle-loop` 同站姿同比例，只是挑出「开→半闭→闭→闭→半闭→开」6 帧单独成组。
+- `blink` 与 `idle-loop` 同站姿同比例，挑出 idle 01/04/05/05/04/01 共 6 帧单独成组；但 `idle-loop-04` 实际是「左眼闭、右眼圆睁」的单眼 wink 而非双眼半闭，所以 `blink.png` 仅作未接入备用整身素材，正式眼部叠层 `eyes-blink.png` 不再取 04 帧。
 
 ## 分层叠加素材（11 张，本次新增）
 
@@ -58,8 +58,8 @@ previews/<action>.gif                浅底循环预览（21 个；blink 0.6s，
 | --- | ---: | --- | --- | --- |
 | body-base.png | 1 | 256×256 | 待机首帧整身（身体基础层） | —（直接作底） |
 | head-turn.png | 4 | 1024×256 | 头部椭圆区：idle 01 居中 / 03 歪头 / 01 居中 / 08 另一侧歪头 | idle-loop-01（与 `body-base` 叠放无缝） |
-| eyes-blink.png | 6 | 1536×256 | 双眼区：开 / 半闭 / 闭 / 闭 / 半闭 / 开（idle 01/04/05/05/04/01 的变化像素） | 同上 |
-| eyes-look.png | 4 | 1024×256 | 双眼区：居中 / 右上（idle-09）/ 左上（把右上的眼带绕脸中轴镜像）/ 居中 | 同上 |
+| eyes-blink.png | 6 | 1536×256 | 双眼区：开 / 半月半闭 / 闭 / 闭 / 半月半闭 / 开（未量化原片 `idle-loop-05` 对齐闭眼，半闭由闭眼帧上移 4.5px 双线性采样得到，左右对称、非单眼 wink） | `body-base`（不透明内核替换） |
+| eyes-look.png | 4 | 1024×256 | 双眼区：居中 / 向右看（帧 1）/ 向左看（帧 2）/ 居中（未量化 `idle-loop-01` 擦除旧虹膜后，虹膜贴花平移 ±3.2px；非 idle-09 说话帧） | `body-base`（不透明内核替换） |
 | mouth-talk.png | 6 | 1536×256 | 嘴部区：闭 / 微张 / 闭 / 张 / 张 / 闭（talk-loop 01/02/04/06/07/01） | 同上 |
 | hand-wave.png | 6 | 1536×256 | 画面左侧抬起挥动的手臂 + 肩袖（greet-wave 03–08） | 与 greet-wave 同帧整身叠放（逐像素还原该帧） |
 | hand-point.png | 5 | 1280×256 | 画面右侧指向的手臂 + 肩袖（point-guide 03–07） | 与 point-guide 同帧整身叠放 |
@@ -68,7 +68,8 @@ previews/<action>.gif                浅底循环预览（21 个；blink 0.6s，
 | fx-stars.png | 8 | 2048×256 | 成功/开心星星：6 颗四角星脉动闪烁 + 柔光（程序绘制，透明底） | idle-loop-01 或 celebrate 任意帧 |
 | fx-sweat.png | 6 | 1536×256 | 关心/异常汗滴：太阳穴外右侧两滴蓝色汗珠出现→滑落→消失（程序绘制） | idle-loop-01 或 concerned 任意帧 |
 
-- 面部四层（head-turn / eyes-blink / eyes-look / mouth-talk）叠在 `body-base` 上完全无缝：基准态直接取椭圆软遮罩内的待机首帧像素，变化态只取与待机首帧真正不同的像素（差异阈值 8 + 1–2px 膨胀 + 高斯羽化），再乘椭圆软遮罩，避免出现贴纸边缘或横带接缝。
+- 眼部两层（eyes-blink / eyes-look）在瞳孔核心与眼窝内部使用 **alpha=255 不透明替换**（先对旧虹膜+睫毛外缘做谐波扩散擦除成干净眼白底，再贴闭眼/平移虹膜，外圈只在皮肤处羽化 2px），叠在 `body-base` 上不会透出底图瞳孔、无双瞳重影。源图必须用 `frames/idle-loop/` 下未量化 RGBA 原片，不能用 256 色量化的 `src/assets/pet/idle-loop.png`（睫毛细线会被量化成色块）。实测虹膜本体中心：左 (113.0, 79.0) 半径 (3.8, 4.6)，右 (141.3, 76.0) 半径 (3.6, 4.2)（x88–100 的深棕色块是刘海阴影，不是左眼）。
+- `head-turn` / `mouth-talk` 仍沿用「基准态取椭圆软遮罩内待机首帧、变化态取差异像素（阈值 8 + 膨胀 + 高斯羽化）」的半透明差值叠层，当前界面未接入；这两层若后续接入瞳孔或眼白区，需先按眼部两层的不透明标准复核。
 - 手臂/道具四层是从对应整身帧切出的「部件」（圆角软遮罩 + 羽化），单独看是干净的部件图；叠到同动作同帧整身上逐像素等于该帧，叠到 `body-base` 上则会保留底图垂下的手臂（透明层无法擦除底图），所以推荐按上表配对使用。
 - 特效两层为程序绘制（4 倍超采样 + 高斯柔化），不含角色像素，符合「特效要单独一层，不能把星星永久画在角色图片里」。
 
@@ -100,13 +101,13 @@ previews/<action>.gif                浅底循环预览（21 个；blink 0.6s，
 | `design-prototype/task-editor.html` | 由 `npm run test:prototype` 依据新素材重新生成（约 2.97MB，素材已内联） |
 
 尚未接入/可选：
-- `output/layers/` 里除 `eyes-blink.png` 外，其余 10 张分层叠加层尚未接入界面，仍作为可选的后续素材保留在输出目录。
-- `blink.png` 是完整人物眨眼序列，舞台当前使用更轻量的 `eyes-blink.png` 透明眼部层；完整人物版本留作独立动作备用。
+- 11 张分层叠加层中，`body-base.png`（站姿底图）、`eyes-blink.png`、`eyes-look.png` 已接入 `src/agent/Yue.tsx`（`Yue.tsx` 待机态用底图 + 单层眼部叠层渲染）；其余 8 张（`head-turn`、`mouth-talk`、`hand-wave`、`hand-point`、`toy-prop`、`card-prop`、`fx-stars`、`fx-sweat`）尚未接入界面，仍作为可选后续素材保留在输出目录。
+- `blink.png` 是完整人物眨眼序列（第 2/5 帧取 idle-04，含单眼 wink），未在界面使用；舞台眨眼使用 `eyes-blink.png` 透明眼部层。
 
 ## 动作分镜
 
 第一批：
-- idle-loop：01 站立 → 02 吸气耸肩 → 03 歪头 → 04 眨眼半闭 → 05 闭眼重心落下 → 06 回中衣摆回弹 → 07 站立 → 08 向另一侧歪头 → 09 看向右上 → 10 轻眨眼 → 11 回中手指轻动 → 12 回到站立。
+- idle-loop：01 站立 → 02 吸气耸肩 → 03 歪头 → 04 单眼 wink（左眼闭、右眼圆睁，非双眼半闭）→ 05 双眼闭合重心落下 → 06 回中衣摆回弹 → 07 站立 → 08 向另一侧歪头 → 09 张嘴说话帧（眼球几乎未移动，不宜作眼神看向源帧）→ 10 轻眨眼 → 11 回中手指轻动 → 12 回到站立。
 - walk-loop：01 左脚迈出/对侧手后摆 → 02 换重心 → 03 右脚迈出 → 04 反向换重心 → 05 落地缓冲 → 06 发梢衣摆跟随 → 07 右脚迈出 → 08 换重心 → 09 左右交替 → 10 手臂自然摆动 → 11 回正收势 → 12 回到准备姿态。
 - greet-wave：01 抬头 → 02 看向用户 → 03 右手抬起 → 04 手掌张开 → 05 向一侧挥手 → 06 向另一侧挥回 → 07 手臂定格+大笑 → 08 手臂放下 → 09 身体回站 → 10 回到待机。
 - listen：01 身体前倾 → 02 看向用户 → 03 点头开始 → 04 点头完成 → 05 眨眼 → 06 头部回正 → 07 轻轻歪头 → 08 再看用户 → 09 身体回弹 → 10 回到前倾准备帧。
@@ -132,19 +133,21 @@ previews/<action>.gif                浅底循环预览（21 个；blink 0.6s，
 
 ## 校验与测试
 
-- `python -B -X utf8 docs/hezi/_gen/pet-v2/validate_v2.py`：21 张整身 + 11 张分层全部 `ok=True`，每格四角 alpha=0，帧数与文件数一致，除 `sleep-06` 为 2px 精确安全边外无贴边风险。
+- `python -B -X utf8 docs/hezi/build_eye_layers.py --check`（git 跟踪、可随时复现）：眼部像素守卫通过（瞳孔核心 `alpha=255`、视线帧两眼同向位移 `>=1.5px`、追踪框最深 20 像素均亮 `<=80` 无鬼影、闭眼与 F5 原片差 `<=3.0`、半闭左右对称、`output/layers` 与 `src/assets/pet` 像素同步）。去掉 `--check` 即重建并同步 `eyes-blink.png` / `eyes-look.png`。
+- `python -B -X utf8 docs/hezi/_gen/pet-v2/validate_v2.py`（本地 `_gen`，眼部守卫已从 `docs/hezi/build_eye_layers.py` 导入去重）：21 张整身 + 11 张分层全部 `ok=True`，输出 `ALL OK`（退出码 0），每格四角 alpha=0，安全边距按「四周 ≥2px」判定（`sleep-06` 恰为 2px）。
 - `python -B -X utf8 docs/hezi/_gen/pet-v2/metrics_v2.py`：上表首尾帧差 / 相邻均值来源；`previews/` 21 个 GIF；`output/` 合计约 24.1MB（未量化 RGBA）。
-- `npm run test:prototype`：构建 + 38 项设计稿测试全部通过。
-- `npm test`：54 个测试文件、596 项全部通过。
-- `npx tsc --noEmit`：通过。
+- `npm run test:prototype`：构建 + 52 项设计稿测试全部通过。注意该命令会重建 `design-prototype/task-editor.html`，当前工作区存在并行会话未提交的源码改动，本次测试后已把 `task-editor.html` 还原回 HEAD，未随角色修复混入并行内容；要发布预览页时再单独跑 `node design-prototype/task-flow/build.mjs` 提交即可。
+- `npx vitest run --pool=vmForks`：59 个测试文件、643 项全部通过（含 `src/agent/yue.test.tsx` 6 项组件守卫与 `src/agent/yueMotion.test.ts` 5 项纯函数守卫）。注：本机沙箱下 Vitest 5.1.2 默认 `threads`/`forks` pool 会因 `D:/` 与 `d:` 文件 URL 大小写差异把 `vitest` 内部 chunk 加载成两份实例，导致测试侧拿到未初始化的 `runner` 报「Vitest failed to find the runner」，切到 `vmForks`/`vmThreads` 即正常，非业务代码问题。
+- `npx tsc --noEmit`：通过（退出码 0）。
 
 ## 复现
 
-原稿与处理脚本在 `docs/hezi/_gen/pet-v2/`（已 gitignore，不入库）：
-- `raw/<action>/` 逐帧原稿；`process_v2.py` 负责去底、头发基准归一化、跳起位移、贴格、输出单帧/合成图/GIF；
-- `build_layers.py` 生成 11 张分层叠加层与 `blink` 组；
-- `validate_v2.py`、`metrics_v2.py` 做规格与首尾衔接校验；`_verify_layers.py`、`_verify_face_zoom.py` 输出叠加合成校验图（`_verify_*.jpg`）。
-- 量化：`python -B -X utf8 docs/hezi/_quantize_pet.py`（原地量化 `src/assets/pet/*.png`，跳过 avatar）。
+- **眼部图层（正式可复现，已入库）**：`python -B -X utf8 docs/hezi/build_eye_layers.py`（重建 `eyes-blink.png` / `eyes-look.png`、同步到 `src/assets/pet/` 并跑像素守卫）；`--check` 只校验不写文件。日常改眼部素材只用这个脚本。
+- 其余原稿与处理脚本在 `docs/hezi/_gen/pet-v2/`（已 gitignore，不入库）：
+  - `raw/<action>/` 逐帧原稿；`process_v2.py` 负责去底、头发基准归一化、跳起位移、贴格、输出单帧/合成图/GIF；
+  - `build_layers.py` 生成其余分层叠加层与 `blink` 组，其中 `eyes-blink` / `eyes-look` 已改为直接调用 `docs/hezi/build_eye_layers.py` 的 `build_cells()`，避免两份眼部算法漂移；
+  - `validate_v2.py`、`metrics_v2.py` 做规格与首尾衔接校验；`_verify_layers.py`、`_verify_face_zoom.py` 输出叠加合成校验图（`_verify_*.jpg`）。
+- 注意：正式眼部图层不经过 `_quantize_pet.py`（256 色量化会破坏睫毛细节），始终保留未量化 RGBA 并由 Vite `?inline` 内联。
 
 ## 播放节奏修正（本次）
 

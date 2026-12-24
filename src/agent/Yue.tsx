@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { usePetVisual } from './petStore';
 import { PET_SHEETS } from './petClips';
 import { loadLocalPreferences, subscribeLocalAgentStorage } from './localPreferences';
 import { isDoNotDisturb } from './companionReminders';
+import { gazeFromPointer, pickEyeOverlay, sequenceSpec, type GazeDirection } from './yueMotion';
 import body from '../assets/pet/body-base.png?inline';
 import blink from '../assets/pet/eyes-blink.png?inline';
 import gaze from '../assets/pet/eyes-look.png?inline';
 
 const frame = (url: string, count = 1, index = 0) => ({ backgroundImage: 'url("' + url + '")', backgroundSize: count * 100 + '% 100%', backgroundPosition: (index * 100 / Math.max(1, count - 1)) + '% 0' });
-const wave = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 let introduced = false;
 
 // 只让前景角色排下一次动作。时间轴只更新这个小组件，文字回答不驱动口型。
@@ -18,10 +18,9 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
   const [prefs, setPrefs] = useState(loadLocalPreferences);
   const [hidden, setHidden] = useState(document.hidden);
   const [reduced, setReduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
-  const [look, setLook] = useState(0);
+  const [look, setLook] = useState<GazeDirection>(0);
   const [lid, setLid] = useState(0);
   const [tilt, setTilt] = useState(0);
-  const [gesture, setGesture] = useState('');
   const [hint, setHint] = useState(false);
   const [pose, setPose] = useState<number | null>(null);
   const [limited, setLimited] = useState(false);
@@ -56,63 +55,87 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
     rest();
     return () => clearTimeout(timer);
   }, [still]);
+
+  const act = still ? '' : social || (reaction === 'pat' ? 'pat' : '') || (portrait && (reaction === 'night' || reaction === 'thanks') ? reaction : cue === 'greet' || cue === 'bye' ? cue : state);
+  const sleeping = act === 'sleep' || act === 'night';
+  // 悬停注视只在非整身动作、非睡眠的待机分层态下启用；进入整身动作或睡眠时清掉旧视线/歪头，避免动作结束后突然跳回
+  const hoverable = !still && !portrait && act === 'idle' && !sleeping;
+
   useEffect(() => {
+    setLook(0);
+    setTilt(0);
+    setHint(false);
+    if (!hoverable) return;
     const stage = root.current?.closest('button');
-    if (!stage || portrait || still) return;
-    let tiltTimer: number, returnTimer: number, hold: number, last = 0;
-    function approach(e: MouseEvent | FocusEvent) {
-      if (Date.now() - last < 2500) return;
-      clearTimeout(returnTimer);
-      last = Date.now();
-      const rect = root.current!.getBoundingClientRect();
-      setLook(e instanceof MouseEvent && e.clientX > rect.left + rect.width / 2 ? 1 : 2);
-      tiltTimer = window.setTimeout(() => { setTilt(1); setLook(0); if (!introduced) { setHint(true); introduced = true; } }, 450);
+    if (!stage) return;
+    let tiltTimer: number | undefined;
+    function scheduleTilt() {
+      window.clearTimeout(tiltTimer);
+      tiltTimer = window.setTimeout(() => {
+        setTilt(1);
+        if (!introduced) { setHint(true); introduced = true; }
+      }, 450);
+    }
+    function point(e: Event) {
+      const el = root.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const dir: GazeDirection = e instanceof MouseEvent ? gazeFromPointer(e.clientX, r.left, r.width) : 0;
+      setTilt(0);
+      setLook(dir);
+      scheduleTilt();
     }
     function away() {
-      clearTimeout(tiltTimer); setHint(false);
-      returnTimer = window.setTimeout(() => { setLook(0); setTilt(0); }, 210);
+      window.clearTimeout(tiltTimer);
+      setLook(0);
+      setTilt(0);
+      setHint(false);
     }
-    function down(e: PointerEvent) {
-      if (e.button !== 0) return;
-      away();
-      hold = window.setTimeout(() => { if (!stage!.classList.contains('is-dragging')) setGesture('pat'); }, 450);
-    }
-    const up = () => clearTimeout(hold);
-    stage.addEventListener('mouseenter', approach); stage.addEventListener('focus', approach);
-    stage.addEventListener('mouseleave', away); stage.addEventListener('blur', away);
-    stage.addEventListener('pointerdown', down); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+    stage.addEventListener('mouseenter', point);
+    stage.addEventListener('mousemove', point);
+    stage.addEventListener('focus', point);
+    stage.addEventListener('mouseleave', away);
+    stage.addEventListener('blur', away);
     return () => {
-      clearTimeout(tiltTimer); clearTimeout(returnTimer); up();
-      stage.removeEventListener('mouseenter', approach); stage.removeEventListener('focus', approach);
-      stage.removeEventListener('mouseleave', away); stage.removeEventListener('blur', away);
-      stage.removeEventListener('pointerdown', down); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
-      setLook(0); setTilt(0); setHint(false); setGesture('');
+      window.clearTimeout(tiltTimer);
+      stage.removeEventListener('mouseenter', point);
+      stage.removeEventListener('mousemove', point);
+      stage.removeEventListener('focus', point);
+      stage.removeEventListener('mouseleave', away);
+      stage.removeEventListener('blur', away);
     };
-  }, [portrait, still]);
-  const act = still ? '' : gesture || social || (portrait && (reaction === 'night' || reaction === 'thanks') ? reaction : portrait ? state : cue === 'greet' || cue === 'bye' ? cue : state);
+  }, [hoverable]);
+
+  const spec = useMemo(() => sequenceSpec(still ? '' : act), [act, still]);
   useEffect(() => {
-    setPose(null);
-    const sequence = act === 'greet' || act === 'bye' ? wave : act === 'success' || act === 'thanks' || act === 'pat' ? [0, 1, 1, 1, 0] : [];
-    if (!sequence.length) return;
-    let timer: number;
-    function play(i: number) {
-      setPose(sequence[i] ?? null);
-      if (i < sequence.length) timer = window.setTimeout(() => play(i + 1), [125, 160, 140, 180, 180, 150, 260, 150, 125, 105][i]);
-      else setGesture('');
+    if (!spec || still) { setPose(null); return; }
+    let i = 0;
+    let timer: number | undefined;
+    setPose(spec.seq[0]);
+    function next() {
+      // 停在末帧直到动作结束；中途 setPose(null) 会让整身序列中途闪回站姿底图
+      if (!spec || i >= spec.seq.length - 1) return;
+      timer = window.setTimeout(() => {
+        i += 1;
+        setPose(spec.seq[i]);
+        next();
+      }, spec.delays[i]);
     }
-    play(0);
-    return () => clearTimeout(timer);
-  }, [act]);
-  const sheet = pose !== null && ['greet','bye','pat','success','thanks'].includes(act);
-  const sleeping = act === 'sleep' || act === 'night';
-  const turn = still ? 0 : portrait ? act === 'listening' || act === 'executing' || act === 'thinking' ? 3 : act === 'concern' ? 1 : 0 : tilt;
-  const eyes = sleeping ? 2 : lid;
-  // 底图包含头发，透明转头层擦不掉原轮廓。直接取同一动作的整身原帧。
+    next();
+    return () => window.clearTimeout(timer);
+  }, [spec, still]);
+
+  const sheet = pose !== null && spec !== null;
+  const portraitTurn = act === 'listening' || act === 'executing' || act === 'thinking' ? 3 : act === 'concern' ? 1 : 0;
+  const turn = still || sheet || sleeping ? 0 : portrait ? portraitTurn : hoverable ? tilt : 0;
+  // 底图包含头发，透明转头层擦不掉原轮廓。歪头直接取同一动作的整身原帧。
   const standing = turn ? frame(PET_SHEETS['idle-loop'], 12, turn === 1 ? 2 : 7) : frame(body);
-  const direction = portrait && act === 'waitConfirm' ? 2 : look;
-  return <span ref={root} className={'pet-body-frame yue-art' + (portrait ? ' agent-mark-sprite' : '')} data-still={still} data-act={act} data-tilt={turn} data-look={look}
-    style={sheet ? frame(PET_SHEETS[act === 'greet' ? 'greet-wave' : 'bye-wave'], 10, pose!) : standing}>
-    {!sheet && !turn && !still && !!(eyes || direction) && <span className="yue-layer" style={eyes ? frame(blink, 6, eyes) : frame(gaze, 4, direction)}/>}
-    {hint && !still && !sheet && !reaction && <span className="yue-hint">点我聊聊</span>}
+  const direction: GazeDirection = portrait && act === 'waitConfirm' ? 2 : look;
+  const overlay = pickEyeOverlay({ lid, gaze: direction, sleeping, hidden: sheet || turn !== 0 || still });
+
+  return <span ref={root} className={'pet-body-frame yue-art' + (portrait ? ' agent-mark-sprite' : '')} data-still={still} data-act={act} data-tilt={turn} data-look={direction}
+    style={sheet ? frame(PET_SHEETS[spec.sheet], spec.frames, pose ?? 0) : standing}>
+    {overlay && <span className="yue-layer" data-eye={overlay.kind} data-frame={overlay.index} style={overlay.kind === 'blink' ? frame(blink, 6, overlay.index) : frame(gaze, 4, overlay.index)}/>}
+    {hint && hoverable && !reaction && <span className="yue-hint">点我聊聊</span>}
   </span>;
 }
