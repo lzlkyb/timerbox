@@ -108,19 +108,19 @@ const MINIMAX_CLAIM: &str = "/minimax-cloud/api/v1/signin/claim";
 const MODELSCOPE_STATUS: &str = crate::modelscope::TRANSACTIONS;
 const MODELSCOPE_CLAIM: &str = crate::modelscope::LOGIN_INFO;
 /// 签到触发后回读魔粒账单的重试间隔（毫秒）。账单落账不是立刻可见（参考脚本
-/// 默认等 2s 再读）；这里首次立即读、失败再退避重读 4 次，最坏累计约 6 秒，
+/// 默认等 2s 再读）；这里首次立即读、失败再退避重读，总等待约 15 秒，
 /// 避免「已到账却读到空账单」被误判成待核实而锁死当天。单测缩短间隔以免拖慢。
 #[cfg(not(test))]
-const MODELSCOPE_LEDGER_RETRY_MS: [u64; 4] = [800, 1_200, 1_800, 2_400];
+const MODELSCOPE_LEDGER_RETRY_MS: [u64; 6] = [800, 1_200, 1_800, 2_400, 3_200, 4_800];
 #[cfg(test)]
-const MODELSCOPE_LEDGER_RETRY_MS: [u64; 4] = [10, 10, 10, 10];
+const MODELSCOPE_LEDGER_RETRY_MS: [u64; 6] = [10, 10, 10, 10, 10, 10];
 /// 领取请求发出后回查签到状态的重试间隔（毫秒）。领取回执成功不代表状态立刻可见，
 /// 首次复查不是已签到时短退避重查，避免把「状态延迟」误判成「领取未生效」。
 /// 单测缩短间隔以免拖慢套件。
 #[cfg(not(test))]
-const CLAIM_STATUS_RETRY_MS: [u64; 3] = [600, 1_200, 1_800];
+const CLAIM_STATUS_RETRY_MS: [u64; 5] = [600, 1_200, 1_800, 2_400, 3_200];
 #[cfg(test)]
-const CLAIM_STATUS_RETRY_MS: [u64; 3] = [5, 5, 5];
+const CLAIM_STATUS_RETRY_MS: [u64; 5] = [5, 5, 5, 5, 5];
 const STATUS: &str = "/v2/billing/meter/checkin-activity-status";
 const CLAIM: &str = "/v2/billing/meter/daily-checkin";
 /// WorkBuddy 积分余额。注意路径**不带 `/v2`**（带 `/v2` 会 404），与签到接口不同；
@@ -665,7 +665,8 @@ impl Api {
     /// 读取 WorkBuddy 积分余额（只读，尽力而为）。成功返回 `Some(剩余积分)`；
     /// 401/403、网络错误、业务码非 0 或响应形状不符时返回 `None`，不改变签到结论。
     ///
-    /// 个人账号：`data.Packages[].CycleRemainCapacity` 求和（与 App 顶部「剩余积分」一致）；
+    /// 总数：优先服务端给的 `data.TotalCredits`；没有时按 `CreditGroups`（或
+    /// `Packages`）里的积分条目求和，`credit` / `credits` 两种单位都认。
     /// 带 `enterprise_id` 的企业账号：`get-enterprise-user-usage` 的 `limitNum - credit`
     /// （个人接口的企业账号 `Packages` 为空，会误报 0）。
     pub async fn credits_left(&self) -> Option<f64> {
@@ -734,8 +735,40 @@ impl Api {
     }
 }
 
+/// 单个数值字段：字符串（可能带长尾小数）或数字都认，有限且非负才算有效。
+fn credit_amount(v: &Value) -> Option<f64> {
+    v.as_str()
+        .map(|s| s.trim().parse::<f64>().ok())
+        .unwrap_or_else(|| v.as_f64())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+/// `credit` 与 `credits` 都算积分单位：国际版的平台奖励分组回的是单数 `credit`，
+/// 只认复数的老实现会把整组余额丢掉（实测 624.81 被算成 374.81）。
+fn is_credit_unit(unit: &str) -> bool {
+    unit.is_empty() || unit.eq_ignore_ascii_case("credit") || unit.eq_ignore_ascii_case("credits")
+}
+
+/// 按 `CycleRemainCapacity` 求和一组积分条目；单位不是积分的条目跳过。
+fn sum_credit_entries(list: &[Value]) -> Option<f64> {
+    let mut total = 0.0f64;
+    for entry in list {
+        let unit = entry
+            .get("CapacityUnit")
+            .and_then(Value::as_str)
+            .unwrap_or("credits");
+        if !is_credit_unit(unit) {
+            continue;
+        }
+        let remain = entry.get("CycleRemainCapacity").and_then(credit_amount)?;
+        total += remain;
+    }
+    Some(total)
+}
+
 /// 解析积分余额响应。
-/// - 个人：`data.Packages[].CycleRemainCapacity` 求和（字符串或数字都要认）
+/// - 总和：优先 `data.TotalCredits`（服务端算好的总余额），其次 `CreditGroups` 求和，
+///   再次 `Packages` 求和（两者都认 `credit` / `credits` 单位）
 /// - 企业：`data.limitNum - data.credit`（或 `limit_num - used_num`）；`-1` 表示不限量
 fn parse_credits_remaining(body: &Value) -> Option<f64> {
     let code = body.get("code").and_then(Value::as_i64)?;
@@ -743,27 +776,14 @@ fn parse_credits_remaining(body: &Value) -> Option<f64> {
         return None;
     }
     let data = body.get("data")?;
-    if let Some(packages) = data.get("Packages").and_then(Value::as_array) {
-        let mut total = 0.0f64;
-        for p in packages {
-            let unit = p
-                .get("CapacityUnit")
-                .and_then(Value::as_str)
-                .unwrap_or("credits");
-            if !unit.eq_ignore_ascii_case("credits") {
-                continue;
-            }
-            let remain = p
-                .get("CycleRemainCapacity")
-                .and_then(|v| {
-                    v.as_str()
-                        .map(|s| s.trim().parse::<f64>().ok())
-                        .unwrap_or_else(|| v.as_f64())
-                })
-                .filter(|v| v.is_finite() && *v >= 0.0)?;
-            total += remain;
-        }
+    if let Some(total) = data.get("TotalCredits").and_then(credit_amount) {
         return Some(total);
+    }
+    if let Some(groups) = data.get("CreditGroups").and_then(Value::as_array) {
+        return sum_credit_entries(groups);
+    }
+    if let Some(packages) = data.get("Packages").and_then(Value::as_array) {
+        return sum_credit_entries(packages);
     }
     // 企业用量：优先 limitNum/credit，其次 limit_num/used_num
     let num = |a: &str, b: &str| {
@@ -1023,6 +1043,47 @@ mod tests {
             None
         );
         assert_eq!(parse_credits_remaining(&json!({"code":0,"data":{}})), None);
+
+        // 国际版真实形状：服务端 TotalCredits 是权威总和，优先采用
+        let intl = json!({"code":0,"data":{
+            "TotalCredits":"624.809999999999999999999999999999999998",
+            "CreditGroups":[
+                {"CycleRemainCapacity":"100","CapacityUnit":"credits","Kind":"plan_base"},
+                {"CycleRemainCapacity":"524.81","CapacityUnit":"credit","Kind":"benefit"}
+            ],
+            "Packages":[
+                {"CycleRemainCapacity":"250","CapacityUnit":"credit"},
+                {"CycleRemainCapacity":"100","CapacityUnit":"credits"},
+                {"CycleRemainCapacity":"274.81","CapacityUnit":"credits"}
+            ]
+        }});
+        let got = parse_credits_remaining(&intl).expect("应读出总余额");
+        assert!(
+            (got - 624.81).abs() < 1e-9,
+            "TotalCredits 应优先，实际 {got}"
+        );
+
+        // 没有 TotalCredits 时按 CreditGroups 求和：单数 credit 单位不能漏
+        let groups_only = json!({"code":0,"data":{"CreditGroups":[
+            {"CycleRemainCapacity":"100","CapacityUnit":"credits"},
+            {"CycleRemainCapacity":"524.81","CapacityUnit":"credit"}
+        ]}});
+        assert_eq!(parse_credits_remaining(&groups_only), Some(624.81));
+
+        // 只剩 Packages 时单数 credit 也要计入（曾把国际版 624.81 读成 374.81）
+        let packages_only = json!({"code":0,"data":{"Packages":[
+            {"CycleRemainCapacity":"250","CapacityUnit":"credit"},
+            {"CycleRemainCapacity":"100","CapacityUnit":"credits"},
+            {"CycleRemainCapacity":"274.81","CapacityUnit":"credits"}
+        ]}});
+        assert_eq!(parse_credits_remaining(&packages_only), Some(624.81));
+
+        // TotalCredits 是空串/非法值时回落到分组求和，不能报读不到
+        let bad_total = json!({"code":0,"data":{
+            "TotalCredits":"",
+            "CreditGroups":[{"CycleRemainCapacity":"12.5","CapacityUnit":"credit"}]
+        }});
+        assert_eq!(parse_credits_remaining(&bad_total), Some(12.5));
     }
 
     #[test]
@@ -1366,7 +1427,11 @@ mod tests {
         assert!(detail.contains("HTTP 200"), "{detail}");
         assert!(detail.contains("code=12345"), "{detail}");
         assert!(detail.contains("今日领取失败"), "{detail}");
-        assert_eq!(status_calls.load(Ordering::SeqCst), 4, "首次 + 3 次重查");
+        assert_eq!(
+            status_calls.load(Ordering::SeqCst),
+            1 + CLAIM_STATUS_RETRY_MS.len(),
+            "首次复查 + 按重试间隔逐次重查"
+        );
         server.abort();
     }
 

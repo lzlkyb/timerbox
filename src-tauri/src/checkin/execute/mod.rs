@@ -11,7 +11,7 @@
 //! - **提交之前失败可以重来，之后不行。** 重试只清掉自己的 `Prepared` 登记；
 //!   `Submitted` 的登记即使暂未回读到签到，也不自动重开。
 
-use crate::checkin::adapter::{self, RunInput, RunObs, RunStep};
+use crate::checkin::adapter::{self, RunInput, RunObs, RunStep, StatusVerdict};
 use crate::checkin::browser::{self, Browser};
 use crate::checkin::ledger::{self, BizKey, DayEntry, Permit, PlanRef};
 use crate::checkin::result::{BalanceReading, CheckinOutcome, CheckinResult};
@@ -22,10 +22,12 @@ use chrono::{DateTime, Local, TimeZone};
 use std::path::Path;
 use std::time::Instant;
 
+mod recheck;
 mod recovery;
 mod remind;
 mod verdict;
 
+pub use recheck::*;
 pub use recovery::*;
 pub use remind::*;
 use verdict::*;

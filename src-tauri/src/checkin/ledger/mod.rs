@@ -57,6 +57,12 @@ pub struct DayEntry {
     /// 之后的触发又只会留下一条灰色的「已跳过」，把待核实这件事盖过去。
     #[serde(default)]
     pub acknowledged: bool,
+    /// 后台自动核对已经尝试了几轮（含自动复查触发）。上限由执行器控制。
+    #[serde(default)]
+    pub rechecks: u32,
+    /// 上一次自动核对的时间（Unix 秒）。用来拉开重试间隔。
+    #[serde(default)]
+    pub last_recheck_at: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +185,8 @@ pub fn claim(l: &mut Ledger, key: &BizKey, instance: &str, trigger: &str, now: i
                 outcome: None,
                 updated_at: now,
                 acknowledged: false,
+                rechecks: 0,
+                last_recheck_at: now,
             },
         );
     }
@@ -215,6 +223,8 @@ pub fn settle(l: &mut Ledger, key: &BizKey, instance: &str, outcome: &CheckinOut
             outcome: Some(outcome.clone()),
             updated_at: now,
             acknowledged: false,
+            rechecks: 0,
+            last_recheck_at: 0,
         },
     );
     l.instances.insert(instance.to_string(), outcome.clone());
@@ -267,6 +277,8 @@ pub fn resolve(l: &mut Ledger, key: &BizKey, outcome: &CheckinOutcome, now: i64)
             outcome: Some(outcome.clone()),
             updated_at: now,
             acknowledged: false,
+            rechecks: 0,
+            last_recheck_at: 0,
         },
     );
     if !instance.is_empty() {
@@ -285,30 +297,80 @@ pub fn reopen(l: &mut Ledger, key: &BizKey) {
     }
 }
 
-/// 仍需要人去站点核对的登记：结论是「待核实」，且用户还没确认过。
+/// 这条结论是不是「现在还不知道有没有签到」：结果待核实，或签到待确认。
+///
+/// 两种都要人去站点看一眼，提醒与确认的口径必须一致 —— 只认其中一种，
+/// 另一种就会卡在任务卡上只剩「查看结果」。
+pub fn is_pending(outcome: Option<&CheckinOutcome>) -> bool {
+    matches!(
+        outcome,
+        Some(CheckinOutcome::NeedsVerification { .. } | CheckinOutcome::Unconfirmed { .. })
+    )
+}
+
+/// 所有还没定论（待核实 / 待确认）的登记，含用户已经确认过的。
 ///
 /// 比 `within` 更早的不列：隔了太久的早已无从核对，一直挂着只会变成背景噪声。
-pub fn unverified(l: &Ledger, now: i64, within: i64) -> Vec<(String, DayEntry)> {
+/// 界面要靠「已确认」的那几条把任务卡上的待处理收起来。
+pub fn pending_days(l: &Ledger, now: i64, within: i64) -> Vec<(String, DayEntry)> {
     l.days
         .iter()
         .filter(|(_, e)| {
             e.phase == Phase::Settled
-                && !e.acknowledged
-                && matches!(e.outcome, Some(CheckinOutcome::NeedsVerification { .. }))
+                && is_pending(e.outcome.as_ref())
                 && now - e.updated_at < within
         })
         .map(|(k, e)| (k.clone(), e.clone()))
         .collect()
 }
 
-/// 用户确认已经核对过某一天的签到结果。只有「待核实」的登记才需要、也才允许确认。
-/// 返回是否真的改动了登记。
+/// 自动核对够格的待核实 / 待确认登记。
+///
+/// - 只挑业务日在 `days` 里的（状态接口只能回答「今天」，回查历史日没有意义）
+/// - 用户已确认的不再自动核对
+/// - 超过 `max_attempts` 轮、或距上次尝试不到 `gap` 秒的跳过
+pub fn auto_due(
+    l: &Ledger,
+    days: &[&str],
+    now: i64,
+    gap: i64,
+    max_attempts: u32,
+) -> Vec<(String, DayEntry)> {
+    l.days
+        .iter()
+        .filter(|(k, e)| {
+            e.phase == Phase::Settled
+                && !e.acknowledged
+                && is_pending(e.outcome.as_ref())
+                && e.rechecks < max_attempts
+                && now - e.last_recheck_at >= gap
+                && parse_biz_key(k).is_some_and(|(_, _, _, d)| days.contains(&d))
+        })
+        .map(|(k, e)| (k.clone(), e.clone()))
+        .collect()
+}
+
+/// 记一轮自动核对尝试（没拿到「已签到」结论时调用），限制后台重复开浏览器。
+pub fn note_recheck(l: &mut Ledger, key: &str, now: i64) {
+    if let Some(e) = l.days.get_mut(key) {
+        e.rechecks = e.rechecks.saturating_add(1);
+        e.last_recheck_at = now;
+    }
+}
+
+/// 仍需要人去站点核对的登记：结论是「待核实」或「待确认」，且用户还没确认过。
+pub fn unverified(l: &Ledger, now: i64, within: i64) -> Vec<(String, DayEntry)> {
+    pending_days(l, now, within)
+        .into_iter()
+        .filter(|(_, e)| !e.acknowledged)
+        .collect()
+}
+
+/// 用户确认已经核对过某一天的签到结果。只有「待核实 / 待确认」的登记才需要、
+/// 也才允许确认。返回是否真的改动了登记。
 pub fn acknowledge(l: &mut Ledger, key: &str) -> bool {
     match l.days.get_mut(key) {
-        Some(e)
-            if !e.acknowledged
-                && matches!(e.outcome, Some(CheckinOutcome::NeedsVerification { .. })) =>
-        {
+        Some(e) if !e.acknowledged && is_pending(e.outcome.as_ref()) => {
             e.acknowledged = true;
             true
         }

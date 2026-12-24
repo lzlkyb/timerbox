@@ -53,8 +53,9 @@ pub(crate) fn status_snapshot(state: &AppState) -> Result<serde_json::Value, Str
         .lock()
         .map(|r| r.clone())
         .map_err(|e| e.to_string())?;
-    // 还需要人去站点核对的签到：通知只弹一次，界面上要能一直提醒到用户确认为止
-    let (next, unverified) = {
+    // 还需要人去站点核对的签到：通知只弹一次，界面上要能一直提醒到用户确认为止。
+    // `pending_checkins` 同时列出已经确认过的：任务卡据此把「查看结果」恢复成正常操作。
+    let (next, unverified, pending_checkins) = {
         let cfg = state
             .config
             .lock()
@@ -64,9 +65,22 @@ pub(crate) fn status_snapshot(state: &AppState) -> Result<serde_json::Value, Str
             Some(_) => scheduler::next_run_label(next_run_at),
             None => crate::app_state::idle_label(&cfg).to_string(),
         };
-        let unverified =
-            crate::checkin::execute::unverified(&state.data_dir, &cfg, chrono::Local::now());
-        (next, unverified)
+        let now = chrono::Local::now();
+        let pending = crate::checkin::execute::pending(&state.data_dir, &cfg, now);
+        let unverified: Vec<_> = pending
+            .iter()
+            .filter(|m| !m.acknowledged)
+            .map(|m| crate::checkin::execute::UnverifiedDay {
+                key: m.key.clone(),
+                task_id: m.task_id.clone(),
+                site: m.site.clone(),
+                account: m.account.clone(),
+                business_day: m.business_day.clone(),
+                trigger: m.trigger.clone(),
+                detail: m.detail.clone(),
+            })
+            .collect();
+        (next, unverified, pending)
     };
     // 读配置时出的状况。读不出来时配置只是个替身、修改存不上：界面必须把这件事
     // 摆在明处，而不是等用户改完才发现没保存
@@ -86,6 +100,7 @@ pub(crate) fn status_snapshot(state: &AppState) -> Result<serde_json::Value, Str
         "binding": binding,
         "running": running,
         "unverified": unverified,
+        "pending_checkins": pending_checkins,
         "config_notes": config_notes,
         "config_readonly": config_readonly,
     }))

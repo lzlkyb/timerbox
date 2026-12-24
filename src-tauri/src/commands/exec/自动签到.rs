@@ -785,31 +785,8 @@ pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str
     let outcome = match load_token(&state.data_dir, &task.id) {
         Err(reason) => CheckinOutcome::NeedsAuth { reason },
         Ok(saved) => tauri::async_runtime::block_on(async {
-            let (token, password) = saved.split_once('\n').unwrap_or((&saved, ""));
-            // 账号密码登录写入的凭据是整段 JSON，执行前要先按策略取出本次的令牌。
-            // 直接拿 JSON 当令牌发出去会被判成未登录，所以在这里统一解析。
-            let (token, password) = if site.is_password() {
-                match prepare_login(site, token, password).await {
-                    Ok(v) => v,
-                    Err(detail) => return CheckinOutcome::Retryable { detail },
-                }
-            } else {
-                (token.to_string(), password.to_string())
-            };
-            // WorkBuddy 的凭据可能是整段 JSON（登录流程写的），也可能是裸令牌（手工填的）。
-            // 走 `workbuddy_api` 由它统一辨认，并在快到期时先续一次。
-            // 星驰同理：sub2api 的 access_token 短期有效，必须靠 refresh_token 续期。
-            let built = if site.is_workbuddy() {
-                workbuddy_api(Some(&state.data_dir), site, &token, Some(&task.id)).await
-            } else if site == Site::Xingchi {
-                xingchi_api(Some(&state.data_dir), site, &token, Some(&task.id)).await
-            } else if site == Site::Minimax {
-                minimax_api(Some(&state.data_dir), site, &token, Some(&task.id)).await
-            } else {
-                api(site, &token)
-            };
-            let api = match built {
-                Ok(api) => api,
+            let (api, password) = match build_api(site, state, task, &saved).await {
+                Ok(v) => v,
                 Err(detail) => return CheckinOutcome::Retryable { detail },
             };
             execute_daily(
@@ -823,7 +800,191 @@ pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str
             .await
         }),
     };
+    record_daily_outcome(&state.data_dir, site, &task.id, trigger, &day, &outcome);
     run_result(site, task, trigger, start, day, outcome, balance)
+}
+
+/// 按凭据构造本次执行（或回查）用的 [`Api`]，并返回账号密码型站点本次要用的密码。
+async fn build_api(
+    site: Site,
+    state: &AppState,
+    task: &TaskConfig,
+    saved: &str,
+) -> Result<(Api, String), String> {
+    let (token, password) = saved.split_once('\n').unwrap_or((saved, ""));
+    // 账号密码登录写入的凭据是整段 JSON，执行前要先按策略取出本次的令牌。
+    // 直接拿 JSON 当令牌发出去会被判成未登录，所以在这里统一解析。
+    let (token, password) = if site.is_password() {
+        prepare_login(site, token, password).await?
+    } else {
+        (token.to_string(), password.to_string())
+    };
+    // WorkBuddy 的凭据可能是整段 JSON（登录流程写的），也可能是裸令牌（手工填的）。
+    // 走 `workbuddy_api` 由它统一辨认，并在快到期时先续一次。
+    // 星驰同理：sub2api 的 access_token 短期有效，必须靠 refresh_token 续期。
+    let built = if site.is_workbuddy() {
+        workbuddy_api(Some(&state.data_dir), site, &token, Some(&task.id)).await
+    } else if site == Site::Xingchi {
+        xingchi_api(Some(&state.data_dir), site, &token, Some(&task.id)).await
+    } else if site == Site::Minimax {
+        minimax_api(Some(&state.data_dir), site, &token, Some(&task.id)).await
+    } else {
+        api(site, &token)
+    };
+    Ok((built?, password))
+}
+
+/// 把后台签到当天的结论写进签到账本，让「待核实 / 待确认」能进统一核对清单。
+///
+/// 后台签到的去重仍靠 `daily_marker`；账本只记录结论，供界面提醒与确认。
+/// 写回时不做降级：已经有确定结论（比如重新核对确认过已签到）或用户已确认过的，
+/// 不会再被同一天重复触发的「待核实」盖掉。
+fn record_daily_outcome(
+    data_dir: &std::path::Path,
+    site: Site,
+    task_id: &str,
+    trigger: &str,
+    day: &str,
+    outcome: &CheckinOutcome,
+) {
+    if !outcome.settles_day() {
+        return;
+    }
+    let key = crate::checkin::execute::daily_biz_key(site, task_id, day);
+    let mut l = crate::checkin::ledger::load(data_dir);
+    let new_pending = crate::checkin::ledger::is_pending(Some(outcome));
+    if let Some(existing) = l.days.get(&key.key())
+        && existing.phase == crate::checkin::ledger::Phase::Settled
+    {
+        let old_pending = crate::checkin::ledger::is_pending(existing.outcome.as_ref());
+        // 确定结论不能被待核实盖掉；已确认过的也不再重新提醒
+        if !old_pending || (existing.acknowledged && new_pending) {
+            return;
+        }
+    }
+    let now = chrono::Local::now();
+    crate::checkin::ledger::settle(
+        &mut l,
+        &key,
+        &format!("daily|{task_id}|manual-{}", now.timestamp()),
+        outcome,
+        now.timestamp(),
+    );
+    // 保留原有触发方式（settle 会沿用账本里旧的 trigger，为空时用本次的）
+    if let Some(entry) = l.days.get_mut(&key.key())
+        && entry.trigger.is_empty()
+    {
+        entry.trigger = trigger.to_string();
+    }
+    if let Err(e) = crate::checkin::ledger::save(data_dir, &l) {
+        log::warn!("后台签到结论写入签到账本失败: {e}");
+    }
+}
+
+/// 对一条后台签到的「待核实 / 待确认」做只读回查：只查今日状态，不提交。
+pub(crate) fn recheck_daily(
+    state: &AppState,
+    cfg: &AppConfig,
+    key: &str,
+) -> Result<crate::checkin::execute::CheckinRecheck, String> {
+    use crate::checkin::execute::CheckinRecheck;
+    let (site_key, task_id, _item, day) =
+        crate::checkin::ledger::parse_biz_key(key).ok_or("核对项格式不正确")?;
+    let site_id = site_key
+        .strip_prefix("daily:")
+        .ok_or("这不是后台签到的核对项")?;
+    let site = [
+        Site::Workbuddy,
+        Site::WorkbuddyAi,
+        Site::Xingchi,
+        Site::Minimax,
+        Site::Modelscope,
+        Site::Agentrouter,
+        Site::AgentrouterClaim,
+    ]
+    .into_iter()
+    .find(|s| s.id() == site_id)
+    .ok_or("不认识的签到站点")?;
+    let task = cfg
+        .tasks
+        .iter()
+        .find(|t| t.id == task_id)
+        .ok_or("对应的任务已经不存在了")?;
+    let today = daily::today();
+    if day != today {
+        return Ok(CheckinRecheck::new(
+            "unavailable",
+            format!("只能回查今天的签到状态（这条是 {day}），请直接到站点确认"),
+        ));
+    }
+    let saved = load_token(&state.data_dir, task_id).map_err(|e| format!("读取凭据失败：{e}"))?;
+    let status_label = tauri::async_runtime::block_on(async {
+        let (api, _password) = match build_api(site, state, task, &saved).await {
+            Ok(v) => v,
+            Err(detail) => return Err(detail),
+        };
+        Ok::<_, String>(api.status().await)
+    });
+    let status_label = match status_label {
+        Err(detail) => {
+            // 凭据过期/刷新失败这类：让人重新授权
+            let auth =
+                detail.contains("过期") || detail.contains("授权") || detail.contains("登录");
+            let code = if auth { "needs-auth" } else { "unavailable" };
+            return Ok(CheckinRecheck::new(code, format!("回查失败：{detail}")));
+        }
+        Ok(status) => status,
+    };
+    match status_label {
+        State::Signed => {
+            let now = chrono::Local::now();
+            let outcome = CheckinOutcome::AlreadyCheckedIn {
+                evidence: "重新核对：站点显示今天已签到".into(),
+            };
+            let biz = crate::checkin::execute::daily_biz_key(site, task_id, day);
+            let mut l = crate::checkin::ledger::load(&state.data_dir);
+            crate::checkin::ledger::settle(
+                &mut l,
+                &biz,
+                &format!("daily|{task_id}|manual-{}", now.timestamp()),
+                &outcome,
+                now.timestamp(),
+            );
+            if let Some(entry) = l.days.get_mut(&biz.key())
+                && entry.trigger.is_empty()
+            {
+                entry.trigger = "重新核对".into();
+            }
+            if let Err(e) = crate::checkin::ledger::save(&state.data_dir, &l) {
+                log::warn!("后台签到重新核对结论写入账本失败: {e}");
+            }
+            let mut result =
+                daily_result(site, &task.name, day.to_string(), outcome, 0, "daily-v1");
+            result.balance = Default::default();
+            if let Err(e) = crate::run_log::append(
+                &state.data_dir,
+                crate::run_log::make_checkin_record(&task.id, &task.name, "重新核对", &result),
+            ) {
+                log::warn!("写入重新核对记录失败: {e}");
+            }
+            Ok(CheckinRecheck::new(
+                "already-checked-in",
+                "回查确认今天已签到，已记为已签到",
+            ))
+        }
+        State::Ready => Ok(CheckinRecheck::new(
+            "not-checked-in",
+            "站点显示今天还没签到。为免重复提交，自动任务不会再发一次，请到站点手动签到",
+        )),
+        State::Auth => Ok(CheckinRecheck::new(
+            "needs-auth",
+            "回查失败：授权不可用，请重新登录这个账号",
+        )),
+        State::Retry | State::Inactive | State::Unknown => Ok(CheckinRecheck::new(
+            "unavailable",
+            format!("回查失败：{}，请稍后再试", status_label.detail()),
+        )),
+    }
 }
 
 /// 把一次执行的结果收尾成 [`RunOutcome`]。抽出来是因为本机执行有多个提前返回的出口。
@@ -1181,9 +1342,9 @@ mod tests {
             let origin = format!("http://{}", socket.local_addr().unwrap());
             let server = std::thread::spawn(move || {
                 let mut writes = Vec::new();
-                // 领取后状态仍是未签到会短退避重查 3 次（共 4 次状态查询），
+                // 领取后状态仍是未签到会短退避重查 5 次（共 6 次状态查询），
                 // 第二次领取（"second"）重试两次，WorkBuddy 还要读积分余额。
-                let connections = if site.is_workbuddy() { 18 } else { 16 };
+                let connections = if site.is_workbuddy() { 22 } else { 20 };
                 for _ in 0..connections {
                     let (mut stream, _) = socket.accept().unwrap();
                     let mut buf = [0; 4096];

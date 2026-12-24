@@ -1,5 +1,5 @@
 import { act } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ProbeReport, SiteTemplate } from "../api";
 import {
   answer,
@@ -30,8 +30,8 @@ import {
 
 setupAppTest();
 
-describe("结果待核实的签到常驻提醒", () => {
-  it("列出来，点「已核对」告诉后端，提醒随之消失", async () => {
+describe("待核实的签到不再整页横幅提醒", () => {
+  it("有待核实签到时不显示顶部横幅，也不在气泡里另算一条", async () => {
     const day = {
       key: `${tpl.id}|42|daily|2026-12-11`,
       site: "AgentRouter",
@@ -42,18 +42,69 @@ describe("结果待核实的签到常驻提醒", () => {
     };
     backend.status = status({ unverified: [day] });
     await mount();
-    expect(host.textContent).toContain("有 1 次签到结果需要你去站点核对");
-    expect(host.textContent).toContain("2026-12-11");
-
-    await click("已核对");
-
-    expect(argsOf("acknowledge_checkin")).toEqual({ key: day.key });
+    expect(host.querySelector(".notice-banner")).toBeNull();
     expect(host.textContent).not.toContain("需要你去站点核对");
   });
+});
 
-  it("没有待核实的就不出现", async () => {
+describe("待核对的签到不需要用户操作", () => {
+  const today = "2026-12-15";
+  const pendingDay = (over: Record<string, unknown> = {}) => ({
+    key: `${tpl.id}|42|${tpl.id}|2026-12-15`,
+    task_id: checkin.id,
+    site: "AgentRouter",
+    account: "ab***wxyz",
+    business_day: today,
+    trigger: "定时",
+    detail: "提交后连接断开",
+    acknowledged: false,
+    ...over,
+  });
+
+  it("待确认的任务卡不再出现人工核对按钮，后台自动核对", async () => {
+    vi.setSystemTime(new Date(today + "T12:00:00"));
+    backend.config = config({ tasks: [checkin], site_connections: [connection] });
+    backend.logs = [{
+      id: "r1", time: today + " 09:00:00", task_id: checkin.id, task_name: checkin.name,
+      connection_id: connection.id, trigger: "定时", success: 0, failed: 0, results: [],
+      checkin: { ...signed, business_day: today, outcome: { code: "needs-verification", detail: "提交后连接断开" } },
+    }];
+    backend.status = status({
+      unverified: [pendingDay()],
+      pending_checkins: [pendingDay()],
+    });
     await mount();
-    expect(host.querySelector(".notice-banner")).toBeNull();
+    expect(button("重新核对")).toBeUndefined();
+    expect(button("已核对")).toBeUndefined();
+    expect(button("查看结果")).toBeDefined();
+
+    await click("查看结果");
+    expect(host.textContent).not.toContain("我已去站点核对");
+    expect(host.textContent).toContain("后台会自动核对站点状态");
+  });
+
+  it("已经签到成功时，残留的旧待核对登记不会把卡片拖回待处理", async () => {
+    vi.setSystemTime(new Date(today + "T18:00:00"));
+    backend.config = config({ tasks: [checkin], site_connections: [connection] });
+    backend.logs = [{
+      id: "r2", time: today + " 17:35:00", task_id: checkin.id, task_name: checkin.name,
+      connection_id: connection.id, trigger: "重新核对", success: 1, failed: 0, results: [],
+      checkin: { ...signed, business_day: today, outcome: { code: "already-checked-in", evidence: "站点显示今天已签到" } },
+    }, {
+      id: "r1", time: today + " 09:00:00", task_id: checkin.id, task_name: checkin.name,
+      connection_id: connection.id, trigger: "定时", success: 0, failed: 0, results: [],
+      checkin: { ...signed, business_day: today, outcome: { code: "needs-verification", detail: "领取结果待核实" } },
+    }];
+    backend.status = status({
+      unverified: [],
+      pending_checkins: [pendingDay()],
+    });
+    await mount();
+    expect(button("重新核对")).toBeUndefined();
+    expect(button("已核对")).toBeUndefined();
+    expect(button("查看结果")).toBeUndefined();
+    expect(button("执行")).toBeDefined();
+    expect(host.querySelector(".task-result")?.textContent).toContain("已签到");
   });
 });
 

@@ -21,6 +21,9 @@ pub use manual::*;
 #[path = "自动签到.rs"]
 mod automatic;
 pub use automatic::*;
+#[path = "自动核对.rs"]
+mod auto_recheck;
+pub use auto_recheck::*;
 #[path = "workbuddy_login_cmds.rs"]
 mod workbuddy_login_cmds;
 pub use workbuddy_login_cmds::*;
@@ -487,6 +490,49 @@ pub async fn acknowledge_checkin(app: AppHandle, key: String) -> Result<bool, St
     })
     .await
     .map_err(|e| format!("确认失败: {e}"))
+}
+
+/// 对一条「待核实 / 待确认」的签到做只读回查：只查站点今天的状态，不提交、不登录。
+///
+/// 查到今天已签到就把结论改成「已签到」并补一条「重新核对」日志；查不到或查不了
+/// 时只回一句说明，账本不动。放到阻塞线程池：要开浏览器或等网络，还会等站点会话锁。
+#[tauri::command]
+pub async fn recheck_checkin(
+    app: AppHandle,
+    key: String,
+) -> Result<checkin::execute::CheckinRecheck, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let cfg = state
+            .config
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_else(|e| e.into_inner().clone());
+        let _run = state.run_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if checkin::ledger::parse_biz_key(&key)
+            .is_some_and(|(site, _, _, _)| site.starts_with("daily:"))
+        {
+            return automatic::recheck_daily(&state, &cfg, &key);
+        }
+        // 站点签到：占住该授权的浏览器会话目录（与绑定/执行互斥），等一小会儿，
+        // 等不到就明说，不硬开第二个浏览器抢同一个 profile。
+        let conn_id = checkin::ledger::parse_biz_key(&key).and_then(|(site, account, _, _)| {
+            cfg.site_connections
+                .iter()
+                .find(|c| c.template == site && c.account_id == account)
+                .map(|c| c.id.clone())
+        });
+        let lock = conn_id.as_deref().map(|id| state.profile_lock(id));
+        let lease = lock
+            .as_ref()
+            .and_then(|l| try_acquire(l, Duration::from_secs(5)));
+        if conn_id.is_some() && lease.is_none() {
+            return Err("站点会话正被占用（可能正在绑定或执行），请稍后再试".into());
+        }
+        checkin::execute::recheck_site(&state.data_dir, &cfg, &key, chrono::Local::now())
+    })
+    .await
+    .map_err(|e| format!("重新核对失败: {e}"))?
 }
 
 /// 刷新托盘标题与提示：显示最近结果 + 下次执行时间。

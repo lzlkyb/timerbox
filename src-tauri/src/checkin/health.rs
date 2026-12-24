@@ -157,6 +157,8 @@ mod tests {
             outcome,
             updated_at: 0,
             acknowledged: false,
+            rechecks: 0,
+            last_recheck_at: 0,
         };
         (key, entry)
     }

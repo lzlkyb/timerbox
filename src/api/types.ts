@@ -198,12 +198,26 @@ export interface RunningTask {
 export interface UnverifiedDay {
   /** 确认核对过时原样传回 */
   key: string;
+  /** 对应任务 id；界面据此把提醒挂回任务卡 */
+  task_id?: string;
   site: string;
   /** 脱敏账号；授权已解绑时为空串 */
   account: string;
   business_day: string;
   trigger: string;
   detail: string;
+}
+
+/** 一条待核实 / 待确认的签到登记（含用户已经确认过的），任务卡据此收起待处理 */
+export interface PendingCheckin {
+  key: string;
+  task_id: string;
+  site: string;
+  account: string;
+  business_day: string;
+  trigger: string;
+  detail: string;
+  acknowledged: boolean;
 }
 
 export interface Status {
@@ -216,8 +230,10 @@ export interface Status {
   binding: BindProgress | null;
   /** 此刻正在执行的任务；没有时为 null。界面上的「正在执行」以它为准 */
   running: RunningTask | null;
-  /** 结果待核实、还没有人确认核对过的签到 */
+  /** 结果待核实或签到待确认、还没有人确认核对过的签到 */
   unverified: UnverifiedDay[];
+  /** 所有待核实 / 待确认的签到（含已确认过的）；旧服务端没有这个字段 */
+  pending_checkins?: PendingCheckin[];
   /** 这次启动读配置时出的状况（读不出来、损坏留档、找回留档） */
   config_notes: string[];
   /** 配置文件读不出来：这次运行的修改不会保存 */

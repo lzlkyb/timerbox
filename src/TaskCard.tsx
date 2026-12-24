@@ -409,7 +409,8 @@ export default function TaskCard({
   const weekdayText = formatWeekdays(task.schedule.weekdays);
   const jitterText = task.schedule.jitter_mins > 0 ? `随机延迟 0–${task.schedule.jitter_mins} 分钟` : "准点";
   const timeText = task.schedule.times.join(" / ");
-  const { previousAccount, accountChanged, info, useCloudResult, summary, attention, uncertain: pendingResult } =
+  const { previousAccount, accountChanged, info, useCloudResult, summary, attention, uncertain: pendingResult,
+    acknowledged = false } =
     resultState ?? taskResult(task, record, snapshot, task.kind === "daily-checkin" ? task.name :
       task.kind === "zepp-step" ? zeppResult : bound?.account_label, day);
   const isRunning = running && runningTaskId === task.id;
@@ -427,7 +428,7 @@ export default function TaskCard({
     : task.cloud ? nextCloudTime(snapshot?.task?.next_run_at) : needsAuth ? "待授权" : pending ? "待验证"
     : status?.next_run.split("（")[0] || "计算中…";
   const outcome = record?.checkin?.outcome;
-  const uncertain = !manual && !needsAuth && pendingResult;
+  const uncertain = !manual && !needsAuth && pendingResult && !acknowledged;
   const notice = handingOff ? "等待同步" : switching ? "正在切换" : isRunning || sending ? "执行中…"
     : needsAuth ? (auth.state === "reauth" ? "需重新授权" : "待授权") : status?.has_retry ? "待重试"
     : manual ? confirmed ? "今日已手动确认" : "待手动签到" : pending ? progress.split(" · ")[0] : blockReason;
@@ -472,6 +473,7 @@ export default function TaskCard({
 
   const result = (open || receipt?.selected) && <div className="drawer-result">
     <strong className={tone}>{notice || (record && record.results.length > 1 ? summary : headline)}</strong>
+    {acknowledged && <p className="receipt-time">已核对 · 这一天的结果你已确认，不再计入待处理</p>}
       {task.kind === "zepp-step" && task.enabled && timeText && (
         <StepCompact
           settings={stepSettingsOf(task as unknown as Record<string, unknown>)}
@@ -481,6 +483,7 @@ export default function TaskCard({
         />
       )}
     {notice && <p>{pending ? progress : handingOff ? "等待交接回执，确认前本机暂停执行" : summary}</p>}
+    {uncertain && <p className="hint">后台会自动核对站点状态，确认已签到后会自动更新，无需手动操作。</p>}
     {useCloudResult && <p>{resultTime} {info.retry} {info.detail}</p>}
     {record && <>
       <p className="receipt-time">{useCloudResult ? "上一条日志 · " : accountChanged ? "历史账号 · " : ""}{record.time} · {record.trigger} {previousAccount !== task.name && previousAccount}</p>
@@ -533,8 +536,7 @@ export default function TaskCard({
         <div className="task-actions">
           {handingOff || cloudPending || (uncertain && !auditing && !siteAudit) ? (
             <button className="btn btn-ghost btn-sm" onClick={() => setOpen(true)}>{uncertain ? "查看结果" : "查看进度"}</button>
-          ) : !task.enabled && !needsAuth ? (
-            <button className="btn btn-ghost btn-sm" disabled={blocked || restoring} onClick={() => { void restoreTask(); }}>
+          ) : !task.enabled && !needsAuth ? (            <button className="btn btn-ghost btn-sm" disabled={blocked || restoring} onClick={() => { void restoreTask(); }}>
               {restoring ? "恢复中…" : "恢复"}
             </button>
           ) : manual ? (

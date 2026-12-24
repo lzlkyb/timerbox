@@ -8,7 +8,6 @@ import {
   type SiteTemplate,
   type Status,
   type TaskKind,
-  type UnverifiedDay,
 } from "../api";
 import { useTwoStep } from "../useTwoStep";
 import type { NewCheckin } from "./meta";
@@ -178,16 +177,6 @@ export function useSiteActions({
     }
   }
 
-  async function acknowledge(day: UnverifiedDay) {
-    try {
-      await api.acknowledgeCheckin(day.key);
-      await refreshStatus();
-      notify(`已记下：${day.site} ${day.business_day} 的签到核对过了`);
-    } catch (e) {
-      notify(`没有记下核对结果: ${e}`, "error");
-    }
-  }
-
   async function createTaskFor(connection: SiteConnection) {
     try {
       await api.addCheckinTask(connection.template, connection.id);
@@ -223,7 +212,6 @@ export function useSiteActions({
     bindFromTask,
     cancelBind,
     unbindSite,
-    acknowledge,
     createTaskFor,
     removeConnection,
     confirmRemoveConnection,

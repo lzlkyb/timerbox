@@ -92,6 +92,11 @@ export function useEvents(
       void refreshLogs();
       void refreshStatus();
     });
+    // 后台自动核对把一条「待核实 / 待确认」查成了已签到：任务卡与提醒要跟着收起来
+    const offRechecked = listen("checkin-rechecked", () => {
+      void refreshStatus();
+      void refreshLogs();
+    });
     // 云端不再认这台电脑（设备在网页上被吊销）：后端已经把任务改回本机执行并断开。
     // 这不是用户在界面上做的操作，不说一声，任务就无声无息地换了地方跑。
     const offCloudRevoked = listen("cloud-revoked", (event) => {
@@ -108,6 +113,7 @@ export function useEvents(
       offBind.then((f) => f());
       offHandoff.then((f) => f());
       offCloudRuns.then((f) => f());
+      offRechecked.then((f) => f());
       offCloudRevoked.then((f) => f());
     };
   }, [loadAll, notify, refreshStatus, refreshLogs, refreshConfig, onBindComplete, setTemplates, cloudReload]);

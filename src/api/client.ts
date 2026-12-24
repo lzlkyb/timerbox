@@ -176,8 +176,6 @@ export const api = {
   /** 解除站点授权：授权记录与浏览器里的会话一并删除，引用它的任务保留 */
   unbindSiteAccount: (connection: string) =>
     invoke<void>("unbind_site_account", { connection }),
-  /** 确认核对过某一天的签到：之后不再提醒 */
-  acknowledgeCheckin: (key: string) => invoke<boolean>("acknowledge_checkin", { key }),
   // ---------- 云端控制面 ----------
   getCloudState: () => invoke<CloudState>("get_cloud_state"),
   cloudLogin: (email: string, password: string) =>

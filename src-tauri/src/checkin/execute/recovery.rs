@@ -90,6 +90,8 @@ pub fn resolve_recovery(
         outcome: None,
         updated_at: rec.updated_at,
         acknowledged: false,
+        rechecks: 0,
+        last_recheck_at: 0,
     };
     let outcome = verify_unresolved(
         &tpl,

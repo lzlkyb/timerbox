@@ -296,6 +296,9 @@ pub fn run() {
             // 签到登记的整理必须在调度线程之前：上一次运行若在提交前退出，
             // 留下的 Prepared 登记要先清掉，否则补跑会被当成重复触发。
             commands::recover_checkins(&handle);
+            // 后台自动核对：把「结果待核实 / 签到待确认」在当天内自动查清楚，
+            // 查到已签到就自动落成已签到，不再等用户去点。
+            commands::start_auto_recheck(&handle);
 
             // 先 manage 再起线程：调度线程第一件事就是 trigger_task，而它要
             // 通过 State<AppState> 拿配置；顺序反了会读到「状态未就绪」空转一轮。
@@ -425,6 +428,7 @@ pub fn run() {
             commands::cancel_site_bind,
             commands::unbind_site_account,
             commands::acknowledge_checkin,
+            commands::recheck_checkin,
             commands::get_cloud_state,
             commands::cloud_login,
             commands::cloud_register_code,

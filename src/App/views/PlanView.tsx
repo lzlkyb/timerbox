@@ -172,7 +172,7 @@ export default function PlanView({
     const resultAccount = task.kind === "zepp-step" ? zeppResultAccount(task, accounts) : account;
     const result = taskResult(task, byTask.get(task.id), snapshot,
       task.kind === "daily-checkin" ? task.name : resultAccount,
-      task.kind === "daily-checkin" ? dailyDay : day);
+      task.kind === "daily-checkin" ? dailyDay : day, status?.pending_checkins);
     // 一条任务只报最要紧的那件待处理事项，气泡里不用罗列一串
     let attention: string | null = null;
     if (handoffs?.[task.id]?.pending) attention = null;

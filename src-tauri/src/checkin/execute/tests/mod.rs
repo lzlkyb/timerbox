@@ -1,8 +1,10 @@
 use super::*;
 use crate::checkin::ledger::Phase;
 
+mod auto;
 mod recover;
 mod run;
+mod waiting;
 
 fn tmp() -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("timerbox_exec_{}", uuid::Uuid::new_v4()));

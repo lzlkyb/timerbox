@@ -126,6 +126,7 @@ export function status(over: Partial<Status> = {}): Status {
     binding: null,
     running: null,
     unverified: [],
+    pending_checkins: [],
     config_notes: [],
     config_readonly: false,
     ...over,
@@ -409,9 +410,6 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
         args.template as SiteTemplate,
       ];
       return null;
-    case "acknowledge_checkin":
-      backend.status = { ...backend.status, unverified: [] };
-      return true;
     case "preview_checkin":
       return "今日尚未签到，未提交";
     case "bind_daily": {

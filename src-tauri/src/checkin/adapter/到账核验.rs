@@ -1,13 +1,15 @@
 use super::*;
 use crate::daily::agent::{self, Evidence};
 
-/// 登录回调后流水落账有秒级延迟（2026-12-24 实测今日签到流水比登录回执晚约 2 秒）。
-/// 只读一次会把已到账误判成「待确认」并锁死当天，因此未拿到 Paid 时按此间隔退避重读。
+/// 登录回调后流水落账有秒级延迟（2026-12-24 实测今日签到流水比登录回执晚约 2 秒，
+/// 高负载时会更久）。只读一次会把已到账误判成「待确认」并锁死当天，因此未拿到 Paid 时
+/// 按此间隔退避重读，总等待约 15 秒，比原来的 6 秒窗口更能接住慢落账。
 /// 测试里缩短间隔，避免拖慢套件。
+const LEDGER_RETRY_PLAN_MS: [u64; 6] = [800, 1_200, 1_800, 2_400, 3_200, 4_800];
 #[cfg(not(test))]
-const LEDGER_RETRY_MS: [u64; 4] = [800, 1_200, 1_800, 2_400];
+const LEDGER_RETRY_MS: [u64; 6] = LEDGER_RETRY_PLAN_MS;
 #[cfg(test)]
-const LEDGER_RETRY_MS: [u64; 4] = [1, 1, 1, 1];
+const LEDGER_RETRY_MS: [u64; 6] = [1, 1, 1, 1, 1, 1];
 
 /// 首次读取后，只要还没拿到 [`Evidence::Paid`] 就按 `retries` 退避重读。
 fn evidence_with_retry(mut read_once: impl FnMut() -> Evidence, retries: &[u64]) -> Evidence {
@@ -209,5 +211,16 @@ mod tests {
         );
         assert_eq!(result, Evidence::Missing);
         assert_eq!(calls, 5, "首次读取 + 4 次重读");
+    }
+
+    /// 落账延迟窗口要够宽：给到约 15 秒（原来只等 6 秒，慢一点就落成待确认）。
+    #[test]
+    fn ledger_retry_window_is_wide_enough_for_slow_posting() {
+        let total: u64 = LEDGER_RETRY_PLAN_MS.iter().sum();
+        assert!(
+            total >= 14_000,
+            "流水落账重试窗口应至少约 14 秒，实际 {total}ms"
+        );
+        assert!(LEDGER_RETRY_PLAN_MS.len() >= 5, "重读次数不应少于 5 次");
     }
 }

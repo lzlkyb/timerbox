@@ -98,7 +98,8 @@ pub struct BalanceReading {
 /// 「额度 ÷ 每美元额度」，不参与美元折算，单位固定是「积分」。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CreditsReading {
-    /// 剩余积分（各积分包 `CycleRemainCapacity` 之和，或企业用量剩余）
+    /// 剩余积分（优先取服务端 `TotalCredits`；没有时按积分分组 / 积分包的
+    /// `CycleRemainCapacity` 求和，或企业用量剩余）
     pub remaining: f64,
     /// 读取时间（北京时间，与 `sample_time` 同格式）
     pub at: String,

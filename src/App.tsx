@@ -282,11 +282,8 @@ export default function App() {
   const greet = () => approachPet();
   // 这次启动读配置时出的状况：读不出来时界面上的账号和任务只是个替身，必须说清楚
   const configNotes = data.status?.config_notes ?? [];
-  const unverified = data.status?.unverified ?? [];
   const floatingPet = useSyncExternalStore(subscribeLocalAgentStorage, () => !!loadLocalPreferences().floatingPet);
-  const petPending = view === "plan"
-    ? [...planPending, ...unverified.map(day => `${day.site} 有一次签到待核对`)]
-    : [];
+  const petPending = view === "plan" ? planPending : [];
   // 侧栏云端入口的档位徽章：只看 dashboard 内嵌的会员状态（旧服务端缺字段 / 未登录 → null，不额外请求）
   const tierBadge = membershipBadge(cloud.dashboard?.membership);
 
@@ -469,31 +466,6 @@ export default function App() {
                 {configNotes.map((note) => (
                   <span key={note}>{note}</span>
                 ))}
-              </div>
-            </div>
-          )}
-
-          {/* 提交后没拿到明确回执的签到：通知只弹一次，这里一直提醒到用户核对过 */}
-          {unverified.length > 0 && (
-            <div className="notice-banner notice-warn" role="alert">
-              <CircleAlert size={16} aria-hidden="true" />
-              <div className="notice-banner-text">
-                <strong>有 {unverified.length} 次签到结果需要你去站点核对</strong>
-                <span>那一次提交后没有拿到明确的回执，应用没有重复提交。请到站点上看一眼当天是否已签到。</span>
-                <ul className="notice-list">
-                  {unverified.map((day) => (
-                    <li key={day.key}>
-                      <span>
-                        {day.site} · {day.business_day} · {day.trigger}
-                        {day.account ? ` · ${day.account}` : ""}
-                        {day.detail ? ` · ${day.detail}` : ""}
-                      </span>
-                      <button className="btn btn-ghost btn-sm" onClick={() => void site.acknowledge(day)}>
-                        已核对
-                      </button>
-                    </li>
-                  ))}
-                </ul>
               </div>
             </div>
           )}

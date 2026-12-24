@@ -48,7 +48,7 @@
 .bind-banner-text strong { color: var(--text); font-weight: 650; }
 .bind-banner-text span { color: var(--text-2); font-size: var(--fs-sm); }
 
-/* 读配置出过的状况、待核对的签到：摆在所有页面之上，一直留到不再相关 */
+/* 读配置出过的状况：摆在所有页面之上，一直留到不再相关 */
 .notice-banner {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
@@ -67,9 +67,6 @@
 .notice-banner-text strong { color: var(--text); font-weight: 650; }
 .notice-banner-text > span { color: var(--text-2); }
 .notice-banner.notice-danger { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line); }
-.notice-list { display: grid; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
-.notice-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
-.notice-list li > span { color: var(--text-2); min-width: 0; }
 
 /* 有授权、没有任务的站点账号：摆在任务列表底下，看得到也解除得了 */
 .orphan-list {
