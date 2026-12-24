@@ -7,7 +7,7 @@ import {
   isLegacyTier,
   PERIODS,
   periodOf,
-  periodPriceCents,
+  priceTag,
   firstEligible,
   planDelta,
   yuan,
@@ -55,11 +55,14 @@ export default function MembershipPlans({ plans, status, currentTier, initialTie
     ordered[0];
   if (!plan) return <div className="ma-empty">暂无可用套餐，请稍后刷新。</div>;
   const first = firstEligible(status, months);
-  const price = (p: MembershipPlan) => (p.tier === "free" ? 0 : periodPriceCents(p, months, first));
+  const tagOf = (p: MembershipPlan) => (p.tier === "free" ? null : priceTag(p, months, first));
+  const price = (p: MembershipPlan) => (p.tier === "free" ? 0 : tagOf(p)?.amount ?? null);
+  const planTag = tagOf(plan);
   const amount = price(plan),
-    regular = periodPriceCents(plan, months, false);
-  const promo = first && amount != null && regular != null && amount < regular;
-  const saving = promo ? regular - amount : savingVsMonthly(plan, months);
+    regular = planTag?.regular ?? null;
+  const promo = !!planTag?.promo;
+  const discount = planTag?.discountLabel ?? null;
+  const saving = promo && planTag ? planTag.saving : savingVsMonthly(plan, months);
   const legacy = isLegacyTier(currentTier);
   const lower = tierRank(plan.tier) < tierRank(currentTier);
   const disabled =
@@ -122,7 +125,8 @@ export default function MembershipPlans({ plans, status, currentTier, initialTie
       >
         {ordered.map((q) => {
           const I = emblem(q.tier),
-            cents = price(q);
+            cents = price(q),
+            tag = tagOf(q);
           return (
             <button
               data-tier={q.tier}
@@ -137,7 +141,12 @@ export default function MembershipPlans({ plans, status, currentTier, initialTie
               </span>
               {q.subtitle}
               {q === current ? " · 当前" : ""}
-              <b>{cents === null ? "—" : yuan(cents)}</b>
+              <span className="ma-price">
+                <b>{cents === null ? "—" : yuan(cents)}</b>
+                {tag?.promo && (
+                  <del aria-label={`原价 ${yuan(tag.regular)}`}>原价 {yuan(tag.regular)}</del>
+                )}
+              </span>
             </button>
           );
         })}
@@ -149,11 +158,18 @@ export default function MembershipPlans({ plans, status, currentTier, initialTie
             {plan.tier === "free"
               ? "免费使用"
               : periodOf(months).short + " " + (amount === null ? "暂不可用" : yuan(amount))}
+            {promo && regular != null && (
+              <>
+                {" "}
+                <del aria-label={`原价 ${yuan(regular)}`}>原价 {yuan(regular)}</del>
+              </>
+            )}
           </strong>
           {saving > 0 && (
             <small>
               {promo ? "首购特价 · 省 " : "比月付省 "}
               {yuan(saving)}
+              {promo && discount ? ` · ${discount}` : ""}
             </small>
           )}
           <span>

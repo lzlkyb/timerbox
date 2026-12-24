@@ -352,6 +352,51 @@ export function periodPriceCents(
   return (firstOk ? p.first_price_cents : null) ?? p.price_cents;
 }
 
+/** 价格展示口径：应付金额、同周期常规牌价（划线原价）与首购促销信息。 */
+export interface PriceTag {
+  /** 本单应付（分）：符合首购时取首购价，否则常规价 */
+  amount: number;
+  /** 同周期常规牌价（分），即划线原价 */
+  regular: number;
+  /** 首购特价：首购价严格低于常规价 */
+  promo: boolean;
+  /** 相比常规牌价省下的金额（分）；非促销为 0 */
+  saving: number;
+  /** 折扣文案（如「6.5 折」）；非促销或四舍五入到 10 折时为 null */
+  discountLabel: string | null;
+}
+
+/**
+ * 某套餐指定周期的展示价格：首购资格可用且配置了更低的首购价时标促销，
+ * 否则按常规牌价。金额口径与 periodPriceCents 一致，不改变实际下单金额。
+ */
+export function priceTag(
+  plan: MembershipPlan | undefined,
+  months: number,
+  firstOk: boolean,
+): PriceTag | null {
+  const p = plan?.periods.find((x) => x.months === months);
+  if (!p) return null;
+  const regular = p.price_cents;
+  const amount = (firstOk ? p.first_price_cents : null) ?? regular;
+  const promo = firstOk && p.first_price_cents != null && p.first_price_cents < regular;
+  return {
+    amount,
+    regular,
+    promo,
+    saving: promo ? regular - amount : 0,
+    discountLabel: promo ? discountLabel(amount, regular) : null,
+  };
+}
+
+/** 折数文案：按十分之几折四舍五入保留一位小数；无折扣或约等于 10 折时返回 null。 */
+export function discountLabel(amountCents: number, regularCents: number): string | null {
+  if (amountCents <= 0 || regularCents <= 0 || amountCents >= regularCents) return null;
+  const tenths = Math.round((amountCents / regularCents) * 100) / 10;
+  if (tenths >= 10) return null;
+  return `${Number.isInteger(tenths) ? tenths : tenths.toFixed(1)} 折`;
+}
+
 /** 多周期相比按月付牌价省下的金额（分）；月付、未配置该周期或没有优惠时为 0。 */
 export function savingVsMonthly(plan: MembershipPlan, months: number): number {
   if (months <= 1 || plan.monthly_price_cents <= 0) return 0;

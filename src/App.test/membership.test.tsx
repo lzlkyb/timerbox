@@ -235,10 +235,21 @@ describe("会员中心（云端中心概览）", () => {
     expect(dialog.querySelector('.ma-levels [aria-current="true"]')?.getAttribute("data-tier")).toBe("free");
     expect(dialog.querySelector('.ma-levels [aria-pressed="true"]')?.getAttribute("data-tier")).toBe("plus");
     expect(dialog.querySelector('.ma-summary')?.textContent).toContain("¥12.9");
+    // 首购月付：档位卡与摘要条都带划线原价，摘要补折扣口径
+    const plusCard = dialog.querySelector<HTMLElement>('.ma-levels button[data-tier="plus"]')!;
+    expect(plusCard.querySelector("b")?.textContent).toBe("¥12.9");
+    expect(plusCard.querySelector("del")?.textContent).toBe("原价 ¥19.9");
+    expect(plusCard.querySelector("del")?.getAttribute("aria-label")).toBe("原价 ¥19.9");
+    expect(dialog.querySelector<HTMLElement>('.ma-levels button[data-tier="starter"]')?.querySelector("del")?.textContent).toBe("原价 ¥9.9");
+    expect(dialog.querySelector(".ma-summary strong")?.textContent).toContain("¥12.9");
+    expect(dialog.querySelector(".ma-summary del")?.textContent).toBe("原价 ¥19.9");
+    expect(dialog.querySelector(".ma-summary small")?.textContent).toContain("首购特价 · 省 ¥7 · 6.5 折");
     // 切到季付：不再显示首购价
     await clickIn(dialog, "季付 · 9.5 折");
     expect(dialog.textContent).toContain("约 ¥18.9 / 月");
     expect(dialog.textContent).not.toContain("首购特价");
+    expect(dialog.querySelector(".ma-levels del")).toBeNull();
+    expect(dialog.querySelector(".ma-summary del")).toBeNull();
   });
 
   it("会员卡展示注册赠礼来源与累计成果，通知记录里可查看补偿记录与有效期变化明细", async () => {
@@ -1860,6 +1871,9 @@ describe("会员体验优化", () => {
     const plansEl = member.querySelector('[aria-label="套餐比较"]')!;
     expect([...plansEl.querySelectorAll<HTMLElement>(".ma-levels button")].map(card => card.dataset.tier))
       .toEqual(["free", "starter", "plus", "pro", "max"]);
+    // 首购资格已用：不显示划线原价
+    expect(plansEl.querySelector(".ma-levels del")).toBeNull();
+    expect(plansEl.querySelector(".ma-summary del")).toBeNull();
     expect((await selectPlan(plansEl, "max")).textContent).toBe("订阅 Max");
     const plusBtn = await selectPlan(plansEl, "plus");
     expect(plusBtn.textContent).toBe("续费此档");

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const badgeCss = readFileSync(path.join(root, "src/App/views/tier-badge.css"), "utf8");
 const membershipCss = readFileSync(path.join(root, "src/App/views/membership.css"), "utf8");
+const membershipCenterCss = readFileSync(path.join(root, "src/App/views/membership-center.css"), "utf8");
 
 function mediaBlock(css, width) {
   const start = css.indexOf(`@media (max-width: ${width}px) {`);
@@ -52,4 +53,36 @@ test("云端中心只读摘要卡与历史档只读说明样式存在", () => {
   assert.match(membershipCss, /\.membership-summary-note \{/);
   assert.match(membershipCss, /\.membership-legacy-note \{/);
   assert.match(membershipCss, /\.membership-metric strong\.is-warn \{/);
+});
+
+function blockAfter(css, header) {
+  const start = css.indexOf(header);
+  assert.ok(start >= 0, `缺少 ${header}`);
+  let depth = 0;
+  for (let i = css.indexOf("{", start); i < css.length; i += 1) {
+    if (css[i] === "{") depth += 1;
+    else if (css[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return css.slice(start, i + 1);
+    }
+  }
+  throw new Error(`${header} 未闭合`);
+}
+
+test("首购原价划线在套餐卡与摘要条都有样式，窄窗与矮窗收紧字号", () => {
+  assert.match(membershipCenterCss, /\.ma-price \{/);
+  // 档位名样式不能命中价格块，否则价格块会被撑成 16px/居中/5px 间距
+  assert.match(membershipCenterCss, /\.ma-levels > span:not\(\.ma-price\) \{/);
+  assert.match(
+    membershipCenterCss,
+    /\.ma-price del,\s*\.ma-summary del \{[^}]*color: var\(--muted\);[^}]*text-decoration: line-through;/,
+  );
+  assert.match(
+    blockAfter(membershipCenterCss, "@container member (max-width:670px) {"),
+    /\.ma-price del,\s*\.ma-summary del \{[^}]*font-size: 11px;/,
+  );
+  assert.match(
+    blockAfter(membershipCenterCss, "@media (max-height: 730px) {"),
+    /\.ma-price del,\s*\.ma-summary del \{[^}]*font-size: 11px;/,
+  );
 });
