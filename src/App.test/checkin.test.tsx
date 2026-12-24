@@ -492,11 +492,11 @@ describe("WorkBuddy 后台签到", () => {
     await click("后台自动签到");
     // 令牌输入框已经不在了：用户只点登录
     expect(host.querySelector('input[name="access"]')).toBeNull();
-    // 新建时只露出平台与登录：昵称、任务名、执行时点都收在高级选项里
+    // 新建时可直接调整时间，昵称和名称在更多设置里。
     expect(host.querySelector('input[name="alias"]')).toBeNull();
     expect(host.querySelector(".create-name")).toBeNull();
-    expect(host.querySelector(".create-time")).toBeNull();
-    expect(host.textContent).toContain("默认每天 09:00 执行");
+    expect(host.querySelector(".create-time .time-chip")?.textContent).toBe("09:00");
+    expect(host.querySelector(".create-preview")?.textContent).toContain("每天");
 
     await click("登录 WorkBuddy");
     expect(argsOf("start_workbuddy_login")).toEqual({ site: "workbuddy" });
@@ -512,12 +512,15 @@ describe("WorkBuddy 后台签到", () => {
     expect(calls("bind_daily")).toHaveLength(0);
   });
 
-  it("高级选项里的昵称、任务名称与执行时点随登录一起生效", async () => {
+  it("更多设置里的昵称和名称与修改后的执行时间随登录一起生效", async () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    await press(host.querySelector(".create-advanced"), "高级选项");
+    await click("批量编辑");
+    await type(input(".create-time textarea"), "08:45");
+    await click("完成编辑");
+    await press(host.querySelector(".create-advanced"), "更多设置");
     await type(input('input[name="alias"]'), "主号");
     await type(input(".create-name input"), "早上签到");
 
@@ -528,9 +531,9 @@ describe("WorkBuddy 后台签到", () => {
       site: "workbuddy",
       state: "st-1",
       alias: "主号",
-      plan: { name: "早上签到", schedule: { times: ["09:00"], weekdays: [0, 1, 2, 3, 4, 5, 6], jitter_mins: 0 } },
+      plan: { name: "早上签到", schedule: { times: ["08:45"], weekdays: [0, 1, 2, 3, 4, 5, 6], jitter_mins: 0 } },
     });
-    expect(backend.config.tasks[0]).toMatchObject({ name: "早上签到", schedule: { times: ["09:00"] } });
+    expect(backend.config.tasks[0]).toMatchObject({ name: "早上签到", schedule: { times: ["08:45"] } });
   });
 
   it("更新已有账号时按钮写「重新登录并更新」，登录完成后更新原任务", async () => {
@@ -596,11 +599,11 @@ describe("WorkBuddy 后台签到", () => {
     await click("后台自动签到");
     const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
     await act(async () => { select.value = "xingchi"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-    // 新建时只露出平台与登录：昵称、任务名、执行时点收在高级选项里
+    // 新建时可直接调整时间，昵称和名称在更多设置里。
     expect(host.querySelector('input[name="alias"]')).toBeNull();
     expect(host.querySelector(".create-name")).toBeNull();
-    expect(host.querySelector(".create-time")).toBeNull();
-    expect(host.textContent).toContain("默认每天 09:00 执行");
+    expect(host.querySelector(".create-time .time-chip")?.textContent).toBe("09:00");
+    expect(host.querySelector(".create-preview")?.textContent).toContain("每天");
 
     await click("登录星驰");
     expect(calls("start_xingchi_login")).toHaveLength(1);
@@ -669,7 +672,7 @@ describe("MiniMax Code 后台签到", () => {
     await click("后台自动签到");
     const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
     await act(async () => { select.value = "minimax"; select.dispatchEvent(new Event("change", { bubbles: true })); });
-    // 新建时只露出平台与登录：没有访问令牌输入框，昵称/任务名/时点收在高级选项里
+    // 新建时可直接调整时间，昵称和名称在更多设置里。
     expect(host.querySelector('input[name="access"]')).toBeNull();
     expect(host.querySelector('input[name="alias"]')).toBeNull();
     expect(host.querySelector(".create-name")).toBeNull();

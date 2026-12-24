@@ -112,11 +112,6 @@
 /* 折叠态预测在 .task-meta 按钮里：覆盖 .task-meta span 的灰色，保留下方的绿色强调 */
 .task-meta .step-compact { color: var(--ok); font-weight: 600; }
 
-/* 新建弹窗里的刷步设置与配额提示 */
-.create-zepp { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border-subtle); min-width: 0; }
-.create-zepp-title { color: var(--text); font-size: var(--fs-sm); font-weight: 650; }
-.create-zepp .step-preview { background: var(--surface-2); }
-.create-quota { margin: 0 20px 12px; }
 
 @media (max-width: 520px) {
   .step-modes { grid-template-columns: minmax(0, 1fr); }

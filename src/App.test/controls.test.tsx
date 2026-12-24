@@ -47,12 +47,12 @@ describe("交互控件升级", () => {
     const workdays = [...dialog.querySelectorAll<HTMLButtonElement>(".week-preset")]
       .find((b) => b.textContent?.trim() === "工作日")!;
     await act(async () => { workdays.click(); });
-    expect(dialog.querySelector(".create-advanced span")?.textContent).toContain("工作日");
+    expect(dialog.querySelector(".create-preview")?.textContent).toContain("工作日");
 
     const delay = [...dialog.querySelectorAll<HTMLButtonElement>(".random-delay .preset-btn")]
       .find((b) => b.textContent?.trim() === "15 分钟")!;
     await act(async () => { delay.click(); });
-    expect(dialog.querySelector(".create-advanced span")?.textContent).toContain("随机延迟 0–15 分钟");
+    expect(dialog.querySelector(".create-preview")?.textContent).toContain("随机延迟0–15 分钟");
 
     await click("创建任务");
     expect(argsOf("add_zepp_tasks")).toMatchObject({

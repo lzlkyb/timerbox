@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import candidates from "../../../src-tauri/assets/sites/签到候选.json";
-import { Bell, ChevronDown, Clock3, Footprints, KeyRound, Monitor, X, CalendarCheck } from "lucide-react";
+import { Bell, ChevronDown, ChevronRight, CircleHelp, CircleAlert, Settings2, SlidersHorizontal, ChartNoAxesColumnIncreasing, Footprints, KeyRound, Monitor, X, CalendarCheck } from "lucide-react";
 import {
   KIND_LABEL,
   PASSWORD_SITES,
@@ -30,13 +30,14 @@ import MinimaxLogin, { type MinimaxLoginHandle } from "./MinimaxLogin";
 import { ackZeppSteps, ZeppSteps, zeppStepsAcked, type ZeppChecks } from "../../ZeppSteps";
 
 import { TimeEditor } from "../../TimePicker";
-import { parseTimes, previewSchedule } from "../../timeEditor";
+import TaskSchedulePreview from "./TaskSchedulePreview";
+import { parseTimes } from "../../timeEditor";
 import RandomDelay from "../../RandomDelay";
-import { defaultStepSettings, stepSettingsOf, type StepSettings } from "../../zeppPlan";
-import { staggerTimes, stepErrors } from "../../zeppPresets";
+import { defaultStepSettings, formatRange, stepModeLabel, stepSettingsOf, type StepSettings } from "../../zeppPlan";
+import { STEP_PRESETS, matchPreset, staggerTimes, stepErrors } from "../../zeppPresets";
 import NumberField from "../../NumberField";
 import ZeppFields from "../../TaskCard/ZeppFields";
-import WeekdayPicker, { weekdayText } from "../../WeekdayPicker";
+import WeekdayPicker from "../../WeekdayPicker";
 import "./TaskCreateModal.css";
 
 export interface TaskCreatePlan {
@@ -105,22 +106,18 @@ function initialDraft(kind: TaskKind) {
   };
 }
 
-function Preview({ schedule }: { schedule: Schedule }) {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const timer = window.setTimeout(() => setNow(new Date()), 60000 - now.getSeconds() * 1000 - now.getMilliseconds());
-    return () => window.clearTimeout(timer);
-  }, [now]);
-  const next = previewSchedule(schedule, now);
-  return (
-    <div className="create-preview" role="status">
-      {next ? <>
-        <span>下次计划</span>
-        <strong>{next.day} {next.time}</strong>
-        <span>{next.delay ? `随机延迟 0–${next.delay} 分钟` : "准点"}</span>
-      </> : <span>请填写有效的执行时间</span>}
-    </div>
-  );
+// 等展开内容完成布局再滚动，否则短表单还没有可滚动的距离。
+function reveal(button: HTMLElement) {
+  requestAnimationFrame(() => button.scrollIntoView?.({ block: "start" }));
+}
+
+function stepTarget(s: StepSettings) {
+  switch (s.step_mode) {
+    case "range": return formatRange(s.min_step, s.max_step);
+    case "fixed": return formatRange(s.fixed_step, s.fixed_step);
+    case "segments": return s.segments.length + " 个时段";
+    case "incremental": return s.daily_goal ? "目标 " + formatRange(s.daily_goal, s.daily_goal) : "+" + formatRange(s.inc_min, s.inc_max);
+  }
 }
 
 export default function TaskCreateModal({
@@ -133,6 +130,8 @@ export default function TaskCreateModal({
   const [kind, setKind] = useState<TaskKind>(newCheckin ? "site-checkin" : preset?.kind ?? "zepp-step");
   const [drafts, setDrafts] = useState<Partial<Record<TaskKind, ReturnType<typeof initialDraft>>>>({});
   const [advanced, setAdvanced] = useState(false);
+  const [custom, setCustom] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const [manualSite, setManualSite] = useState(candidates[0].id);
   const [dailySite, setDailySite] = useState<DailySite>(preset?.dailySite ?? "workbuddy");
   const [showDailySitePicker, setShowDailySitePicker] = useState(!preset?.dailySite);
@@ -163,8 +162,8 @@ export default function TaskCreateModal({
   const [picked, setPicked] = useState<string[]>(() =>
     enabledZepp.length === 1 ? [enabledZepp[0].id] : [],
   );
-  // 刷步三步引导：只在首次创建时自动展开，确认过之后收成一行入口
-  const [zeppGuide, setZeppGuide] = useState(() => !zeppStepsAcked());
+  const [zeppGuide, setZeppGuide] = useState(false);
+  const [firstSetup] = useState(() => !zeppStepsAcked());
   const [zeppChecks, setZeppChecks] = useState<ZeppChecks>([false, false]);
   // 多账号批量创建与错峰是 Plus 及以上权益（方案 §3.2）：不允许时同时只能勾一个账号
   const batchBlocked = !batchCreate && picked.length >= 1;
@@ -220,9 +219,11 @@ export default function TaskCreateModal({
   const selected = candidates.find((s) => s.id === manualSite)!;
   const binding = !!newCheckin?.task;
   const creating = !binding && !current;
-  // 支持一键登录的平台（WorkBuddy 两版、星驰）新建账号时只露出「平台 + 登录」：
-  // 昵称、任务名称、执行时间默认收起进高级选项，昵称默认跟随账号，任务名留空自动命名，
-  // 执行时间默认 09:00。
+  const zepp = kind === "zepp-step";
+  const presetId = zepp ? matchPreset(currentStep) : null;
+  const stepPreset = STEP_PRESETS.find((item) => item.id === presetId);
+  // 跨午夜的错峰时点会被跳过，次数按实际生成的各账号时间表统计。
+  const runs = zepp ? picked.reduce((sum, _, i) => sum + staggerTimes(times, i, currentStep.stagger_mins).length, 0) : 0;
   const loginSite = workbuddy || xingchi || minimax;
   const compactLogin = kind === "daily-checkin" && loginSite && creating;
   const stepProblem = kind === "zepp-step" ? stepErrors(currentStep)[0] ?? null : null;
@@ -232,7 +233,8 @@ export default function TaskCreateModal({
     (kind === "site-checkin" && !templates.some((t) => t.id === newCheckin?.template && t.methods.length));
   /** 主按钮为什么点不了：直接写在按钮旁边，用户不用猜 */
   const blockedReason = busy || wbBusy ? null
-    : kind === "zepp-step" && enabledZepp.length > 0 && picked.length === 0 ? "请至少选择一个执行账号"
+    : zepp && !enabledZepp.length ? "请先添加并启用 Zepp Life 账号"
+    : zepp && picked.length === 0 ? "请至少选择一个执行账号"
     : stepProblem ? stepProblem
     : kind === "site-checkin" && !templates.some((t) => t.id === newCheckin?.template && t.methods.length) ? "当前没有可用的签到模板"
     : creating && !times.length ? "请填写有效的执行时间"
@@ -249,6 +251,10 @@ export default function TaskCreateModal({
       const first = templates[0];
       onNewCheckin({ template: first.id, method: first.methods[0]?.id ?? "" });
     } else onNewCheckin(null);
+    setAdvanced(false);
+    setCustom(false);
+    setZeppGuide(false);
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
     setKind(next);
     setTarget("");
   }
@@ -307,7 +313,7 @@ export default function TaskCreateModal({
         else await onAddTask(kind, undefined, auth, plan);
       } else {
         const id = await onAddTask(kind, kind === "manual-checkin" ? manualSite : undefined, undefined, plan);
-        // 首次创建刷步任务后引导就不再自动展开：之后仍可从折叠入口查看
+        // 首次创建成功后不再强调准备步骤。
         if (id && kind === "zepp-step") ackZeppSteps();
       }
     } catch (e) {
@@ -334,38 +340,42 @@ export default function TaskCreateModal({
   return createPortal(
     <>
     <div className="modal-overlay create-overlay" onClick={requestClose}>
-      <div className="modal-card create-card" ref={cardRef} role="dialog" aria-modal="true"
+      <div className={creating ? "modal-card create-card" : "modal-card create-card is-binding"} ref={cardRef} role="dialog" aria-modal="true"
         aria-labelledby="task-create-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
         <div className="modal-head">
           <h2 id="task-create-title">{binding ? "绑定站点账号" : "新建任务"}</h2>
-          {creating && <span className="create-local"><Monitor size={15} aria-hidden="true" />本地执行</span>}
+          {creating && <span className="create-local" title="新任务默认在本机执行，支持云端的任务可在创建后切换。"><Monitor size={15} aria-hidden="true" />本地执行</span>}
           <button type="button" className="icon-btn" onClick={requestClose} disabled={busy} aria-label="关闭">
             <X size={18} aria-hidden="true" />
           </button>
         </div>
         <form ref={checkinForm} className={binding ? "create-form checkin-form" : "create-form"} onSubmit={submit} onChangeCapture={() => setFormRevision((revision) => revision + 1)}>
-          <div className="modal-body">
+          {!binding && (
+            <div className="create-types" role="group" aria-label="任务类型">
+              {(Object.keys(KIND_LABEL) as TaskKind[]).map((key) => {
+                const Icon = icons[key];
+                return (
+                  <button key={key} type="button" disabled={busy} aria-pressed={kind === key} onClick={() => choose(key)}>
+                    <Icon size={17} aria-hidden="true" />{KIND_LABEL[key]}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <div className="create-layout">
+          <div className="modal-body" ref={bodyRef}>
             <fieldset disabled={busy}>
-              {!binding && (
-                <>
-                <div className="create-types" role="group" aria-label="任务类型">
-                  {(Object.keys(KIND_LABEL) as TaskKind[]).map((key) => {
-                    const Icon = icons[key];
-                    return (
-                      <button key={key} type="button" aria-pressed={kind === key} onClick={() => choose(key)}>
-                        <Icon size={17} aria-hidden="true" />{KIND_LABEL[key]}
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="hint">新任务默认在本机执行；创建后可在任务卡切换到云端。</p>
-                </>
-              )}
               {kind === "zepp-step" && (enabledZepp.length === 0 ? (
                 <p className="hint">还没有启用的 Zepp Life 账号。请先到「账号」页添加并启用账号，再回来创建刷步任务。</p>
               ) : (
-                <div className="field">
-                  <span>执行账号{enabledZepp.length > 1 ? "（可多选，每个账号生成一条任务）" : ""}</span>
+                <section className="create-accounts">
+                  <div className="create-line">
+                    <h3>执行账号{enabledZepp.length > 1 && <small>{batchCreate ? "可多选" : "单选"}</small>}</h3>
+                    <button type="button" className="create-link zepp-guide-toggle" aria-expanded={zeppGuide}
+                      onClick={() => setZeppGuide(!zeppGuide)}>
+                      <CircleHelp size={14} aria-hidden="true" />{firstSetup ? "首次刷步前准备" : "刷步前准备"}
+                    </button>
+                  </div>
                   <div className="account-picks" role="group" aria-label="执行账号">
                     {enabledZepp.map((account) => (
                       <label key={account.id} className="account-pick">
@@ -387,24 +397,14 @@ export default function TaskCreateModal({
                       )}
                     </p>
                   )}
-                  {picked.length > 1 && (
-                    <p className="hint">将按所选账号分别创建任务，名称自动带上脱敏账号；之后可以单独调整每条任务的时间和步数。</p>
-                  )}
-                </div>
-              ))}
-              {kind === "zepp-step" && enabledZepp.length > 0 && (zeppGuide ? (
-                <>
-                  <ZeppSteps checks={zeppChecks} onCheck={setZeppChecks} compact />
-                  <p className="hint">步数写入成功但微信没收到？多半是第 2 步没做。</p>
-                </>
-              ) : (
-                <button type="button" className="zepp-guide-toggle" aria-expanded={false}
-                  onClick={() => setZeppGuide(true)}>
-                  查看刷步前的准备步骤（前 2 步需在 Zepp Life App 完成）
-                </button>
+                  {zeppGuide && <>
+                    <ZeppSteps checks={zeppChecks} onCheck={setZeppChecks} compact />
+                    <p className="hint">步数写入成功但微信没收到？多半是第 2 步没做。</p>
+                  </>}
+                </section>
               ))}
               {kind === "daily-checkin" && <div className="checkin-form">
-                <div className="field"><span>签到平台</span>
+                <div className="field create-platform"><span>签到平台</span>
                   {showDailySitePicker ? <span className="site-select">
                     {siteBrand(dailySite) && <SiteLogo brand={siteBrand(dailySite)!} size="sm" />}
                     <select value={dailySite} onChange={(e) => { setDailySite(e.target.value as DailySite); setTarget(""); }}>
@@ -538,7 +538,7 @@ export default function TaskCreateModal({
                 </>}
               </div>}
               {kind === "manual-checkin" && <div className="checkin-form">
-                <label className="field"><span>提醒目标</span>
+                <label className="field create-platform"><span>提醒目标</span>
                   <span className="site-select">
                     {siteBrand(manualSite) && <SiteLogo brand={siteBrand(manualSite)!} size="sm" />}
                     <select value={manualSite} onChange={(event) => setManualSite(event.target.value)}>
@@ -552,95 +552,105 @@ export default function TaskCreateModal({
                 <CheckinForm templates={templates} value={newCheckin} onChange={onNewCheckin}
                   onTemplates={onTemplates} hint={statusHint} notify={onNotify} />
               )}
-              {creating && !compactLogin && <>
-                <label className="field create-name"><span>任务名称</span>
-                  <input maxLength={100} value={draft.name} placeholder="留空自动命名" onChange={(event) => edit({ name: event.target.value })} />
-                </label>
-                <div className="create-time">
-                  <strong><Clock3 size={16} aria-hidden="true" />执行时间</strong>
-                  <TimeEditor required value={draft.text} onInput={(text) => edit({ text })}
-                    onChange={(values) => edit({ text: values.join(" ") })} />
-                </div>
-              </>}
-              {compactLogin && <p className="hint">默认每天 09:00 执行，登录后可在任务详情里调整时间与名称。</p>}
-              {kind === "zepp-step" && enabledZepp.length > 0 && (
-                <div className="create-zepp">
-                  <strong className="create-zepp-title">步数设置</strong>
-                  <ZeppFields
+              {zepp && enabledZepp.length > 0 && (
+                <section className="create-zepp">
+                  <div className="create-line">
+                    <h3>步数目标</h3>
+                    <button type="button" className="create-link" aria-expanded={custom}
+                      onClick={(event) => {
+                        setCustom(!custom);
+                        if (!custom) reveal(event.currentTarget);
+                      }}>
+                      <SlidersHorizontal size={14} aria-hidden="true" />{custom ? "收起参数" : "自定义"}
+                    </button>
+                  </div>
+                  <label className="create-target">
+                    <ChartNoAxesColumnIncreasing size={20} aria-hidden="true" />
+                    <b>{stepPreset?.label ?? stepModeLabel(currentStep.step_mode)}</b>
+                    <span>{stepTarget(currentStep)}</span><ChevronDown size={16} aria-hidden="true" />
+                    <select aria-label="步数预设" value={presetId ?? "custom"} onChange={(event) => {
+                      const choice = STEP_PRESETS.find((item) => item.id === event.target.value);
+                      setStep(choice ? { ...currentStep, ...choice.patch } : defaultStepSettings());
+                    }}>
+                      {!stepPreset && <option value="custom" disabled>{stepModeLabel(currentStep.step_mode)} · {stepTarget(currentStep)}</option>}
+                      <option value="default">恢复默认步数设置</option>
+                      {STEP_PRESETS.map((item) => <option key={item.id} value={item.id}>{item.label} · {item.desc}</option>)}
+                    </select>
+                  </label>
+                  {custom && <ZeppFields
                     spec={{ ...currentStep, kind: "zepp-step", account_id: "" }}
                     schedule={schedule}
-                    taskId={undefined}
                     onChange={(patch) => setStep((prev) => ({ ...prev, ...(patch as Partial<StepSettings>) }))}
-                    onChangeSchedule={(patch) => edit({ jitter: patch.jitter_mins ?? draft.jitter })}
                     onCommit={() => {}}
-                  />
-                </div>
+                  />}
+                </section>
               )}
               {creating && <>
-                <button className="create-advanced" type="button" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
-                  <ChevronDown size={16} aria-hidden="true" />高级选项
-                  <span>{weekdayText(draft.weekdays)} · {draft.jitter ? `随机延迟 0–${draft.jitter} 分钟` : "准点"}</span>
-                </button>
-                {advanced && <>
-                  {compactLogin && <>
-                    <label className="field"><span>账号昵称</span>
+                <section className="create-time">
+                  <TimeEditor key={kind} compact required value={draft.text} onInput={(text) => edit({ text })}
+                    onChange={(values) => edit({ text: values.join(" ") })} />
+                </section>
+                <section className="create-extras">
+                  <button className="create-advanced" type="button" aria-expanded={advanced} onClick={(event) => {
+                    setAdvanced(!advanced);
+                    if (!advanced) reveal(event.currentTarget);
+                  }}>
+                    <Settings2 size={17} aria-hidden="true" />更多设置
+                    <small>{compactLogin && "账号昵称、"}{draft.name.trim() || "任务名称"}、重复星期、随机延迟{zepp && picked.length > 1 && "、错峰"}</small>
+                    {advanced ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
+                  </button>
+                  {advanced && <div className="create-rules">
+                    {compactLogin && <label className="field"><span>账号昵称</span>
                       <input key={dailySite + target} name="alias" placeholder="默认跟随账号，可留空" maxLength={24}
                         value={alias} onChange={(event) => setAlias(event.target.value)} />
-                    </label>
+                    </label>}
                     <label className="field create-name"><span>任务名称</span>
                       <input maxLength={100} value={draft.name} placeholder="留空自动命名" onChange={(event) => edit({ name: event.target.value })} />
                     </label>
-                    <div className="create-time">
-                      <strong><Clock3 size={16} aria-hidden="true" />执行时间</strong>
-                      <TimeEditor required value={draft.text} onInput={(text) => edit({ text })}
-                        onChange={(values) => edit({ text: values.join(" ") })} />
-                    </div>
-                  </>}
-                  <div className="create-rules">
                     <div className="field"><span>重复星期</span>
                       <WeekdayPicker value={draft.weekdays} onChange={(weekdays) => edit({ weekdays })} />
                     </div>
                     <div className="field"><span>随机延迟</span>
                       <RandomDelay value={draft.jitter} onChange={(jitter) => edit({ jitter })} />
                     </div>
-                  </div>
-                  {kind === "zepp-step" && picked.length > 1 && (
-                    <div className="field">
-                      <span>多账号错峰（每个账号顺延的分钟数，0 = 同时）</span>
-                      <NumberField
-                        label="多账号错峰分钟数" unit="分钟" min={0} max={15}
-                        value={currentStep.stagger_mins}
-                        onChange={(stagger_mins) => setStep((prev) => ({ ...prev, stagger_mins }))}
-                      />
-                      <p className="hint">
-                        第 1 个账号按原时间，第 2 个顺延 {currentStep.stagger_mins} 分钟、第 3 个顺延 {currentStep.stagger_mins * 2} 分钟……
-                        例：{picked.slice(0, 3).map((_, i) => staggerTimes(times, i, currentStep.stagger_mins).join("/") || "—").join(" · ")}
-                      </p>
-                    </div>
-                  )}
-                </>}
+                    {kind === "zepp-step" && picked.length > 1 && (
+                      <div className="field">
+                        <span>多账号错峰（每个账号顺延的分钟数，0 = 同时）</span>
+                        <NumberField
+                          label="多账号错峰分钟数" unit="分钟" min={0} max={15}
+                          value={currentStep.stagger_mins}
+                          onChange={(stagger_mins) => setStep((prev) => ({ ...prev, stagger_mins }))}
+                        />
+                        {picked.slice(0, 3).map((id, i) => (
+                          <p className="hint" key={id}>
+                            {maskUser(enabledZepp.find((account) => account.id === id)?.user ?? "")} · {staggerTimes(times, i, currentStep.stagger_mins).join(" / ") || "—"}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+                  </div>}
+                </section>
               </>}
             </fieldset>
           </div>
+          {creating && <TaskSchedulePreview schedule={schedule} kind={kind} dailySite={dailySite}
+            step={zepp ? currentStep : undefined} count={picked.length} error={stepProblem} />}
+          </div>
           <div className="create-actions">
-            {compactLogin ? (
-              <span className="hint">登录成功后自动保存账号并创建任务</span>
-            ) : creating && blockedReason ? (
-              <span className="hint create-block-reason" role="status">{blockedReason}</span>
-            ) : creating ? (
-              <Preview schedule={schedule} />
-            ) : (
+            {blockedReason ? (
+              <span className="hint create-block-reason" role="status"><CircleAlert size={16} aria-hidden="true" />{blockedReason}</span>
+            ) : !creating ? (
               <span className="hint">保留原任务的时间和启用状态</span>
+            ) : zepp ? (
+              <span className="hint create-quota" role="status">将创建 {picked.length} 条任务，{draft.weekdays.length === 7 ? "每天" : "每个执行日"}共 {runs} 次计划执行</span>
+            ) : (
+              <span className="hint">{compactLogin ? "登录成功后自动保存账号并创建任务" : kind === "manual-checkin" ? "仅提醒，不会自动领取" : "验证成功后创建任务"}</span>
             )}
+            <button type="button" className="create-cancel" onClick={requestClose} disabled={busy}>取消</button>
             <button type="submit" className="btn btn-primary" disabled={blocked} title={blockedReason ?? undefined}>
               {busy ? kind === "daily-checkin" ? "正在验证…" : kind === "site-checkin" ? "正在开始绑定…" : "正在创建…" : action}
             </button>
           </div>
-          {creating && kind === "zepp-step" && picked.length > 0 && times.length > 0 && (
-            <p className="hint create-quota">
-              将创建 {picked.length} 条任务，每天共 {picked.length * times.length} 次计划执行
-            </p>
-          )}
         </form>
       </div>
     </div>

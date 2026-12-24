@@ -1,5 +1,5 @@
-import { useId, useRef, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { Check, Pencil, Plus, X } from "lucide-react";
 import { parseTimes } from "./timeEditor";
 import "./TimePicker.css";
 
@@ -36,6 +36,8 @@ interface EditorProps {
   onChange: (times: string[]) => void;
   onCancel?: () => void;
   required?: boolean;
+  /** 新建任务先展示时点，按需切换到输入框。任务详情仍直接编辑。 */
+  compact?: boolean;
 }
 
 /** 只收数字，最多两位；途中允许为空或一位，失焦时再补齐 */
@@ -47,15 +49,26 @@ function inRange(value: string, max: number) {
   return value !== "" && Number(value) <= max;
 }
 
-export function TimeEditor({ value, onInput, onChange, onCancel, required }: EditorProps) {
+export function TimeEditor({ value, onInput, onChange, onCancel, required, compact }: EditorProps) {
   const [hour, setHour] = useState("08");
   const [minute, setMinute] = useState("30");
   const [picking, setPicking] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const editorRef = useRef<HTMLDivElement>(null);
+  const hourRef = useRef<HTMLInputElement>(null);
   const minuteRef = useRef<HTMLInputElement>(null);
   const hint = useId();
   const panelId = useId();
   const { times, error, duplicates } = parseTimes(value);
   const problem = error || (required && !times.length ? "请至少设置一个执行时间。" : "");
+  const expanded = editing || !!problem;
+  useLayoutEffect(() => {
+    if (!compact || !expanded) return;
+    const field = picking ? hourRef.current : editorRef.current?.querySelector("textarea");
+    field?.focus({ preventScroll: true });
+    if (picking) hourRef.current?.select();
+    editorRef.current?.scrollIntoView?.({ block: "start" });
+  }, [compact, expanded, picking]);
   const hourOk = inRange(hour, 23);
   const minuteOk = inRange(minute, 59);
   const candidate = hourOk && minuteOk ? `${pad(Number(hour))}:${pad(Number(minute))}` : null;
@@ -64,6 +77,7 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required }: Edi
   const minuteError = minute !== "" && !minuteOk;
 
   function update(next: string[]) {
+    if (compact && !next.length) setEditing(true);
     if (onCancel) onInput(next.join(" "));
     else onChange(next);
   }
@@ -79,7 +93,15 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required }: Edi
   }
 
   return (
-    <div className="time-picker time-editor">
+    <div className="time-picker time-editor" ref={editorRef}>
+      {compact && <div className="create-line">
+        <h3>执行时间</h3>
+        <button type="button" className="create-link" aria-expanded={expanded} disabled={!!problem}
+          onClick={() => { setPicking(false); setEditing(!expanded); }}>
+          {expanded ? <><Check size={14} />完成编辑</> : <><Pencil size={14} />批量编辑</>}
+        </button>
+      </div>}
+      {(!compact || expanded) && <>
       <div className="time-input-row">
         <textarea
           rows={1}
@@ -89,7 +111,10 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required }: Edi
           placeholder="08:30 12:39 22:49"
           spellCheck={false}
           value={value}
-          onChange={(event) => onInput(event.target.value)}
+          onChange={(event) => {
+            if (compact) setEditing(true);
+            onInput(event.target.value);
+          }}
         />
         <button type="button" className="btn btn-ghost" aria-expanded={picking} aria-controls={panelId} onClick={() => setPicking(!picking)}>
           <Plus size={15} aria-hidden="true" />逐个添加
@@ -104,6 +129,7 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required }: Edi
             <label className="time-field">
               <span className="time-field-label">小时</span>
               <input
+                ref={hourRef}
                 className="time-part"
                 inputMode="numeric"
                 autoComplete="off"
@@ -115,9 +141,13 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required }: Edi
                 onChange={(event) => {
                   const next = digitsOnly(event.target.value);
                   setHour(next);
-                  if (next.length === 2) minuteRef.current?.focus();
+                  // 同步切换焦点会在 React 提交新值前触发失焦，因此下方直接读取输入框。
+                  if (next.length === 2) {
+                    minuteRef.current?.focus();
+                    minuteRef.current?.select();
+                  }
                 }}
-                onBlur={() => normalizePart(setHour, hour, 23)}
+                onBlur={(event) => normalizePart(setHour, event.currentTarget.value, 23)}
               />
             </label>
             <span className="time-colon" aria-hidden="true">:</span>
@@ -167,7 +197,8 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required }: Edi
           </div>
         </div>
       )}
-      {!error && (
+      </>}
+      {!error && (!compact || !expanded) && (
         <div className="time-chips">
           {times.map((time) => (
             <span className="time-chip" key={time}>
@@ -179,6 +210,10 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required }: Edi
             </span>
           ))}
           {!times.length && !required && <span className="empty-inline">未设置时点，不会自动执行。</span>}
+          {compact && <button type="button" className="create-add-time" onClick={() => {
+            setEditing(true);
+            setPicking(true);
+          }}><Plus size={15} />添加</button>}
         </div>
       )}
       {onCancel && (

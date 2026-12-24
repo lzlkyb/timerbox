@@ -20,7 +20,7 @@ interface Props {
   /** 今天已知的当前步数（最近一次成功回执里读到的），未知不传 */
   current?: number | null;
   onChange: (patch: TaskPatch) => void;
-  onChangeSchedule: (patch: Partial<Schedule>) => void;
+  onChangeSchedule?: (patch: Partial<Schedule>) => void;
   onCommit: () => void;
 }
 
@@ -87,7 +87,8 @@ export default function ZeppFields({
 
   return (
     <div className="zepp-fields">
-      <div className="field">
+      {/* 新建弹窗在折叠区外提供预设和随机延迟，避免出现两个编辑入口。 */}
+      {taskId && <div className="field">
         <span className="step-preset-label">一键套用（推荐先选一个，再按需微调）</span>
         <div className="step-presets" role="group" aria-label="刷步预设">
           {STEP_PRESETS.map((p) => (
@@ -104,7 +105,7 @@ export default function ZeppFields({
             </button>
           ))}
         </div>
-      </div>
+      </div>}
 
       <div className="field">
         <span>目标方式</span>
@@ -244,14 +245,14 @@ export default function ZeppFields({
 
       <div className="step-more">
         <Group title="执行节奏与间隔" open={open("rhythm")} onToggle={() => toggle("rhythm")}>
-          <div className="field">
+          {onChangeSchedule && <div className="field">
             <span>随机延迟</span>
             <RandomDelay
               value={schedule.jitter_mins}
               onChange={(jitter_mins) => onChangeSchedule({ jitter_mins })}
               onBlur={onCommit}
             />
-          </div>
+          </div>}
           <div className="field">
             <span>两次执行最小间隔（0 = 不限）</span>
             <NumberField

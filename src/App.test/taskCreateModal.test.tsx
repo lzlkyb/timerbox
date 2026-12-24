@@ -12,6 +12,7 @@ import {
   input,
   mocks,
   mount,
+  press,
   settle,
   setupAppTest,
   toast,
@@ -32,6 +33,33 @@ async function escapeKey() {
 }
 
 describe("新建任务弹窗", () => {
+  it("首屏只展示时间标签，编辑与切换类型同步预览并保留各自的计划", async () => {
+    backend.config = config({ tasks: [], accounts: [{ id: "one", user: "13900001234", password: "", enabled: true }] });
+    await mount();
+    await click("新建任务");
+    const card = dialog()!;
+    expect(card.querySelectorAll(".time-chip")).toHaveLength(3);
+    expect(card.querySelector("textarea, .zepp-fields, .create-name")).toBeNull();
+    expect(card.querySelector(".create-preview")?.textContent).toContain("3 次 / 天");
+    await click("批量编辑");
+    const times = input(".create-time textarea");
+    await type(times, "25:00");
+    expect(button("创建任务")?.disabled).toBe(true);
+    expect(card.querySelector(".create-preview")?.textContent).toContain("请设置执行时间");
+    await type(times, "9:30 9:30");
+    await click("完成编辑");
+    await click("人工签到提醒");
+    expect(card.querySelector(".time-chip")?.textContent).toBe("09:00");
+    await click("刷步");
+    expect(card.querySelector(".time-chip")?.textContent).toBe("09:30");
+    expect(card.querySelector(".create-preview strong")?.textContent).toBe("09:30");
+    await press(card.querySelector(".time-chip-x"), "删除时点");
+    expect(button("创建任务")?.disabled).toBe(true);
+    await type(input(".create-time textarea"), "19:15");
+    await click("创建任务");
+    expect(argsOf("add_zepp_tasks")).toMatchObject({ plan: { schedule: { times: ["19:15"] } } });
+  });
+
   it("仅展开高级选项不会被当作未保存的修改", async () => {
     await mount();
     await click("新建任务");
@@ -44,6 +72,7 @@ describe("新建任务弹窗", () => {
   it("输入后恢复原值不会多弹一次未保存提示", async () => {
     await mount();
     await click("新建任务");
+    await press(host.querySelector(".create-advanced"), "更多设置");
     const name = input(".create-name input");
     await type(name, "临时名称");
     await type(name, "");
@@ -55,6 +84,7 @@ describe("新建任务弹窗", () => {
   it("有输入时关闭需确认，继续编辑保留内容，放弃创建不落盘", async () => {
     await mount();
     await click("新建任务");
+    await press(host.querySelector(".create-advanced"), "更多设置");
     await type(input(".create-name input"), "未完成的任务");
     await escapeKey();
     expect(host.querySelector(".task-unsaved-dialog")?.textContent).toContain("尚有未保存的新任务");
@@ -209,6 +239,7 @@ describe("新建任务弹窗", () => {
     for (const pick of picks) {
       await act(async () => { pick.click(); });
     }
+    await press(host.querySelector(".create-advanced"), "更多设置");
     await type(input(".create-name input"), "晚间刷步");
     expect(button("创建 2 条任务")?.disabled).toBe(false);
     await click("创建 2 条任务");
@@ -243,7 +274,7 @@ describe("新建任务弹窗", () => {
     expect(toast()).toContain("已添加「刷步」任务");
   });
 
-  it("首次新建刷步任务默认展开三步引导，两步都勾选后创建会记住不再自动展开", async () => {
+  it("首次刷步可展开准备步骤，创建成功后不再提示首次设置", async () => {
     backend.config = config({
       accounts: [{ id: "acc-1", user: "13800001111", password: "pw", enabled: true }],
       tasks: [],
@@ -251,6 +282,8 @@ describe("新建任务弹窗", () => {
     await mount();
     await click("新建任务");
     const form = host.querySelector('[role="dialog"] form')!;
+    expect(form.querySelector(".zepp-steps")).toBeNull();
+    await click("首次刷步前准备");
     expect(form.querySelector(".zepp-steps")).not.toBeNull();
     expect(form.textContent).toContain("注册 Zepp Life 账号");
     expect(form.textContent).toContain("我的 → 第三方接入 → 微信");
@@ -261,12 +294,11 @@ describe("新建任务弹窗", () => {
     await click("创建任务");
     expect(localStorage.getItem("timerbox.zeppStepsAck")).toBe("1");
 
-    // 再次打开展开态变成一行入口，点击后才重新展开
     await click("新建任务");
     const again = host.querySelector('[role="dialog"] form')!;
     expect(again.querySelector(".zepp-steps")).toBeNull();
     const toggle = again.querySelector<HTMLButtonElement>(".zepp-guide-toggle")!;
-    expect(toggle.textContent).toContain("查看刷步前的准备步骤");
+    expect(toggle.textContent).toBe("刷步前准备");
     await act(async () => { toggle.click(); });
     expect(again.querySelector(".zepp-steps")).not.toBeNull();
   });

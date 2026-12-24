@@ -95,8 +95,10 @@ describe("逐个添加执行时点", () => {
   it("小时输满两位后自动跳到分钟", async () => {
     await render(<TimeEditor value="" onInput={vi.fn()} onChange={vi.fn()} required />);
     await openPanel();
+    part("小时").focus();
     await type(part("小时"), "21");
     expect(document.activeElement).toBe(part("分钟"));
+    expect(part("小时").value).toBe("21");
   });
 
   it("越界值报错并禁用添加；失焦后一位数补成两位", async () => {

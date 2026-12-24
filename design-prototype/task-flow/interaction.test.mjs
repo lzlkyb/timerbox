@@ -610,6 +610,7 @@ test('real app shell and create modal retain current component structure', async
     assert.ok(t.d.querySelector('.schedule-board .day-plot'));
     await t.click('新建任务');
     assert.equal(t.d.querySelectorAll('.create-types button').length, 4);
+    await t.click('批量编辑');
     assert.ok(t.d.querySelector('.create-card .create-time textarea'));
     t.d.querySelector('.create-card button[aria-label="关闭"]').click(); await pause(25);
     assert.ok(t.d.querySelector('.create-card') === null);
@@ -755,7 +756,9 @@ test('create saves selected accounts and schedule, closes and provides feedback'
   try {
     await t.click('新建任务');
     t.d.querySelector('.account-pick input').click(); await pause(20);
+    t.d.querySelector('.create-advanced').click(); await pause(25);
     await t.input(t.d.querySelector('.create-name input'), '新增演示计划');
+    await t.click('批量编辑');
     await t.input(t.d.querySelector('.create-time textarea'), '10:15 21:30');
     await t.click('创建任务'); await pause(450);
     assert.ok(t.d.querySelector('.create-card') === null);
@@ -828,7 +831,9 @@ test('storage failure keeps edits and lets the user retry', async () => {
 test('new task dirty close keeps the form mounted until discard', async () => {
   const t = await start();
   try {
-    await t.click('新建任务'); await t.input(t.d.querySelector('.create-name input'), '保留新建草稿');
+    await t.click('新建任务');
+    t.d.querySelector('.create-advanced').click(); await pause(25);
+    await t.input(t.d.querySelector('.create-name input'), '保留新建草稿');
     t.d.querySelector('.create-card button[aria-label="关闭"]').click(); await pause(25);
     assert.ok(t.d.querySelector('.task-unsaved-dialog'));
     await t.click('继续编辑'); assert.equal(t.d.querySelector('.create-name input').value, '保留新建草稿');

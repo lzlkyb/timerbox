@@ -13,6 +13,7 @@ import {
   input,
   mocks,
   mount,
+  press,
   settle,
   setupAppTest,
   toast,
@@ -123,8 +124,11 @@ describe("带步数设置新建刷步任务", () => {
     await click("新建任务");
     const picks = [...host.querySelectorAll<HTMLInputElement>(".account-pick input")];
     for (const p of picks) await act(async () => { p.click(); });
-    const preset = [...host.querySelectorAll<HTMLButtonElement>(".create-zepp .step-preset")].find((b) => b.textContent?.includes("日常通勤"))!;
-    await act(async () => { preset.click(); });
+    const preset = host.querySelector<HTMLSelectElement>('.create-zepp select[aria-label="步数预设"]')!;
+    await act(async () => {
+      preset.value = "commute";
+      preset.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     await settle();
     expect(calls("add_zepp_tasks")).toHaveLength(0);
     await click("创建 2 条任务");
@@ -156,6 +160,10 @@ describe("带步数设置新建刷步任务", () => {
     await settle();
     expect(host.querySelector(".create-quota")?.textContent).toContain("2 条任务");
     expect(host.querySelector(".create-quota")?.textContent).toContain("每天共 6 次计划执行");
+    await click("批量编辑");
+    await type(input(".create-time textarea"), "08:30 23:55");
+    expect(host.querySelector(".create-quota")?.textContent).toContain("每天共 3 次计划执行");
+    await type(input(".create-time textarea"), "08:30 12:39 22:49");
     await click("创建 2 条任务");
     await settle();
     const plan = argsOf("add_zepp_tasks").plan as { zepp: Record<string, unknown> };
@@ -221,7 +229,13 @@ describe("带步数设置新建刷步任务", () => {
       membership: freeMembership,
     };
     backend.membershipStatus = freeMembership;
-    backend.membershipPlans = [];
+    // 需要可选的套餐才能走到升级页，空列表只会显示暂无套餐。
+    backend.membershipPlans = [{
+      tier: "plus", name: "Plus", subtitle: "个人版", monthly_price_cents: 1990,
+      max_tasks: 15, max_accounts: 30, max_devices: 4, daily_runs: 300, log_retention_days: 30,
+      webhook: true, batch_create: true, support_hours: 12, sort_order: 2,
+      periods: [{ months: 1, price_cents: 1990, first_price_cents: null }],
+    }];
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await mount();
@@ -229,6 +243,7 @@ describe("带步数设置新建刷步任务", () => {
     const create = host.querySelector<HTMLElement>('[role="dialog"][aria-labelledby="task-create-title"]')!;
     const gate = create.querySelector<HTMLElement>(".create-batch-gate")!;
     expect(gate.textContent).not.toContain("可到「云端中心 → 会员」升级");
+    await press(create.querySelector(".create-advanced"), "更多设置");
     await type(input(".create-name input"), "待创建任务");
     const upgradeButton = [...gate.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "升级会员")!;
     expect(upgradeButton).toBeDefined();
@@ -296,6 +311,7 @@ describe("带步数设置新建刷步任务", () => {
     });
     await mount();
     await click("新建任务");
+    await click("自定义");
     await act(async () => { radio("step", "fixed").click(); });
     const fixed = input('input[aria-label="固定步数"]');
     await type(fixed, "200000");
