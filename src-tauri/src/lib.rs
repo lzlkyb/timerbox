@@ -62,6 +62,27 @@ use app_state::AppState;
 /// 展示名，统一从这里取，避免窗口/托盘/通知各写一遍导致不一致。
 pub const APP_NAME: &str = "TimerBox";
 
+/// 系统环境变量 `WEBVIEW2_USER_DATA_FOLDER` 被第三方软件（实测 GameViewer）设置后，
+/// WebView2 会无视应用自己传入的数据目录，强行让所有 WebView2 应用共用同一个文件夹。
+/// 共享的目录里已有别的浏览器进程在用时，TimerBox 会卡在创建主窗口的 WebView2
+/// 初始化上：进程还在、窗口不出现，而日志初始化晚于窗口创建，所以连日志都没有；
+/// 之后重复启动又被这个卡住的进程用单实例锁拦住，表现成「双击打不开」。
+/// 在进程内清掉它，让 Tauri 用 `app_local_data_dir`（`%LOCALAPPDATA%\com.timerbox.app`）。
+#[cfg(target_os = "windows")]
+fn clear_hijacked_webview_env() -> bool {
+    let had = std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some();
+    if had {
+        // SAFETY: 只在 `run()` 最开头调用，此时进程还没有启动任何线程或窗口，
+        // 不存在并发读取环境变量。
+        unsafe { std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER") };
+    }
+    had
+}
+
+#[cfg(target_os = "windows")]
+static WEBVIEW2_ENV_CLEARED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 // macOS 关窗只隐藏。主窗口还在时的系统退出请求包括 ⌘Q。
 fn prevent_exit(quitting: bool, mac: bool, code: Option<i32>, window_alive: bool) -> bool {
     !(quitting || mac && (code.is_some() || window_alive))
@@ -133,6 +154,13 @@ fn run_verify_channel() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 必须在任何 WebView2 窗口创建之前清掉：窗口创建早于 setup 与日志初始化。
+    #[cfg(target_os = "windows")]
+    WEBVIEW2_ENV_CLEARED.store(
+        clear_hijacked_webview_env(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+
     // 诊断入口必须在建窗口之前处理：它要在没有 GUI 的情况下跑完整更新链路并退出。
     // 放在 `Builder` 之后也行，但那会多闪一个窗口、也多一次单实例检查的副作用。
     if diag::verifying_channel() {
@@ -171,6 +199,12 @@ pub fn run() {
             // 日志必须最先初始化：后面每一步（迁移、读配置、自启）都可能要留下证据，
             // 而 release 构建没有控制台，晚一步初始化就等于这几步全部无声。
             logger::init(&data_dir);
+            #[cfg(target_os = "windows")]
+            if WEBVIEW2_ENV_CLEARED.load(std::sync::atomic::Ordering::Relaxed) {
+                log::warn!(
+                    "已忽略系统环境变量 WEBVIEW2_USER_DATA_FOLDER：它会劫持 WebView2 数据目录，导致启动卡在创建窗口"
+                );
+            }
 
             ui_health::init(app);
             // 改名迁移：必须在 config::load 之前，否则读到的是空配置
@@ -708,4 +742,20 @@ fn all_tauri_commands_are_registered_in_invoke_handler() {
 fn tauri_command_scanner_reads_attributes_and_ignores_docs_and_plain_fns() {
     let src = "#[tauri::command]\n#[allow(clippy::too_many_arguments)]\npub async fn foo_bar(a: i32) {}\n\npub fn plain() {}\n/// #[tauri::command]\nfn documented() {}\n";
     assert_eq!(tauri_command_names(src), vec!["foo_bar"]);
+}
+
+/// 系统级 `WEBVIEW2_USER_DATA_FOLDER` 会让窗口创建卡死，而窗口创建早于 setup 与日志
+/// 初始化：清理必须位于 `run()` 最前面、`Builder` 之前，否则出了事连日志都留不下。
+#[test]
+fn startup_clears_hijacked_webview_env_before_building_app() {
+    let src = include_str!("lib.rs");
+    let run_fn = src.find("pub fn run() {").expect("找不到 run 入口");
+    let rest = &src[run_fn..];
+    let clear = rest
+        .find("clear_hijacked_webview_env()")
+        .expect("run() 必须调用 clear_hijacked_webview_env()");
+    let builder = rest
+        .find("let app = tauri::Builder::default()")
+        .expect("找不到 Builder 构建");
+    assert!(clear < builder, "必须在创建应用与窗口之前清理环境变量");
 }
