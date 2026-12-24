@@ -790,7 +790,7 @@ describe("会员中心（云端中心概览）", () => {
     expect(perk?.textContent).toContain("200 次/日");
   });
 
-  it("套餐对比表用「云端 AI 次数」替代人工支持；旧云端没有该字段时整行隐藏", async () => {
+  it("档位卡、摘要条与对比表都展示云端 AI 次数；旧云端没有该字段时全部隐藏", async () => {
     loggedIn();
     backend.membershipPlans = plans();
     backend.membershipStatus = status();
@@ -798,19 +798,37 @@ describe("会员中心（云端中心概览）", () => {
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
     const member = await openPlans();
+    // 档位卡：每张卡直接标 AI 次数
+    const cards = [...member.querySelectorAll<HTMLElement>(".ma-levels button")];
+    expect(cards.map((card) => card.querySelector(".ma-ai")?.textContent)).toEqual([
+      "AI 30 次/日",
+      "AI 80 次/日",
+      "AI 200 次/日",
+    ]);
+    // 摘要条：跟随所选档位
+    const summary = member.querySelector(".ma-summary")!;
+    expect(summary.textContent).toContain("含云端 AI 200 次/日");
+    await selectPlan(member, "starter");
+    expect(summary.textContent).toContain("含云端 AI 80 次/日");
+    await selectPlan(member, "free");
+    expect(summary.textContent).toContain("含云端 AI 30 次/日");
+    // 对比表：云端 AI 行紧跟每日执行，单元格只写数字
     const table = member.querySelector(".ma-compare")!;
     expect(table.textContent).not.toContain("人工支持");
-    const row = [...table.querySelectorAll("tr")].find((tr) => tr.querySelector("td")?.textContent === "云端 AI 次数");
-    expect(row, "对比表应有云端 AI 次数行").toBeDefined();
-    expect([...row!.querySelectorAll("td")].slice(1).map((td) => td.textContent)).toEqual(["30 次/日", "80 次/日", "200 次/日"]);
+    const labels = [...table.querySelectorAll("tbody tr td:first-child")].map((td) => td.textContent);
+    expect(labels.indexOf("云端 AI（次/日）")).toBe(labels.indexOf("每日执行") + 1);
+    const row = [...table.querySelectorAll("tr")].find((tr) => tr.querySelector("td")?.textContent === "云端 AI（次/日）");
+    expect(row, "对比表应有云端 AI 行").toBeDefined();
+    expect([...row!.querySelectorAll("td")].slice(1).map((td) => td.textContent)).toEqual(["30", "80", "200"]);
 
-    // 旧云端：套餐里没有 ai_daily_limit（也还是老的 support_hours 数据）→ 整行不渲染，避免一排「—」
+    // 旧云端：套餐里没有 ai_daily_limit（也还是老的 support_hours 数据）→ 档位卡、摘要条、对比表都不出现
     backend.membershipPlans = plans().map(({ ai_daily_limit: _drop, ...rest }) => ({ ...rest, support_hours: 48 }));
     await openCloud();
     const oldMember = await openPlans();
-    const oldTable = oldMember.querySelector(".ma-compare")!;
-    expect(oldTable.textContent).not.toContain("云端 AI 次数");
-    expect(oldTable.textContent).not.toContain("人工支持");
+    expect(oldMember.querySelector(".ma-ai")).toBeNull();
+    expect(oldMember.querySelector(".ma-summary")!.textContent).not.toContain("云端 AI");
+    expect(oldMember.querySelector(".ma-compare")!.textContent).not.toContain("云端 AI");
+    expect(oldMember.querySelector(".ma-compare")!.textContent).not.toContain("人工支持");
   });
 
   it("额度达到上限：展示恢复时间与处理方式，并可去升级会员", async () => {
@@ -2074,14 +2092,14 @@ describe("会员体验优化", () => {
     await openCloud();
     const member = await openPlans();
     const plansEl = member.querySelector('[aria-label="套餐比较"]')!;
-    // Starter 当前 5 任务 / 10 账号 / 100 次/日；Plus 15 / 30 / 300
+    // Starter 当前 5 任务 / 10 账号 / 100 次/日 / AI 80；Plus 15 / 30 / 300 / AI 200
     const summary = plansEl.querySelector(".ma-summary")!;
     await selectPlan(plansEl, "plus");
-    expect(summary.textContent).toContain("比当前多 10 个任务、20 个账号、每日 200 次");
+    expect(summary.textContent).toContain("比当前多 10 个任务、20 个账号、每日 200 次、AI 120 次/日");
     await selectPlan(plansEl, "starter");
     expect(summary.textContent).not.toContain("比当前");
     await selectPlan(plansEl, "free");
-    expect(summary.textContent).toContain("比当前少 4 个任务、7 个账号、每日 70 次");
+    expect(summary.textContent).toContain("比当前少 4 个任务、7 个账号、每日 70 次、AI 50 次/日");
     await selectPlan(plansEl, "plus");
     await clickIn(plansEl, "季付 · 9.5 折");
     expect(summary.textContent).toContain("约 ¥18.9 / 月");

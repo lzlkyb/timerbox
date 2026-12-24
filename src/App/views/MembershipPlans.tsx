@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, ChevronRight, Info } from "lucide-react";
+import { Bot, Check, ChevronRight, Info } from "lucide-react";
 import type { MembershipPlan, MembershipStatus } from "../../api";
 import {
   tierRank,
@@ -8,6 +8,7 @@ import {
   PERIODS,
   periodOf,
   priceTag,
+  aiQuota,
   firstEligible,
   planDelta,
   yuan,
@@ -28,16 +29,16 @@ const ALL_ROWS = [
   ["云端账号", "max_accounts"],
   ["绑定设备", "max_devices"],
   ["每日执行", "daily_runs"],
+  ["云端 AI（次/日）", "ai_daily_limit"],
   ["日志留存", "log_retention_days"],
   ["Webhook", "webhook"],
   ["批量创建", "batch_create"],
-  ["云端 AI 次数", "ai_daily_limit"],
 ] as const;
 type RowKey = (typeof ALL_ROWS)[number][1];
 function cell(q: MembershipPlan, k: RowKey) {
   const value = q[k];
   if (typeof value === "boolean") return value ? <Check aria-label="支持" /> : "—";
-  if (k === "ai_daily_limit") return value ? value + " 次/日" : "—";
+  if (k === "ai_daily_limit") return value ? String(value) : "—";
   return value + (k === "log_retention_days" ? " 天" : "");
 }
 export default function MembershipPlans({ plans, status, currentTier, initialTier, busyKey, onBuy }: Props) {
@@ -63,8 +64,17 @@ export default function MembershipPlans({ plans, status, currentTier, initialTie
   const promo = !!planTag?.promo;
   const discount = planTag?.discountLabel ?? null;
   const saving = promo && planTag ? planTag.saving : savingVsMonthly(plan, months);
+  const ai = aiQuota(plan);
   const legacy = isLegacyTier(currentTier);
   const lower = tierRank(plan.tier) < tierRank(currentTier);
+  const delta = legacy ? "" : planDelta(plan, current);
+  const tail =
+    amount != null && months > 1 && plan.tier !== "free"
+      ? "约 " + yuan(Math.round(amount / months)) + " / 月"
+      : plan === current
+        ? "到期不自动扣款"
+        : "";
+  const summaryBits = [ai != null ? `含云端 AI ${ai} 次/日` : "", delta, tail].filter(Boolean);
   const disabled =
     !status.membership_enabled ||
     status.suspended ||
@@ -126,7 +136,8 @@ export default function MembershipPlans({ plans, status, currentTier, initialTie
         {ordered.map((q) => {
           const I = emblem(q.tier),
             cents = price(q),
-            tag = tagOf(q);
+            tag = tagOf(q),
+            ai = aiQuota(q);
           return (
             <button
               data-tier={q.tier}
@@ -147,6 +158,12 @@ export default function MembershipPlans({ plans, status, currentTier, initialTie
                   <del aria-label={`原价 ${yuan(tag.regular)}`}>原价 {yuan(tag.regular)}</del>
                 )}
               </span>
+              {ai != null && (
+                <small className="ma-ai" title={`云端 AI 每日 ${ai} 次请求`}>
+                  <Bot aria-hidden="true" />
+                  AI {ai} 次/日
+                </small>
+              )}
             </button>
           );
         })}
@@ -172,14 +189,7 @@ export default function MembershipPlans({ plans, status, currentTier, initialTie
               {promo && discount ? ` · ${discount}` : ""}
             </small>
           )}
-          <span>
-            {!legacy && planDelta(plan, current)}
-            {amount != null && months > 1 && plan.tier !== "free"
-              ? " 约 " + yuan(Math.round(amount / months)) + " / 月"
-              : plan === current
-                ? "到期不自动扣款"
-                : ""}
-          </span>
+          <span>{summaryBits.join(" · ")}</span>
         </div>
         <button className="ma-main" disabled={disabled} onClick={() => onBuy(plan, months)}>
           {action}

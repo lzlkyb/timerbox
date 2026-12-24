@@ -405,8 +405,14 @@ export function savingVsMonthly(plan: MembershipPlan, months: number): number {
   return Math.max(0, plan.monthly_price_cents * months - p.price_cents);
 }
 
+/** 档位的云端 AI 每日次数；旧服务端缺字段或为 0 时返回 null，表示不展示。 */
+export function aiQuota(plan: MembershipPlan | undefined): number | null {
+  const n = plan?.ai_daily_limit ?? 0;
+  return n > 0 ? n : null;
+}
+
 /**
- * 套餐卡上的「比当前」差异文案：按云端任务 / 云端账号 / 每日执行三项对比当前档位。
+ * 套餐卡上的「比当前」差异文案：按云端任务 / 云端账号 / 每日执行 / 云端 AI 次数对比当前档位。
  * 各项都不低于当前时写「多」，都不高于时写「少」，互有增减时用带正负号的逐项对比。
  */
 export function planDelta(plan: MembershipPlan, current: MembershipPlan | undefined): string {
@@ -414,18 +420,24 @@ export function planDelta(plan: MembershipPlan, current: MembershipPlan | undefi
   const tasks = plan.max_tasks - current.max_tasks;
   const accounts = plan.max_accounts - current.max_accounts;
   const runs = plan.daily_runs - current.daily_runs;
-  if (tasks === 0 && accounts === 0 && runs === 0) return "";
+  // 旧云端缺字段时两档都为 0，不比较 AI；只有两端都有正数才纳入差值
+  const planAi = plan.ai_daily_limit ?? 0;
+  const currentAi = current.ai_daily_limit ?? 0;
+  const ai = planAi > 0 && currentAi > 0 ? planAi - currentAi : 0;
+  if (tasks === 0 && accounts === 0 && runs === 0 && ai === 0) return "";
   const parts = [
     tasks !== 0 ? `${Math.abs(tasks)} 个任务` : null,
     accounts !== 0 ? `${Math.abs(accounts)} 个账号` : null,
     runs !== 0 ? `每日 ${Math.abs(runs)} 次` : null,
+    ai !== 0 ? `AI ${Math.abs(ai)} 次/日` : null,
   ].filter(Boolean) as string[];
-  if (tasks >= 0 && accounts >= 0 && runs >= 0) return `比当前多 ${parts.join("、")}`;
-  if (tasks <= 0 && accounts <= 0 && runs <= 0) return `比当前少 ${parts.join("、")}`;
+  if (tasks >= 0 && accounts >= 0 && runs >= 0 && ai >= 0) return `比当前多 ${parts.join("、")}`;
+  if (tasks <= 0 && accounts <= 0 && runs <= 0 && ai <= 0) return `比当前少 ${parts.join("、")}`;
   const signed = [
     tasks !== 0 ? `任务 ${tasks > 0 ? "+" : ""}${tasks}` : null,
     accounts !== 0 ? `账号 ${accounts > 0 ? "+" : ""}${accounts}` : null,
     runs !== 0 ? `每日 ${runs > 0 ? "+" : ""}${runs}` : null,
+    ai !== 0 ? `AI ${ai > 0 ? "+" : ""}${ai} 次/日` : null,
   ].filter(Boolean) as string[];
   return `比当前 ${signed.join("、")}`;
 }

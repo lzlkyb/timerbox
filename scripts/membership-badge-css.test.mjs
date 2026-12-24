@@ -86,3 +86,18 @@ test("首购原价划线在套餐卡与摘要条都有样式，窄窗与矮窗�
     /\.ma-price del,\s*\.ma-summary del \{[^}]*font-size: 11px;/,
   );
 });
+
+test("云端 AI 次数标签在档位卡有样式，窄窗与矮窗收紧字号且不换行", () => {
+  assert.match(
+    membershipCenterCss,
+    /\.ma-ai \{[^}]*display: inline-flex;[^}]*white-space: nowrap;/,
+  );
+  assert.match(
+    blockAfter(membershipCenterCss, "@container member (max-width:670px) {"),
+    /\.ma-ai \{[^}]*font-size: 10px;/,
+  );
+  assert.match(
+    blockAfter(membershipCenterCss, "@media (max-height: 730px) {"),
+    /\.ma-ai \{[^}]*font-size: 10px;/,
+  );
+});

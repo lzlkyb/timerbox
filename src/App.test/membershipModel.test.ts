@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MembershipPlan } from "../api";
-import { discountLabel, priceTag } from "../App/views/membershipModel";
+import { aiQuota, discountLabel, planDelta, priceTag } from "../App/views/membershipModel";
 
 function plan(periods: MembershipPlan["periods"]): MembershipPlan {
   return {
@@ -95,5 +95,45 @@ describe("discountLabel 折扣文案", () => {
   it("非法金额返回 null", () => {
     expect(discountLabel(0, 1000)).toBeNull();
     expect(discountLabel(100, 0)).toBeNull();
+  });
+});
+
+describe("aiQuota 云端 AI 每日次数", () => {
+  it("正数返回次数；缺省、0 与未定义套餐返回 null", () => {
+    expect(aiQuota(plan([]))).toBe(200);
+    expect(aiQuota({ ...plan([]), ai_daily_limit: 0 })).toBeNull();
+    expect(aiQuota({ ...plan([]), ai_daily_limit: undefined })).toBeNull();
+    expect(aiQuota(undefined)).toBeNull();
+  });
+});
+
+describe("planDelta 纳入云端 AI 差值", () => {
+  const starter: MembershipPlan = {
+    ...plan([]),
+    tier: "starter",
+    name: "Starter",
+    max_tasks: 5,
+    max_accounts: 10,
+    daily_runs: 100,
+    ai_daily_limit: 80,
+  };
+
+  it("全面升级：AI 次数并入多出来的项", () => {
+    expect(planDelta(plus, starter)).toBe("比当前多 10 个任务、20 个账号、每日 200 次、AI 120 次/日");
+  });
+
+  it("全面降级：AI 次数并入少掉的项", () => {
+    expect(planDelta(starter, plus)).toBe("比当前少 10 个任务、20 个账号、每日 200 次、AI 120 次/日");
+  });
+
+  it("只有 AI 次数不同也给出差值", () => {
+    const more = { ...plus, tier: "pro", name: "Pro", ai_daily_limit: 400 };
+    expect(planDelta(more, plus)).toBe("比当前多 AI 200 次/日");
+  });
+
+  it("旧云端缺少 AI 字段时不比较 AI", () => {
+    const oldPlus = { ...plus, ai_daily_limit: undefined };
+    const oldStarter = { ...starter, ai_daily_limit: undefined };
+    expect(planDelta(oldPlus, oldStarter)).toBe("比当前多 10 个任务、20 个账号、每日 200 次");
   });
 });
