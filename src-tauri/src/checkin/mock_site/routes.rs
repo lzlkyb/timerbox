@@ -43,7 +43,15 @@ pub(super) fn handle(state: &Arc<Mutex<MockState>>, req: &Request) -> Option<Res
                 return json(401, r#"{"success":false}"#, Vec::new());
             }
             let mut items = Vec::new();
-            if s.checked_in_today() && !s.hide_reward {
+            let reward_visible = s.checked_in_today()
+                && !s.hide_reward
+                && if s.reward_lag_left > 0 {
+                    s.reward_lag_left -= 1;
+                    false
+                } else {
+                    true
+                };
+            if reward_visible {
                 items.push(serde_json::json!({"user_id":ACCOUNT_ID,"type":4,"created_at":chrono::Utc::now().timestamp(),"content":"每日签到成功，增加额度 $8.00 额度"}));
             }
             json(

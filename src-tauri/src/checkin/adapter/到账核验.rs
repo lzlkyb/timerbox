@@ -1,6 +1,27 @@
 use super::*;
 use crate::daily::agent::{self, Evidence};
 
+/// 登录回调后流水落账有秒级延迟（2026-12-24 实测今日签到流水比登录回执晚约 2 秒）。
+/// 只读一次会把已到账误判成「待确认」并锁死当天，因此未拿到 Paid 时按此间隔退避重读。
+/// 测试里缩短间隔，避免拖慢套件。
+#[cfg(not(test))]
+const LEDGER_RETRY_MS: [u64; 4] = [800, 1_200, 1_800, 2_400];
+#[cfg(test)]
+const LEDGER_RETRY_MS: [u64; 4] = [1, 1, 1, 1];
+
+/// 首次读取后，只要还没拿到 [`Evidence::Paid`] 就按 `retries` 退避重读。
+fn evidence_with_retry(mut read_once: impl FnMut() -> Evidence, retries: &[u64]) -> Evidence {
+    let mut result = read_once();
+    for delay in retries {
+        if matches!(result, Evidence::Paid { .. }) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(*delay));
+        result = read_once();
+    }
+    result
+}
+
 pub(super) fn read(
     flow: &mut Flow,
     session: &str,
@@ -17,7 +38,8 @@ pub(super) fn read(
 }
 
 pub(crate) fn binding_evidence(flow: &mut Flow, session: &str, uid: &str) -> CheckinOutcome {
-    match read(flow, session, uid, &mut Default::default()) {
+    let mut balance = crate::readings::BalanceReading::default();
+    match evidence_with_retry(|| read(flow, session, uid, &mut balance), &LEDGER_RETRY_MS) {
         Evidence::Paid { usd, .. } => CheckinOutcome::AlreadyCheckedIn {
             evidence: format!("今日签到到账 USD {usd:.2}，已核实流水"),
         },
@@ -73,8 +95,10 @@ pub(super) fn after_login(
         SelfProbe::Unsure(_) => true,
     };
     if can_audit
-        && let Evidence::Paid { at, .. } =
-            read(flow, main, &input.conn.account_id, &mut obs.balance)
+        && let Evidence::Paid { at, .. } = evidence_with_retry(
+            || read(flow, main, &input.conn.account_id, &mut obs.balance),
+            &LEDGER_RETRY_MS,
+        )
     {
         return RunStep::Done(if at >= started {
             CheckinOutcome::CheckedIn {
@@ -118,5 +142,72 @@ pub(super) fn preview(browser: &mut Browser, input: &RunInput) -> StatusVerdict 
         }
         SelfProbe::Unsure(_) => unavailable("读取站点账号失败，请稍后重试", false),
         _ => unavailable("当前账号与授权不符或已过期，请重新授权", true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ledger_evidence_retries_until_paid() {
+        // 2026-12-24 实测：登录回调后第一次读流水为空，约 2 秒后流水才落账。
+        let mut calls = 0;
+        let result = evidence_with_retry(
+            || {
+                calls += 1;
+                if calls < 2 {
+                    Evidence::Missing
+                } else {
+                    Evidence::Paid { at: 100, usd: 25.0 }
+                }
+            },
+            &[0, 0, 0, 0],
+        );
+        assert_eq!(result, Evidence::Paid { at: 100, usd: 25.0 });
+        assert_eq!(calls, 2, "拿到到账后应立即停止重读");
+    }
+
+    #[test]
+    fn ledger_evidence_retries_unknown_and_skips_retry_when_paid_first() {
+        let mut calls = 0;
+        let paid = evidence_with_retry(
+            || {
+                calls += 1;
+                Evidence::Paid { at: 1, usd: 1.0 }
+            },
+            &[0, 0],
+        );
+        assert!(matches!(paid, Evidence::Paid { .. }));
+        assert_eq!(calls, 1, "首次即到账不应多读");
+
+        let mut calls = 0;
+        let result = evidence_with_retry(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Evidence::Unknown
+                } else {
+                    Evidence::Paid { at: 2, usd: 2.0 }
+                }
+            },
+            &[0, 0],
+        );
+        assert!(matches!(result, Evidence::Paid { .. }));
+        assert_eq!(calls, 2, "接口暂时失败也应重读");
+    }
+
+    #[test]
+    fn ledger_evidence_gives_up_after_all_retries() {
+        let mut calls = 0;
+        let result = evidence_with_retry(
+            || {
+                calls += 1;
+                Evidence::Missing
+            },
+            &[0, 0, 0, 0],
+        );
+        assert_eq!(result, Evidence::Missing);
+        assert_eq!(calls, 5, "首次读取 + 4 次重读");
     }
 }

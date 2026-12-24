@@ -54,6 +54,9 @@ pub struct MockState {
     pub auto_login_provider: bool,
     pub ignore_first_click: bool,
     pub hide_reward: bool,
+    /// 登录签到成功后的前 N 次 `/api/log/self` 读不到今日流水，模拟落账延迟。
+    /// 0 表示立即可见。
+    pub reward_lag_reads: u32,
     /// `/api/user/self` 返回 200 + HTML 挑战页（模拟阿里云 WAF 拦截）：
     /// 只拦这一条，`/api/log/self` 等其余接口照常，像真实的 AgentRouter 一样。
     pub waf_self: bool,
@@ -95,6 +98,8 @@ pub struct MockState {
     /// 有效的站点会话。测试可以直接清空它来模拟站点让会话失效。
     pub sessions: HashSet<String>,
     checked_day: Option<u32>,
+    /// 还剩几次 `/api/log/self` 请求看不到今日奖励（模拟流水落账延迟）。
+    reward_lag_left: u32,
 }
 
 impl MockState {
@@ -112,6 +117,7 @@ impl MockState {
         let grant = self.checked_day != Some(self.day);
         if grant {
             self.checked_day = Some(self.day);
+            self.reward_lag_left = self.reward_lag_reads;
         }
         let sid = format!("sess-{}", uuid::Uuid::new_v4().simple());
         self.sessions.insert(sid.clone());

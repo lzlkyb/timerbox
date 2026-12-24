@@ -114,6 +114,13 @@ const MODELSCOPE_CLAIM: &str = crate::modelscope::LOGIN_INFO;
 const MODELSCOPE_LEDGER_RETRY_MS: [u64; 4] = [800, 1_200, 1_800, 2_400];
 #[cfg(test)]
 const MODELSCOPE_LEDGER_RETRY_MS: [u64; 4] = [10, 10, 10, 10];
+/// 领取请求发出后回查签到状态的重试间隔（毫秒）。领取回执成功不代表状态立刻可见，
+/// 首次复查不是已签到时短退避重查，避免把「状态延迟」误判成「领取未生效」。
+/// 单测缩短间隔以免拖慢套件。
+#[cfg(not(test))]
+const CLAIM_STATUS_RETRY_MS: [u64; 3] = [600, 1_200, 1_800];
+#[cfg(test)]
+const CLAIM_STATUS_RETRY_MS: [u64; 3] = [5, 5, 5];
 const STATUS: &str = "/v2/billing/meter/checkin-activity-status";
 const CLAIM: &str = "/v2/billing/meter/daily-checkin";
 /// WorkBuddy 积分余额。注意路径**不带 `/v2`**（带 `/v2` 会 404），与签到接口不同；
@@ -222,6 +229,23 @@ impl State {
             Self::Unknown => "无法确认今日状态，未提交",
         }
     }
+}
+
+/// 领取请求的结果分类。
+///
+/// 旧实现只返回 `Option`：领取接口的 HTTP 状态与业务码被静默丢弃，复查不是已签到
+/// 就一律记「待核实」并锁死当天，连「领取明确没生效」也无法重试。这里把
+/// 「确定没生效」「结果不明」「授权失效」分开，调用方据此决定是否允许重试。
+#[derive(Debug)]
+pub enum SubmitOutcome {
+    /// 复查确认今日已签到（附领取回执）。
+    Done(BalanceReading),
+    /// 复查明确仍是可领取：领取请求没有生效，可以安全重试。
+    NotClaimed { detail: String },
+    /// 领取请求已发出，但复查失败/状态未知：结果不明，不能重复提交。
+    Uncertain { detail: String },
+    /// 授权失效，需要重新登录。
+    Auth { detail: String },
 }
 
 fn flag(v: &Value) -> Option<bool> {
@@ -506,21 +530,73 @@ impl Api {
         }
     }
     // 调用方必须先持久登记。即使写请求断线，也只回查，不重新发一次。
-    pub async fn submit_once(&self, day: &str) -> Option<BalanceReading> {
+    pub async fn submit_once(&self, day: &str) -> SubmitOutcome {
         if self.site.is_agent() || today() != day {
-            return None;
+            return SubmitOutcome::Uncertain {
+                detail: "签到日期已变化，未提交".into(),
+            };
         }
         if self.site == Site::Modelscope {
-            return self.modelscope_submit(day).await;
+            return match self.modelscope_submit(day).await {
+                Some(reading) => SubmitOutcome::Done(reading),
+                None => SubmitOutcome::Uncertain {
+                    detail: "领取结果待核实，今天不重复提交".into(),
+                },
+            };
         }
         let mut reading = BalanceReading::default();
-        if let Ok(response) = self.send(true).await
-            && response.status().is_success()
-            && let Ok(body) = response.json::<Value>().await
-        {
-            reading = receipt(self.site, &body);
+        let claim_note = match self.send(true).await {
+            Ok(response) => {
+                let status = response.status();
+                let code = status.as_u16();
+                if status.is_success() {
+                    match response.json::<Value>().await {
+                        Ok(body) => {
+                            reading = receipt(self.site, &body);
+                            claim_summary(code, &body)
+                        }
+                        Err(e) => format!("领取接口 HTTP {code}，响应解析失败: {e}"),
+                    }
+                } else {
+                    let snippet = clean_snippet(&response.text().await.unwrap_or_default());
+                    if snippet.is_empty() {
+                        format!("领取接口 HTTP {code}")
+                    } else {
+                        format!("领取接口 HTTP {code}，响应: {snippet}")
+                    }
+                }
+            }
+            Err(e) => format!("领取接口请求失败: {e}"),
+        };
+        // 领取回执与状态可见之间可能有时差，短退避复查几次再下结论。
+        let mut state = self.status().await;
+        for delay in CLAIM_STATUS_RETRY_MS {
+            if matches!(state, State::Signed | State::Auth) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            state = self.status().await;
         }
-        (self.status().await == State::Signed && today() == day).then_some(reading)
+        if today() != day {
+            return SubmitOutcome::Uncertain {
+                detail: format!("{claim_note}；签到日期已变化，未确认领取结果"),
+            };
+        }
+        match state {
+            State::Signed => SubmitOutcome::Done(reading),
+            State::Ready => SubmitOutcome::NotClaimed {
+                detail: format!("{claim_note}；复查仍为未签到，稍后重试"),
+            },
+            State::Inactive => SubmitOutcome::NotClaimed {
+                detail: format!("{claim_note}；签到活动未开放"),
+            },
+            State::Auth => SubmitOutcome::Auth {
+                detail: format!("{claim_note}；{}", State::Auth.detail()),
+            },
+            State::Retry | State::Unknown => SubmitOutcome::Uncertain {
+                detail: format!("{claim_note}；{}，今天不重复提交", state.detail()),
+            },
+        }
     }
 
     /// 魔搭签到：claim 响应只有身份信息，到账金额与结论都以魔粒账单为准。
@@ -708,6 +784,43 @@ fn parse_credits_remaining(body: &Value) -> Option<f64> {
     Some((limit - used).max(0.0))
 }
 
+/// 领取接口回执摘要：只保留 HTTP 状态、业务码与消息，便于定位失败原因；
+/// 不记录令牌或整段响应原文。
+fn claim_summary(status: u16, body: &Value) -> String {
+    let code = body
+        .get("code")
+        .or_else(|| body.pointer("/base_resp/status_code"));
+    let message = body
+        .get("message")
+        .or_else(|| body.get("msg"))
+        .or_else(|| body.pointer("/base_resp/status_msg"))
+        .and_then(Value::as_str)
+        .map(clean_snippet)
+        .filter(|m| !m.is_empty());
+    match (code, message) {
+        (Some(code), Some(message)) => {
+            format!("领取接口 HTTP {status}，code={code}，message={message}")
+        }
+        (Some(code), None) => format!("领取接口 HTTP {status}，code={code}"),
+        (None, Some(message)) => format!("领取接口 HTTP {status}，message={message}"),
+        (None, None) => format!("领取接口 HTTP {status}"),
+    }
+}
+
+/// 去掉控制字符并截断到 120 字，避免把整页 HTML 或换行塞进运行详情。
+fn clean_snippet(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    let mut out: String = trimmed.chars().take(120).collect();
+    if trimmed.chars().count() > 120 {
+        out.push('…');
+    }
+    out
+}
+
 // 状态接口中的 amount 是活动配置，不能据此判定本次领取数额。
 fn receipt(site: Site, body: &Value) -> BalanceReading {
     let mut result = BalanceReading::default();
@@ -803,11 +916,18 @@ fn minimax_state(body: &Value) -> State {
 mod tests {
     use super::*;
     use axum::http::{HeaderMap, StatusCode};
-    use axum::routing::get;
+    use axum::routing::{get, post};
     use axum::{Json, Router};
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+
+    async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (origin, server)
+    }
 
     /// 守卫：WorkBuddy 的 uid 是 UUID，不是数字。
     ///
@@ -1130,7 +1250,9 @@ mod tests {
         );
 
         // claim：打 login/info 触发；第一次账单为空，重读确认到账并记金额
-        let reading = api.submit_once(&day).await.expect("应确认到账");
+        let SubmitOutcome::Done(reading) = api.submit_once(&day).await else {
+            panic!("应确认到账");
+        };
         assert_eq!(
             reading.reward.as_ref().unwrap().amount.as_f64(),
             Some(200.0)
@@ -1157,6 +1279,138 @@ mod tests {
         // 403 风控：状态判 Retry，不是 Auth（不能提示用户换令牌）
         risk.store(true, Ordering::SeqCst);
         assert_eq!(api.status().await, State::Retry);
+        server.abort();
+    }
+
+    /// 真 HTTP 守卫：领取接口的结果必须分开归类。
+    ///
+    /// 背景：2026-12-24 WorkBuddy 国际版领取耗时 12.7 秒后只记「结果待核实」并锁死当天，
+    /// 领取接口的 HTTP 状态与业务码被静默丢弃，事后无法判断是失败还是延迟。
+    #[tokio::test]
+    async fn workbuddy_claim_delay_is_retried_until_signed() {
+        let day = today();
+        let claimed = Arc::new(AtomicBool::new(false));
+        let lag = Arc::new(AtomicUsize::new(0));
+        let status_calls = Arc::new(AtomicUsize::new(0));
+        let (c1, l1, s1) = (claimed.clone(), lag.clone(), status_calls.clone());
+        let status = post(move |headers: HeaderMap| {
+            let (c, l, s) = (c1.clone(), l1.clone(), s1.clone());
+            async move {
+                assert_eq!(headers["x-domain"].to_str().unwrap(), "www.workbuddy.ai");
+                assert_eq!(headers["x-user-id"].to_str().unwrap(), "27");
+                s.fetch_add(1, Ordering::SeqCst);
+                let signed = c.load(Ordering::SeqCst) && {
+                    let left = l.load(Ordering::SeqCst);
+                    if left > 0 {
+                        l.store(left - 1, Ordering::SeqCst);
+                        false
+                    } else {
+                        true
+                    }
+                };
+                Json(json!({"code":0,"data":{"active":true,"today_checked_in":signed}}))
+            }
+        });
+        let (c2, l2) = (claimed.clone(), lag.clone());
+        let claim = post(move || {
+            let (c, l) = (c2.clone(), l2.clone());
+            async move {
+                c.store(true, Ordering::SeqCst);
+                // 领取成功，但状态晚一拍才可见
+                l.store(1, Ordering::SeqCst);
+                Json(json!({"code":0,"data":{"credit":75}}))
+            }
+        });
+        let app = Router::new()
+            .route("/v2/billing/meter/checkin-activity-status", status)
+            .route("/v2/billing/meter/daily-checkin", claim);
+        let (origin, server) = serve(app).await;
+
+        let api = Api::mock(Site::WorkbuddyAi, "wb-token", &origin);
+        let SubmitOutcome::Done(reading) = api.submit_once(&day).await else {
+            panic!("状态延迟一拍也应重查确认到账");
+        };
+        let reward = reading.reward.expect("应记到 75 积分");
+        assert_eq!(reward.amount.as_f64(), Some(75.0));
+        assert_eq!(reward.unit, Unit::Credit);
+        assert_eq!(
+            status_calls.load(Ordering::SeqCst),
+            2,
+            "首次复查未签 + 一次重查"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn workbuddy_claim_not_effective_is_not_claimed_with_code() {
+        let day = today();
+        let status_calls = Arc::new(AtomicUsize::new(0));
+        let s = status_calls.clone();
+        let status = post(move || {
+            let s = s.clone();
+            async move {
+                s.fetch_add(1, Ordering::SeqCst);
+                Json(json!({"code":0,"data":{"active":true,"today_checked_in":false}}))
+            }
+        });
+        let claim = post(|| async { Json(json!({"code":12345,"message":"今日领取失败"})) });
+        let app = Router::new()
+            .route("/v2/billing/meter/checkin-activity-status", status)
+            .route("/v2/billing/meter/daily-checkin", claim);
+        let (origin, server) = serve(app).await;
+
+        let api = Api::mock(Site::WorkbuddyAi, "wb-token", &origin);
+        let SubmitOutcome::NotClaimed { detail } = api.submit_once(&day).await else {
+            panic!("复查仍可领取应归为未生效，可重试");
+        };
+        assert!(detail.contains("HTTP 200"), "{detail}");
+        assert!(detail.contains("code=12345"), "{detail}");
+        assert!(detail.contains("今日领取失败"), "{detail}");
+        assert_eq!(status_calls.load(Ordering::SeqCst), 4, "首次 + 3 次重查");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn workbuddy_claim_unknown_status_stays_uncertain() {
+        let day = today();
+        let claim = post(|| async { Json(json!({"code":0,"data":{"credit":75}})) });
+        let status =
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"code":500}))) });
+        let app = Router::new()
+            .route("/v2/billing/meter/checkin-activity-status", status)
+            .route("/v2/billing/meter/daily-checkin", claim);
+        let (origin, server) = serve(app).await;
+
+        let api = Api::mock(Site::WorkbuddyAi, "wb-token", &origin);
+        let SubmitOutcome::Uncertain { detail } = api.submit_once(&day).await else {
+            panic!("复查读不到状态应归为结果不明");
+        };
+        assert!(detail.contains("HTTP 200"), "{detail}");
+        assert!(detail.contains("今天不重复提交"), "{detail}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn workbuddy_claim_auth_failure_is_reported() {
+        let day = today();
+        let claim = post(|| async {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"code":401,"message":"unauthorized"})),
+            )
+        });
+        let status = post(|| async { (StatusCode::UNAUTHORIZED, Json(json!({"code":401}))) });
+        let app = Router::new()
+            .route("/v2/billing/meter/checkin-activity-status", status)
+            .route("/v2/billing/meter/daily-checkin", claim);
+        let (origin, server) = serve(app).await;
+
+        let api = Api::mock(Site::WorkbuddyAi, "wb-token", &origin);
+        let SubmitOutcome::Auth { detail } = api.submit_once(&day).await else {
+            panic!("授权失效应单独归类");
+        };
+        assert!(detail.contains("HTTP 401"), "{detail}");
+        assert!(detail.contains("授权不可用"), "{detail}");
         server.abort();
     }
 

@@ -540,18 +540,32 @@ pub(super) async fn run_daily(
     // 「今天已签」「上一笔还在飞」都说成结果不明。
     match ledger::begin(pool, tenant, &key).await? {
         Slot::Fresh => {
-            if let Some(mut reading) = api.submit_once(day).await {
-                ledger::settle(pool, tenant, &key).await?;
-                api.capture_credits(&mut reading).await;
-                return Ok(Verdict::Done {
-                    detail: State::Signed.detail().into(),
-                    balance: Some(serde_json::json!({"balance":reading})),
-                });
+            match api.submit_once(day).await {
+                daily::SubmitOutcome::Done(mut reading) => {
+                    ledger::settle(pool, tenant, &key).await?;
+                    api.capture_credits(&mut reading).await;
+                    Ok(Verdict::Done {
+                        detail: State::Signed.detail().into(),
+                        balance: Some(serde_json::json!({"balance":reading})),
+                    })
+                }
+                // 领取明确没生效：撤销登记，让下次触发（10 分钟后）可以重试。
+                daily::SubmitOutcome::NotClaimed { detail } => {
+                    ledger::abort(pool, tenant, &key).await?;
+                    tracing::warn!("签到领取未生效: {detail}");
+                    Ok(Verdict::Retry { after: 600, detail })
+                }
+                daily::SubmitOutcome::Auth { detail } => {
+                    ledger::abort(pool, tenant, &key).await?;
+                    tracing::warn!("签到领取授权失效: {detail}");
+                    Ok(Verdict::NeedsAuth { detail })
+                }
+                daily::SubmitOutcome::Uncertain { detail } => {
+                    ledger::mark_uncertain(pool, tenant, &key).await?;
+                    tracing::warn!("签到领取结果待核实: {detail}");
+                    Ok(Verdict::Uncertain { detail })
+                }
             }
-            ledger::mark_uncertain(pool, tenant, &key).await?;
-            Ok(Verdict::Uncertain {
-                detail: "领取结果待核实，今天不重复提交".into(),
-            })
         }
         Slot::Done => {
             let mut reading = crate::readings::BalanceReading::default();

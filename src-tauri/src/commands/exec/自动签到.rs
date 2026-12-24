@@ -984,14 +984,48 @@ async fn execute_daily(
             Err(_) => uncertain(),
         };
     }
-    if let Some(mut reading) = api.submit_once(day).await {
-        api.capture_credits(&mut reading).await;
-        *balance = reading;
-        CheckinOutcome::CheckedIn {
-            receipt: State::Signed.detail().into(),
+    match api.submit_once(day).await {
+        daily::SubmitOutcome::Done(mut reading) => {
+            api.capture_credits(&mut reading).await;
+            *balance = reading;
+            CheckinOutcome::CheckedIn {
+                receipt: State::Signed.detail().into(),
+            }
         }
-    } else {
-        uncertain()
+        // 领取明确没生效：清掉当日登记，让调度器/手动重跑能再试一次。
+        // 下次执行先查状态，若其实已到账会走 AlreadyCheckedIn，不会重复提交。
+        daily::SubmitOutcome::NotClaimed { detail } => {
+            log::warn!("签到领取未生效: {detail}");
+            if clear_marker(&marker) {
+                CheckinOutcome::Retryable { detail }
+            } else {
+                uncertain()
+            }
+        }
+        // 授权失效：同样清掉登记，重新授权后可以再跑；已到账的情况由下次状态查询兜底。
+        daily::SubmitOutcome::Auth { detail } => {
+            log::warn!("签到领取授权失效: {detail}");
+            if clear_marker(&marker) {
+                CheckinOutcome::NeedsAuth { reason: detail }
+            } else {
+                uncertain()
+            }
+        }
+        daily::SubmitOutcome::Uncertain { detail } => {
+            log::warn!("签到领取结果待核实: {detail}");
+            CheckinOutcome::NeedsVerification { detail }
+        }
+    }
+}
+/// 删除当日签到登记。返回 false 表示登记还在（删除失败），调用方必须按「待核实」处理。
+fn clear_marker(marker: &std::path::Path) -> bool {
+    match std::fs::remove_file(marker) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            log::warn!("清除签到登记失败: {e}");
+            false
+        }
     }
 }
 pub(crate) fn daily_marker(dir: &std::path::Path, id: &str) -> std::path::PathBuf {
@@ -1147,8 +1181,9 @@ mod tests {
             let origin = format!("http://{}", socket.local_addr().unwrap());
             let server = std::thread::spawn(move || {
                 let mut writes = Vec::new();
-                // WorkBuddy 已签后会额外读一次积分余额，连接总数从 8 变成 10；星驰不变。
-                let connections = if site.is_workbuddy() { 10 } else { 8 };
+                // 领取后状态仍是未签到会短退避重查 3 次（共 4 次状态查询），
+                // 第二次领取（"second"）重试两次，WorkBuddy 还要读积分余额。
+                let connections = if site.is_workbuddy() { 18 } else { 16 };
                 for _ in 0..connections {
                     let (mut stream, _) = socket.accept().unwrap();
                     let mut buf = [0; 4096];
@@ -1202,9 +1237,11 @@ mod tests {
             });
             for (token, expected) in [
                 ("first", "签到成功"),
-                ("second", "结果待核实"),
+                // 领取接口回执成功但复查仍是可领取：确定没生效，清登记并允许重试，
+                // 不能再记成「待核实」把当天锁死。
+                ("second", "失败，稍后重试"),
                 ("first", "已签到"),
-                ("second", "结果待核实"),
+                ("second", "失败，稍后重试"),
             ] {
                 let api = Api::mock(site, token, &origin);
                 let id = format!("{}-{token}", site.id());
@@ -1219,9 +1256,15 @@ mod tests {
                         "已签也应读到积分余额"
                     );
                 }
+                if expected == "失败，稍后重试" {
+                    assert!(
+                        !daily_marker(&dir, &id).exists(),
+                        "明确未生效必须清掉当日登记，下一次才能重试"
+                    );
+                }
                 assert_eq!(outcome.label(), expected);
             }
-            assert_eq!(server.join().unwrap(), [true, false]);
+            assert_eq!(server.join().unwrap(), [true, false, false]);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }

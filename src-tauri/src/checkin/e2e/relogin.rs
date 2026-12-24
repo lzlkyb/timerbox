@@ -63,6 +63,36 @@ fn agentrouter_recovers_one_idle_click_and_requires_matching_rewards() {
     assert_eq!(st(&sb.site).logins, 3);
 }
 
+/// 登录回调后流水落账晚于回执（真实站点实测晚约 2 秒）：只读一次会误判待确认。
+/// 重读后确认到账应记「签到成功」，不能把当天锁死。
+#[test]
+fn agentrouter_ledger_lag_after_login_still_confirms() {
+    if !guard() {
+        return;
+    }
+    let sb = sandbox_with(Kind::Relogin, vec![], |t| {
+        t.id = "mock.agentrouter".into();
+        t.methods.push(
+            template::find("agentrouter.daily-login")
+                .unwrap()
+                .method("site")
+                .unwrap()
+                .clone(),
+        );
+    });
+    let conn = bound(&sb, "github");
+    next_day(&sb, &conn);
+    // 登录成功后的第一次流水查询看不到今日记录，第二次才可见。
+    st(&sb.site).reward_lag_reads = 1;
+    let r = run(&sb, &conn, "定时");
+    assert!(
+        matches!(r.outcome, CheckinOutcome::CheckedIn { .. }),
+        "流水晚一拍也应重读确认，得到 {}",
+        r.outcome.message()
+    );
+    assert_eq!(r.balance.today_usd.unwrap().as_f64(), Some(8.0));
+}
+
 /// `/api/user/self` 被 WAF 挡成 200 + HTML 滑块页时（真实 AgentRouter 的现状）：
 /// 身份改从页面 localStorage.user 核对，到账仍只认 `/api/log/self` 流水。
 /// 已登录时要先退出再重登；已到账的不能再被写成「待确认」。

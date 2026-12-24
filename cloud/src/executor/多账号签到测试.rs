@@ -172,7 +172,8 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
                 .await
                 .unwrap()
                 .len(),
-            9 - usize::from(delay_second)
+            // 两个 pending 账号领取后复查仍是可领取：归为「未生效」重排重试，不写运行记录。
+            7 - usize::from(delay_second)
         );
         sqlx::query("UPDATE cloud_jobs SET run_at=0 WHERE status='queued' AND task_local_id IN ('audit-2','audit-3')")
             .execute(&pool)
@@ -210,6 +211,12 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
             "done"
         } else if job.task_local_id.ends_with("expired") || job.task_local_id == "audit-4" {
             "needs_auth"
+        } else if job.task_local_id.ends_with("pending") {
+            // 领取明确没生效（复查仍是可领取）：撤销登记并排 10 分钟后重试，不记「待核实」
+            assert_eq!(job.attempts, 1);
+            assert_eq!(job.run_at - job.updated_at, 600);
+            assert!(job.detail.contains("复查仍为未签到"), "{}", job.detail);
+            "queued"
         } else {
             "uncertain"
         };
@@ -218,7 +225,7 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
     let rows = device::runs_since(&pool, tenant, dev.device_id, 0, 20)
         .await
         .unwrap();
-    assert_eq!(rows.len(), 10);
+    assert_eq!(rows.len(), 8);
     for row in rows {
         if matches!(row.task_local_id.as_str(), "audit-1" | "audit-2") {
             let uid = if row.task_local_id == "audit-1" { 1 } else { 2 };
@@ -276,7 +283,8 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
         .unwrap();
     assert_eq!(tick(&pool, &keys, &cfg).await.unwrap(), 8);
     assert_eq!(tick(&pool, &keys, &cfg).await.unwrap(), 2);
-    assert_eq!(writes.lock().unwrap().len(), 4);
+    // 两个 pending 账号上次已撤销登记，重新触发会再领一次（共 4 + 2 次领取请求）
+    assert_eq!(writes.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]
