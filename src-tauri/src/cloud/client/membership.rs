@@ -18,6 +18,11 @@ pub struct Entitlements {
     pub log_retention_days: i64,
     pub webhook: bool,
     pub batch_create: bool,
+    /// 官方云端 AI 每日请求次数（按会员档位）；旧服务端默认 0
+    #[serde(default)]
+    pub ai_daily_limit: i64,
+    /// 已废弃：人工支持不再承诺，保留字段兼容旧服务端返回
+    #[serde(default)]
     pub support_hours: i64,
 }
 
@@ -244,6 +249,8 @@ pub struct MembershipPlan {
     pub log_retention_days: i64,
     pub webhook: bool,
     pub batch_create: bool,
+    #[serde(default)]
+    pub ai_daily_limit: i64,
     pub support_hours: i64,
     pub sort_order: i64,
     pub periods: Vec<PlanPeriod>,

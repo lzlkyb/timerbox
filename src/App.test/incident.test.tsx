@@ -31,7 +31,7 @@ function plans(): MembershipPlan[] {
     {
       tier: "free", name: "Free", subtitle: "免费版", monthly_price_cents: 0,
       max_tasks: 1, max_accounts: 3, max_devices: 1, daily_runs: 30, log_retention_days: 7,
-      webhook: false, batch_create: false, support_hours: 0, sort_order: 0, periods: [],
+      webhook: false, batch_create: false, ai_daily_limit: 30, sort_order: 0, periods: [],
     },
   ];
 }
@@ -42,7 +42,7 @@ function status(): MembershipStatus {
     subscription_tier: null, subscription_source: null, subscription_source_ref: null,
     first_purchase_used: false, auto_renew: false, membership_enabled: true,
     alipay_qr: null,
-    entitlements: { cloud_tasks: 1, cloud_accounts: 3, devices: 1, daily_cloud_runs: 30, log_retention_days: 7, webhook: false, batch_create: false, support_hours: 0 },
+    entitlements: { cloud_tasks: 1, cloud_accounts: 3, devices: 1, daily_cloud_runs: 30, log_retention_days: 7, webhook: false, batch_create: false, ai_daily_limit: 30 },
     usage: { cloud_tasks: 0, cloud_accounts: 0, devices: 1, daily_cloud_runs: { used: 0, limit: 30, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 } },
   };
 }

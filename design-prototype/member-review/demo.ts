@@ -9,7 +9,7 @@ function assign(tier:string,end:number|null,source:string){
   const p=plan(tier), s=backend.membershipStatus;
   Object.assign(s,{tier,name:tierName(tier),subtitle:tierSub(tier),subscription_tier:tier,subscription_source:source,
     current_period_end:end,entitlements:{cloud_tasks:p.max_tasks,cloud_accounts:p.max_accounts,devices:p.max_devices,
-    daily_cloud_runs:p.daily_runs,log_retention_days:p.log_retention_days,webhook:p.webhook,batch_create:p.batch_create,support_hours:p.support_hours}});
+    daily_cloud_runs:p.daily_runs,log_retention_days:p.log_retention_days,webhook:p.webhook,batch_create:p.batch_create,ai_daily_limit:p.ai_daily_limit}});
   s.usage.daily_cloud_runs.limit=p.daily_runs;
   backend.cloudDashboard.membership=s;
   backend.cloudDashboard.cloud_run_quota=s.usage.daily_cloud_runs;

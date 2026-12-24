@@ -216,7 +216,11 @@ export default function SettingsView({
       </div>
 
       <div hidden={category !== "pet"}>
-        <AiSettings active={active && category === "pet"} focusSignal={aiFocus} />
+        <AiSettings
+          active={active && category === "pet"}
+          focusSignal={aiFocus}
+          aiDailyLimit={cloud.dashboard?.membership?.entitlements?.ai_daily_limit}
+        />
       </div>
 
       <div hidden={category !== "cloud"} className="panel settings-list cloud-panel">

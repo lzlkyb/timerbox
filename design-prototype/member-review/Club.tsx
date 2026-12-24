@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {Bell,Ticket,RefreshCw,ChevronRight,ArrowUpRight,Cloud,Leaf,Crown,Gem,Sparkles,Medal,Check,CalendarDays,Layers,Users,Monitor,Zap,History,Webhook,Copy,Headphones,Flame,CheckCircle2,Gift,Share2,ReceiptText,X,Clock,ChevronDown,ArrowRight,LockKeyhole} from 'lucide-react';
+import {Bell,Ticket,RefreshCw,ChevronRight,ArrowUpRight,Cloud,Leaf,Crown,Gem,Sparkles,Medal,Check,CalendarDays,Layers,Users,Monitor,Zap,History,Webhook,Copy,Headphones,Bot,Flame,CheckCircle2,Gift,Share2,ReceiptText,X,Clock,ChevronDown,ArrowRight,LockKeyhole} from 'lucide-react';
 import BaseDialog from '../../src/BaseDialog';
 import {tierRank,tierName,tierSub,isLegacyTier,PERIODS,periodOf,periodPriceCents,firstEligible,planDelta,fmtDate,fmtDateTime,daysLeft,orderStatusLabel,orderPending,clock,projectedEnd,yuan} from '../../src/App/views/membershipModel';
 import yue from '../../src/assets/pet/body-base.png';
@@ -57,7 +57,7 @@ function Overview({status:s,effTier:t,select,goTab,expiredHint,source,expiryWill
   const next=free?'plus':['starter','plus','pro','max'][tierRank(t)];
   const metrics=[[CheckCircle2,'累计成功',a.total_success,'次'],[Flame,'连续正常运行',a.streak_days,'天'],[Zap,'今日完成',a.today_done,'次'],[Layers,'托管任务',a.hosted_tasks,'个']];
   const quotas=[[Layers,'云端任务',u.cloud_tasks,e.cloud_tasks],[Users,'云端账号',u.cloud_accounts,e.cloud_accounts],[Monitor,'绑定设备',u.devices,e.devices],[Zap,'今日执行',u.daily_cloud_runs.used,e.daily_cloud_runs]];
-  const benefits=[[History,'日志留存',e.log_retention_days+' 天'],[Webhook,'Webhook',e.webhook?'已开通':'未包含'],[Copy,'批量创建',e.batch_create?'已开通':'未包含'],[Headphones,'人工支持',e.support_hours?e.support_hours+' 小时内':'未包含']];
+  const aiDaily=e.ai_daily_limit||0;const benefits=[[History,'日志留存',e.log_retention_days+' 天'],[Webhook,'Webhook',e.webhook?'已开通':'未包含'],[Copy,'批量创建',e.batch_create?'已开通':'未包含'],...(aiDaily>0?[[Bot,'云端 AI 次数',aiDaily+' 次/日']]:[])];
   return <>
     <section className="ma-hero" data-tier={t} onPointerMove={ev=>{const el=ev.currentTarget;el.style.setProperty('--light',ev.clientX-el.getBoundingClientRect().left+'px')}}>
       <Panorama/>
@@ -82,8 +82,8 @@ function Plans({plans,status,effTier,chosen,setChosen,buy,busyKey}){
   const p=plans.find(p=>p.tier===chosen)||plans.at(-1),first=firstEligible(status,m),price=q=>periodPriceCents(q,m,first);
   const amount=price(p),saving=p.monthly_price_cents*m-amount,legacy=isLegacyTier(effTier),lower=tierRank(p.tier)<tierRank(effTier);
   const action=legacy?'永久会员无需购买':lower?'暂不支持降级':p.tier==='free'?'当前免费版':p===current?'立即续费':'开通 '+p.name;
-  const rows=[['云端任务','max_tasks'],['云端账号','max_accounts'],['绑定设备','max_devices'],['每日执行','daily_runs'],['日志留存','log_retention_days'],['Webhook','webhook'],['批量创建','batch_create'],['人工支持','support_hours']];
-  const cell=(q,k)=>typeof q[k]==='boolean'?q[k]?<Check aria-label="支持"/>:'—':k==='support_hours'?q[k]?q[k]+' 小时':'—':q[k]+(k==='log_retention_days'?' 天':'');
+  const allRows=[['云端任务','max_tasks'],['云端账号','max_accounts'],['绑定设备','max_devices'],['每日执行','daily_runs'],['日志留存','log_retention_days'],['Webhook','webhook'],['批量创建','batch_create'],['云端 AI 次数','ai_daily_limit']];const rows=allRows.filter(([,k])=>k!=='ai_daily_limit'||plans.some(q=>(q.ai_daily_limit||0)>0));
+  const cell=(q,k)=>typeof q[k]==='boolean'?q[k]?<Check aria-label="支持"/>:'—':k==='ai_daily_limit'?q[k]?q[k]+' 次/日':'—':q[k]+(k==='log_retention_days'?' 天':'');
   return <><div className="ma-title ma-billing"><strong>{first?'首次月付专享价':'选择付费周期'}</strong><div className="ma-switch">{PERIODS.map(o=><button key={o.months} aria-pressed={m===o.months} onClick={()=>period(o.months)}>{o.label}{o.discount&&<small>{o.discount}</small>}</button>)}</div></div>
     <div className="ma-levels">{plans.map(q=>{const I=emblem(q.tier);return <button data-tier={q.tier} key={q.tier} aria-pressed={q===p} onClick={()=>setChosen(q.tier)}>
       <span><I/>{q.name}</span>{q.subtitle}{q===current?' · 当前':''}<b>{yuan(price(q)??0)}</b>

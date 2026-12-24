@@ -1587,6 +1587,8 @@ async fn shadow_mode_records_diffs_without_changing_actual_limits() {
     assert_eq!(
         diffs,
         vec![
+            // 开关关闭时 AI 额度沿用全局默认（记 0），打开后 Free 收紧为 30 次/日
+            ("ai_daily_limit".to_string(), 0, 30),
             ("cloud_accounts".to_string(), 5, 3),
             ("cloud_tasks".to_string(), 10, 1)
         ]
@@ -1614,13 +1616,14 @@ async fn shadow_mode_records_diffs_without_changing_actual_limits() {
     timerbox_cloud::quota::for_tenant(&t.pool, tenant)
         .await
         .unwrap();
+    // 差异项是 cloud_tasks / cloud_accounts / ai_daily_limit 三项
     let (count,): (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM membership_shadow_diffs WHERE tenant_id = ?")
             .bind(id)
             .fetch_one(&t.pool)
             .await
             .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 3);
 
     // 只读汇总接口：普通用户 403，管理员可看到受影响租户与收紧项
     let res = send(
@@ -1671,7 +1674,7 @@ async fn shadow_mode_records_diffs_without_changing_actual_limits() {
             .fetch_one(&t.pool)
             .await
             .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 3);
     let res = send(
         &t.app,
         api(

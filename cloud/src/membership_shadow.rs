@@ -40,7 +40,7 @@ pub async fn record_diffs(
             i64::from(old.batch_create),
             i64::from(new.batch_create),
         ),
-        ("support_hours", old.support_hours, new.support_hours),
+        ("ai_daily_limit", old.ai_daily_limit, new.ai_daily_limit),
     ];
     // 只有差异项才写库；合成一条多行 INSERT，热路径上每次调用最多一次写往返
     let rows: Vec<(&str, i64, i64)> = items

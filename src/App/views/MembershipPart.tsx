@@ -514,8 +514,8 @@ export default function MembershipPart({ inline, onOpenLogs, accountEmail, onCha
                   <p className="membership-card-notes">
                     <BadgeCheck size={14} aria-hidden="true" />
                     <span>本地功能始终免费，不受会员影响</span>
-                    {ent.support_hours > 0 && (
-                      <span className="membership-support">人工支持：工作日 {ent.support_hours} 小时内响应</span>
+                    {(ent.ai_daily_limit ?? 0) > 0 && (
+                      <span className="membership-support">云端 AI：每日 {ent.ai_daily_limit} 次请求</span>
                     )}
                   </p>
                 </div>

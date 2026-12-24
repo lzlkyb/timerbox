@@ -16,7 +16,7 @@ export interface Plan {
   retention: number;
   webhook: boolean;
   batch: boolean;
-  supportHours: number;
+  aiDaily: number;
   /** 首购特价（仅首单月付），单位：分 */
   first?: number;
   blurb: string;
@@ -27,31 +27,31 @@ export const PLANS: Plan[] = [
   {
     tier: "free", name: "Free", subtitle: "免费版", monthly: 0,
     tasks: 1, accounts: 3, devices: 1, runs: 30, retention: 7,
-    webhook: false, batch: false, supportHours: 0,
+    webhook: false, batch: false, aiDaily: 30,
     blurb: "完整功能先用起来，只在容量上设限。",
   },
   {
     tier: "starter", name: "Starter", subtitle: "轻享版", monthly: 390,
     tasks: 5, accounts: 8, devices: 1, runs: 80, retention: 15,
-    webhook: false, batch: false, supportHours: 0, first: 99,
+    webhook: false, batch: false, aiDaily: 80, first: 99,
     blurb: "1–3 个任务，把手机上的刷步搬上云。",
   },
   {
     tier: "plus", name: "Plus", subtitle: "个人版", monthly: 690,
     tasks: 15, accounts: 20, devices: 3, runs: 200, retention: 30,
-    webhook: true, batch: true, supportHours: 48, first: 190,
+    webhook: true, batch: true, aiDaily: 200, first: 190,
     blurb: "个人常用，多账号与 Webhook 通知。", featured: true,
   },
   {
     tier: "pro", name: "Pro", subtitle: "畅享版", monthly: 1290,
     tasks: 40, accounts: 50, devices: 5, runs: 400, retention: 60,
-    webhook: true, batch: true, supportHours: 24, first: 390,
+    webhook: true, batch: true, aiDaily: 400, first: 390,
     blurb: "多设备、多账号的云端重度用户。",
   },
   {
     tier: "max", name: "Max", subtitle: "专业版", monthly: 2490,
     tasks: 100, accounts: 100, devices: 10, runs: 800, retention: 90,
-    webhook: true, batch: true, supportHours: 12, first: 690,
+    webhook: true, batch: true, aiDaily: 800, first: 690,
     blurb: "工作室批量托管，接近任务天花板。",
   },
 ];

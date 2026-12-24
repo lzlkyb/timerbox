@@ -181,14 +181,24 @@ impl Upstream {
         &self.model
     }
 
-    /// 每个账号每天的上限；0 表示不限。
+    /// 全局配置的每账号每日上限；0 表示不限。会员档位有额度时以档位为准（见 [`Self::effective_limit`]）。
     pub fn daily_limit(&self) -> u32 {
         self.daily_limit
     }
 
+    /// 实际生效的每日上限：会员档位给了额度就用档位值（Free 30 … Max 800），
+    /// 否则（会员开关关闭时 Free / 未配置档位）沿用全局 `TIMERBOX_AI_DAILY_LIMIT`。
+    pub fn effective_limit(&self, tier_limit: u32) -> u32 {
+        if tier_limit > 0 {
+            tier_limit
+        } else {
+            self.daily_limit
+        }
+    }
+
     /// 这个账号今天还剩多少次。不限额度时返回 `None`；当天没用过时是满额。
-    fn remaining(&self, tenant: TenantId) -> Option<u32> {
-        if self.daily_limit == 0 {
+    fn remaining_with(&self, tenant: TenantId, limit: u32) -> Option<u32> {
+        if limit == 0 {
             return None;
         }
         let today = crate::bjtime::today();
@@ -197,11 +207,23 @@ impl Upstream {
             .get(&tenant)
             .filter(|entry| entry.day == today)
             .map_or(0, |entry| entry.count);
-        Some(self.daily_limit.saturating_sub(used))
+        Some(limit.saturating_sub(used))
+    }
+
+    /// 按全局上限看今日剩余（仅测试与不分档位的调用点用）。
+    #[cfg(test)]
+    fn remaining(&self, tenant: TenantId) -> Option<u32> {
+        self.remaining_with(tenant, self.daily_limit)
+    }
+
+    /// 记一次用量并占一个并发名额（按全局上限；仅测试用，线上走 `admit_with` 传档位上限）。
+    #[cfg(test)]
+    fn admit(&self, tenant: TenantId, device: i64) -> Result<InFlight, Refusal> {
+        self.admit_with(tenant, device, self.daily_limit)
     }
 
     /// 记一次用量并占一个并发名额。额度按账号算，北京时间零点清零。
-    fn admit(&self, tenant: TenantId, device: i64) -> Result<InFlight, Refusal> {
+    fn admit_with(&self, tenant: TenantId, device: i64, limit: u32) -> Result<InFlight, Refusal> {
         let today = crate::bjtime::today();
         let now = Instant::now();
         // 先看设备：同一台电脑一秒发好几条，是脚本在刷，不是人在说话
@@ -251,7 +273,7 @@ impl Upstream {
             entry.day = today;
             entry.count = 0;
         }
-        if self.daily_limit > 0 && entry.count >= self.daily_limit {
+        if limit > 0 && entry.count >= limit {
             // 账号额度满了：刚占下的设备名额也还回去
             self.release_device(device);
             return Err(Refusal::DailyLimit);
@@ -433,12 +455,19 @@ async fn api_chat(
     let actor = format!("device:{}", dev.device_id);
     // 设备 id 是库里的自增整数，直接按原值计限额（不再截断成 32 位）
     let device = dev.device_id;
-    let mut permit = match upstream.admit(dev.tenant, device) {
+    // 按有效会员档位取今日上限（Free 30 … Max 800）；查库失败退回全局默认，不因会员数据挡住转发
+    let tier_limit =
+        crate::membership::ai_daily_limit(&state.pool, dev.tenant, chrono::Utc::now().timestamp())
+            .await
+            .unwrap_or(0)
+            .clamp(0, i64::from(u32::MAX)) as u32;
+    let limit = upstream.effective_limit(tier_limit);
+    let mut permit = match upstream.admit_with(dev.tenant, device, limit) {
         Ok(permit) => permit,
         Err(Refusal::DailyLimit) => {
             let msg = format!(
                 "这个账号今天的 AI 额度已用完（每天 {} 次），明天再来",
-                upstream.daily_limit
+                limit
             );
             if upstream.should_audit(dev.tenant, "limit") {
                 let _ =
@@ -477,7 +506,7 @@ async fn api_chat(
                     started.elapsed().as_millis()
                 );
                 let stream = redacted_sse(upstream.clone(), response, permit);
-                sse_response(stream, upstream, dev.tenant)
+                sse_response(stream, upstream, dev.tenant, limit)
             }
             Streamed::Buffered(relayed) => {
                 finish_buffered(
@@ -488,6 +517,7 @@ async fn api_chat(
                     &mut permit,
                     relayed,
                     started,
+                    limit,
                 )
                 .await
             }
@@ -502,12 +532,14 @@ async fn api_chat(
         &mut permit,
         relayed,
         started,
+        limit,
     )
     .await
 }
 
 /// 非流式（以及流式请求被上游拒掉/忽略后拿到的整份应答）的收尾：
 /// 记日志、按失败情形退回额度、写审计，并把额度响应头带给桌面端。
+#[allow(clippy::too_many_arguments)]
 async fn finish_buffered(
     state: &AppState,
     tenant: TenantId,
@@ -516,6 +548,7 @@ async fn finish_buffered(
     permit: &mut InFlight,
     relayed: Relayed,
     started: Instant,
+    limit: u32,
 ) -> Response {
     tracing::info!(
         "AI 转发：账号 {} 上游 {} → HTTP {}，{} 毫秒",
@@ -537,17 +570,18 @@ async fn finish_buffered(
         let _ = audit::record(&state.pool, Some(tenant), actor, "ai.relay_failed", &detail).await;
     }
     let mut response = json_response(relayed.status, relayed.body);
-    apply_quota_headers(&mut response, upstream, tenant);
+    apply_quota_headers(&mut response, upstream, tenant, limit);
     response
 }
 
 /// 给成功应答加上今日额度头。不限额度时只带上限 0，不带剩余数。
-fn apply_quota_headers(response: &mut Response, upstream: &Upstream, tenant: TenantId) {
+/// `limit` 是这次生效的每日上限（会员档位优先，其次全局默认）。
+fn apply_quota_headers(response: &mut Response, upstream: &Upstream, tenant: TenantId, limit: u32) {
     let headers = response.headers_mut();
-    if let Ok(value) = HeaderValue::from_str(&upstream.daily_limit.to_string()) {
+    if let Ok(value) = HeaderValue::from_str(&limit.to_string()) {
         headers.insert(HeaderName::from_static(AI_LIMIT_HEADER), value);
     }
-    if let Some(remaining) = upstream.remaining(tenant) {
+    if let Some(remaining) = upstream.remaining_with(tenant, limit) {
         if let Ok(value) = HeaderValue::from_str(&remaining.to_string()) {
             headers.insert(HeaderName::from_static(AI_REMAINING_HEADER), value);
         }
@@ -558,6 +592,7 @@ fn sse_response(
     stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
     upstream: &Upstream,
     tenant: TenantId,
+    limit: u32,
 ) -> Response {
     let mut response = Response::new(Body::from_stream(stream));
     let headers = response.headers_mut();
@@ -570,7 +605,7 @@ fn sse_response(
         HeaderName::from_static("x-accel-buffering"),
         HeaderValue::from_static("no"),
     );
-    apply_quota_headers(&mut response, upstream, tenant);
+    apply_quota_headers(&mut response, upstream, tenant, limit);
     response
 }
 
@@ -1132,7 +1167,7 @@ mod tests {
         let _first = admit(&limited, tenant, 1).unwrap();
         assert_eq!(limited.remaining(tenant), Some(1));
         let mut response = json_response(StatusCode::OK, "{}".into());
-        apply_quota_headers(&mut response, &limited, tenant);
+        apply_quota_headers(&mut response, &limited, tenant, limited.daily_limit());
         assert_eq!(response.headers().get(AI_LIMIT_HEADER).unwrap(), "2");
         assert_eq!(response.headers().get(AI_REMAINING_HEADER).unwrap(), "1");
 
@@ -1140,9 +1175,37 @@ mod tests {
         let unlimited = upstream(0);
         assert_eq!(unlimited.remaining(tenant), None);
         let mut response = json_response(StatusCode::OK, "{}".into());
-        apply_quota_headers(&mut response, &unlimited, tenant);
+        apply_quota_headers(&mut response, &unlimited, tenant, unlimited.daily_limit());
         assert_eq!(response.headers().get(AI_LIMIT_HEADER).unwrap(), "0");
         assert!(response.headers().get(AI_REMAINING_HEADER).is_none());
+    }
+
+    #[test]
+    fn tier_limit_overrides_the_global_daily_limit_and_headers_follow_it() {
+        // 全局兜底 300：档位给了 800（Max）就按 800 算，剩余次数与响应头都以档位为准
+        let up = upstream(300);
+        assert_eq!(up.effective_limit(800), 800);
+        // 档位没给（统一开关关闭时 Free 为 0）：回落全局默认
+        assert_eq!(up.effective_limit(0), 300);
+        let tenant = TenantId(11);
+        assert_eq!(up.effective_limit(30), 30);
+        let _permit = up.admit_with(tenant, 1, 30).unwrap();
+        let mut response = json_response(StatusCode::OK, "{}".into());
+        apply_quota_headers(&mut response, &up, tenant, 30);
+        assert_eq!(response.headers().get(AI_LIMIT_HEADER).unwrap(), "30");
+        assert_eq!(response.headers().get(AI_REMAINING_HEADER).unwrap(), "29");
+        assert_eq!(up.remaining_with(tenant, 30), Some(29));
+        // 另一档位（Pro 400）同一账号看到的是自己的上限
+        assert_eq!(up.remaining_with(tenant, 400), Some(399));
+        // 30 次用完之后按 30 挡下，不因全局 300 放行
+        // （每台设备 30 秒内最多 8 条，这里分摊到不同设备上，只测账号额度）
+        for device in 2..=30 {
+            drop(up.admit_with(tenant, device, 30).unwrap());
+        }
+        assert!(matches!(
+            up.admit_with(tenant, 40, 30),
+            Err(Refusal::DailyLimit)
+        ));
     }
 
     #[tokio::test]

@@ -39,7 +39,9 @@ const SHADOW_SCOPE_LABEL: Record<string, string> = {
   log_retention_days: "日志保留天数",
   webhook: "Webhook 通知",
   batch_create: "批量创建",
-  support_hours: "工单支持",
+  ai_daily_limit: "云端 AI 次数",
+  // 已废弃的历史项：旧观察记录里可能还有 support_hours 行
+  support_hours: "人工支持（已废弃）",
 };
 
 interface Props {

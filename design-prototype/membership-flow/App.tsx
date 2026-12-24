@@ -1061,7 +1061,7 @@ function PlanCompare({
                 <li><Check size={14} aria-hidden="true" />日志保留 {plan.retention} 天</li>
                 {plan.webhook && <li><Check size={14} aria-hidden="true" />Webhook 通知</li>}
                 {plan.batch && <li><Check size={14} aria-hidden="true" />多账号批量创建</li>}
-                {plan.supportHours > 0 && <li><Check size={14} aria-hidden="true" />人工支持 {plan.supportHours} 小时内</li>}
+                <li><Check size={14} aria-hidden="true" />每日 {plan.aiDaily} 次云端 AI 对话</li>
               </ul>
               {paid ? (
                 <button

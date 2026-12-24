@@ -29,18 +29,18 @@ function plans(): MembershipPlan[] {
     {
       tier: "free", name: "Free", subtitle: "免费版", monthly_price_cents: 0,
       max_tasks: 1, max_accounts: 3, max_devices: 1, daily_runs: 30, log_retention_days: 7,
-      webhook: false, batch_create: false, support_hours: 0, sort_order: 0, periods: [],
+      webhook: false, batch_create: false, ai_daily_limit: 30, sort_order: 0, periods: [],
     },
     {
       tier: "starter", name: "Starter", subtitle: "轻享版", monthly_price_cents: 990,
       max_tasks: 5, max_accounts: 10, max_devices: 2, daily_runs: 100, log_retention_days: 14,
-      webhook: false, batch_create: false, support_hours: 24, sort_order: 1,
+      webhook: false, batch_create: false, ai_daily_limit: 80, sort_order: 1,
       periods: [{ months: 1, price_cents: 990, first_price_cents: 690 }],
     },
     {
       tier: "plus", name: "Plus", subtitle: "个人版", monthly_price_cents: 1990,
       max_tasks: 15, max_accounts: 30, max_devices: 4, daily_runs: 300, log_retention_days: 30,
-      webhook: true, batch_create: true, support_hours: 12, sort_order: 2,
+      webhook: true, batch_create: true, ai_daily_limit: 200, sort_order: 2,
       periods: [
         { months: 1, price_cents: 1990, first_price_cents: 1290 },
         { months: 3, price_cents: 5670, first_price_cents: null },
@@ -65,7 +65,7 @@ function status(over: Partial<MembershipStatus> = {}): MembershipStatus {
     alipay_qr: "data:image/png;base64,AAAA",
     entitlements: {
       cloud_tasks: 1, cloud_accounts: 3, devices: 1, daily_cloud_runs: 30,
-      log_retention_days: 7, webhook: false, batch_create: false, support_hours: 0,
+      log_retention_days: 7, webhook: false, batch_create: false, ai_daily_limit: 30,
     },
     usage: {
       cloud_tasks: 0,
@@ -757,7 +757,7 @@ describe("会员中心（云端中心概览）", () => {
     expect(calls("get_membership_status")).toHaveLength(0);
   });
 
-  it("Plus 会员卡展示工作日 48 小时内响应，Free 不展示", async () => {
+  it("Plus 会员卡展示每日 200 次云端 AI，权益详情里不再出现人工支持", async () => {
     loggedIn();
     backend.membershipPlans = plans();
     backend.membershipStatus = status({
@@ -765,15 +765,41 @@ describe("会员中心（云端中心概览）", () => {
       current_period_end: Math.floor(Date.now() / 1000) + 20 * 86_400,
       entitlements: {
         cloud_tasks: 15, cloud_accounts: 20, devices: 3, daily_cloud_runs: 200,
-        log_retention_days: 30, webhook: true, batch_create: true, support_hours: 48,
+        log_retention_days: 30, webhook: true, batch_create: true, ai_daily_limit: 200,
       },
     });
     backend.membershipOrders = [];
     backend.membershipNotices = { notices: [], unread: 0 };
     await openCloud();
-    expect(summaryCard().textContent).not.toContain("人工支持");
+    expect(summaryCard().textContent).not.toContain("云端 AI");
     const member = await openMembership("会员详情");
-    expect(member.textContent).toContain("人工支持：工作日 48 小时内响应");
+    expect(member.textContent).toContain("云端 AI：每日 200 次请求");
+    expect(member.textContent).not.toContain("人工支持");
+    const perk = [...member.querySelectorAll(".ma-perks > div")].find((d) => d.textContent?.includes("云端 AI 次数"));
+    expect(perk?.textContent).toContain("200 次/日");
+  });
+
+  it("套餐对比表用「云端 AI 次数」替代人工支持；旧云端没有该字段时整行隐藏", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    backend.membershipOrders = [];
+    backend.membershipNotices = { notices: [], unread: 0 };
+    await openCloud();
+    const member = await openPlans();
+    const table = member.querySelector(".ma-compare")!;
+    expect(table.textContent).not.toContain("人工支持");
+    const row = [...table.querySelectorAll("tr")].find((tr) => tr.querySelector("td")?.textContent === "云端 AI 次数");
+    expect(row, "对比表应有云端 AI 次数行").toBeDefined();
+    expect([...row!.querySelectorAll("td")].slice(1).map((td) => td.textContent)).toEqual(["30 次/日", "80 次/日", "200 次/日"]);
+
+    // 旧云端：套餐里没有 ai_daily_limit（也还是老的 support_hours 数据）→ 整行不渲染，避免一排「—」
+    backend.membershipPlans = plans().map(({ ai_daily_limit: _drop, ...rest }) => ({ ...rest, support_hours: 48 }));
+    await openCloud();
+    const oldMember = await openPlans();
+    const oldTable = oldMember.querySelector(".ma-compare")!;
+    expect(oldTable.textContent).not.toContain("云端 AI 次数");
+    expect(oldTable.textContent).not.toContain("人工支持");
   });
 
   it("额度达到上限：展示恢复时间与处理方式，并可去升级会员", async () => {
@@ -1812,12 +1838,12 @@ describe("会员体验优化", () => {
       {
         tier: "pro", name: "Pro", subtitle: "畅享版", monthly_price_cents: 1290,
         max_tasks: 40, max_accounts: 50, max_devices: 5, daily_runs: 400, log_retention_days: 60,
-        webhook: true, batch_create: true, support_hours: 24, sort_order: 3, periods: [{ months: 1, price_cents: 1290, first_price_cents: 390 }],
+        webhook: true, batch_create: true, ai_daily_limit: 400, sort_order: 3, periods: [{ months: 1, price_cents: 1290, first_price_cents: 390 }],
       },
       {
         tier: "max", name: "Max", subtitle: "专业版", monthly_price_cents: 2490,
         max_tasks: 100, max_accounts: 100, max_devices: 10, daily_runs: 800, log_retention_days: 90,
-        webhook: true, batch_create: true, support_hours: 12, sort_order: 4,
+        webhook: true, batch_create: true, ai_daily_limit: 800, sort_order: 4,
         periods: [{ months: 1, price_cents: 2490, first_price_cents: null }],
       },
     ];
@@ -2087,7 +2113,7 @@ describe("会员体验优化", () => {
       subscription_source: "grant", subscription_source_ref: "register_gift_2026:2",
       entitlements: {
         cloud_tasks: 5, cloud_accounts: 10, devices: 2, daily_cloud_runs: 100,
-        log_retention_days: 15, webhook: false, batch_create: false, support_hours: 48,
+        log_retention_days: 15, webhook: false, batch_create: false, ai_daily_limit: 80,
       },
       achievements: { today_done: 3, total_success: 128, hosted_tasks: 2, streak_days: 9, timezone: "Asia/Shanghai" },
       register_gift: { granted: true, tier: "starter", tier_name: "Starter", tier_subtitle: "轻享版", months: 1, end_at: giftEnd, active: true },
@@ -2114,7 +2140,8 @@ describe("会员体验优化", () => {
     expect(details.textContent).toContain("来源：新用户注册赠送");
     expect(details.textContent).toContain("注册赠送：已赠送 1 个月 Starter 会员");
     expect(card.querySelector(':scope > [aria-label="累计成果"]')!.textContent).toContain("累计成功");
-    expect(details.textContent).toContain("人工支持：工作日 48 小时内响应");
+    expect(details.textContent).toContain("云端 AI：每日 80 次请求");
+    expect(details.textContent).not.toContain("人工支持");
     expect(details.textContent).toContain("本地功能始终免费，不受会员影响");
     // 首屏的会员卡直接子节点里不再出现这些细节（防止改回平铺）
     expect(card.querySelector(":scope > p.membership-source")).toBeNull();

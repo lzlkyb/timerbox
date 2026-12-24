@@ -34,7 +34,7 @@ function record(t:any,minutes:number,failed=false,manual=false):RunRecord {
 const logs=[record(tasks[2],6,true),record(tasks[0],17),record(tasks[3],22),record(tasks[1],39),record(tasks[4],52),record(tasks[5],64),record(tasks[3],1480,true),record(tasks[0],1510),record(tasks[6],1520)];
 const email='demo@example.com';
 const quota={used:2,limit:200,timezone:'Asia/Shanghai',reset_at:unix+36000};
-const membership=member({tier:'plus',name:'Plus',subtitle:'个人版',subscription_tier:'plus',current_period_end:unix+86400*23,alipay_qr:null,entitlements:{cloud_tasks:15,cloud_accounts:20,devices:3,daily_cloud_runs:200,log_retention_days:30,webhook:true,batch_create:true,support_hours:48},usage:{cloud_tasks:3,cloud_accounts:3,devices:1,daily_cloud_runs:quota}});
+const membership=member({tier:'plus',name:'Plus',subtitle:'个人版',subscription_tier:'plus',current_period_end:unix+86400*23,alipay_qr:null,entitlements:{cloud_tasks:15,cloud_accounts:20,devices:3,daily_cloud_runs:200,log_retention_days:30,webhook:true,batch_create:true,ai_daily_limit:200},usage:{cloud_tasks:3,cloud_accounts:3,devices:1,daily_cloud_runs:quota}});
 resetBackend({config:config({tasks,site_connections:[expired],daily_bindings:Object.fromEntries(tasks.filter(t=>t.binding_id).map(t=>[t.id,t.binding_id]))}),templates:[tpl],logs,status:status(),
   cloud:cloudState({account_email:email,account_is_admin:true,logged_in:true,paired:true,origin:'https://demo.example.com',device_id:1,device_name:'我的电脑',last_sync:unix-100}),
   cloudDashboard:{email,is_admin:true,admin_api:true,tasks:[],devices:[{id:1,name:'我的电脑',created_at:unix-86400*20,last_seen_at:unix-40}],jobs:[],runs:[],membership,cloud_run_quota:quota},

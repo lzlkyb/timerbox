@@ -188,7 +188,7 @@ describe("带步数设置新建刷步任务", () => {
       membership: {
         tier: "free", name: "Free", subtitle: "免费版", status: "free", current_period_end: null,
         membership_enabled: true, alipay_qr: null,
-        entitlements: { cloud_tasks: 1, cloud_accounts: 3, devices: 1, daily_cloud_runs: 30, log_retention_days: 7, webhook: false, batch_create: false, support_hours: 0 },
+        entitlements: { cloud_tasks: 1, cloud_accounts: 3, devices: 1, daily_cloud_runs: 30, log_retention_days: 7, webhook: false, batch_create: false, ai_daily_limit: 30 },
         usage: { cloud_tasks: 0, cloud_accounts: 0, devices: 1, daily_cloud_runs: { used: 0, limit: 30, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 } },
       },
     };
@@ -213,7 +213,7 @@ describe("带步数设置新建刷步任务", () => {
     const freeMembership = {
       tier: "free", name: "Free", subtitle: "免费版", status: "free", current_period_end: null,
       membership_enabled: true, alipay_qr: null,
-      entitlements: { cloud_tasks: 1, cloud_accounts: 3, devices: 1, daily_cloud_runs: 30, log_retention_days: 7, webhook: false, batch_create: false, support_hours: 0 },
+      entitlements: { cloud_tasks: 1, cloud_accounts: 3, devices: 1, daily_cloud_runs: 30, log_retention_days: 7, webhook: false, batch_create: false, ai_daily_limit: 30 },
       usage: { cloud_tasks: 0, cloud_accounts: 0, devices: 1, daily_cloud_runs: { used: 0, limit: 30, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 } },
     };
     backend.config = config({
@@ -233,7 +233,7 @@ describe("带步数设置新建刷步任务", () => {
     backend.membershipPlans = [{
       tier: "plus", name: "Plus", subtitle: "个人版", monthly_price_cents: 1990,
       max_tasks: 15, max_accounts: 30, max_devices: 4, daily_runs: 300, log_retention_days: 30,
-      webhook: true, batch_create: true, support_hours: 12, sort_order: 2,
+      webhook: true, batch_create: true, ai_daily_limit: 200, sort_order: 2,
       periods: [{ months: 1, price_cents: 1990, first_price_cents: null }],
     }];
     backend.membershipOrders = [];
@@ -289,7 +289,7 @@ describe("带步数设置新建刷步任务", () => {
       membership: {
         tier: "plus", name: "Plus", subtitle: "个人版", status: "active", current_period_end: 1_800_000_000,
         membership_enabled: true, alipay_qr: null,
-        entitlements: { cloud_tasks: 15, cloud_accounts: 20, devices: 3, daily_cloud_runs: 200, log_retention_days: 30, webhook: true, batch_create: true, support_hours: 48 },
+        entitlements: { cloud_tasks: 15, cloud_accounts: 20, devices: 3, daily_cloud_runs: 200, log_retention_days: 30, webhook: true, batch_create: true, ai_daily_limit: 200 },
         usage: { cloud_tasks: 0, cloud_accounts: 0, devices: 1, daily_cloud_runs: { used: 0, limit: 200, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 } },
       },
     };

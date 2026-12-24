@@ -88,6 +88,25 @@ async fn migrations_create_membership_tables_and_seed_plans() {
         (name.as_str(), sub.as_str(), price),
         ("Plus", "个人版", 690)
     );
+    // 迁移 0035 回填 / 种子写入的云端 AI 次数（人工支持已废弃不再承诺，字段保留 0）
+    let limits: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT tier, ai_daily_limit, support_hours FROM membership_plans ORDER BY sort_order",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        limits,
+        vec![
+            ("free".to_string(), 30, 0),
+            ("starter".to_string(), 80, 0),
+            ("plus".to_string(), 200, 0),
+            ("pro".to_string(), 400, 0),
+            ("legacy_pro".to_string(), 300, 0),
+            ("max".to_string(), 800, 0),
+            ("legacy_invite".to_string(), 500, 0),
+        ]
+    );
 
     // 重复跑迁移与种子不报错、不重复
     db::run_migrations(&pool).await.unwrap();

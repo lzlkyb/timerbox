@@ -30,7 +30,9 @@ pub struct Limits {
     pub webhook: bool,
     /// 是否允许多账号批量创建与错峰
     pub batch_create: bool,
-    /// 人工支持时效（小时），0 = 无
+    /// 官方云端 AI 每天可转发多少次请求；0 = 不按档位，沿用全局 `TIMERBOX_AI_DAILY_LIMIT`
+    pub ai_daily_limit: i64,
+    /// 人工支持时效（小时），已废弃不再承诺；保留字段仅供旧客户端兼容，始终为 0
     pub support_hours: i64,
 }
 

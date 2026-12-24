@@ -363,6 +363,54 @@ async fn upstream_auth_and_server_errors_become_gateways_without_leaking_the_key
 }
 
 #[tokio::test]
+async fn membership_tier_sets_the_daily_limit_and_quota_headers() {
+    let upstream = fake_upstream().await;
+    // 全局兜底 5 次；打开会员开关后按档位：Free 30 / Plus 200
+    let t = setup_ai(&upstream, 5).await;
+    let (_, token) = pair(&t, "pc").await;
+    timerbox_cloud::settings::set(&t.pool, timerbox_cloud::membership::ENABLED, "1")
+        .await
+        .unwrap();
+
+    // Free：上限 30 而不是全局的 5
+    let res = send_device(&t, &token, chat(hello())).await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", body_json(res).await);
+    assert_eq!(res.headers().get("x-ai-daily-limit").unwrap(), "30");
+    assert_eq!(res.headers().get("x-ai-remaining").unwrap(), "29");
+
+    // 升到 Plus：同一账号上限变 200，剩余按当天用量算（已用 1 次 → 199）
+    timerbox_cloud::membership_ops::grant_batch(
+        &t.pool,
+        timerbox_cloud::membership_ops::GrantBatch {
+            operator: "test",
+            batch_key: "ai-relay-plus",
+            tier: timerbox_cloud::membership::Tier::Plus,
+            months: 1,
+            days: 0,
+            tenant_ids: &[t.tenant.0],
+            reason: "AI 额度分档测试",
+        },
+    )
+    .await
+    .unwrap();
+    let res = send_device(&t, &token, chat(hello())).await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", body_json(res).await);
+    assert_eq!(res.headers().get("x-ai-daily-limit").unwrap(), "200");
+    assert_eq!(res.headers().get("x-ai-remaining").unwrap(), "198");
+
+    // 开关关闭（灰度前）：Free 回落全局默认 5 次
+    timerbox_cloud::settings::set(&t.pool, timerbox_cloud::membership::ENABLED, "0")
+        .await
+        .unwrap();
+    let t2 = setup_ai(&fake_upstream().await, 5).await;
+    let (_, token2) = pair(&t2, "pc").await;
+    let res = send_device(&t2, &token2, chat(hello())).await;
+    assert_eq!(res.status(), StatusCode::OK, "{}", body_json(res).await);
+    assert_eq!(res.headers().get("x-ai-daily-limit").unwrap(), "5");
+    assert_eq!(res.headers().get("x-ai-remaining").unwrap(), "4");
+}
+
+#[tokio::test]
 async fn a_slow_upstream_times_out_instead_of_hanging_the_device() {
     let upstream = fake_upstream().await;
     // 客户端超时 1 秒，上游要 3 秒才回话

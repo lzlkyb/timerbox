@@ -155,6 +155,8 @@ async fn plans(State(state): State<AppState>, AppAuth(_auth): AppAuth) -> Respon
             "log_retention_days": retention,
             "webhook": feat.webhook,
             "batch_create": feat.batch_create,
+            "ai_daily_limit": feat.ai_daily_limit,
+            // 已废弃：人工支持不再承诺，保留字段给旧客户端读（始终 0）
             "support_hours": feat.support_hours,
             "sort_order": order,
             "periods": periods,
@@ -311,6 +313,7 @@ pub(crate) async fn status_value(
             "log_retention_days": limits.log_retention_days,
             "webhook": limits.webhook,
             "batch_create": limits.batch_create,
+            "ai_daily_limit": limits.ai_daily_limit,
             "support_hours": limits.support_hours,
         },
         "usage": {

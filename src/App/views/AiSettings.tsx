@@ -27,7 +27,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
  * AI 管家（盒仔玥玥）的模型设置：官方服务、自己的密钥、连接测试和发送范围。
  * 密钥只进不出：保存后输入框清空，界面只知道「配置过没有」。
  */
-export default function AiSettings({ active, focusSignal = 0 }: { active: boolean; focusSignal?: number }) {
+export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { active: boolean; focusSignal?: number; aiDailyLimit?: number }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<AgentSettingsView | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -163,8 +163,15 @@ export default function AiSettings({ active, focusSignal = 0 }: { active: boolea
               <>
                 <p>
                   正在使用官方 AI 服务：模型 {view.cloud.model}，
-                  {view.cloud.dailyLimit > 0 ? `每天最多 ${view.cloud.dailyLimit} 次请求` : "每天次数不限"}。
+                  {(aiDailyLimit ?? 0) > 0
+                    ? `当前会员档位每天最多 ${aiDailyLimit} 次请求`
+                    : view.cloud.dailyLimit > 0
+                      ? `每天最多 ${view.cloud.dailyLimit} 次请求`
+                      : "每天次数不限"}。
                 </p>
+                {(aiDailyLimit ?? 0) > 0 && (
+                  <p>次数按会员档位区分（Free 30 / Starter 80 / Plus 200 / Pro 400 / Max 800 次/日）；自己填密钥不受这个次数限制。</p>
+                )}
                 <p>
                   这时你的话和脱敏后的任务信息会经你的云端账号转发给模型服务；
                   云端只在内存中转发，不保存对话内容。

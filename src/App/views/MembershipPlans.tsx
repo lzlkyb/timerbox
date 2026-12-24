@@ -23,7 +23,7 @@ interface Props {
   busyKey: string;
   onBuy: (plan: MembershipPlan, months: number) => void;
 }
-const rows = [
+const ALL_ROWS = [
   ["云端任务", "max_tasks"],
   ["云端账号", "max_accounts"],
   ["绑定设备", "max_devices"],
@@ -31,12 +31,13 @@ const rows = [
   ["日志留存", "log_retention_days"],
   ["Webhook", "webhook"],
   ["批量创建", "batch_create"],
-  ["人工支持", "support_hours"],
+  ["云端 AI 次数", "ai_daily_limit"],
 ] as const;
-function cell(q: MembershipPlan, k: (typeof rows)[number][1]) {
+type RowKey = (typeof ALL_ROWS)[number][1];
+function cell(q: MembershipPlan, k: RowKey) {
   const value = q[k];
   if (typeof value === "boolean") return value ? <Check aria-label="支持" /> : "—";
-  if (k === "support_hours") return value ? value + " 小时" : "—";
+  if (k === "ai_daily_limit") return value ? value + " 次/日" : "—";
   return value + (k === "log_retention_days" ? " 天" : "");
 }
 export default function MembershipPlans({ plans, status, currentTier, initialTier, busyKey, onBuy }: Props) {
@@ -44,6 +45,8 @@ export default function MembershipPlans({ plans, status, currentTier, initialTie
   const [chosen, setChosen] = useState(initialTier ?? (currentTier === "free" ? "plus" : currentTier));
   const [faq, toggleFaq] = useState(false);
   const ordered = plans.filter((p) => !isLegacyTier(p.tier)).sort((a, b) => a.sort_order - b.sort_order);
+  // 旧云端没有云端 AI 次数（或会员开关关闭时 Free 为 0 且没有其他档位）：整行不渲染，避免一排「—」
+  const rows = ALL_ROWS.filter(([, k]) => k !== "ai_daily_limit" || ordered.some((p) => (p.ai_daily_limit ?? 0) > 0));
   const current = ordered.find((p) => p.tier === currentTier);
   const plan =
     ordered.find((p) => p.tier === chosen) ??

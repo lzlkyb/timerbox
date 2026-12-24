@@ -16,7 +16,7 @@ import {
   History,
   Webhook,
   Copy,
-  Headphones,
+  Bot,
   Flame,
   CheckCircle2,
   Info,
@@ -173,11 +173,13 @@ export function MembershipOverview({
     [Monitor, "绑定设备", u.devices, e.devices],
     [Zap, "今日执行", u.daily_cloud_runs.used, e.daily_cloud_runs],
   ] as const;
+  // 云端 AI 次数由会员档位决定（Free 30 … Max 800）；旧云端没有该字段时不补「未包含」误导
+  const aiDaily = e.ai_daily_limit ?? 0;
   const benefits = [
     [History, "日志留存", e.log_retention_days + " 天"],
     [Webhook, "Webhook", e.webhook ? "已开通" : "未包含"],
     [Copy, "批量创建", e.batch_create ? "已开通" : "未包含"],
-    [Headphones, "人工支持", e.support_hours ? e.support_hours + " 小时内" : "未包含"],
+    ...(aiDaily > 0 ? ([[Bot, "云端 AI 次数", aiDaily + " 次/日"]] as const) : []),
   ] as const;
   const runs = u.daily_cloud_runs;
   const { full: limits, near } = usageAlerts(s);

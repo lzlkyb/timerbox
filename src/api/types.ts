@@ -687,7 +687,10 @@ export interface MembershipEntitlements {
   log_retention_days: number;
   webhook: boolean;
   batch_create: boolean;
-  support_hours: number;
+  /** 官方云端 AI 每日请求次数（按会员档位）；旧服务端没有该字段，或会员开关关闭时 Free 为 0 */
+  ai_daily_limit?: number;
+  /** 已废弃：人工支持不再承诺，接口保留返回 0 供旧客户端兼容 */
+  support_hours?: number;
 }
 
 export interface MembershipDailyRuns {
@@ -797,7 +800,10 @@ export interface MembershipPlan {
   log_retention_days: number;
   webhook: boolean;
   batch_create: boolean;
-  support_hours: number;
+  /** 官方云端 AI 每日请求次数（按会员档位）；旧服务端没有该字段 */
+  ai_daily_limit?: number;
+  /** 已废弃：人工支持不再承诺，保留字段给旧客户端兼容 */
+  support_hours?: number;
   sort_order: number;
   periods: MembershipPlanPeriod[];
 }

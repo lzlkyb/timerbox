@@ -118,6 +118,8 @@ impl Tier {
                 log_retention_days: 7,
                 webhook: false,
                 batch_create: false,
+                // 云端 AI 每日请求次数：与每日云端执行同阶梯，免费可用、高档更宽
+                ai_daily_limit: 30,
                 support_hours: 0,
             },
             Tier::Starter => Limits {
@@ -128,6 +130,7 @@ impl Tier {
                 log_retention_days: 15,
                 webhook: false,
                 batch_create: false,
+                ai_daily_limit: 80,
                 support_hours: 0,
             },
             Tier::Plus => Limits {
@@ -138,7 +141,8 @@ impl Tier {
                 log_retention_days: 30,
                 webhook: true,
                 batch_create: true,
-                support_hours: 48,
+                ai_daily_limit: 200,
+                support_hours: 0,
             },
             Tier::Pro => Limits {
                 tasks: 40,
@@ -148,7 +152,8 @@ impl Tier {
                 log_retention_days: 60,
                 webhook: true,
                 batch_create: true,
-                support_hours: 24,
+                ai_daily_limit: 400,
+                support_hours: 0,
             },
             Tier::Max => Limits {
                 tasks: 100,
@@ -158,7 +163,8 @@ impl Tier {
                 log_retention_days: 90,
                 webhook: true,
                 batch_create: true,
-                support_hours: 12,
+                ai_daily_limit: 800,
+                support_hours: 0,
             },
             Tier::LegacyPro => Limits {
                 tasks: 50,
@@ -168,7 +174,8 @@ impl Tier {
                 log_retention_days: 60,
                 webhook: true,
                 batch_create: true,
-                support_hours: 24,
+                ai_daily_limit: 300,
+                support_hours: 0,
             },
             Tier::LegacyInvite => Limits {
                 tasks: 100,
@@ -178,7 +185,8 @@ impl Tier {
                 log_retention_days: 90,
                 webhook: true,
                 batch_create: true,
-                support_hours: 12,
+                ai_daily_limit: 500,
+                support_hours: 0,
             },
         }
     }
@@ -194,6 +202,8 @@ fn legacy_free_limits() -> Limits {
         log_retention_days: 7,
         webhook: false,
         batch_create: false,
+        // 0 = 不按档位：会员开关关闭时 Free 的 AI 额度沿用全局 TIMERBOX_AI_DAILY_LIMIT
+        ai_daily_limit: 0,
         support_hours: 0,
     }
 }
@@ -227,6 +237,15 @@ pub async fn batch_create_allowed(pool: &SqlitePool, tenant: TenantId) -> Result
     // 同 webhook_allowed：开关关闭时也要让观察模式记录差异
     let limit = effective_limits_in(&mut conn, tenant, now).await?;
     Ok(if on { limit.batch_create } else { true })
+}
+
+/// 官方云端 AI 每日请求上限（按有效档位：Free 30 / Starter 80 / Plus 200 / Pro 400 / Max 800，
+/// 历史档沿用各自每日执行阶梯 300 / 500）。返回 0 表示不按档位，调用方沿用全局默认上限；
+/// 会员开关关闭时 Free 即为 0，保持灰度前的旧行为。
+pub async fn ai_daily_limit(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<i64> {
+    let mut conn = pool.acquire().await?;
+    let limit = effective_limits_in(&mut conn, tenant, now).await?;
+    Ok(limit.ai_daily_limit)
 }
 
 /// 明细日志保留天数（按有效档位；开关关闭时 Free 按 7 天）。
@@ -330,8 +349,8 @@ pub async fn seed_plans(pool: &SqlitePool) -> Result<()> {
         sqlx::query(
             "INSERT INTO membership_plans (tier, display_name, subtitle, monthly_price, \
              max_tasks, max_accounts, max_devices, daily_runs, log_retention_days, \
-             allow_webhook, allow_batch, support_hours, enabled, sort_order, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0) \
+             allow_webhook, allow_batch, ai_daily_limit, support_hours, enabled, sort_order, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0) \
              ON CONFLICT(tier) DO NOTHING",
         )
         .bind(tier.as_str())
@@ -345,6 +364,7 @@ pub async fn seed_plans(pool: &SqlitePool) -> Result<()> {
         .bind(l.log_retention_days)
         .bind(i64::from(l.webhook))
         .bind(i64::from(l.batch_create))
+        .bind(l.ai_daily_limit)
         .bind(l.support_hours)
         .bind(tier.rank() as i64)
         .execute(pool)
@@ -398,5 +418,32 @@ mod tests {
         assert_eq!(limits_for(Tier::Free, true).tasks, 1);
         // 付费档不受开关影响
         assert_eq!(limits_for(Tier::Plus, false).tasks, 15);
+        // 云端 AI 次数：Free 30 / Starter 80 / Plus 200 / Pro 400 / Max 800；历史档沿用每日执行阶梯
+        assert_eq!(Tier::Free.limits().ai_daily_limit, 30);
+        assert_eq!(Tier::Starter.limits().ai_daily_limit, 80);
+        assert_eq!(Tier::Plus.limits().ai_daily_limit, 200);
+        assert_eq!(Tier::Pro.limits().ai_daily_limit, 400);
+        assert_eq!(Tier::Max.limits().ai_daily_limit, 800);
+        assert_eq!(Tier::LegacyPro.limits().ai_daily_limit, 300);
+        assert_eq!(Tier::LegacyInvite.limits().ai_daily_limit, 500);
+        // 开关关闭时 Free 不按档位（0），沿用全局默认上限
+        assert_eq!(limits_for(Tier::Free, false).ai_daily_limit, 0);
+        assert_eq!(limits_for(Tier::Free, true).ai_daily_limit, 30);
+        // 人工支持已废弃：所有档位字段保留为 0，不再承诺
+        for tier in tiers_all() {
+            assert_eq!(tier.limits().support_hours, 0, "{:?}", tier);
+        }
+    }
+
+    fn tiers_all() -> [Tier; 7] {
+        [
+            Tier::Free,
+            Tier::Starter,
+            Tier::Plus,
+            Tier::Pro,
+            Tier::Max,
+            Tier::LegacyPro,
+            Tier::LegacyInvite,
+        ]
     }
 }

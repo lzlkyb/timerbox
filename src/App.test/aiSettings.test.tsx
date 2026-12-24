@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import type { AgentCloudAi, AgentSettingsView } from "../api";
 // harness 必须先于 `../api` 求值：它负责把 Tauri 的 invoke 换成假的
 import {
-  aiDefaults, argsOf, backend, calls, click, host, input, mount, press, settle, setupAppTest, withAiMode, type,
+  aiDefaults, argsOf, backend, calls, click, cloudState, config, host, input, mount, press, settle, setupAppTest, withAiMode, type,
 } from "./harness";
 import { api } from "../api";
 
@@ -229,4 +229,41 @@ it("自定义服务才显示地址与模型输入；后端拒绝的原因会显�
   expect(argsOf("agent_update_settings", 3)).toEqual({ patch: { preset: "agnes" } });
   expect(host.querySelector("#ai-base-url")).toBeNull();
   expect(host.querySelector("#ai-model")).toBeNull();
+});
+
+it("连云端走官方服务且会员有云端 AI 次数：设置页按会员档位说明，并提示自己填密钥不受限", async () => {
+  // 已登录云端账号，看板里带着会员权益（Plus：每日 200 次）
+  backend.config = config({ tasks: [] });
+  backend.cloud = cloudState({ logged_in: true, paired: true, account_email: "lin@example.com", device_id: 1 });
+  backend.cloudDashboard = {
+    email: "lin@example.com",
+    is_admin: false,
+    tasks: [],
+    devices: [],
+    runs: [],
+    jobs: [],
+    membership: {
+      tier: "plus", name: "Plus", subtitle: "个人版", status: "active",
+      current_period_end: Math.floor(Date.now() / 1000) + 20 * 86_400,
+      subscription_tier: "plus", subscription_source: "purchase", subscription_source_ref: null,
+      first_price_cents: null,
+      first_purchase_used: true,
+      auto_renew: false,
+      membership_enabled: true,
+      alipay_qr: null,
+      entitlements: {
+        cloud_tasks: 15, cloud_accounts: 20, devices: 3, daily_cloud_runs: 200,
+        log_retention_days: 30, webhook: true, batch_create: true, ai_daily_limit: 200,
+      },
+      usage: {
+        cloud_tasks: 0, cloud_accounts: 0, devices: 1,
+        daily_cloud_runs: { used: 0, limit: 200, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 },
+      },
+    } as never,
+  };
+  await openSettings({}, OFFICIAL);
+  await settle();
+  expect(panelText()).toContain("正在使用官方 AI 服务：模型 agnes-3.0-flash，当前会员档位每天最多 200 次请求");
+  expect(panelText()).toContain("次数按会员档位区分（Free 30 / Starter 80 / Plus 200 / Pro 400 / Max 800 次/日）");
+  expect(panelText()).toContain("自己填密钥不受这个次数限制");
 });

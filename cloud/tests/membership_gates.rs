@@ -149,9 +149,11 @@ async fn webhook_channel_requires_paid_tier_for_free() {
     let res = send(&t.app, api("GET", "/api/app/membership", &token, None)).await;
     let body = body_json(res).await;
     assert_eq!(body["entitlements"]["webhook"], false);
+    // 人工支持已废弃：字段保留给旧客户端，始终为 0；Free 的云端 AI 每日 30 次
     assert_eq!(body["entitlements"]["support_hours"], 0);
+    assert_eq!(body["entitlements"]["ai_daily_limit"], 30);
 
-    // 升级到 Plus：webhook 放开、批量创建放开、支持时效 48 小时
+    // 升级到 Plus：webhook 放开、批量创建放开、云端 AI 每日 200 次
     let now = chrono::Utc::now().timestamp();
     let admin = auth::create_tenant(&t.pool, "adm@example.com", "password-123", true)
         .await
@@ -186,7 +188,8 @@ async fn webhook_channel_requires_paid_tier_for_free() {
     let body = body_json(res).await;
     assert_eq!(body["entitlements"]["webhook"], true);
     assert_eq!(body["entitlements"]["batch_create"], true);
-    assert_eq!(body["entitlements"]["support_hours"], 48);
+    assert_eq!(body["entitlements"]["ai_daily_limit"], 200);
+    assert_eq!(body["entitlements"]["support_hours"], 0);
 }
 
 #[tokio::test]
