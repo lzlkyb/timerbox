@@ -3,7 +3,7 @@ import { usePetVisual } from './petStore';
 import { PET_SHEETS } from './petClips';
 import { loadLocalPreferences, subscribeLocalAgentStorage } from './localPreferences';
 import { isDoNotDisturb } from './companionReminders';
-import { gazeFromPointer, pickEyeOverlay, sequenceSpec, type GazeDirection } from './yueMotion';
+import { leanDegForGaze, nextGazeDirection, pickEyeOverlay, sequenceSpec, type GazeDirection } from './yueMotion';
 import body from '../assets/pet/body-base.png?inline';
 import blink from '../assets/pet/eyes-blink.png?inline';
 import gaze from '../assets/pet/eyes-look.png?inline';
@@ -20,7 +20,6 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
   const [reduced, setReduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
   const [look, setLook] = useState<GazeDirection>(0);
   const [lid, setLid] = useState(0);
-  const [tilt, setTilt] = useState(0);
   const [hint, setHint] = useState(false);
   const [pose, setPose] = useState<number | null>(null);
   const [limited, setLimited] = useState(false);
@@ -56,49 +55,50 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
     return () => clearTimeout(timer);
   }, [still]);
 
-  const act = still ? '' : social || (reaction === 'pat' ? 'pat' : '') || (portrait && (reaction === 'night' || reaction === 'thanks') ? reaction : cue === 'greet' || cue === 'bye' ? cue : state);
+  const act = still ? '' : social || (reaction === 'pat' ? 'pat' : '') || (portrait && (reaction === 'night' || reaction === 'thanks') ? reaction : cue === 'greet' || cue === 'bye' || cue === 'look' ? cue : state);
   const sleeping = act === 'sleep' || act === 'night';
-  // 悬停注视只在非整身动作、非睡眠的待机分层态下启用；进入整身动作或睡眠时清掉旧视线/歪头，避免动作结束后突然跳回
+  // 悬停注视只在非整身动作、非睡眠的待机分层态下启用；进入整身动作或睡眠时清掉旧视线，避免动作结束后突然跳回
   const hoverable = !still && !portrait && act === 'idle' && !sleeping;
 
   useEffect(() => {
     setLook(0);
-    setTilt(0);
     setHint(false);
     if (!hoverable) return;
     const stage = root.current?.closest('button');
     if (!stage) return;
-    let tiltTimer: number | undefined;
-    function scheduleTilt() {
-      window.clearTimeout(tiltTimer);
-      tiltTimer = window.setTimeout(() => {
-        setTilt(1);
-        if (!introduced) { setHint(true); introduced = true; }
+    let hintTimer: number | undefined;
+    function scheduleHint() {
+      if (introduced) return;
+      window.clearTimeout(hintTimer);
+      hintTimer = window.setTimeout(() => {
+        setHint(true);
+        introduced = true;
       }, 450);
     }
     function point(e: Event) {
       const el = root.current;
-      if (!el) return;
+      if (!el || !(e instanceof MouseEvent)) return;
       const r = el.getBoundingClientRect();
-      const dir: GazeDirection = e instanceof MouseEvent ? gazeFromPointer(e.clientX, r.left, r.width) : 0;
-      setTilt(0);
-      setLook(dir);
-      scheduleTilt();
+      const x = e.clientX;
+      setLook((prev) => nextGazeDirection(prev, x, r.left, r.width));
+    }
+    function enter(e: Event) {
+      point(e);
+      scheduleHint();
     }
     function away() {
-      window.clearTimeout(tiltTimer);
+      window.clearTimeout(hintTimer);
       setLook(0);
-      setTilt(0);
       setHint(false);
     }
-    stage.addEventListener('mouseenter', point);
+    stage.addEventListener('mouseenter', enter);
     stage.addEventListener('mousemove', point);
     stage.addEventListener('focus', point);
     stage.addEventListener('mouseleave', away);
     stage.addEventListener('blur', away);
     return () => {
-      window.clearTimeout(tiltTimer);
-      stage.removeEventListener('mouseenter', point);
+      window.clearTimeout(hintTimer);
+      stage.removeEventListener('mouseenter', enter);
       stage.removeEventListener('mousemove', point);
       stage.removeEventListener('focus', point);
       stage.removeEventListener('mouseleave', away);
@@ -127,14 +127,17 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
 
   const sheet = pose !== null && spec !== null;
   const portraitTurn = act === 'listening' || act === 'executing' || act === 'thinking' ? 3 : act === 'concern' ? 1 : 0;
-  const turn = still || sheet || sleeping ? 0 : portrait ? portraitTurn : hoverable ? tilt : 0;
-  // 底图包含头发，透明转头层擦不掉原轮廓。歪头直接取同一动作的整身原帧。
-  const standing = turn ? frame(PET_SHEETS['idle-loop'], 12, turn === 1 ? 2 : 7) : frame(body);
+  const turn = still || sheet || sleeping ? 0 : portrait ? portraitTurn : hoverable ? look : 0;
+  // 悬停注视不换底图：idle-loop 第 2/7 帧只是微笑差不是转头，换了会擦掉视线层让眼珠弹回正中。
+  // 头部倾侧用 .yue-art 整体 CSS 旋转实现，底图与眼部叠层在同一坐标系里一起动，头眼同向且眼窝不错位。
+  const standing = portrait && turn ? frame(PET_SHEETS['idle-loop'], 12, turn === 1 ? 2 : 7) : frame(body);
   const direction: GazeDirection = portrait && act === 'waitConfirm' ? 2 : look;
-  const overlay = pickEyeOverlay({ lid, gaze: direction, sleeping, hidden: sheet || turn !== 0 || still });
+  const overlay = pickEyeOverlay({ lid, gaze: direction, sleeping, hidden: sheet || (portrait && turn !== 0) || still });
+  const leanDeg = hoverable && !sheet ? leanDegForGaze(look) : 0;
+  const baseStyle = sheet ? frame(PET_SHEETS[spec.sheet], spec.frames, pose ?? 0) : standing;
 
   return <span ref={root} className={'pet-body-frame yue-art' + (portrait ? ' agent-mark-sprite' : '')} data-still={still} data-act={act} data-tilt={turn} data-look={direction}
-    style={sheet ? frame(PET_SHEETS[spec.sheet], spec.frames, pose ?? 0) : standing}>
+    style={{ ...baseStyle, transform: leanDeg ? 'rotate(' + leanDeg + 'deg)' : undefined }}>
     {overlay && <span className="yue-layer" data-eye={overlay.kind} data-frame={overlay.index} style={overlay.kind === 'blink' ? frame(blink, 6, overlay.index) : frame(gaze, 4, overlay.index)}/>}
     {hint && hoverable && !reaction && <span className="yue-hint">点我聊聊</span>}
   </span>;

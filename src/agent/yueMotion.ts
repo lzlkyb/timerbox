@@ -18,6 +18,25 @@ export function gazeFromPointer(clientX: number, left: number, width: number): G
   return clientX > faceCenter ? 1 : 2;
 }
 
+/**
+ * 带迟滞的视线方向：进入两侧需越过较宽外门槛（±8% 画宽），回正视只需回到内门槛（±3%）内。
+ * 避免鼠标在脸中线附近轻微抖动时眼球在「左看→正视→左看」之间反复横跳。
+ */
+export function nextGazeDirection(previous: GazeDirection, clientX: number, left: number, width: number): GazeDirection {
+  if (!(width > 0)) return 0;
+  const dx = clientX - (left + width * (120 / 256));
+  const outer = width * 0.08;
+  const inner = width * 0.03;
+  if (previous === 1) return dx < -outer ? 2 : dx < inner ? 0 : 1;
+  if (previous === 2) return dx > outer ? 1 : dx > -inner ? 0 : 2;
+  return dx > outer ? 1 : dx < -outer ? 2 : 0;
+}
+
+/** 视线看向哪侧，身体/头整体向哪侧微倾（正角度绕底部锚点顺时针转，头向右倾）。 */
+export function leanDegForGaze(gaze: GazeDirection): number {
+  return gaze === 1 ? 3.5 : gaze === 2 ? -3.5 : 0;
+}
+
 export interface SequenceSpec {
   sheet: string;
   frames: number;
@@ -34,6 +53,8 @@ const CHEER_DELAYS = [110, 110, 110, 120, 130, 120, 120, 130, 130, 120, 120, 120
 export function sequenceSpec(act: string): SequenceSpec | null {
   if (act === "greet") return { sheet: "greet-wave", frames: 10, seq: WAVE_SEQ, delays: WAVE_DELAYS };
   if (act === "bye") return { sheet: "bye-wave", frames: 10, seq: WAVE_SEQ, delays: WAVE_DELAYS };
+  // 被靠近/彩蛋触发「看你一眼」：播原生抬头亮眼微笑序列（结尾停在微笑帧直到 cue 结束），不再静态头加瞳孔漂移
+  if (act === "look") return { sheet: "look-user", frames: 10, seq: WAVE_SEQ, delays: [220, 160, 150, 150, 160, 170, 190, 220, 260, 320] };
   if (act === "pat" || act === "success" || act === "thanks") {
     return { sheet: "celebrate", frames: 12, seq: CHEER_SEQ, delays: CHEER_DELAYS };
   }

@@ -47,8 +47,9 @@
   #view-plan .task-result { grid-area:2/2; }
 }
 .pet-stage[data-reaction=tilt]:has(.yue-art) .pet-breathe { animation:none; }
-/* 分层站姿与整身手势互斥，眨眼和注视只替换面部。 */
-.yue-art { transition:none; }
+/* 分层站姿与整身手势互斥；注视时整体围绕下半身微倾，底图与眼部叠层同步运动。 */
+.yue-art { transition:transform 220ms cubic-bezier(.2,.8,.25,1); transform-origin:50% 86%; }
+@media (prefers-reduced-motion:reduce) { .yue-art { transition:none; } }
 .yue-layer { position:absolute; inset:0; background-repeat:no-repeat; }
 .pet-stage:has(.yue-art) .pet-status, .pet-stage:has(.yue-art) .pet-speech:not(.is-on),
 .pet-stage:has(.yue-art):is([data-clip="look"],[data-clip="greet"],[data-clip="bye"]) .pet-speech { display:none; }

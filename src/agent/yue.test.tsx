@@ -6,6 +6,7 @@ import { dispatch, resetPet } from "./petStore";
 import { PET_SHEETS } from "./petClips";
 import gazeInline from "../assets/pet/eyes-look.png?inline";
 import blinkInline from "../assets/pet/eyes-blink.png?inline";
+import bodyInline from "../assets/pet/body-base.png?inline";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -87,6 +88,41 @@ describe("Yue 眼神与悬停行为", () => {
     fireMouse(stage, "mouseenter", 170);
     act(() => { vi.advanceTimersByTime(500); });
     expect(art.dataset.tilt).toBe("1");
+  });
+
+  it("悬停看向一侧时身体倾侧与视线同步、持续转动鼠标不卡死头也不换假歪头帧、眼球不弹回正中", () => {
+    const { stage, art } = mountYue();
+    fireMouse(stage, "mouseenter", 180);
+    expect(art.dataset.look).toBe("1");
+    expect(art.dataset.tilt).toBe("1");
+    expect(art.style.backgroundImage).toBe(inlineUrl(bodyInline));
+    expect(art.style.transform).toContain("rotate(3.5deg)");
+    expect(art.querySelector<HTMLElement>(".yue-layer")?.dataset.frame).toBe("1");
+
+    // 连续移动鼠标（不到 450ms 也照样倾侧），眼珠与倾侧方向始终一致
+    fireMouse(stage, "mousemove", 110);
+    expect(art.dataset.look).toBe("2");
+    expect(art.style.transform).toContain("rotate(-3.5deg)");
+    expect(art.style.backgroundImage).toBe(inlineUrl(bodyInline));
+    expect(art.querySelector<HTMLElement>(".yue-layer")?.dataset.frame).toBe("2");
+
+    // 停留超过旧的 450ms 门槛也不许把眼部叠层关掉、把眼球弹回正中
+    act(() => { vi.advanceTimersByTime(600); });
+    expect(art.dataset.look).toBe("2");
+    expect(art.querySelector<HTMLElement>(".yue-layer")?.dataset.frame).toBe("2");
+
+    fireMouse(stage, "mouseleave");
+    expect(art.dataset.tilt).toBe("0");
+    expect(art.style.transform === "" || art.style.transform === "none" || art.style.transform.includes("rotate(0deg)")).toBe(true);
+    expect(art.querySelector(".yue-layer")).toBeNull();
+  });
+
+  it("状态机 look 彩蛋（靠近先看你一眼）播 look-user 整身表情序列而不是静态底图加眼球漂移", () => {
+    act(() => { dispatch({ type: "cue", cue: "look", now: Date.now() }); });
+    const { art } = mountYue();
+    expect(art.dataset.act).toBe("look");
+    expect(art.style.backgroundImage).toBe(sheetUrl("look-user"));
+    expect(art.querySelector(".yue-layer")).toBeNull();
   });
 
   it("睡觉状态悬停不会歪头睁眼，保持闭眼层", () => {

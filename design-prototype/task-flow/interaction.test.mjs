@@ -128,19 +128,23 @@ test('a saved position over a task can be reset without changing tasks', async (
   } finally { t.close(); }
 });
 
-test('tilting replaces the whole silhouette and returns to the neutral frame', async () => {
+test('hover gaze leans the whole figure with the eyes and returns to neutral without swapping the base frame', async () => {
   const t = await start();
   try {
     const art = stage(t).querySelector('.yue-art');
     const base = art.style.backgroundImage;
+    // jsdom 没有布局：给角色一个真实尺寸，鼠标才落在脸中线右侧外门槛之外
+    art.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 300, right: 200, bottom: 300, x: 0, y: 0, toJSON() { return {}; } });
     await pause(120);
-    stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseenter'));
+    stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseenter', { clientX: 180 }));
     await until(() => art.dataset.tilt === '1', 'head tilt');
-    assert.ok(!art.querySelector('.yue-layer'), 'no second head over the idle outline');
-    assert.ok(art.style.backgroundImage !== base);
+    assert.ok(art.querySelector('.yue-layer[data-eye="gaze"]'), 'gaze layer stays on the shared face');
+    assert.ok(art.style.backgroundImage === base, 'base frame is not swapped for a fake tilt frame');
+    assert.match(art.style.transform, /rotate\(3\.5deg\)/);
     stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseleave'));
     await until(() => art.dataset.tilt === '0', 'neutral pose');
     assert.ok(art.style.backgroundImage === base);
+    assert.ok(!art.style.transform || art.style.transform === 'none' || /rotate\(0deg\)/.test(art.style.transform));
   } finally { t.close(); }
 });
 
