@@ -230,11 +230,10 @@ pub fn note_cred_issue(data_dir: &Path, key: &str, message: &str) {
         let message = message.chars().take(300).collect();
         st.cred_issues.insert(key.to_string(), message);
     });
-    if previous.as_deref() != Some(message) {
-        if let Err(e) = crate::run_log::append_cloud_event(data_dir, "云端凭据更新失败", message)
-        {
-            log::warn!("写入云端凭据问题日志失败: {e}");
-        }
+    if previous.as_deref() != Some(message)
+        && let Err(e) = crate::run_log::append_cloud_event(data_dir, "云端凭据更新失败", message)
+    {
+        log::warn!("写入云端凭据问题日志失败: {e}");
     }
 }
 

@@ -1375,7 +1375,7 @@ fn run_tool(scope: &Call<'_>, call: &ToolCall) -> ToolRun {
             };
             let mut stored = args;
             stored.account_id = snap.account_id(&account.reference).map(str::to_owned);
-            let plan = plan_for_account_enabled(&snap, account, &stored);
+            let plan = plan_for_account_enabled(snap, account, &stored);
             ToolRun::Planned(Box::new(stage_plan(scope, plan, Vec::new(), Mode::Model)))
         }
         registry::SETTINGS_UPDATE => {
@@ -2354,30 +2354,29 @@ fn confirm_internal(
     if mem
         .open(plan_id)
         .is_ok_and(|pending| pending.plan.tool == registry::TASK_DELETE)
+        && let Some(pending) = mem.request_second_confirmation(plan_id)?
     {
-        if let Some(pending) = mem.request_second_confirmation(plan_id)? {
-            record(
-                state,
-                audit_time(),
-                audit::Event::Confirmed,
-                &pending.plan,
-                "等待第二次确认",
-            );
-            return Ok(AgentTurn {
-                mode: pending.mode,
-                model: pending.model,
-                outcome: Outcome::AwaitingConfirm,
-                reply: Some(format!(
-                    "请再次确认删除「{}」。这一步不可撤销，第二次确认后才会删除。",
-                    pending.plan.target
-                )),
-                plan: Some(pending.plan),
-                results: Vec::new(),
-                progress: Vec::new(),
-                notice: Some("首次确认已记录；任务还没有删除。".into()),
-                quota: None,
-            });
-        }
+        record(
+            state,
+            audit_time(),
+            audit::Event::Confirmed,
+            &pending.plan,
+            "等待第二次确认",
+        );
+        return Ok(AgentTurn {
+            mode: pending.mode,
+            model: pending.model,
+            outcome: Outcome::AwaitingConfirm,
+            reply: Some(format!(
+                "请再次确认删除「{}」。这一步不可撤销，第二次确认后才会删除。",
+                pending.plan.target
+            )),
+            plan: Some(pending.plan),
+            results: Vec::new(),
+            progress: Vec::new(),
+            notice: Some("首次确认已记录；任务还没有删除。".into()),
+            quota: None,
+        });
     }
     let pending = mem.begin(plan_id)?;
     record(
@@ -4242,18 +4241,6 @@ fn contains_reference(text: &str, reference: &str) -> bool {
 
 /// 撤销上一次修改：用后端留下的旧值生成一份反向的 `task.update` 计划。
 /// 仍然先出计划、等用户确认，确认后走同一条保存与回读核对路径；审计里记成普通修改。
-#[cfg(test)]
-mod reference_tests {
-    use super::contains_reference;
-
-    #[test]
-    fn short_reference_does_not_match_a_longer_reference() {
-        assert!(contains_reference("删除 t10", "t10"));
-        assert!(!contains_reference("删除 t10", "t1"));
-        assert!(contains_reference("删除（t1）", "t1"));
-    }
-}
-
 fn undo_turn(
     state: &AppState,
     mem: &AgentState,
@@ -4410,4 +4397,16 @@ fn patch_turn(
     plan.expires_at = pending.plan.expires_at;
     mem.restage(plan.clone(), account_ids);
     planned_turn(pending.mode, pending.model, plan, None)
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::contains_reference;
+
+    #[test]
+    fn short_reference_does_not_match_a_longer_reference() {
+        assert!(contains_reference("删除 t10", "t10"));
+        assert!(!contains_reference("删除 t10", "t1"));
+        assert!(contains_reference("删除（t1）", "t1"));
+    }
 }

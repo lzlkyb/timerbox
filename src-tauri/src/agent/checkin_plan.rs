@@ -326,8 +326,7 @@ pub fn execute(state: &AppState, plan: &AgentPlan) -> Result<AgentTurn, String> 
                 == Some((bound.template_id.as_str(), bound.connection_id.as_str()))
     });
     let saved_template = crate::checkin::template::resolve(&saved, &bound.template_id);
-    if !verified
-        || !saved_template.is_some_and(|template| template.version == bound.template_version)
+    if !verified || saved_template.is_none_or(|template| template.version != bound.template_version)
     {
         return Err("签到任务已保存，但回读核验未通过，请检查任务列表".into());
     }
