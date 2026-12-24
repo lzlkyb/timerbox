@@ -676,6 +676,7 @@ export default function App() {
           {upgrade && (
             <MembershipUpgradeDialog
               inline={!upgrade.fromEditor}
+              onOpenLogs={() => { setFocusRun(null); navigate("logs"); }}
               active={view === "membership"}
               cloud={cloud}
               initialTab={upgrade.tab ?? "plans"}

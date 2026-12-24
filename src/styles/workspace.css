@@ -96,52 +96,6 @@
   & .cloud-admin-nav{display:grid;grid-template-columns:repeat(3,1fr);background:var(--workspace-paper);border-radius:14px;gap:4px;padding:6px}
   & .cloud-admin-nav [aria-selected=true]{background:var(--warn-soft);color:var(--workspace-gold)}
   & .membership-usage-grid{gap:16px 26px;padding-block:10px}
-  & .membership-tier-picker{display:none}
-  & #view-membership{
-    & .workspace-member-tabs{display:flex;gap:6px;margin-bottom:16px}
-    & .workspace-member-tabs button{padding:8px 14px}
-    & .membership-plan-grid{grid-template-columns:repeat(auto-fit,minmax(144px,1fr))}
-    & .membership-card{background:linear-gradient(108deg,var(--workspace-paper),var(--stage) 45%,var(--warn-soft));border-color:color-mix(in srgb,var(--warn-line) 58%,var(--border-subtle));padding:22px;gap:18px}
-    & .membership-tier-line strong{font-size:21px}
-    & .membership-card-main{align-items:center}
-    & .membership-usage{margin-top:16px;padding:20px 22px}
-    & .membership-usage-head h2{font-size:16px}
-    & .membership-usage-grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:18px;gap:22px 35px}
-    & .membership-usage-row{grid-template-columns:1fr auto;gap:9px}
-    & .membership-usage-row progress,& .membership-usage-row [role=progressbar]{grid-row:2;grid-column:1/-1;width:100%}
-    & .membership-usage-row strong{font-size:14px}
-    & .membership-orders h2 .secondary-link,& button[aria-label="收起套餐比较"]{display:none}
-    & .membership-referral{padding:18px 20px;line-height:1.65}
-    & .membership-referral :is(h2,h3){font-size:15px;margin:0 0 6px}
-    & .membership-referral :is(p,ul){margin:0;color:var(--text-3);font-size:13px}
-    & .membership-referral ul{padding-left:18px}
-    & .membership-section-head,& .membership-referral-code,& .membership-referral-link{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;overflow-wrap:anywhere}
-    & .membership-section-head .membership-expiring-actions button+button{display:none}
-    & .membership-referral-code{margin-top:16px;padding:14px;border-radius:10px;background:var(--stage)}
-    & .membership-referral-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:18px 0}
-    & .membership-referral-stats span{display:block;color:var(--text-3);font-size:12px}
-    & .membership-referral-stats strong{font-size:19px}
-    & :is(.membership-referral-list,.membership-referral-rule){border-top:1px solid var(--border-subtle);padding-top:12px;margin-top:12px}
-    @container workspace (max-width:835px){
-      & .membership-tier-picker{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:14px}
-      & .membership-tier-picker button{flex:1;min-width:60px;min-height:32px;border:1px solid var(--border-subtle);background:var(--stage);border-radius:8px;color:var(--text-2);cursor:pointer;font:inherit;font-size:13px}
-      & .membership-tier-picker button[aria-pressed=true]{background:var(--warn-soft);border-color:var(--warn-line);color:var(--workspace-gold);font-weight:650}
-      & .membership-plan-grid{grid-template-columns:minmax(0,1fr)}
-      & .membership-plan[data-selected=false]{display:none}
-      & .membership-plan{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:16px}
-      & .membership-plan ul{grid-area:1/2/6/3;margin:0;border:0;padding:0 0 0 12px;border-left:1px solid var(--border-subtle)}
-      & .membership-plan > :not(ul,.membership-plan-flag){grid-column:1}
-      & .membership-plan-flag{top:-9px}
-      & .membership-plan header p{min-height:auto}
-    }
-    @container workspace (max-width:720px){
-      & .membership-card,& .membership-usage{margin-top:10px;padding:14px 16px;gap:10px}
-      & .workspace-member-tabs{margin-bottom:10px}
-      & .membership-usage-grid{gap:14px 24px;margin:0;padding:4px 0}
-      & .membership-usage-row{gap:4px}
-      & .membership-card-main{gap:10px}
-    }
-  }
   & .cloud-admin-trends{margin-top:12px}
   & .task-list-toolbar{background:color-mix(in srgb,var(--surface-2) 87%,transparent);backdrop-filter:blur(12px);border-radius:12px}
   & .task-head:has(.task-result[aria-expanded=true]){background:var(--stage);box-shadow:inset 3px 0 var(--accent)}

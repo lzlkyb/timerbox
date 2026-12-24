@@ -19,6 +19,7 @@ interface Props {
   onReturnTask?: () => void;
   onClose: () => void;
   onNotify: (text: string) => void;
+  onOpenLogs: () => void;
 }
 
 export default function MembershipUpgradeDialog({
@@ -32,6 +33,7 @@ export default function MembershipUpgradeDialog({
   onReturnTask,
   onClose,
   onNotify,
+  onOpenLogs,
 }: Props) {
   const accountEmail = cloud.dashboard?.email ?? cloud.cloud?.account_email ?? "";
   const content = (
@@ -47,6 +49,7 @@ export default function MembershipUpgradeDialog({
       returnTaskName={returnTask?.name ?? null}
       onReturnTask={onReturnTask}
       notify={onNotify}
+      onOpenLogs={inline ? onOpenLogs : undefined}
     />
   );
   if (inline) {
