@@ -32,11 +32,6 @@ export function nextGazeDirection(previous: GazeDirection, clientX: number, left
   return dx > outer ? 1 : dx < -outer ? 2 : 0;
 }
 
-/** 视线看向哪侧，身体/头整体向哪侧微倾（正角度绕底部锚点顺时针转，头向右倾）。 */
-export function leanDegForGaze(gaze: GazeDirection): number {
-  return gaze === 1 ? 3.5 : gaze === 2 ? -3.5 : 0;
-}
-
 export interface SequenceSpec {
   sheet: string;
   frames: number;

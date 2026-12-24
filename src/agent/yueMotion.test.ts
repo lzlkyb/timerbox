@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gazeFromPointer, leanDegForGaze, nextGazeDirection, pickEyeOverlay, sequenceSpec } from "./yueMotion";
+import { gazeFromPointer, nextGazeDirection, pickEyeOverlay, sequenceSpec } from "./yueMotion";
 
 // 守卫说明：期望值全部写字面量，不遍历被测常量表；若把映射表清空或改成自证，下列断言会立刻变红。
 
@@ -32,14 +32,6 @@ describe("nextGazeDirection 迟滞死区", () => {
     expect(nextGazeDirection(1, 130, 100, 100)).toBe(2);
     expect(nextGazeDirection(2, 165, 100, 100)).toBe(1);
     expect(nextGazeDirection(1, 156, 100, 0)).toBe(0);
-  });
-});
-
-describe("leanDegForGaze 头部倾侧方向", () => {
-  it("看右则身体向右微倾（正角度），看左为负，正视归零", () => {
-    expect(leanDegForGaze(1)).toBe(3.5);
-    expect(leanDegForGaze(2)).toBe(-3.5);
-    expect(leanDegForGaze(0)).toBe(0);
   });
 });
 

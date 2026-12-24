@@ -59,7 +59,7 @@ previews/<action>.gif                浅底循环预览（21 个；blink 0.6s，
 | body-base.png | 1 | 256×256 | 待机首帧整身（身体基础层） | —（直接作底） |
 | head-turn.png | 4 | 1024×256 | 头部椭圆区：idle 01 居中 / 03 歪头 / 01 居中 / 08 另一侧歪头 | idle-loop-01（与 `body-base` 叠放无缝） |
 | eyes-blink.png | 6 | 1536×256 | 双眼区：开 / 半月半闭 / 闭 / 闭 / 半月半闭 / 开（未量化原片 `idle-loop-05` 对齐闭眼，半闭由闭眼帧上移 4.5px 双线性采样得到，左右对称、非单眼 wink） | `body-base`（不透明内核替换） |
-| eyes-look.png | 4 | 1024×256 | 双眼区：居中 / 向右看（帧 1）/ 向左看（帧 2）/ 居中（未量化 `idle-loop-01` 擦除旧虹膜后，虹膜贴花平移 ±3.2px；非 idle-09 说话帧） | `body-base`（不透明内核替换） |
+| eyes-look.png | 4 | 1024×256 | 双眼区：居中 / 向右看（帧 1）/ 向左看（帧 2）/ 居中（未量化 `idle-loop-01` 整只眼在眼窗内平移 ±3.2px，保留原画睫毛/眼白/高光/虹膜；非 idle-09 说话帧） | `body-base`（不透明内核替换） |
 | mouth-talk.png | 6 | 1536×256 | 嘴部区：闭 / 微张 / 闭 / 张 / 张 / 闭（talk-loop 01/02/04/06/07/01） | 同上 |
 | hand-wave.png | 6 | 1536×256 | 画面左侧抬起挥动的手臂 + 肩袖（greet-wave 03–08） | 与 greet-wave 同帧整身叠放（逐像素还原该帧） |
 | hand-point.png | 5 | 1280×256 | 画面右侧指向的手臂 + 肩袖（point-guide 03–07） | 与 point-guide 同帧整身叠放 |
@@ -68,7 +68,7 @@ previews/<action>.gif                浅底循环预览（21 个；blink 0.6s，
 | fx-stars.png | 8 | 2048×256 | 成功/开心星星：6 颗四角星脉动闪烁 + 柔光（程序绘制，透明底） | idle-loop-01 或 celebrate 任意帧 |
 | fx-sweat.png | 6 | 1536×256 | 关心/异常汗滴：太阳穴外右侧两滴蓝色汗珠出现→滑落→消失（程序绘制） | idle-loop-01 或 concerned 任意帧 |
 
-- 眼部两层（eyes-blink / eyes-look）在瞳孔核心与眼窝内部使用 **alpha=255 不透明替换**（先对旧虹膜+睫毛外缘做谐波扩散擦除成干净眼白底，再贴闭眼/平移虹膜，外圈只在皮肤处羽化 2px），叠在 `body-base` 上不会透出底图瞳孔、无双瞳重影。源图必须用 `frames/idle-loop/` 下未量化 RGBA 原片，不能用 256 色量化的 `src/assets/pet/idle-loop.png`（睫毛细线会被量化成色块）。实测虹膜本体中心：左 (113.0, 79.0) 半径 (3.8, 4.6)，右 (141.3, 76.0) 半径 (3.6, 4.2)（x88–100 的深棕色块是刘海阴影，不是左眼）。
+- 眼部两层（eyes-blink / eyes-look）在瞳孔核心与眼窝内部使用 **alpha=255 不透明替换**（blink 取闭眼原片对齐；look 为整只眼（睫毛/眼白/高光/虹膜）在眼窗内整体平移，外圈只在皮肤处羽化约 2px），叠在 `body-base` 上不会透出底图瞳孔、无双瞳重影。源图必须用 `frames/idle-loop/` 下未量化 RGBA 原片，不能用 256 色量化的 `src/assets/pet/idle-loop.png`（睫毛细线会被量化成色块）。实测虹膜本体中心：左 (113.0, 79.0) 半径 (3.8, 4.6)，右 (141.3, 76.0) 半径 (3.6, 4.2)（x88–100 的深棕色块是刘海阴影，不是左眼）。
 - `head-turn` / `mouth-talk` 仍沿用「基准态取椭圆软遮罩内待机首帧、变化态取差异像素（阈值 8 + 膨胀 + 高斯羽化）」的半透明差值叠层，当前界面未接入；这两层若后续接入瞳孔或眼白区，需先按眼部两层的不透明标准复核。
 - 手臂/道具四层是从对应整身帧切出的「部件」（圆角软遮罩 + 羽化），单独看是干净的部件图；叠到同动作同帧整身上逐像素等于该帧，叠到 `body-base` 上则会保留底图垂下的手臂（透明层无法擦除底图），所以推荐按上表配对使用。
 - 特效两层为程序绘制（4 倍超采样 + 高斯柔化），不含角色像素，符合「特效要单独一层，不能把星星永久画在角色图片里」。
@@ -133,7 +133,7 @@ previews/<action>.gif                浅底循环预览（21 个；blink 0.6s，
 
 ## 校验与测试
 
-- `python -B -X utf8 docs/hezi/build_eye_layers.py --check`（git 跟踪、可随时复现）：眼部像素守卫通过（瞳孔核心 `alpha=255`、视线帧两眼同向位移 `>=1.5px`、追踪框最深 20 像素均亮 `<=80` 无鬼影、闭眼与 F5 原片差 `<=3.0`、半闭左右对称、`output/layers` 与 `src/assets/pet` 像素同步）。去掉 `--check` 即重建并同步 `eyes-blink.png` / `eyes-look.png`。
+- `python -B -X utf8 docs/hezi/build_eye_layers.py --check`（git 跟踪、可随时复现）：眼部像素守卫通过（瞳孔核心 `alpha=255`、视线帧两眼同向位移 `>=1.5px`、追踪框最深 20 像素均亮 `<=80` 无鬼影、闭眼与 F5 原片差 `<=3.0`、半闭左右对称、眼神帧保留底图眼白/高光（旧「擦眼窝贴虹膜」写法会掉到 L3/R2 并触发失败）、`output/layers` 与 `src/assets/pet` 像素同步）。去掉 `--check` 即重建并同步 `eyes-blink.png` / `eyes-look.png`。
 - `python -B -X utf8 docs/hezi/_gen/pet-v2/validate_v2.py`（本地 `_gen`，眼部守卫已从 `docs/hezi/build_eye_layers.py` 导入去重）：21 张整身 + 11 张分层全部 `ok=True`，输出 `ALL OK`（退出码 0），每格四角 alpha=0，安全边距按「四周 ≥2px」判定（`sleep-06` 恰为 2px）。
 - `python -B -X utf8 docs/hezi/_gen/pet-v2/metrics_v2.py`：上表首尾帧差 / 相邻均值来源；`previews/` 21 个 GIF；`output/` 合计约 24.1MB（未量化 RGBA）。
 - `npm run test:prototype`：构建 + 52 项设计稿测试全部通过。注意该命令会重建 `design-prototype/task-editor.html`，当前工作区存在并行会话未提交的源码改动，本次测试后已把 `task-editor.html` 还原回 HEAD，未随角色修复混入并行内容；要发布预览页时再单独跑 `node design-prototype/task-flow/build.mjs` 提交即可。

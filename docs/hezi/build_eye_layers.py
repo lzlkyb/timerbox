@@ -39,6 +39,20 @@ IRIS_GEOMETRY = [
 GAZE_SHIFT_PX = 3.2   # 110px 舞台下约 1.4px 位移，清晰可辨且不越出眼眶
 HALF_LIFT_PX = 4.5    # 闭眼睫毛线上移量 → 无瞳孔、左右对称的半月过渡帧
 
+# 眼神帧用「整只眼（上睫毛线 + 眼白 + 高光 + 虹膜）在眼窗内整体平移」，
+# 而不是把虹膜单独抠出来贴到擦成肤色的眼窝上：后者会丢掉眼白/睫毛/高光，108px 下看起来像肤色的两个点。
+# 眼窗 = 底图实测非肤色眼区（L x106-118,y74-83；R x136-148,y72-80）外扩约 1.5px 羽化，不压到刘海/眉毛。
+GAZE_EYE_WINDOWS = [
+    # (cx, cy, rx, ry, feather)
+    (112.6, 78.8, 9.2, 6.6, 2.4),
+    (143.0, 76.0, 9.2, 6.2, 2.4),
+]
+# 眼白+高光（中性亮色）像素数下限：旧「擦眼窝贴虹膜」写法实测只有 L3/R2，整眼平移后 L5/R9 左右。
+# 用独立写死的下限，防止再退回丢眼白的生成方式。
+SCLERA_MIN = {"L": 4, "R": 4}
+SCLERA_BOX_L = (104, 122, 71, 86)
+SCLERA_BOX_R = (134, 152, 69, 84)
+
 # ---- 像素守卫用的独立写死期望值（不从上面生成常量推导） ----
 CORE_L = (108, 119, 74, 84)
 CORE_R = (138, 147, 71, 80)
@@ -67,24 +81,6 @@ def bilinear_sample(arr: np.ndarray, sx: np.ndarray, sy: np.ndarray) -> np.ndarr
     y0c, y1c = np.clip(y0, 0, CELL - 1), np.clip(y0 + 1, 0, CELL - 1)
     return (arr[y0c, x0c] * (1 - fx) * (1 - fy) + arr[y0c, x1c] * fx * (1 - fy)
             + arr[y1c, x0c] * (1 - fx) * fy + arr[y1c, x1c] * fx * fy)
-
-
-def diffuse_fill_rgb(rgb: np.ndarray, hole: np.ndarray) -> np.ndarray:
-    """对洞区域做周围颜色的调和填充（模拟眼白/皮肤），彻底擦掉旧虹膜与睫毛外缘。"""
-    out = rgb.copy()
-    known = ~hole
-    for _ in range(150):
-        s = np.zeros_like(out)
-        n = np.zeros((CELL, CELL), dtype=np.float32)
-        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
-            sh = np.roll(np.roll(out, dy, axis=0), dx, axis=1)
-            km = np.roll(np.roll(known, dy, axis=0), dx, axis=1)
-            s += sh * km[..., None]
-            n += km
-        fill = hole & (n > 0)
-        out[fill] = s[fill] / n[fill, None]
-        known = known | fill
-    return out
 
 
 def align_to_base(base_rgb: np.ndarray, target: Image.Image, box=(86, 108, 108, 148)) -> np.ndarray:
@@ -127,23 +123,15 @@ def build_cells() -> tuple[Image.Image, Image.Image]:
         patch_mask = np.maximum(patch_mask, ellipse_weight(cx, py, prx, pry, 2.0))
 
     xx, yy = int_grid()
-    clean_bg = base_rgb.copy()
-    irises = []
-    for cx, cy, irx, iry, *_ in IRIS_GEOMETRY:
-        hole = ((xx - cx) / (irx + 4.0)) ** 2 + ((yy - cy) / (iry + 1.8)) ** 2 < 1.0
-        clean_bg = diffuse_fill_rgb(clean_bg, hole)
-        imask = ellipse_weight(cx, cy, irx + 0.25, iry + 0.25, 0.8)
-        sprite = np.zeros((CELL, CELL, 4), dtype=np.float32)
-        sprite[..., :3] = base_rgb
-        sprite[..., 3] = imask * 255.0
-        irises.append(sprite)
+    # 眼神帧：整只眼（睫毛/眼白/高光/虹膜）在眼窗内按 dx 平移采样原画，
+    # 而不是先擦掉眼窝再把虹膜精灵贴回去。保留原画结构，108px 下不再像「肤色上的两个点」。
+    eye_window = np.zeros((CELL, CELL), dtype=np.float32)
+    for cx, cy, rx, ry, feather in GAZE_EYE_WINDOWS:
+        eye_window = np.maximum(eye_window, ellipse_weight(cx, cy, rx, ry, feather))
 
     def gaze_frame(dx: float) -> Image.Image:
-        rgb = clean_bg.copy()
-        for sprite in irises:
-            sh = bilinear_sample(sprite, xx - dx, yy)
-            a = sh[..., 3:4] / 255.0
-            rgb = sh[..., :3] * a + rgb * (1 - a)
+        src = bilinear_sample(base_rgb, xx - dx, yy)
+        rgb = base_rgb * (1 - eye_window[..., None]) + src * eye_window[..., None]
         return opaque_layer(rgb, patch_mask)
 
     open_cell = opaque_layer(base_rgb, patch_mask)
@@ -178,6 +166,15 @@ def min_core_alpha(sheet: Image.Image, index: int, box) -> int:
     x0, x1, y0, y1 = box
     cell = np.asarray(sheet.crop((index * 256, 0, (index + 1) * 256, 256)))
     return int(cell[y0:y1, x0:x1, 3].min())
+
+
+def sclera_highlight_count(rgb: np.ndarray, box) -> int:
+    """眼白 + 高光（中性亮色）像素数：用来守卫「眼神帧不能把眼白/高光盖成肤色」。"""
+    x0, x1, y0, y1 = box
+    sub = rgb[y0:y1, x0:x1, :3]
+    lum = sub @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    chroma = sub[..., 0] - sub[..., 2]
+    return int(((lum > 190) & (chroma < 52)).sum())
 
 
 def check_eye_layers(layers_dir: Path = LAYERS_DIR, sync_check: bool | None = None) -> list[str]:
@@ -237,6 +234,17 @@ def check_eye_layers(layers_dir: Path = LAYERS_DIR, sync_check: bool | None = No
     b1_r = dark_stats(composite(base, blink, 1), TRACK_R)
     if abs(b1_l[1] - b1_r[1]) > 22:
         problems.append(f"半闭眼两眼不对称（疑似单眼 wink 帧）：L n={b1_l[1]} vs R n={b1_r[1]}")
+
+    # 5. 眼神帧必须保留底图 Eye 区的眼白与高光：整眼平移会保留原画睫毛/眼白/高光，
+    #    旧「擦眼窝贴虹膜」会盖掉它们（108px 下像肤色上的两个点）。阈值用 SCLERA_MIN 写死值。
+    for i in (1, 2):
+        rgb = composite(base, gaze, i)
+        for eye, box in (("L", SCLERA_BOX_L), ("R", SCLERA_BOX_R)):
+            n = sclera_highlight_count(rgb, box)
+            if n < SCLERA_MIN[eye]:
+                problems.append(
+                    f"gaze 第{i}格 {eye} 眼白/高光被盖掉：余 {n} px（应 >= {SCLERA_MIN[eye]}）"
+                )
 
     return problems
 

@@ -90,31 +90,49 @@ describe("Yue 眼神与悬停行为", () => {
     expect(art.dataset.tilt).toBe("1");
   });
 
-  it("悬停看向一侧时身体倾侧与视线同步、持续转动鼠标不卡死头也不换假歪头帧、眼球不弹回正中", () => {
+  it("悬停看右/看左只叠原生坐标的 eyes-look 眼层，不叠歪头层、不旋转整个人物", () => {
     const { stage, art } = mountYue();
-    fireMouse(stage, "mouseenter", 180);
+    fireMouse(stage, "mouseenter", 180); // 看向画面右
     expect(art.dataset.look).toBe("1");
     expect(art.dataset.tilt).toBe("1");
     expect(art.style.backgroundImage).toBe(inlineUrl(bodyInline));
-    expect(art.style.transform).toContain("rotate(3.5deg)");
-    expect(art.querySelector<HTMLElement>(".yue-layer")?.dataset.frame).toBe("1");
+    expect(art.style.transform).toBe("");
+    expect(art.hasAttribute("data-head")).toBe(false);
+    expect(art.querySelector(".yue-head")).toBeNull();
+    const eye1 = art.querySelector<HTMLElement>(".yue-layer");
+    expect(eye1?.style.backgroundImage).toBe(inlineUrl(gazeInline));
+    expect(parseFloat(eye1?.style.backgroundPosition || "0")).toBeCloseTo(100 / 3, 3);
+    expect(eye1?.style.transform).toBe("");
 
-    // 连续移动鼠标（不到 450ms 也照样倾侧），眼珠与倾侧方向始终一致
+    // 连续移动鼠标到左侧：切看左眼层，底图与人物坐标不变
     fireMouse(stage, "mousemove", 110);
     expect(art.dataset.look).toBe("2");
-    expect(art.style.transform).toContain("rotate(-3.5deg)");
-    expect(art.style.backgroundImage).toBe(inlineUrl(bodyInline));
-    expect(art.querySelector<HTMLElement>(".yue-layer")?.dataset.frame).toBe("2");
+    const eye2 = art.querySelector<HTMLElement>(".yue-layer");
+    expect(eye2?.style.backgroundImage).toBe(inlineUrl(gazeInline));
+    expect(parseFloat(eye2?.style.backgroundPosition || "0")).toBeCloseTo(200 / 3, 3);
+    expect(eye2?.style.transform).toBe("");
 
-    // 停留超过旧的 450ms 门槛也不许把眼部叠层关掉、把眼球弹回正中
+    // 停留超过 450ms 也不许关掉眼层或换回居中
     act(() => { vi.advanceTimersByTime(600); });
     expect(art.dataset.look).toBe("2");
-    expect(art.querySelector<HTMLElement>(".yue-layer")?.dataset.frame).toBe("2");
+    expect(parseFloat(art.querySelector<HTMLElement>(".yue-layer")?.style.backgroundPosition || "0")).toBeCloseTo(200 / 3, 3);
 
     fireMouse(stage, "mouseleave");
     expect(art.dataset.tilt).toBe("0");
-    expect(art.style.transform === "" || art.style.transform === "none" || art.style.transform.includes("rotate(0deg)")).toBe(true);
+    expect(art.querySelector(".yue-head")).toBeNull();
     expect(art.querySelector(".yue-layer")).toBeNull();
+  });
+
+  it("说话时保持站姿底图，不叠嘴型层或歪头层；暂停时也不叠", () => {
+    act(() => { dispatch({ type: "enter", state: "speaking", now: Date.now() }); });
+    const { art } = mountYue();
+    expect(art.dataset.act).toBe("speaking");
+    expect(art.querySelector(".yue-mouth")).toBeNull();
+    expect(art.querySelector(".yue-head")).toBeNull();
+    expect(art.style.backgroundImage).toBe(inlineUrl(bodyInline));
+
+    const paused = mountYue({ paused: true });
+    expect(paused.art.querySelector(".yue-mouth")).toBeNull();
   });
 
   it("状态机 look 彩蛋（靠近先看你一眼）播 look-user 整身表情序列而不是静态底图加眼球漂移", () => {

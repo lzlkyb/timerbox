@@ -3,7 +3,7 @@ import { usePetVisual } from './petStore';
 import { PET_SHEETS } from './petClips';
 import { loadLocalPreferences, subscribeLocalAgentStorage } from './localPreferences';
 import { isDoNotDisturb } from './companionReminders';
-import { leanDegForGaze, nextGazeDirection, pickEyeOverlay, sequenceSpec, type GazeDirection } from './yueMotion';
+import { nextGazeDirection, pickEyeOverlay, sequenceSpec, type GazeDirection } from './yueMotion';
 import body from '../assets/pet/body-base.png?inline';
 import blink from '../assets/pet/eyes-blink.png?inline';
 import gaze from '../assets/pet/eyes-look.png?inline';
@@ -128,16 +128,15 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
   const sheet = pose !== null && spec !== null;
   const portraitTurn = act === 'listening' || act === 'executing' || act === 'thinking' ? 3 : act === 'concern' ? 1 : 0;
   const turn = still || sheet || sleeping ? 0 : portrait ? portraitTurn : hoverable ? look : 0;
-  // 悬停注视不换底图：idle-loop 第 2/7 帧只是微笑差不是转头，换了会擦掉视线层让眼珠弹回正中。
-  // 头部倾侧用 .yue-art 整体 CSS 旋转实现，底图与眼部叠层在同一坐标系里一起动，头眼同向且眼窝不错位。
+  // 只保留原生坐标对齐的眼部叠层（eyes-look / eyes-blink）：底图固定 body-base 不换、整个人物不旋转，
+  // 不叠差值转头层（head-turn 会留下旧头发轮廓光晕）也不叠口型层。
   const standing = portrait && turn ? frame(PET_SHEETS['idle-loop'], 12, turn === 1 ? 2 : 7) : frame(body);
   const direction: GazeDirection = portrait && act === 'waitConfirm' ? 2 : look;
   const overlay = pickEyeOverlay({ lid, gaze: direction, sleeping, hidden: sheet || (portrait && turn !== 0) || still });
-  const leanDeg = hoverable && !sheet ? leanDegForGaze(look) : 0;
   const baseStyle = sheet ? frame(PET_SHEETS[spec.sheet], spec.frames, pose ?? 0) : standing;
 
   return <span ref={root} className={'pet-body-frame yue-art' + (portrait ? ' agent-mark-sprite' : '')} data-still={still} data-act={act} data-tilt={turn} data-look={direction}
-    style={{ ...baseStyle, transform: leanDeg ? 'rotate(' + leanDeg + 'deg)' : undefined }}>
+    style={{ ...baseStyle }}>
     {overlay && <span className="yue-layer" data-eye={overlay.kind} data-frame={overlay.index} style={overlay.kind === 'blink' ? frame(blink, 6, overlay.index) : frame(gaze, 4, overlay.index)}/>}
     {hint && hoverable && !reaction && <span className="yue-hint">点我聊聊</span>}
   </span>;
