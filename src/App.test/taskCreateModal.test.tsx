@@ -9,6 +9,7 @@ import {
   click,
   chooseCreateSite,
   config,
+  cloudState,
   host,
   input,
   mocks,
@@ -18,6 +19,7 @@ import {
   setupAppTest,
   toast,
   type,
+  selectSoftware,
 } from "./harness";
 
 setupAppTest();
@@ -34,10 +36,11 @@ async function escapeKey() {
 }
 
 describe("新建任务弹窗", () => {
-  it("首屏只展示时间标签，编辑与切换类型同步预览并保留各自的计划", async () => {
+  it("时间批量编辑同步预览，合并重复时间，删除后可重填", async () => {
     backend.config = config({ tasks: [], accounts: [{ id: "one", user: "13900001234", password: "", enabled: true }] });
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const card = dialog()!;
     expect(card.querySelectorAll(".time-chip")).toHaveLength(3);
     expect(card.querySelector("textarea, .zepp-fields, .create-name")).toBeNull();
@@ -49,10 +52,7 @@ describe("新建任务弹窗", () => {
     expect(card.querySelector(".create-preview")?.textContent).toContain("请设置执行时间");
     await type(times, "9:30 9:30");
     await click("完成编辑");
-    await click("人工签到提醒");
-    expect(card.querySelector(".time-chip")?.textContent).toBe("09:00");
-    await click("刷步");
-    expect(card.querySelector(".time-chip")?.textContent).toBe("09:30");
+    expect(input('[aria-label="时点 1 分钟"]').value).toBe('30');
     expect(card.querySelector(".create-preview strong")?.textContent).toBe("09:30");
     await press(card.querySelector(".time-chip-x"), "删除时点");
     expect(button("创建任务")?.disabled).toBe(true);
@@ -61,26 +61,21 @@ describe("新建任务弹窗", () => {
     expect(argsOf("add_zepp_tasks")).toMatchObject({ plan: { schedule: { times: ["19:15"] } } });
   });
 
-  it("修改时点必须确认，自定义返回保留目标与星期，重复切换不残留面板", async () => {
+  it("直接修改时分，自定义返回保留目标与星期，重复切换不残留面板", async () => {
     backend.config = config({ tasks: [], accounts: [{ id: "one", user: "13900001234", password: "", enabled: true }] });
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     await type(input('.create-targets input[aria-label="最少步数"]'), "15000");
-    await click("22:49");
-    expect(button("创建任务")?.disabled).toBe(true);
-    await type(input('input[aria-label="小时"]'), "20");
-    await type(input('input[aria-label="分钟"]'), "30");
-    await click("更新时间");
+    await type(input('[aria-label="时点 3 小时"]'), "20");
+    await type(input('[aria-label="时点 3 分钟"]'), "30");
     await click("工作日");
     await click("自定义");
     expect(dialog()?.querySelector("fieldset")?.hidden).toBe(true);
     await type(input('.zepp-fields input[aria-label="最多步数"]'), "23000");
     await click("返回任务");
-    for (const label of ["站点签到", "后台自动签到", "人工签到提醒", "刷步"]) {
-      await click(label);
-      expect(dialog()?.querySelectorAll(".create-preview")).toHaveLength(1);
-      expect(dialog()?.querySelectorAll(".create-time")).toHaveLength(1);
-    }
+    expect(dialog()?.querySelectorAll(".create-preview")).toHaveLength(1);
+    expect(dialog()?.querySelectorAll(".create-time")).toHaveLength(1);
     await click("创建任务");
     expect(argsOf("add_zepp_tasks")).toMatchObject({ plan: {
       zepp: { min_step: 15000, max_step: 23000 },
@@ -91,7 +86,7 @@ describe("新建任务弹窗", () => {
   it("提醒切到后台携带排期，已有后台草稿不会被再次覆盖", async () => {
     await mount();
     await click("新建任务");
-    await click("人工签到提醒");
+    await selectSoftware("manual-checkin");
     await click("工作日");
     await click("更多设置");
     await type(input(".create-name input"), "晚间提醒");
@@ -100,7 +95,7 @@ describe("新建任务弹窗", () => {
     await click("切换到 WorkBuddy 后台签到");
     expect(dialog()?.querySelector(".create-preview")?.textContent).toContain("工作日");
     await click("周末");
-    await click("人工签到提醒");
+    await click("手动提醒");
     await click("切换到 WorkBuddy 后台签到");
     await click("登录 WorkBuddy");
     await settle();
@@ -112,7 +107,7 @@ describe("新建任务弹窗", () => {
   it("更换授权平台清除凭据，进入更多设置再返回不会清除", async () => {
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("agentrouter");
     await type(input('input[name="password"]'), "example");
     await click("更多设置");
@@ -126,6 +121,7 @@ describe("新建任务弹窗", () => {
   it("仅展开高级选项不会被当作未保存的修改", async () => {
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     await act(async () => { host.querySelector<HTMLButtonElement>(".create-advanced")!.click(); });
     await escapeKey();
     expect(dialog()?.querySelector(".create-rules")).toBeNull();
@@ -137,6 +133,7 @@ describe("新建任务弹窗", () => {
   it("输入后恢复原值不会多弹一次未保存提示", async () => {
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     await press(host.querySelector(".create-advanced"), "更多设置");
     const name = input(".create-name input");
     await type(name, "临时名称");
@@ -149,6 +146,7 @@ describe("新建任务弹窗", () => {
   it("有输入时关闭需确认，继续编辑保留内容，放弃创建不落盘", async () => {
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     await press(host.querySelector(".create-advanced"), "更多设置");
     await type(input(".create-name input"), "未完成的任务");
     await click("取消");
@@ -164,7 +162,7 @@ describe("新建任务弹窗", () => {
   it("未命名时填写授权信息也有关闭保护", async () => {
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("agentrouter");
     await type(input('input[name="alias"]'), "主号");
     await escapeKey();
@@ -196,7 +194,7 @@ describe("新建任务弹窗", () => {
 
     await click("新建任务");
     await act(async () => {
-      host.querySelector<HTMLElement>(".modal-card")!.click();
+      host.querySelector<HTMLElement>(".create-card")!.click();
     });
     await settle();
     expect(dialog(), "点卡片内部不该关").not.toBeNull();
@@ -211,7 +209,7 @@ describe("新建任务弹窗", () => {
   it("提交成功后弹窗关闭，列表里出现新任务", async () => {
     await mount();
     await click("新建任务");
-    await click("人工签到提醒");
+    await selectSoftware("manual-checkin");
     await click("创建提醒");
 
     expect(host.querySelector(".modal-overlay")).toBeNull();
@@ -230,7 +228,7 @@ describe("新建任务弹窗", () => {
 
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     // 用账号密码直连（AgentRouter）：WorkBuddy 与星驰都改走一键登录流程，
     // 这里要测的是「提交中锁住弹窗」
     await chooseCreateSite("agentrouter");
@@ -262,7 +260,7 @@ describe("新建任务弹窗", () => {
     mocks.openUrl.mockResolvedValue(undefined);
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("modelscope");
     expect(dialog()!.textContent).toContain("魔搭访问令牌");
     expect(dialog()!.textContent).not.toContain("星驰面板访问令牌");
@@ -281,6 +279,7 @@ describe("新建任务弹窗", () => {
     });
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const form = host.querySelector('[role="dialog"] form')!;
     const picks = [...form.querySelectorAll<HTMLInputElement>(".account-pick input")];
     expect(picks).toHaveLength(2);
@@ -318,6 +317,7 @@ describe("新建任务弹窗", () => {
     });
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const pick = host.querySelector<HTMLInputElement>(".account-pick input")!;
     expect(pick.checked).toBe(true);
     expect(button("创建任务")?.disabled).toBe(false);
@@ -335,6 +335,7 @@ describe("新建任务弹窗", () => {
     });
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const form = host.querySelector('[role="dialog"] form')!;
     expect(form.querySelector(".zepp-steps")).toBeNull();
     await click("首次刷步前准备");
@@ -350,6 +351,7 @@ describe("新建任务弹窗", () => {
     expect(localStorage.getItem("timerbox.zeppStepsAck")).toBe("1");
 
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const again = host.querySelector('[role="dialog"] form')!;
     expect(again.querySelector(".zepp-steps")).toBeNull();
     const toggle = again.querySelector<HTMLButtonElement>(".zepp-guide-toggle")!;
@@ -366,6 +368,7 @@ describe("新建任务弹窗", () => {
     });
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const form = host.querySelector('[role="dialog"] form')!;
     expect(form.querySelector(".zepp-steps")).toBeNull();
     expect(form.querySelector(".zepp-guide-toggle")).not.toBeNull();
@@ -375,9 +378,76 @@ describe("新建任务弹窗", () => {
     backend.config = config({ accounts: [], tasks: [] });
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const form = host.querySelector('[role="dialog"] form')!;
     expect(form.querySelector(".zepp-steps")).toBeNull();
     expect(form.querySelector(".zepp-guide-toggle")).toBeNull();
     expect(form.textContent).toContain("还没有启用的 Zepp Life 账号");
+  });
+});
+
+describe('按软件创建并选择位置',()=>{
+  it('搜索软件，未配对时只在提交云端计划时要求登录，本机创建无需登录',async()=>{
+    backend.config=config({tasks:[]});
+    await mount();
+    await click('新建任务');
+    await type(input('.ed-find input'),'刷步');
+    expect(host.querySelectorAll('.ed-tile')).toHaveLength(1);
+    await selectSoftware('zepp-step');
+    await press(host.querySelector('.ed-location button:last-child'),'云端');
+    expect(host.querySelector('[aria-label="登录云端"]')).toBeNull();
+    await click('创建任务');
+    expect(host.querySelector('[aria-label="登录云端"]')).not.toBeNull();
+    expect(calls('add_zepp_tasks')).toHaveLength(0);
+    await press(host.querySelector('[aria-label="登录云端"] .btn-ghost'),'取消登录');
+    await press(host.querySelector('.ed-location button:first-child'),'本地');
+    await click('创建任务');
+    expect(calls('check_cloud_quota')).toHaveLength(0);
+    expect(backend.config.tasks[0]).toMatchObject({enabled:true,cloud:false});
+  });
+  it("从空账号列表添加并选用新账号，保留已修改的时间",async()=>{
+    backend.config=config({tasks:[],accounts:[]});
+    await mount();
+    await click("新建任务");
+    await selectSoftware("zepp-step");
+    await type(input('.ed-time input'),"11");
+    await press(host.querySelector(".create-form .hint .create-link"),"添加账号");
+    await type(input('.create-rules [name="login"]'),"13900001234");
+    await type(input('.create-rules [name="password"]'),"test-only");
+    await click("保存并选用账号");
+    expect(input(".account-pick input").checked).toBe(true);
+    expect(input(".ed-time input").value).toBe("11");
+    expect(calls("add_zepp_tasks")).toHaveLength(0);
+  });
+  it("没有云端名额时不创建任务，保留草稿",async()=>{
+    backend.config=config({tasks:[]});
+    backend.cloud=cloudState({paired:true,logged_in:true});
+    backend.cloudQuota={code:"cloud_task_limit_reached",error:"云端名额已满",used:1,limit:1,required_tier:"starter"};
+    await mount();
+    await click("新建任务");
+    await selectSoftware("zepp-step");
+    await press(host.querySelector('.ed-location button:last-child'),"云端");
+    await click("创建任务");
+    await click("确认并继续");
+    expect(dialog()?.textContent).toContain("云端名额已满");
+    expect(calls("add_zepp_tasks")).toHaveLength(0);
+    expect(input(".account-pick input").checked).toBe(true);
+  });
+  for (const fail of [false,true]) it(fail?'交接失败时不启用本机调度':'确认并检查名额后才交接云端',async()=>{
+    backend.config=config({tasks:[]});
+    backend.cloud=cloudState({paired:true,logged_in:true});
+    if(fail)backend.cloudToggleError='暂时离线';
+    await mount();
+    await click('新建任务');
+    await selectSoftware('zepp-step');
+    await press(host.querySelector('.ed-location button:last-child'),'云端');
+    await click('创建任务');
+    expect(calls('add_zepp_tasks')).toHaveLength(0);
+    await click('确认并继续');
+    expect(calls('check_cloud_quota')).toHaveLength(1);
+    expect(argsOf('add_zepp_tasks')).toMatchObject({plan:{start_paused:true}});
+    expect(argsOf('set_task_cloud')).toMatchObject({id:backend.config.tasks[0].id,enabled:true,activate:true});
+    expect(backend.config.tasks[0]).toMatchObject({enabled:!fail,cloud:!fail});
+    if(fail)expect(toast()).toContain('交接未确认');
   });
 });

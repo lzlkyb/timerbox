@@ -172,7 +172,7 @@ export default function ScheduleOverview({ sky = "auto", logs, active, onViewLog
   </section>;
 }
 
-function Scenery(){return <svg aria-hidden="true" className="workspace-scenery" viewBox="0 0 600 180" preserveAspectRatio="none">
+export function Scenery(){return <svg aria-hidden="true" className="workspace-scenery" viewBox="0 0 600 180" preserveAspectRatio="none">
  <defs><linearGradient id="haze" x2="0" y2="1"><stop stopColor="var(--mist, #f9b572)"/><stop offset="1" stopColor="#fff5d9"/></linearGradient><linearGradient id="hill" x2="1" y2=".1"><stop stopColor="#e29754" stopOpacity="0"/><stop offset=".9" stopColor="var(--hill, #ed995a)"/></linearGradient></defs>
  <g className="valley-sun"><circle cx="399" cy="77" r="106" fill="#fff6c9" opacity=".28"/><circle cx="399" cy="77" r="79" fill="#fff8de" opacity=".54"/><circle cx="399" cy="77" r="54" fill="#fff8df"/></g><path fill="url(#haze)" opacity=".85" d="M0 117 Q64 111 123 87 T222 83 Q269 102 318 76 T417 73 Q462 87 508 61 T600 41 V180H0Z"/>
  <path fill="url(#hill)" opacity=".6" d="M0 134 Q97 70 186 95 T337 97 Q422 121 481 82 T600 74 V180H0Z"/><path fill="url(#hill)" opacity=".48" d="M0 116 Q64 110 151 124 T332 111 Q438 104 492 117 T600 85V180H0Z"/>

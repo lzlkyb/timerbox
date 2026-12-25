@@ -148,6 +148,7 @@ fn a_binding_can_land_its_new_task_in_the_same_save() {
 
     let mut request = job(tpl, None, None, true);
     request.plan = Some(crate::commands::TaskCreatePlan {
+        start_paused: false,
         name: Some("午间签到".into()),
         schedule: config::Schedule {
             times: vec!["12:39".into()],

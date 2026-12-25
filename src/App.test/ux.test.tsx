@@ -167,8 +167,7 @@ describe("添加账号弹窗", () => {
       .find((button) => button.querySelector("strong")?.textContent === "WorkBuddy 国际版");
     await press(platform, "WorkBuddy 国际版");
 
-    expect(host.querySelector("#task-create-title")?.textContent).toBe("新建任务");
-    expect(host.querySelector(".checkin-form .create-selection strong")?.textContent).toBe("WorkBuddy 国际版");
+    expect(host.querySelector("#task-create-title")?.textContent).toBe("WorkBuddy 国际版");
     await click("更换平台");
     expect(host.querySelector<HTMLButtonElement>('.create-options button[aria-pressed="true"]')?.value).toBe("workbuddy-ai");
     await click("返回任务");
@@ -181,8 +180,7 @@ describe("添加账号弹窗", () => {
     await click("添加账号");
     await press(host.querySelectorAll<HTMLButtonElement>(".account-add-choice")[1], "网站授权");
 
-    expect(host.querySelector<HTMLButtonElement>('[aria-label="任务类型"] button[aria-pressed="true"]')?.textContent)
-      .toContain("站点签到");
+    expect(host.querySelector('.ed-identity')?.textContent).toContain('浏览器绑定');
     expect(host.querySelector(".checkin-value")?.textContent).toBe("AgentRouter");
     expect(host.querySelector<HTMLButtonElement>('.checkin-form button[aria-pressed="true"]')?.textContent)
       .toBe("GitHub");

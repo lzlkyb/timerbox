@@ -85,6 +85,7 @@ it("执行时点输入尚未点应用时也会纳入保存和退出提示", asyn
   backend.config = config({ tasks: [zepp] });
   await mount();
   await press(host.querySelector(".expand-task"), "打开任务编辑");
+  await click("批量编辑");
   const timeInput = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="执行时间"]')!;
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   await act(async () => {
@@ -232,4 +233,34 @@ it("离线保留快照，乱序响应、切换账号和退出后的回执不能�
   await act(async () => { await cloud.logout(); });
   await act(async () => { pending[4]({ ...dashboard, email: "b@example.com" }); });
   expect(cloud.dashboard).toBeNull();
+});
+
+it("快速调时可以进入完整设置，检查差异、恢复或直接保存", async () => {
+  backend.config = config({ tasks: [{...zepp,schedule:{...zepp.schedule,times:['07:00']}}] });
+  await mount();
+  await press(host.querySelector('.task-meta'), '调整执行计划');
+  await type(input('.ed-quick [aria-label="时点 1 分钟"]'), '25');
+  await click('完整设置');
+  expect(host.querySelector('.ed-details')?.textContent).toContain('07:00 → 07:25');
+  await click('恢复原设置');
+  expect(input('[aria-label="时点 1 分钟"]').value).toBe('00');
+  expect(calls('save_config')).toHaveLength(0);
+  await press(host.querySelector('.drawer-title button'),'关闭');
+  await press(host.querySelector('.task-meta'), '调整执行计划');
+  await type(input('.ed-quick [aria-label="时点 1 小时"]'), '13');
+  await click('保存修改');
+  expect(host.querySelector('.ed-quick')).toBeNull();
+  expect(argsOf('save_config').cfg).toMatchObject({tasks:[{schedule:{times:['13:00']}}]});
+});
+
+it('复制刷步计划保留排期，重新选账号，不立即写入',async()=>{
+  backend.config=config({tasks:[zepp]});
+  await mount();
+  await press(host.querySelector('.task-name'),'编辑');
+  await press(host.querySelector('.ed-options button'),'更多操作');
+  await click('复制任务');
+  expect(host.querySelector('.ed-identity')?.textContent).toContain('复制任务');
+  expect(input('.account-pick input').checked).toBe(false);
+  expect(input('.ed-time input').value).toBe(zepp.schedule.times[0].slice(0,2));
+  expect(calls('add_zepp_tasks')).toHaveLength(0);
 });

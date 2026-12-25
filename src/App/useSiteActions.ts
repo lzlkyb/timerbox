@@ -25,6 +25,7 @@ interface Deps {
   notify: Notify;
   loadAll: () => Promise<void>;
   refreshStatus: () => Promise<void>;
+  finishCloud: (ids: string[]) => Promise<void>;
   checkinForm: React.RefObject<HTMLFormElement | null>;
 }
 
@@ -40,6 +41,7 @@ export function useSiteActions({
   notify,
   loadAll,
   refreshStatus,
+  finishCloud,
   checkinForm,
 }: Deps) {
   async function addTask(kind: TaskKind, site?: string, binding?: DailyBinding, plan?: TaskCreatePlan) {
@@ -64,8 +66,13 @@ export function useSiteActions({
         kind === "daily-checkin" && binding ? [await api.bindDaily(binding, plan)]
           : kind === "manual-checkin" ? [await api.addManualCheckin(site ?? "", plan)]
             : kind === "zepp-step" && plan?.account_ids?.length
-              ? await api.addZeppTasks(plan.name ?? "", { schedule: plan.schedule, account_ids: plan.account_ids, ...(plan.zepp ? { zepp: plan.zepp } : {}) })
+              ? await api.addZeppTasks(plan.name ?? "", { schedule: plan.schedule, account_ids: plan.account_ids, ...(plan.start_paused && { start_paused: true }), ...(plan.zepp ? { zepp: plan.zepp } : {}) })
               : [await api.addTask("", kind, plan)];
+      if (plan?.start_paused) {
+        await finishCloud(ids);
+        setShowAddTask(false);
+        return ids[0];
+      }
       await loadAll();
       setShowAddTask(false);
       notify(

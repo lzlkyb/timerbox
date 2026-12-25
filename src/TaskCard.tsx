@@ -1,8 +1,32 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import candidates from "../src-tauri/assets/sites/签到候选.json";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Bell, Check, ChevronDown, CircleAlert, CircleCheck, Cloud, Ellipsis, Footprints, Gift, History, KeyRound, Monitor, Play, Trash2 } from "lucide-react";
-import { TimeEditor } from "./TimePicker";
+import {
+  Bell,
+  CalendarDays,
+  Copy,
+  X,
+  Settings2,
+  ChevronRight,
+  ChevronDown,
+  CircleAlert,
+  CircleCheck,
+  Cloud,
+  Ellipsis,
+  Footprints,
+  Gift,
+  History,
+  KeyRound,
+  Monitor,
+  Play,
+  Trash2,
+} from "lucide-react";
+import StepTarget from "./TaskEditor/StepTarget";
+import Times from "./TaskEditor/Times";
+import Preview, { useSchedule } from "./TaskEditor/Preview";
+import { Logo, siteOf } from "./TaskEditor/Catalog";
+import RandomDelay from "./RandomDelay";
+import "./TaskEditor/editor.css";
 import CloudField from "./TaskCard/CloudField";
 import ZeppFields from "./TaskCard/ZeppFields";
 import IntervalFill from "./TaskCard/IntervalFill";
@@ -24,14 +48,24 @@ import {
   type TaskPatch,
   type TaskStatus,
 } from "./api";
-import { checkinDetail, checkinTone, cloudBlockReason, checkinAuth, runBlockReason, siteVerification, taskCanRun, zeppAccountLabel, zeppResultAccount } from "./checkin";
-import PlanDrawer from "./TaskCard/PlanDrawer";
+import {
+  checkinDetail,
+  checkinTone,
+  cloudBlockReason,
+  checkinAuth,
+  runBlockReason,
+  siteVerification,
+  taskCanRun,
+  zeppAccountLabel,
+  zeppResultAccount,
+} from "./checkin";
+
 import BaseDialog from "./BaseDialog";
 import Receipt, { type ReceiptControl } from "./TaskCard/任务回执";
 import { displayTime, nextCloudTime, taskResult, type CloudSnapshot } from "./planState";
 import { parseTimes } from "./timeEditor";
 import WeekdayPicker, { weekdayText as formatWeekdays } from "./WeekdayPicker";
-import { stepSettingsOf } from "./zeppPlan";
+import { stepSettingsOf, stepModeLabel } from "./zeppPlan";
 import { stepErrors } from "./zeppPresets";
 import { StepCompact } from "./TaskCard/StepPreview";
 import { balanceText, stepText, uncertainStep, zeppDeviceStatus } from "./执行明细";
@@ -53,6 +87,8 @@ function latestCurrent(record?: RunRecord): number | null {
 }
 
 interface Props {
+  onCopy?: (item: TaskConfig) => void;
+  onEditAuth?: (item: TaskConfig) => void;
   receipt?: ReceiptControl;
   onDrawerChange?: (open: boolean) => void;
   task: TaskConfig;
@@ -102,6 +138,8 @@ interface Props {
 
 export default function TaskCard({
   receipt,
+  onCopy,
+  onEditAuth,
   onDrawerChange,
   task,
   record,
@@ -173,13 +211,26 @@ export default function TaskCard({
     baseline.current = JSON.stringify(nextBaseline);
     setDraft(nextDraft);
   }, [draft, open, task]);
-  const scheduleField = useRef<HTMLDivElement>(null);
-  function showSchedule() {
+  const [quick, setQuick] = useState(false);
+  const [anchor, setAnchor] = useState({ left: 0, top: 0 });
+  const stepDetails = useRef<HTMLDetailsElement>(null);
+  function customize() {
+    if (!stepDetails.current) return;
+    stepDetails.current.open = true;
+    stepDetails.current.scrollIntoView?.({ block: "start" });
+  }
+  const [menu, setMenu] = useState(false);
+  const [see, setSee] = useState(false);
+  function showSchedule(event: React.MouseEvent<HTMLButtonElement>) {
+    const { left, top } = event.currentTarget.getBoundingClientRect();
+    setAnchor({ left: left - 122, top: top - 124 });
     setOpen(true);
-    // 多账号回执可能很长，点时间时应直接看到完整时点。
-    requestAnimationFrame(() => scheduleField.current?.scrollIntoView?.({ block: "center" }));
+    setQuick(true);
   }
   function setOpen(value: boolean) {
+    setQuick(false);
+    setSee(false);
+    setMenu(false);
     if (value) {
       const fresh = structuredClone(task);
       setDraft(fresh);
@@ -355,6 +406,10 @@ export default function TaskCard({
   }
 
   function requestLocation(enabled: boolean) {
+    if (open && dirty) {
+      setSaveError("请先保存修改或恢复原设置，再切换执行位置");
+      return;
+    }
     if (locked || enabled === cloudOn || !cloudOffered) return;
     if (!enabled) setLocationAction("local");
     else if (cloud) setLocationAction("enable");
@@ -386,11 +441,14 @@ export default function TaskCard({
         }
       }
       await onRun(force);
-    } finally { setSending(false); }
+    } finally {
+      setSending(false);
+    }
   }
 
-  /** 时间点由 TimePicker 直接给出合法值，先写入抽屉草稿，用户确认后再落盘。 */
+  /** 快速填充也会替换尚未提交的批量输入，避免保存时又被旧文本覆盖。 */
   function setTimes(times: string[]) {
+    setTimeDraft(null);
     patchDraftSchedule({ times });
   }
 
@@ -482,9 +540,10 @@ export default function TaskCard({
     </p>
   ) : null;
 
-  const result = (open || receipt?.selected) && <div className="drawer-result">
-    <strong className={tone}>{notice || (record && record.results.length > 1 ? summary : headline)}</strong>
-    {acknowledged && <p className="receipt-time">已核对 · 这一天的结果你已确认，不再计入待处理</p>}
+  const result = (open || receipt?.selected) && (
+    <div className="drawer-result">
+      <strong className={tone}>{notice || (record && record.results.length > 1 ? summary : headline)}</strong>
+      {acknowledged && <p className="receipt-time">已核对 · 这一天的结果你已确认，不再计入待处理</p>}
       {task.kind === "zepp-step" && task.enabled && timeText && (
         <StepCompact
           settings={stepSettingsOf(task as unknown as Record<string, unknown>)}
@@ -493,29 +552,96 @@ export default function TaskCard({
           current={latestCurrent(record)}
         />
       )}
-    {notice && <p>{pending ? progress : handingOff ? "等待交接回执，确认前本机暂停执行" : summary}</p>}
-    {uncertain && <p className="hint">后台会自动核对站点状态，确认已签到后会自动更新，无需手动操作。</p>}
-    {useCloudResult && <p>{resultTime} {info.retry} {info.detail}</p>}
-    {record && <>
-      <p className="receipt-time">{useCloudResult ? "上一条日志 · " : accountChanged ? "历史账号 · " : ""}{record.time} · {record.trigger} {previousAccount !== task.name && previousAccount}</p>
-      {record.checkin ? <>
-        <div className="receipt-readings">{balanceText(record.checkin, true).split(" · ").filter(Boolean).map((text, i) => <span key={i}>{text}</span>)}</div>
-        <p>{checkinDetail(record.checkin.outcome)}</p>
-      </> : record.results.map((r, i) => <div key={i} className="receipt-account">
-        {record.results.length > 1 && <b>{r.user}</b>}
-        {!uncertainStep(r) && <div className="receipt-readings">{stepText(r, true).split(" · ").filter(Boolean).map((text, n) => <span key={n}>{text}</span>)}</div>}
-        <p>{r.message}</p>
-      </div>)}
-      {deviceLine}
-      {zeppAftercare}
-      {onViewLog && <button className="btn btn-ghost btn-sm" onClick={() => { if (open) setOpen(false); onViewLog(record.id); }}>查看执行日志</button>}
-    </>}
-    {!record && useCloudResult && <>
-      {deviceLine}
-      {zeppAftercare}
-    </>}
-  </div>;
+      {notice && <p>{pending ? progress : handingOff ? "等待交接回执，确认前本机暂停执行" : summary}</p>}
+      {uncertain && <p className="hint">后台会自动核对站点状态，确认已签到后会自动更新，无需手动操作。</p>}
+      {useCloudResult && (
+        <p>
+          {resultTime} {info.retry} {info.detail}
+        </p>
+      )}
+      {record && (
+        <>
+          <p className="receipt-time">
+            {useCloudResult ? "上一条日志 · " : accountChanged ? "历史账号 · " : ""}
+            {record.time} · {record.trigger} {previousAccount !== task.name && previousAccount}
+          </p>
+          {record.checkin ? (
+            <>
+              <div className="receipt-readings">
+                {balanceText(record.checkin, true)
+                  .split(" · ")
+                  .filter(Boolean)
+                  .map((text, i) => (
+                    <span key={i}>{text}</span>
+                  ))}
+              </div>
+              <p>{checkinDetail(record.checkin.outcome)}</p>
+            </>
+          ) : (
+            record.results.map((r, i) => (
+              <div key={i} className="receipt-account">
+                {record.results.length > 1 && <b>{r.user}</b>}
+                {!uncertainStep(r) && (
+                  <div className="receipt-readings">
+                    {stepText(r, true)
+                      .split(" · ")
+                      .filter(Boolean)
+                      .map((text, n) => (
+                        <span key={n}>{text}</span>
+                      ))}
+                  </div>
+                )}
+                <p>{r.message}</p>
+              </div>
+            ))
+          )}
+          {deviceLine}
+          {zeppAftercare}
+          {onViewLog && (
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                if (open && dirty) {
+                  setSaveError("请先保存修改，再查看日志");
+                  return;
+                }
+                if (open) setOpen(false);
+                onViewLog(record.id);
+              }}
+            >
+              查看执行日志
+            </button>
+          )}
+        </>
+      )}
+      {!record && useCloudResult && (
+        <>
+          {deviceLine}
+          {zeppAftercare}
+        </>
+      )}
+    </div>
+  );
 
+  const schedule = timeDraft === null ? draft.schedule : { ...draft.schedule, times: parseTimes(timeDraft).times };
+  const timezone = snapshot?.task?.timezone || (task.kind === "daily-checkin" ? "Asia/Shanghai" : undefined);
+  const settings = open && draft.kind === "zepp-step" ? stepSettingsOf({ ...draft }) : undefined;
+  const changes: [string, string][] = [];
+  if (open && dirty) {
+    function diff(label: string, from: string, to: string) {
+      if (from !== to) changes.push([label, from + " → " + to]);
+    }
+    diff("名称", task.name, draft.name);
+    diff("执行时间", timeText, schedule.times.join(" / ") || "待填写");
+    diff("重复", weekdayText, formatWeekdays(schedule.weekdays));
+    diff("延迟", task.schedule.jitter_mins + " 分钟", schedule.jitter_mins + " 分钟");
+    diff("状态", task.enabled ? "启用" : "暂停", draft.enabled ? "启用" : "暂停");
+    if (draft.kind === "zepp-step" && task.kind === "zepp-step") {
+      diff("账号", zeppLabel, zeppAccountLabel(draft, accounts));
+      if (JSON.stringify(stepSettingsOf({ ...task })) !== JSON.stringify(settings))
+        changes.push(["步数设置", stepModeLabel(draft.step_mode) + " · 已调整"]);
+    }
+  }
   return (
     <div className="task" data-task-id={task.id} data-feedback={inFlight ? "busy" : fresh ? tone : undefined}>
       <div className="task-head">
@@ -599,7 +725,7 @@ export default function TaskCard({
             </button>
           )}
           <button className="icon-btn expand-task" title="任务详情与设置" aria-label={"查看详情与设置 " + task.name}
-            aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+            aria-haspopup="dialog" aria-expanded={open} onClick={() => { setOpen(true); setMenu(true); }}>
             <Ellipsis size={18} aria-hidden="true" />
           </button>
         </div>
@@ -609,181 +735,470 @@ export default function TaskCard({
       {handingOff && <p className="hint location-feedback" role="status">执行位置等待同步，确认前本机暂停执行
         {cloud?.cloud?.paired && <button className="btn btn-sm btn-ghost" disabled={cloud.busy} onClick={cloud.sync}>重新同步</button>}
       </p>}
-      {!handingOff && cloudError && <p className="hint location-feedback task-cloud-error" role="alert">{cloudError}</p>}
+      {!open && !handingOff && cloudError && <p className="hint location-feedback task-cloud-error" role="alert">{cloudError}</p>}
       {receipt?.selected && !open && <Receipt control={receipt} title={task.name || KIND_LABEL[task.kind]}
         subtitle={[account, cloudOn ? "云端执行" : "本地执行", next].join(" · ")} onDetails={() => setOpen(true)}>
         {result}
       </Receipt>}
       {open && !locationAction && (
-        <PlanDrawer title="任务详情" close={dismissDrawer}>
-          <h3>{task.name}</h3>
-          {bound?.verification?.verified_day && !needsAuth && <p className="hint">{siteLabel} · 本机已验证 · {bound.verification.verified_day}</p>}
-          <p className="hint">{KIND_LABEL[task.kind]} · {account} · {cloudOn ? "云端执行" : "本地执行"}</p>
-          {result}
-          {cloudError && <p className="hint task-cloud-error">{cloudError}</p>}
-          <fieldset disabled={blocked || saving} className="task-body">
-          <div className="drawer-actions">
-            <label className="switch">
-              <input type="checkbox" role="switch" aria-label={"启用任务 " + task.name} checked={draft.enabled}
-                onChange={e => patchDraft({ enabled: e.target.checked })} />
-              <span className="track" />
-            </label>
-            <span>{task.enabled ? "启用计划" : "已暂停"}</span>
-            <button type="button" className="btn btn-sm btn-danger" title={removeArmed ? "确认删除任务" : "删除任务"} onClick={onRemove}>
-              <Trash2 size={14} aria-hidden="true" />{removeArmed ? "确认删除" : "删除任务"}
-            </button>
-          </div>
-          {removeArmed && <p className="hint">再次点击将删除「{task.name}」及其计划。</p>}
-          <label className="field"><span>任务名称</span>
-            <input className="drawer-name" value={draft.name} aria-label="任务名称" maxLength={100} onChange={e => patchDraft({ name: e.target.value })} />
-          </label>
-          <p className="hint">{formatWeekdays(draft.schedule.weekdays)} · {draft.schedule.jitter_mins > 0 ? `随机延迟 0–${draft.schedule.jitter_mins} 分钟` : "准点"} · {task.cloud ? (snapshot?.task?.timezone || "云端时区待同步") : status?.next_run || next}</p>
-          <div className="field" ref={scheduleField}>
-            <span>执行时间</span>
-            <TimeEditor
-              required
-              value={timeDraft ?? draft.schedule.times.join(" ")}
-              onInput={(value) => { setTimeDraft(value); setSaved(false); setSaveError(null); }}
-              onChange={(times) => { patchDraftSchedule({ times }); setTimeDraft(null); }}
-            />
-          </div>
-
-          <div className="field">
-            <span>重复星期</span>
-            <WeekdayPicker
-              value={draft.schedule.weekdays}
-              onChange={(weekdays) => patchDraftSchedule({ weekdays })}
-            />
-          </div>
-
-          {task.kind === "daily-checkin" && (
-            <p className="hint">
-              {claiming ? "按北京时间核对流水，未到账时自动登录领取。" : auditing ? "仅核对今日签到流水和余额，不代领。" : "后台查询今日状态，未签才领取。"}
-              {!claiming && !hideCloud && "云端按北京时间执行。授权过期时，先切回本机，再从新建任务更新该账号的授权。"}
-            </p>
-          )}
-          {manual && (
-            <div className="field">
-              <span>人工确认</span>
-              <div className="field-row">
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => void onRun()} disabled={!canRun || running || confirmed}>测试提醒</button>
-                <button type="button" className="btn btn-primary btn-sm" onClick={() => void confirmToday()}
-                  disabled={!canRun || !target || confirming || confirmed || !onConfirmManual}>
-                  {confirmed ? "今日已手动确认" : "我已完成今日签到"}
-                </button>
+        <BaseDialog
+          className={"ed-dialog plan-drawer" + (quick ? " compact" : "")}
+          aria-label={quick ? "调整执行计划" : "编辑任务"}
+          blocked={saving}
+          style={
+            quick
+              ? { left: "clamp(12px, " + anchor.left + "px, 100vw - 412px)", top: "clamp(12px, " + anchor.top + "px, 100dvh - 420px)" }
+              : undefined
+          }
+          onKeyDown={(e) => {
+            if (quick && e.key === "Enter" && e.target instanceof HTMLInputElement) {
+              e.preventDefault();
+              void saveDraft(true);
+            }
+          }}
+          onDismiss={() => {
+            if (menu) setMenu(false);
+            else if (see) setSee(false);
+            else dismissDrawer();
+          }}
+        >
+          <div
+            className={"ed-box " + (quick ? "ed-quick" : "ed-full")}
+            onMouseDown={(e) => {
+              if (!(e.target as HTMLElement).closest(".ed-options")) setMenu(false);
+            }}
+          >
+            <header>
+              <Logo app={{ id: siteOf(task) }} />
+              <div className="ed-identity">
+                {quick ? (
+                  <h3>{task.name}</h3>
+                ) : (
+                  <input
+                    className="drawer-name"
+                    value={draft.name}
+                    aria-label="任务名称"
+                    maxLength={100}
+                    disabled={saving || blocked}
+                    onChange={(e) => patchDraft({ name: e.target.value })}
+                  />
+                )}
+                <small>
+                  {quick ? "调整执行计划" : KIND_LABEL[task.kind]} ·{" "}
+                  {quick ? (cloudOn ? "云端" : "本地") : account === KIND_LABEL[task.kind] ? "编辑任务" : account}
+                </small>
               </div>
-              <p className="hint">{target?.note} 确认只记录本机日期，不核验到账。{manual.confirmed_day && " 上次确认 " + manual.confirmed_day}</p>
-            </div>
-          )}
-          {!hideCloud && <CloudField
-            taskId={task.id}
-            checkin={checkin !== null}
-            offered={cloudOffered}
-            on={cloudOn}
-            busy={handingOff ? "off" : cloudBusy}
-            reason={cloudReason}
-            cred={cloud?.cloud?.creds.find((cred) => cred.task_id === task.id)}
-            onToggle={requestLocation}
-            disabled={locked}
-            onRetry={cloud?.retryCreds}
-          />}
-
-          {checkin && (
-            <div className="field">
-              <span>站点账号</span>
-              {auth?.state === "bound" ? (
-                <div className="field-row">
-                  <span>
-                    {siteLabel} · {auth.connection.account_label}
-                  </span>
-                  <span className="muted">{siteAudit ? "站内登录 · 仅定时核验到账" : "通过 " + methodLabel + " 登录"}</span>
-                  {!task.cloud && site?.id === "agentrouter.daily-login" && onBind && (
-                    <button type="button" className="btn btn-ghost btn-sm" disabled={running || binding || previewing}
-                      onClick={() => onBind(checkin, "reauth")}>重新登录并核对</button>
+              <span className="push" />
+              {!quick && (
+                <>
+                  {cloudOffered ? (
+                    <div className="ed-location">
+                      {[false, true].map((remote) => (
+                        <button
+                          key={String(remote)}
+                          disabled={locked || saving || blocked}
+                          aria-pressed={cloudOn === remote}
+                          onClick={() => requestLocation(remote)}
+                        >
+                          {remote ? <Cloud /> : <Monitor />}
+                          {remote ? "云端" : "本地"}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <small>
+                      <Monitor size={15} />
+                      本地执行
+                    </small>
                   )}
-                  {!task.cloud && site && ("Click" in site.action || site.id === "agentrouter.daily-login") && (
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => void preview()}
-                      disabled={running || binding || previewing} title="仅查询当前账号，不提交签到，不计入验收">
-                      {previewing ? "正在查询…" : "只查今日状态"}
-                    </button>
-                  )}
-                  <button
-                    className={unbindArmed ? "btn btn-danger btn-sm" : "btn btn-ghost btn-sm"}
-                    aria-pressed={unbindArmed !== null}
-                    onClick={() => {
-                      const tap = tapUnbind(checkin.id);
-                      if (tap === "confirm") onUnbind?.(checkin);
-                      if (tap === "arm") {
-                        onNotify("再点一次以确认解除授权：浏览器里的站点登录会一并清除，任务保留");
-                      }
+                  <div
+                    className="ed-options"
+                    onBlur={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget)) setMenu(false);
                     }}
                   >
-                    {unbindArmed ? "确认解除授权" : "解除授权"}
-                  </button>
-                </div>
-              ) : (
-                <span className="muted">还没有可用的站点授权</span>
+                    <button className="ed-icon" aria-label="更多操作" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+                      <Ellipsis />
+                    </button>
+                    {menu && (
+                      <div className="ed-menu">
+                        <button
+                          disabled={blocked || saving}
+                          onClick={() => {
+                            patchDraft({ enabled: !draft.enabled });
+                            setMenu(false);
+                          }}
+                        >
+                          {draft.enabled ? "暂停任务" : "启用任务"}
+                        </button>
+                        {onCopy && (
+                          <button
+                            disabled={blocked || saving}
+                            onClick={() => {
+                              setMenu(false);
+                              if (dirty) {
+                                setSaveError("请先保存修改，再复制任务");
+                                return;
+                              }
+                              setOpen(false);
+                              onCopy(task);
+                            }}
+                          >
+                            <Copy />
+                            复制任务
+                          </button>
+                        )}
+                        <button
+                          className="ed-danger"
+                          disabled={blocked || saving}
+                          title={removeArmed ? "确认删除任务" : "删除任务"}
+                          onClick={onRemove}
+                        >
+                          <Trash2 />
+                          {removeArmed ? "确认删除" : "删除任务"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+              <div className="drawer-title">
+                <button className="ed-icon" disabled={saving} aria-label="关闭" onClick={dismissDrawer}>
+                  <X />
+                </button>
+              </div>
+            </header>
+            <EditorSummary
+              schedule={schedule}
+              enabled={draft.enabled}
+              cloud={cloudOn}
+              timezone={timezone}
+              quick={quick}
+              see={see}
+              toggle={() => setSee(!see)}
+            />
+            <div className={quick ? "ed-quick-body" : see ? "ed-layout see" : "ed-layout"}>
+              <div className="ed-body">
+                <fieldset className="task-body" disabled={blocked || saving}>
+                  {!quick && (
+                    <>
+                      {bound?.verification?.verified_day && !needsAuth && (
+                        <p className="hint">
+                          {siteLabel} · 本机已验证 · {bound.verification.verified_day}
+                        </p>
+                      )}
+                      {task.kind === "daily-checkin" && onEditAuth && (
+                        <div className="ed-account">
+                          <KeyRound size={16} />
+                          账号授权
+                          <button
+                            className="ed-link push"
+                            onClick={() => {
+                              if (dirty) {
+                                setSaveError("请先保存修改，再更新授权");
+                                return;
+                              }
+                              if (cloudOn) {
+                                requestLocation(false);
+                                return;
+                              }
+                              setOpen(false);
+                              onEditAuth(task);
+                            }}
+                          >
+                            {cloudOn ? "切回本地后更新授权" : "更新授权"}
+                          </button>
+                        </div>
+                      )}
+                      {task.kind === "daily-checkin" && (
+                        <p className="hint">
+                          {claiming
+                            ? "按北京时间核对流水，未到账时自动登录领取。"
+                            : auditing
+                              ? "仅核对今日签到流水和余额，不代领。"
+                              : "后台查询今日状态，未签才领取。"}
+                          {!claiming && !hideCloud && "云端按北京时间执行。"}
+                        </p>
+                      )}
+                      {manual && (
+                        <div className="field">
+                          <span>人工确认</span>
+                          <div className="field-row">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => void onRun()}
+                              disabled={!canRun || running || confirmed}
+                            >
+                              测试提醒
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => void confirmToday()}
+                              disabled={!canRun || !target || confirming || confirmed || !onConfirmManual}
+                            >
+                              {confirmed ? "今日已手动确认" : "我已完成今日签到"}
+                            </button>
+                          </div>
+                          <p className="hint">
+                            {target?.note} 确认只记录本机日期，不核验到账。{manual.confirmed_day && " 上次确认 " + manual.confirmed_day}
+                          </p>
+                        </div>
+                      )}
+                      {checkin && (
+                        <div className="field">
+                          <span>站点账号</span>
+                          {auth?.state === "bound" ? (
+                            <div className="field-row">
+                              <span>
+                                {siteLabel} · {auth.connection.account_label}
+                              </span>
+                              <span className="muted">{siteAudit ? "站内登录 · 仅定时核验到账" : "通过 " + methodLabel + " 登录"}</span>
+                              {!task.cloud && site?.id === "agentrouter.daily-login" && onBind && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  disabled={running || binding || previewing}
+                                  onClick={() => {
+                                    if (!dirty) {
+                                      setOpen(false);
+                                      onBind(checkin, "reauth");
+                                    } else setSaveError("请先保存修改，再重新登录");
+                                  }}
+                                >
+                                  重新登录并核对
+                                </button>
+                              )}
+                              {!task.cloud && site && ("Click" in site.action || site.id === "agentrouter.daily-login") && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  onClick={() => void preview()}
+                                  disabled={running || binding || previewing}
+                                  title="仅查询当前账号，不提交签到，不计入验收"
+                                >
+                                  {previewing ? "正在查询…" : "只查今日状态"}
+                                </button>
+                              )}
+                              <button
+                                className={unbindArmed ? "btn btn-danger btn-sm" : "btn btn-ghost btn-sm"}
+                                aria-pressed={unbindArmed !== null}
+                                onClick={() => {
+                                  const tap = tapUnbind(checkin.id);
+                                  if (tap === "confirm") onUnbind?.(checkin);
+                                  if (tap === "arm") {
+                                    onNotify("再点一次以确认解除授权：浏览器里的站点登录会一并清除，任务保留");
+                                  }
+                                }}
+                              >
+                                {unbindArmed ? "确认解除授权" : "解除授权"}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="field-row">
+                              <span className="muted">{auth?.state === "reauth" ? "站点登录已过期" : "还没有可用的站点授权"}</span>
+                              {onBind && !cloudOn && (
+                                <button
+                                  className="ed-link"
+                                  disabled={running || binding}
+                                  onClick={() => {
+                                    if (dirty) {
+                                      setSaveError("请先保存修改，再绑定账号");
+                                      return;
+                                    }
+                                    setOpen(false);
+                                    onBind(checkin, auth?.state === "reauth" ? "reauth" : "bind");
+                                  }}
+                                >
+                                  {auth?.state === "reauth" ? "重新授权" : "绑定账号"}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {task.kind === "zepp-step" && (
+                        <label className="field">
+                          <span>执行账号</span>
+                          <select
+                            className="drawer-account"
+                            aria-label="执行账号"
+                            value={draft.kind === "zepp-step" ? draft.account_id : task.account_id}
+                            disabled={task.cloud}
+                            onChange={(e) => patchDraft({ account_id: e.target.value })}
+                          >
+                            {draft.kind === "zepp-step" && (!draft.account_id || !accounts.some((a) => a.id === draft.account_id)) && (
+                              <option value="">{draft.account_id ? "账号已不存在，请重新选择" : "请选择账号"}</option>
+                            )}
+                            {accounts.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {maskUser(a.user)}
+                                {a.enabled ? "" : "（已停用）"}
+                              </option>
+                            ))}
+                          </select>
+                          {task.cloud && <span className="hint">由云端执行的任务不能直接换绑账号，请先切回本机再改。</span>}
+                        </label>
+                      )}
+
+                      {checkin && (
+                        <p className="hint">
+                          签到在后台浏览器里完成，沿用你绑定时登录的站点会话。遇到验证码、授权过期或账号不一致时，
+                          任务会暂停并提醒你重新授权；结果不明的那次不会重复提交。
+                        </p>
+                      )}
+                    </>
+                  )}
+                  {!quick && settings && (
+                    <section>
+                      <h4>
+                        <Footprints />
+                        步数目标
+                        <button className="ed-link push" onClick={customize}>
+                          自定义
+                          <ChevronRight size={14} />
+                        </button>
+                      </h4>
+                      <StepTarget currentStep={settings} updateStep={patchDraft} custom={customize} />
+                    </section>
+                  )}
+                  <Times
+                    value={timeDraft ?? draft.schedule.times.join(" ")}
+                    onInput={(value) => {
+                      setTimeDraft(value === draft.schedule.times.join(" ") ? null : value);
+                      setSaved(false);
+                      setSaveError(null);
+                    }}
+                    onChange={setTimes}
+                  />
+                  <section>
+                    <h4>
+                      <CalendarDays />
+                      重复
+                    </h4>
+                    <WeekdayPicker value={draft.schedule.weekdays} onChange={(weekdays) => patchDraftSchedule({ weekdays })} />
+                  </section>
+                  {!quick && (
+                    <>
+                      {draft.kind === "zepp-step" && (
+                        <details ref={stepDetails}>
+                          <summary>高级步数设置 · {stepModeLabel(draft.step_mode)}</summary>
+                          <ZeppFields
+                            spec={draft}
+                            schedule={schedule}
+                            taskId={task.id}
+                            current={latestCurrent(record)}
+                            onChange={patchDraft}
+                            onCommit={() => {}}
+                          />
+                        </details>
+                      )}
+                      <details>
+                        <summary>
+                          <Settings2 size={15} />
+                          更多设置 · {draft.schedule.jitter_mins ? "随机延迟 " + draft.schedule.jitter_mins + " 分钟" : "准点"}
+                        </summary>
+                        <RandomDelay value={draft.schedule.jitter_mins} onChange={(jitter_mins) => patchDraftSchedule({ jitter_mins })} />
+                        <IntervalFill hours={intervalHours} onHours={setIntervalHours} onFill={fillInterval} />
+
+                        {!hideCloud && (
+                          <CloudField
+                            taskId={task.id}
+                            checkin={checkin !== null}
+                            offered={cloudOffered}
+                            on={cloudOn}
+                            busy={handingOff ? "off" : cloudBusy}
+                            reason={cloudReason}
+                            cred={cloud?.cloud?.creds.find((cred) => cred.task_id === task.id)}
+                            onToggle={requestLocation}
+                            disabled={locked}
+                            onRetry={cloud?.retryCreds}
+                          />
+                        )}
+                      </details>
+                    </>
+                  )}
+                </fieldset>
+                {!quick && (
+                  <details open={uncertain || handingOff || cloudPending}>
+                    <summary>执行回执</summary>
+                    {result}
+                  </details>
+                )}
+              </div>
+              {!quick && (
+                <Preview
+                  kind={draft.kind}
+                  enabled={draft.enabled}
+                  siteId={siteOf(draft)}
+                  cloud={cloudOn}
+                  timezone={timezone}
+                  schedule={schedule}
+                  taskId={draft.id}
+                  step={settings}
+                  changes={changes}
+                  restore={() => setOpen(true)}
+                />
               )}
             </div>
-          )}
-
-          <IntervalFill
-            hours={intervalHours}
-            onHours={setIntervalHours}
-            onFill={fillInterval}
-          />
-
-          {task.kind === "zepp-step" && (
-            <label className="field">
-              <span>执行账号</span>
-              <select
-                className="drawer-account"
-                aria-label="执行账号"
-                value={draft.kind === "zepp-step" ? draft.account_id : task.account_id}
-                disabled={task.cloud}
-                onChange={(e) => patchDraft({ account_id: e.target.value })}
-              >
-                {draft.kind === "zepp-step" && (!draft.account_id || !accounts.some((a) => a.id === draft.account_id)) && (
-                  <option value="">{draft.account_id ? "账号已不存在，请重新选择" : "请选择账号"}</option>
-                )}
-                {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {maskUser(a.user)}{a.enabled ? "" : "（已停用）"}
-                  </option>
-                ))}
-              </select>
-              {task.cloud && <span className="hint">由云端执行的任务不能直接换绑账号，请先切回本机再改。</span>}
-            </label>
-          )}
-
-          {draft.kind === "zepp-step" && (
-            <ZeppFields
-              spec={draft}
-              schedule={draft.schedule}
-              taskId={task.id}
-              current={latestCurrent(record)}
-              onChange={patchDraft}
-              onChangeSchedule={patchDraftSchedule}
-              onCommit={() => {}}
-            />
-          )}
-
-          {checkin && (
-            <p className="hint">
-              签到在后台浏览器里完成，沿用你绑定时登录的站点会话。遇到验证码、授权过期或账号不一致时，
-              任务会暂停并提醒你重新授权；结果不明的那次不会重复提交。
-            </p>
-          )}
-          </fieldset>
-          {saveError && <p className="hint task-save-error" role="alert">{saveError}</p>}
-          <div className="task-save-bar">
-            <span role="status" className={saved && !dirty ? "task-save-status is-saved" : "task-save-status"}>
-              {saving ? "正在保存…" : dirty ? "有未保存的修改" : saved ? <><Check size={14} aria-hidden="true" /> 已保存</> : "已保存"}
-            </span>
-            <button type="button" className="btn btn-ghost btn-sm" disabled={saving} onClick={dismissDrawer}>{dirty ? "取消" : "关闭"}</button>
-            <button type="button" className="btn btn-primary btn-sm" disabled={saving || !dirty || blocked} onClick={() => void saveDraft()}>{saving ? "保存中…" : "保存修改"}</button>
+            <footer>
+              {quick ? (
+                <button className="ed-link" onClick={() => setQuick(false)}>
+                  完整设置
+                  <ChevronRight size={14} />
+                </button>
+              ) : (
+                <label className="ed-switch">
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label={"启用任务 " + task.name}
+                      checked={draft.enabled}
+                      disabled={blocked || saving}
+                      onChange={(e) => patchDraft({ enabled: e.target.checked })}
+                    />
+                    <span className="track" />
+                  </span>
+                  {draft.enabled ? "已启用" : "已暂停"}
+                </label>
+              )}
+              {saveError || cloudError ? (
+                <small className="ed-warn task-save-error" role="alert">
+                  {saveError || cloudError}
+                </small>
+              ) : (
+                !quick && (
+                  <small className={saved && !dirty ? "task-save-status is-saved" : "task-save-status"} role="status">
+                    {saving
+                      ? "正在保存…"
+                      : dirty && changes.length
+                        ? changes.length + " 项修改待保存"
+                        : dirty
+                          ? "有未保存的修改"
+                          : "已保存"}
+                  </small>
+                )
+              )}
+              <span className="push" />
+              {!quick && dirty && (
+                <button className="ed-link ed-undo" disabled={saving} onClick={() => setOpen(true)}>
+                  恢复原设置
+                </button>
+              )}
+              {!quick && (
+                <button className="btn btn-ghost" disabled={saving} onClick={dismissDrawer}>
+                  {dirty ? "取消" : "关闭"}
+                </button>
+              )}
+              <button className="btn btn-primary" disabled={saving || !dirty || blocked} onClick={() => void saveDraft(quick)}>
+                {saving ? "保存中…" : "保存修改"}
+              </button>
+            </footer>
           </div>
-        </PlanDrawer>
+        </BaseDialog>
       )}
       {confirmLeave && <BaseDialog className="task-unsaved-dialog" aria-label="尚有未保存的修改" onDismiss={() => setConfirmLeave(false)} blocked={saving}>
         <h2>尚有未保存的修改</h2>
@@ -842,5 +1257,36 @@ export default function TaskCard({
         </div>
       </BaseDialog>}
     </div>
+  );
+}
+
+function EditorSummary({
+  schedule,
+  enabled,
+  cloud,
+  timezone,
+  quick,
+  see,
+  toggle,
+}: {
+  schedule: Schedule;
+  enabled: boolean;
+  cloud: boolean;
+  timezone?: string;
+  quick: boolean;
+  see: boolean;
+  toggle: () => void;
+}) {
+  const { next } = useSchedule(schedule, enabled, cloud, timezone);
+  const label = !enabled ? "已暂停" : next ? "下次 " + next.day + " " + next.time : "请设置时间";
+  return quick ? (
+    <small className="ed-next">{label}</small>
+  ) : (
+    <button className="ed-strip" onClick={toggle}>
+      {label}
+      <span className="push" />
+      {see ? "返回编辑" : "执行预览"}
+      <ChevronRight size={14} />
+    </button>
   );
 }

@@ -75,6 +75,7 @@ const MinimaxLogin = forwardRef<MinimaxLoginHandle, Props>(function MinimaxLogin
   async function start() {
     if (starting.current) return;
     starting.current = true;
+    onBusy?.(true);
     try {
       const started = await api.startMinimaxLogin();
       if (cancelled.current) return;
@@ -89,7 +90,7 @@ const MinimaxLogin = forwardRef<MinimaxLoginHandle, Props>(function MinimaxLogin
       // 设备授权网页由系统浏览器打开；打开失败不拦截，用户可点下面地址手动打开。
       void api.openUrl(started.url).catch(() => {});
     } catch (error) {
-      if (!cancelled.current) notify(String(error), "error");
+      if (!cancelled.current) { onBusy?.(false); notify(String(error), "error"); }
     } finally {
       starting.current = false;
     }

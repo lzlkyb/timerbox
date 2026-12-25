@@ -18,6 +18,7 @@ import {
   setupAppTest,
   toast,
   type,
+  selectSoftware,
 } from "./harness";
 import { defaultStepSettings } from "../zeppPlan";
 import { STEP_PRESETS, addSegment, removeSegment, segmentsValid, setSegmentEnd, shiftHhmm, staggerTimes, stepErrors, stepWarnings } from "../zeppPresets";
@@ -122,6 +123,7 @@ describe("带步数设置新建刷步任务", () => {
     });
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const picks = [...host.querySelectorAll<HTMLInputElement>(".account-pick input")];
     for (const p of picks) await act(async () => { p.click(); });
     const preset = host.querySelector<HTMLSelectElement>('.create-zepp select[aria-label="步数预设"]')!;
@@ -150,6 +152,7 @@ describe("带步数设置新建刷步任务", () => {
     });
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     for (const p of [...host.querySelectorAll<HTMLInputElement>(".account-pick input")]) {
       await act(async () => { p.click(); });
     }
@@ -167,7 +170,7 @@ describe("带步数设置新建刷步任务", () => {
     await type(input(".create-time textarea"), "23:55");
     expect(button("创建 2 条任务")?.disabled).toBe(false);
     expect(host.querySelector(".create-quota")?.textContent).toContain("每天共 2 次");
-    expect([...host.querySelectorAll(".create-preview .create-estimate:last-child .create-slot b")]
+    expect([...host.querySelectorAll(".create-preview .ed-details > div b")]
       .map((row) => row.textContent)).toEqual(["23:55", "23:55"]);
     expect(host.querySelector(".create-preview")?.textContent).toContain("沿用原时间表");
     await type(input(".create-time textarea"), "08:30 12:39 22:49");
@@ -201,6 +204,7 @@ describe("带步数设置新建刷步任务", () => {
     };
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const picks = [...host.querySelectorAll<HTMLInputElement>(".account-pick input")];
     await act(async () => { picks[0].click(); });
     expect(picks[1].type).toBe("radio");
@@ -245,6 +249,7 @@ describe("带步数设置新建刷步任务", () => {
     backend.membershipNotices = { notices: [], unread: 0 };
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const create = host.querySelector<HTMLElement>('[role="dialog"][aria-labelledby="task-create-title"]')!;
     const gate = create.querySelector<HTMLElement>(".create-batch-gate")!;
     expect(gate.textContent).not.toContain("可到「云端中心 → 会员」升级");
@@ -301,6 +306,7 @@ describe("带步数设置新建刷步任务", () => {
     };
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const picks = [...host.querySelectorAll<HTMLInputElement>(".account-pick input")];
     await act(async () => { picks[0].click(); });
     expect(picks[1].disabled).toBe(false);
@@ -317,13 +323,14 @@ describe("带步数设置新建刷步任务", () => {
     });
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     await click("自定义");
     await act(async () => { radio("step", "fixed").click(); });
     const fixed = input('input[aria-label="固定步数"]');
     await type(fixed, "200000");
     await settle();
     await click("返回任务");
-    const submit = host.querySelector<HTMLButtonElement>('.create-actions button[type="submit"]')!;
+    const submit = host.querySelector<HTMLButtonElement>('.create-form button[type="submit"]')!;
     expect(submit.disabled).toBe(true);
     expect(host.querySelector(".create-block-reason")?.textContent).toContain("固定步数需在 1–100000 之间");
   });

@@ -573,10 +573,16 @@ pub async fn pair_device(
 /// 只能排队。开启要求已经连接云端；关闭不要求 —— 断开之后任务也得能改回本地执行，
 /// 否则它就成了云端不跑、本地也不跑。
 #[tauri::command]
-pub async fn set_task_cloud(app: AppHandle, id: String, enabled: bool) -> Result<(), String> {
+pub async fn set_task_cloud(
+    app: AppHandle,
+    id: String,
+    enabled: bool,
+    activate: Option<bool>,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         if enabled {
-            creds::enable(&app, &id).map_err(|e| format!("开启云端执行失败：{e}"))
+            creds::enable(&app, &id, activate.unwrap_or(false))
+                .map_err(|e| format!("开启云端执行失败：{e}"))
         } else {
             creds::disable(&app, &id)
         }

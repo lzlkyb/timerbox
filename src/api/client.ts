@@ -595,8 +595,8 @@ export const api = {
    * 开关某个任务的「由云端执行」。开启时后端先上传凭据（站点签到会开一次无头浏览器
    * 读登录会话，要等几秒），成功才改配置；失败时配置原样不动。
    */
-  setTaskCloud: (id: string, enabled: boolean) =>
-    invoke<void>("set_task_cloud", { id, enabled }),
+  setTaskCloud: (id: string, enabled: boolean, activate = false) =>
+    invoke<void>("set_task_cloud", { id, enabled, ...(activate && { activate }) }),
   // ---------- AI 管家（盒仔玥玥） ----------
   /** 模型设置。密钥只以「是否已配置」出现 */
   agentGetSettings: () => invoke<AgentSettingsView>("agent_get_settings"),

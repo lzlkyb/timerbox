@@ -2854,6 +2854,7 @@ fn confirm_create(state: &AppState, pending: &Pending) -> AgentTurn {
         .tasks
         .len();
     let request = ZeppTaskPlan {
+        start_paused: false,
         schedule: Schedule {
             times: args.times.clone(),
             weekdays: args.weekdays.clone(),

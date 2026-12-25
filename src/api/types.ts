@@ -83,6 +83,7 @@ export type TaskPatch = Partial<Pick<TaskBase, "name" | "enabled">> &
 
 /** 新建刷步任务：界面多选账号，保存时按账号拆成 N 条单账号任务 */
 export interface ZeppTaskPlan {
+  start_paused?: boolean;
   schedule: Schedule;
   account_ids: string[];
   /** 批量创建时一次性带给每个账号任务的步数设置；不传走默认 */

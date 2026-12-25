@@ -134,6 +134,15 @@ pub(super) fn upload(
 
 /// 改一个任务的「由云端执行」并落盘。成功后它随之进出本地的时间表。
 pub(super) fn set_cloud(state: &AppState, task_id: &str, cloud: bool) -> Result<(), String> {
+    set_location(state, task_id, cloud, false)
+}
+
+fn set_location(
+    state: &AppState,
+    task_id: &str,
+    cloud: bool,
+    activate: bool,
+) -> Result<(), String> {
     let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
     if cloud && let Some(task) = cfg.tasks.iter().find(|t| t.id == task_id) {
         if let Some(reason) = cfg.cloud_blocker(task) {
@@ -170,6 +179,10 @@ pub(super) fn set_cloud(state: &AppState, task_id: &str, cloud: bool) -> Result<
     };
     // 两个方向在收到回执之前都不能在本机领取。
     task.cloud = true;
+    // 云端新任务以暂停状态创建。启用和交接必须同一次落盘，不能留下本机运行窗口。
+    if cloud && activate {
+        task.enabled = true;
+    }
     let handoff = config::Handoff {
         id: uuid::Uuid::new_v4().to_string(),
         version: chrono::Utc::now()
@@ -268,7 +281,7 @@ pub(super) fn legacy_step_modes_blocker(task: &TaskConfig, st: &CloudState) -> O
 ///
 /// 任何一步失败都返回错误，配置原样不动。站点签到会开一次无头浏览器读会话，
 /// 整个过程占着那个授权的会话锁（与绑定、签到执行互斥）。
-pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
+pub fn enable(app: &AppHandle, task_id: &str, activate: bool) -> Result<(), String> {
     let state = app.state::<AppState>();
     let data_dir = state.data_dir.clone();
     if state.installing.load(Ordering::SeqCst) {
@@ -332,7 +345,7 @@ pub fn enable(app: &AppHandle, task_id: &str) -> Result<(), String> {
 
     let run =
         _daily_guard.unwrap_or_else(|| state.run_lock.lock().unwrap_or_else(|e| e.into_inner()));
-    if let Err(e) = set_cloud(&state, task_id, true) {
+    if let Err(e) = set_location(&state, task_id, true, activate) {
         // 凭据传上去了，任务却没能标成云端执行（配置只读、任务刚被删掉）。
         // 但同一份凭据可能还被别的任务用着 —— 凭据是按授权存的，一个站点授权下
         // 可以有好几个签到任务。删掉它会让那些任务立刻变成「凭据已撤销」，

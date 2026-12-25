@@ -27,6 +27,7 @@ import {
   tpl,
   type,
   zepp,
+  selectSoftware,
 } from "./harness";
 
 setupAppTest();
@@ -141,30 +142,21 @@ describe("新建签到任务", () => {
     await click("新建任务");
 
     expect(host.querySelector(".task-list > .empty")).toBeNull();
-    const form = host.querySelector('[role="dialog"] form')!;
-    expect(form.querySelectorAll('[aria-label="任务类型"] button')).toHaveLength(4);
-    expect(button("刷步")?.getAttribute("aria-pressed")).toBe("true");
-    expect(form.textContent).toContain("执行账号");
-    expect(form.textContent).toContain("138***1234");
-
-    await click("站点签到");
-    expect(button("站点签到")?.getAttribute("aria-pressed")).toBe("true");
-    expect(form.textContent).toContain("登录方式");
-    expect(button("上一步")).toBeUndefined();
-    expect(calls("add_task")).toHaveLength(0);
-    expect(calls("start_site_bind")).toHaveLength(0);
-
-    await click("刷步");
-    expect(form.textContent).not.toContain("登录方式");
-    expect(form.textContent).toContain("执行账号");
-    expect(calls("add_task")).toHaveLength(0);
-    expect(host.querySelector(".task-list > .empty")).toBeNull();
+    expect(host.querySelectorAll('.ed-tabs button')).toHaveLength(5);
+    await selectSoftware('site-checkin');
+    expect(host.querySelector('.create-form')?.textContent).toContain('登录方式');
+    await press(host.querySelector('.ed-box [aria-label="返回"]'),'返回软件选择');
+    await selectSoftware('zepp-step');
+    expect(host.querySelector('.create-form')?.textContent).toContain('执行账号');
+    expect(host.querySelector('.create-form')?.textContent).toContain('138***1234');
+    expect(calls('start_site_bind')).toHaveLength(0);
+    expect(calls('add_zepp_tasks')).toHaveLength(0);
   });
 
   it("任务由后端随绑定一起建：绑定请求带着 newTask，界面不在事件回调里建任务", async () => {
     await mount();
     await click("新建任务");
-    await click("站点签到");
+    await selectSoftware("site-checkin");
     await click("绑定账号并创建");
 
     expect(argsOf("start_site_bind")).toMatchObject({
@@ -200,7 +192,7 @@ describe("新建签到任务", () => {
     });
     await mount();
     await click("新建任务");
-    await click("站点签到");
+    await selectSoftware("site-checkin");
     await click("绑定账号并创建");
 
     expect(toast()).toContain("已有账号绑定正在进行");
@@ -211,7 +203,7 @@ describe("新建签到任务", () => {
     backend.templates = [{ ...tpl, alt_origins: ["https://ps.air-outer.com"] }];
     await mount();
     await click("新建任务");
-    await click("站点签到");
+    await selectSoftware("site-checkin");
 
     const field = [...host.querySelectorAll("label.field")].find(
       (el) => el.querySelector("span")?.textContent === "站点入口",
@@ -240,7 +232,7 @@ describe("新建签到任务", () => {
   it("站点没有备用域名时不出入口选择，绑定请求也不带入口", async () => {
     await mount();
     await click("新建任务");
-    await click("站点签到");
+    await selectSoftware("site-checkin");
 
     expect(
       [...host.querySelectorAll("label.field")].some(
@@ -284,7 +276,7 @@ describe("添加其它站点", () => {
     backend.probe = report;
     await mount();
     await click("新建任务");
-    await click("站点签到");
+    await selectSoftware("site-checkin");
     await click("添加其它站点");
     await type(input('input[placeholder="https://…"]'), "  https://relay.example  ");
     await click("识别");
@@ -317,12 +309,14 @@ describe("添加其它站点", () => {
 
     await mount();
     await click("新建任务");
-    await click("站点签到");
+    await selectSoftware("site-checkin");
     await click("添加其它站点");
     await type(input('input[placeholder="https://…"]'), "https://relay.example");
     await click("识别");
     await click("添加这个站点");
-    await click("人工签到提醒");
+    await click("返回任务");
+    await press(host.querySelector('.ed-box [aria-label="返回"]'),'返回软件选择');
+    await selectSoftware('manual-checkin');
     expect(button("创建提醒")).toBeDefined();
 
     await act(async () => { resolveAdd(); });
@@ -336,7 +330,7 @@ describe("添加其它站点", () => {
     backend.probeError = "192.168.1.4 不是公网域名，不能添加";
     await mount();
     await click("新建任务");
-    await click("站点签到");
+    await selectSoftware("site-checkin");
     await click("添加其它站点");
     await type(input('input[placeholder="https://…"]'), "https://192.168.1.4");
     await click("识别");
@@ -425,7 +419,7 @@ describe("AgentRouter 账号密码直连", () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("agentrouter-claim");
     await type(input('input[name="alias"]'), "主账号");
     // 这三个输入框都已经不存在了：用户看得到的是账号和密码
@@ -447,7 +441,7 @@ describe("AgentRouter 账号密码直连", () => {
     await mount();
     for (const [index, id] of ["42", "43"].entries()) {
       await click("新建任务");
-      await click("后台自动签到");
+      await selectSoftware("daily-checkin");
       await chooseCreateSite("agentrouter");
       expect(host.textContent).toContain("不领取");
       expect(host.textContent).not.toContain("切换云端时才会上传");
@@ -467,7 +461,7 @@ describe("AgentRouter 账号密码直连", () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("agentrouter");
     const strategy = host.querySelector<HTMLInputElement>('input[name="strategy"][value="password"]')!;
     expect(strategy).not.toBeNull();
@@ -482,7 +476,7 @@ describe("AgentRouter 账号密码直连", () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await press(host.querySelector(".create-selection"), "选择平台");
     const options = [...host.querySelectorAll<HTMLButtonElement>(".create-options button")].map((o) => o.value);
     expect(options).toHaveLength(7);
@@ -496,7 +490,7 @@ describe("AgentRouter 账号密码直连", () => {
     });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("agentrouter");
     const taskSelect = host.querySelector<HTMLSelectElement>(".create-daily select")!;
     await act(async () => { taskSelect.value = "daily-ar"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -516,7 +510,7 @@ describe("AgentRouter 账号密码直连", () => {
     });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("xingchi");
     const taskSelect = host.querySelector<HTMLSelectElement>(".create-daily select")!;
     await act(async () => { taskSelect.value = "daily-xc"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -535,13 +529,13 @@ describe("WorkBuddy 后台签到", () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     // 令牌输入框已经不在了：用户只点登录
     expect(host.querySelector('input[name="access"]')).toBeNull();
     // 新建时可直接调整时间，昵称和名称在更多设置里。
     expect(host.querySelector('input[name="alias"]')).toBeNull();
     expect(host.querySelector(".create-name")).toBeNull();
-    expect(host.querySelector(".create-time .time-chip")?.textContent).toBe("09:00");
+    expect([...host.querySelectorAll<HTMLInputElement>(".ed-time input")].map(i=>i.value).join(":")).toBe("09:00");
     expect(host.querySelector(".create-preview")?.textContent).toContain("每天");
 
     await click("登录 WorkBuddy");
@@ -562,7 +556,7 @@ describe("WorkBuddy 后台签到", () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await click("批量编辑");
     await type(input(".create-time textarea"), "08:45");
     await click("完成编辑");
@@ -589,7 +583,7 @@ describe("WorkBuddy 后台签到", () => {
     });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     const taskSelect = host.querySelector<HTMLSelectElement>(".create-daily select")!;
     await act(async () => { taskSelect.value = "wb-1"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(button("重新登录并更新")).toBeDefined();
@@ -604,7 +598,7 @@ describe("WorkBuddy 后台签到", () => {
     await mount();
     backend.configError = "模拟刷新失败";
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await click("登录 WorkBuddy");
     await settle();
     await settle();
@@ -618,7 +612,7 @@ describe("WorkBuddy 后台签到", () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("workbuddy-ai");
     await click("登录 WorkBuddy");
     expect(argsOf("start_workbuddy_login")).toEqual({ site: "workbuddy-ai" });
@@ -627,7 +621,7 @@ describe("WorkBuddy 后台签到", () => {
     // 登录完成后弹窗自动收尾；重新打开一次看星驰表单
     if (host.querySelector(".modal-overlay")) await click("取消");
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("xingchi");
     // 星驰登录挂着人机验证：用户只点一下登录，由应用开授权窗口自己取回续期令牌，
     // 不再需要用户去开发者工具里翻 refresh_token
@@ -641,12 +635,12 @@ describe("WorkBuddy 后台签到", () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("xingchi");
     // 新建时可直接调整时间，昵称和名称在更多设置里。
     expect(host.querySelector('input[name="alias"]')).toBeNull();
     expect(host.querySelector(".create-name")).toBeNull();
-    expect(host.querySelector(".create-time .time-chip")?.textContent).toBe("09:00");
+    expect([...host.querySelectorAll<HTMLInputElement>(".ed-time input")].map(i=>i.value).join(":")).toBe("09:00");
     expect(host.querySelector(".create-preview")?.textContent).toContain("每天");
 
     await click("登录星驰");
@@ -668,7 +662,7 @@ describe("WorkBuddy 后台签到", () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("xingchi");
     await press(host.querySelector(".create-advanced"), "高级选项");
     await type(input('input[name="alias"]'), "主号");
@@ -696,7 +690,7 @@ describe("WorkBuddy 后台签到", () => {
       return answer(name, args);
     });
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("xingchi");
     await click("登录星驰");
     await settle();
@@ -712,7 +706,7 @@ describe("MiniMax Code 后台签到", () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("minimax");
     // 新建时可直接调整时间，昵称和名称在更多设置里。
     expect(host.querySelector('input[name="access"]')).toBeNull();
@@ -746,7 +740,7 @@ describe("MiniMax Code 后台签到", () => {
       return answer(name, args);
     });
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("minimax");
     await click("登录 MiniMax Code");
     await settle();
@@ -767,7 +761,7 @@ describe("MiniMax Code 后台签到", () => {
     });
     await mount();
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("minimax");
     const taskSelect = host.querySelector<HTMLSelectElement>(".create-daily select")!;
     await act(async () => { taskSelect.value = "daily-mm"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -790,7 +784,7 @@ describe("MiniMax Code 后台签到", () => {
       return answer(name, args);
     });
     await click("新建任务");
-    await click("后台自动签到");
+    await selectSoftware("daily-checkin");
     await chooseCreateSite("minimax");
     await click("登录 MiniMax Code");
     await settle();
@@ -806,7 +800,7 @@ describe("本机签到提醒", () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
-    await click("人工签到提醒");
+    await selectSoftware("manual-checkin");
     await press(host.querySelector(".create-selection"), "选择提醒目标");
     const options = [...host.querySelectorAll<HTMLButtonElement>(".create-options button")];
     expect(options).toHaveLength(4);
@@ -835,7 +829,7 @@ describe("本机签到提醒", () => {
     backend.config = config({ tasks: [] });
     await mount();
     await click("新建任务");
-    await click("人工签到提醒");
+    await selectSoftware("manual-checkin");
     await chooseCreateSite("xingchi");
     expect(host.textContent).toContain("https://xingchiapi.com");
     await click("创建提醒");

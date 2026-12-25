@@ -349,6 +349,12 @@ export async function click(text: string) {
   await press(button(text), text);
 }
 
+export async function selectSoftware(kind: "zepp-step"|"manual-checkin"|"site-checkin"|"daily-checkin", id?:string) {
+  if(kind==="manual-checkin")await click("手动提醒");
+  const selector='.ed-grid:not(.recent) .ed-tile[data-kind="'+kind+'"]'+(id?'[value="'+id+'"]':'');
+  await press(host.querySelector(selector),id??kind);
+}
+
 export async function chooseCreateSite(id: string) {
   await press(host.querySelector(".create-selection"), "选择站点或平台");
   await press(host.querySelector('.create-options button[value="' + id + '"]'), id);
@@ -1414,11 +1420,11 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       };
       return null;
     case "add_zepp_tasks": {
-      const plan = args.plan as { schedule: TaskConfig["schedule"]; account_ids: string[]; zepp?: Partial<ReturnType<typeof defaultStepSettings>> };
+      const plan = args.plan as { schedule: TaskConfig["schedule"]; account_ids: string[]; start_paused?: boolean; zepp?: Partial<ReturnType<typeof defaultStepSettings>> };
       const base = backend.config.tasks.length;
       const ids = plan.account_ids.map((account_id, index) => {
         const id = "zepp-step-" + (base + index + 1);
-        backend.config.tasks.push({ id, kind: "zepp-step", name: String(args.name), enabled: true, cloud: false, schedule: plan.schedule, account_id, ...defaultStepSettings(), ...(plan.zepp ?? {}) });
+        backend.config.tasks.push({ id, kind: "zepp-step", name: String(args.name), enabled: !plan.start_paused, cloud: false, schedule: plan.schedule, account_id, ...defaultStepSettings(), ...(plan.zepp ?? {}) });
         return id;
       });
       return ids;
@@ -1440,7 +1446,7 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       backend.config = {
         ...backend.config,
         tasks: backend.config.tasks.map((t) =>
-          t.id === args.id ? { ...t, cloud: Boolean(args.enabled) } : t,
+          t.id === args.id ? { ...t, cloud: Boolean(args.enabled), ...(args.activate === true && { enabled:true }) } : t,
         ),
       };
       return null;

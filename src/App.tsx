@@ -134,7 +134,11 @@ export default function App() {
   useEffect(() => {
     if (showAddTask && !beforeCreate.current) beforeCreate.current = new Set(data.cfg.tasks.map(t => t.id));
     if (!showAddTask && beforeCreate.current) {
-      if (data.cfg.tasks.some(t => !beforeCreate.current!.has(t.id))) petEvent({ type: "cue", cue: "guide", now: Date.now() });
+      const created = data.cfg.tasks.find(t => !beforeCreate.current!.has(t.id));
+      if (created) {
+        setFocusTask({ id: created.id });
+        petEvent({ type: "cue", cue: "guide", now: Date.now() });
+      }
       beforeCreate.current = null;
     }
   }, [showAddTask, data.cfg.tasks]);
@@ -156,7 +160,25 @@ export default function App() {
     running: data.running,
     setPendingRun: data.setPendingRun,
   });
+  // 用创建命令返回的 ID 交接，不能拿列表差集猜账号；失败的任务保持暂停或等待云端回执。
+  async function finishCloud(ids: string[]) {
+    const failed: string[] = [];
+    for (const id of ids) {
+      try {
+        await api.setTaskCloud(id, true, true);
+      } catch (error) {
+        failed.push(String(error));
+      }
+    }
+    await data.loadAll();
+    cloud.reload();
+    void cloud.refreshDashboard();
+    if (failed.length) {
+      notify(`已保留计划，${failed.length} 条云端交接未确认，请在列表查看或重试：${failed[0]}`, "error");
+    } else notify(ids.length > 1 ? `已创建 ${ids.length} 条云端任务` : "已创建云端任务，本机不再执行");
+  }
   const site = useSiteActions({
+    finishCloud,
     cfg: data.cfg,
     status: data.status,
     templates: data.templates,
@@ -501,9 +523,12 @@ export default function App() {
             templates={data.templates}
             onTemplates={data.setTemplates}
             showAddTask={showAddTask}
-            onOpenAddTask={() => {
-              setNewCheckin(null);
-              setTaskPreset(null);
+            onFinishCloud={finishCloud}
+            onOpenAddTask={(preset) => {
+              const copy = preset?.copy;
+              const tpl = copy?.kind === "site-checkin" ? data.templates.find(t => t.id === copy.template) : undefined;
+              setNewCheckin(tpl ? { template: tpl.id, method: tpl.methods[0]?.id ?? "" } : null);
+              setTaskPreset(preset ?? null);
               setShowAddTask(true);
             }}
             onCloseAddTask={() => {

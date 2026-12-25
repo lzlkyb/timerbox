@@ -16,12 +16,16 @@ use crate::config::{self, SITE_CHECKIN_ID, TaskConfig, TaskSpec, ZEPP_STEP_ID};
 
 #[derive(serde::Deserialize)]
 pub struct TaskCreatePlan {
+    #[serde(default)]
+    pub start_paused: bool,
     pub name: Option<String>,
     pub schedule: config::Schedule,
 }
 
 #[derive(serde::Deserialize)]
 pub struct ZeppTaskPlan {
+    #[serde(default)]
+    pub start_paused: bool,
     pub schedule: config::Schedule,
     pub account_ids: Vec<String>,
     /// 批量建刷步任务时一次性带上的步数设置；不传走默认（区间 18000–25000）。
@@ -136,6 +140,9 @@ impl TaskCreatePlan {
             task.name = name.into();
         }
         task.schedule = self.schedule.clone();
+        if self.start_paused {
+            task.enabled = false;
+        }
     }
 }
 
@@ -196,7 +203,7 @@ pub fn add_zepp_tasks_core(
         cfg.tasks.push(TaskConfig {
             id: id.clone(),
             name: shown,
-            enabled: true,
+            enabled: !plan.start_paused,
             cloud: false,
             schedule,
             spec: TaskSpec::ZeppStep {
@@ -461,6 +468,7 @@ mod tests {
 
     fn plan_for(account_ids: &[&str]) -> ZeppTaskPlan {
         ZeppTaskPlan {
+            start_paused: false,
             schedule: config::Schedule {
                 times: vec!["22:49".into(), "08:30".into(), "22:49".into()],
                 weekdays: vec![5, 1],
@@ -469,6 +477,18 @@ mod tests {
             account_ids: account_ids.iter().map(|id| id.to_string()).collect(),
             zepp: None,
         }
+    }
+
+    #[test]
+    fn cloud_creation_never_starts_a_local_schedule() {
+        let dir = fresh_dir("paused-plan");
+        let (state, account) = state_with_account(&dir, true);
+        let mut plan = plan_for(&[&account]);
+        plan.start_paused = true;
+        add_zepp_tasks_core(&state, "云端", &plan).unwrap();
+        let saved = config::load(&dir);
+        assert!(!saved.tasks[0].enabled && !saved.tasks[0].cloud);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

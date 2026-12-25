@@ -77,13 +77,14 @@ const XingchiLogin = forwardRef<XingchiLoginHandle, Props>(function XingchiLogin
   async function start() {
     if (starting.current) return;
     starting.current = true;
+    onBusy?.(true);
     try {
       const started = await api.startXingchiLogin();
       if (cancelled.current) return;
       waiting.current = started.state;
       setPhase({ kind: "waiting", state: started.state });
     } catch (error) {
-      if (!cancelled.current) notify(String(error), "error");
+      if (!cancelled.current) { onBusy?.(false); notify(String(error), "error"); }
     } finally {
       starting.current = false;
     }

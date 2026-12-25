@@ -14,6 +14,7 @@ import {
   type,
   setupAppTest,
   settle,
+  selectSoftware,
 } from "./harness";
 
 setupAppTest();
@@ -30,6 +31,7 @@ describe("交互控件升级", () => {
     });
     await mount();
     await click("新建任务");
+    await selectSoftware("zepp-step");
     const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
     const submit = dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     expect(dialog.querySelector(".create-block-reason")?.textContent).toBe("请至少选择一个执行账号");
@@ -53,7 +55,7 @@ describe("交互控件升级", () => {
     const delay = [...dialog.querySelectorAll<HTMLButtonElement>(".random-delay .preset-btn")]
       .find((b) => b.textContent?.trim() === "15 分钟")!;
     await act(async () => { delay.click(); });
-    expect(dialog.querySelector(".create-preview")?.textContent).toContain("随机延迟0–15 分钟");
+    expect(dialog.querySelector(".create-preview")?.textContent).toContain("延迟 0–15 分钟");
 
     await click("返回任务");
     await click("创建任务");

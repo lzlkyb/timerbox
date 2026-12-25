@@ -73,13 +73,14 @@ const WorkbuddyLogin = forwardRef<WorkbuddyLoginHandle, Props>(function Workbudd
   async function start() {
     if (starting.current) return;
     starting.current = true;
+    onBusy?.(true);
     try {
       const started = await api.startWorkbuddyLogin(site);
       if (cancelled.current) return;
       setUrl(started.url);
       setPhase({ kind: "waiting", state: started.state, url: started.url });
     } catch (error) {
-      if (!cancelled.current) notify(String(error), "error");
+      if (!cancelled.current) { onBusy?.(false); notify(String(error), "error"); }
     } finally {
       starting.current = false;
     }

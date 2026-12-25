@@ -394,6 +394,7 @@ pub fn execute(
                 app.clone(),
                 id,
                 enabled,
+                None,
             ))?;
             reply = if enabled {
                 "任务已切换为云端执行。"

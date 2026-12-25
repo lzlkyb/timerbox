@@ -49,7 +49,8 @@ interface Props {
   templates: SiteTemplate[];
   onTemplates: (list: SiteTemplate[]) => void;
   showAddTask: boolean;
-  onOpenAddTask: () => void;
+  onOpenAddTask: (preset?: TaskCreatePreset) => void;
+  onFinishCloud: (ids: string[]) => Promise<void>;
   onCloseAddTask: () => void;
   newCheckin: NewCheckin | null;
   onNewCheckin: (value: NewCheckin | null) => void;
@@ -104,7 +105,7 @@ export default function PlanView({
   templates,
   onTemplates,
   showAddTask,
-  onOpenAddTask,
+  onOpenAddTask, onFinishCloud,
   onCloseAddTask,
   newCheckin,
   onNewCheckin,
@@ -251,7 +252,7 @@ export default function PlanView({
           <time dateTime={day}>{new Date(day + "T12:00:00").toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" })}</time>
         </div>
         <div className="page-actions">
-          <button className="btn btn-primary" aria-haspopup="dialog" onClick={onOpenAddTask}>
+          <button className="btn btn-primary" aria-haspopup="dialog" onClick={() => onOpenAddTask()}>
             <Plus size={16} aria-hidden="true" />
             新建任务
           </button>
@@ -321,7 +322,7 @@ export default function PlanView({
                   显示全部任务
                 </button>
               ) : (
-                <button type="button" className="btn btn-primary btn-sm" aria-haspopup="dialog" onClick={onOpenAddTask}>
+                <button type="button" className="btn btn-primary btn-sm" aria-haspopup="dialog" onClick={() => onOpenAddTask()}>
                   <Plus size={14} aria-hidden="true" />新建任务
                 </button>
               )}
@@ -346,6 +347,8 @@ export default function PlanView({
               connections={connections}
               templates={templates}
               binding={status?.binding != null}
+              onCopy={copy => onOpenAddTask({kind:copy.kind, copy, dailySite:copy.kind==="daily-checkin"?copy.site:undefined})}
+              onEditAuth={item => { if(item.kind==="daily-checkin") onOpenAddTask({kind:item.kind,dailySite:item.site,targetId:item.id}) }}
               onCommit={onCommit}
               onChangeSchedule={(patch) => onChangeSchedule(task.id, patch)}
               onRun={(force) => onRun(task, force)}
@@ -425,6 +428,9 @@ export default function PlanView({
 
       {showAddTask && (
         <TaskCreateModal
+          logs={logs}
+          cloud={cloud}
+          onFinishCloud={onFinishCloud}
           accounts={accounts}
           tasks={tasks}
           templates={templates}
