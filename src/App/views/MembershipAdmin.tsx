@@ -22,6 +22,8 @@ import BaseDialog from "../../BaseDialog";
 import ConfirmDialog from "../../ConfirmDialog";
 import { durationLabel, fmtDate, fmtDateTime, monthsLabel, tierName, tierSub, yuan } from "./membershipModel";
 import { downloadBlob } from "../../download";
+import AdminOrders from "./AdminOrders";
+import AdminSwitch from "./AdminSwitch";
 import IncidentAdmin from "./IncidentAdmin";
 
 export type MembershipAdminSection = "membership" | "orders" | "codes" | "referrals" | "incidents";
@@ -46,6 +48,7 @@ const SHADOW_SCOPE_LABEL: Record<string, string> = {
 
 interface Props {
   section: MembershipAdminSection;
+  target: string;
   overview: CloudAdminOverview;
   onReload: () => Promise<void>;
   onGoToPlatform: () => void;
@@ -65,10 +68,16 @@ function centsInput(cents: number): string {
 }
 
 /** 会员运营三个分区：会员管理与赠送、订单与对账、兑换码与赠送。 */
-export default function MembershipAdmin({ section, overview, onReload, onGoToPlatform }: Props) {
+export default function MembershipAdmin({ section, target, overview, onReload, onGoToPlatform }: Props) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState("");
-  const [memberQuery, setMemberQuery] = useState("");
+  const [memberQuery, setMemberQuery] = useState(section === "membership" && target !== "expiring" ? target : "");
+  const [memberFilter, setMemberFilter] = useState(target === "expiring" ? target : "");
+  const [memberTab, setMemberTab] = useState("members");
+  const [codeTab, setCodeTab] = useState("list");
+  const [refTab, setRefTab] = useState("relations");
+  const [refQuery, setRefQuery] = useState("");
+  const [codeQuery, setCodeQuery] = useState("");
 
   async function act(key: string, action: () => Promise<void>) {
     if (busy) return;
@@ -106,7 +115,13 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
   const [shadow, setShadow] = useState<AdminShadowDiffSummary | null>(null);
 
   // 订单与对账
-  const [orderQuery, setOrderQuery] = useState("");
+  const [orderQuery, setOrderQuery] = useState(section === "orders" && target !== "unmatched" ? target : "");
+  const [billingTab, setBillingTab] = useState(target === "unmatched" ? target : "orders");
+  const [billingErrors, setBillingErrors] = useState<string[]>([]);
+  const [billingLoading, setBillingLoading] = useState(false);
+  const [orderLoading, setOrderLoading] = useState(false);
+  const orderSeq = useRef(0);
+  const billingSeq = useRef(0);
   const [orders, setOrders] = useState<AdminBillingOrder[] | null>(null);
   const [unmatched, setUnmatched] = useState<AdminUnmatchedTxn[] | null>(null);
   const [linkTargets, setLinkTargets] = useState<Record<number, string>>({});
@@ -162,28 +177,46 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
 
   useEffect(() => setNotice(null), [section]);
 
-  async function loadBilling(query: string) {
+  // 订单搜索独立刷新，避免每次查询都重载其他六个队列或被较早的响应覆盖。
+  async function searchOrders(query: string) {
+    const seq = ++orderSeq.current;
+    setOrderQuery(query);
+    setOrderLoading(true);
     try {
-      const [o, u, ap, dc, rf, tk, mt] = await Promise.all([
-        api.adminListBillingOrders(query.trim() || undefined),
-        api.adminListUnmatched(),
-        api.adminListBillingAppeals().catch(() => ({ appeals: [] })),
-        api.adminListDailyClose().catch(() => ({ closes: [] })),
-        api.adminListRefunds().catch(() => ({ refunds: [] })),
-        api.adminListBillingTasks().catch(() => ({ tasks: [] })),
-        api.adminBillingMetrics().catch(() => null),
-      ]);
-      if (!alive.current) return;
-      setOrders(o.orders ?? []);
-      setUnmatched(u.unmatched ?? []);
-      setAppeals(ap.appeals ?? []);
-      setCloses(dc.closes ?? []);
-      setRefundTasks(rf.refunds ?? []);
-      setOpsTasks(tk.tasks ?? []);
-      setOpsMetrics(mt);
-    } catch (e) {
-      setNotice({ kind: "error", text: String(e) });
+      const result = await api.adminListBillingOrders(query || undefined);
+      if (!alive.current || seq !== orderSeq.current) return;
+      setOrders(result.orders);
+      setBillingErrors(prev => prev.filter(key => key !== "订单"));
+    } catch {
+      if (!alive.current || seq !== orderSeq.current) return;
+      setOrders(null);
+      setBillingErrors(prev => prev.includes("订单") ? prev : [...prev, "订单"]);
+    } finally {
+      if (alive.current && seq === orderSeq.current) setOrderLoading(false);
     }
+  }
+
+  async function loadBilling(query: string) {
+    const seq = ++billingSeq.current;
+    setBillingLoading(true);
+    const orderRequest = searchOrders(query);
+    const results = await Promise.allSettled([
+      api.adminListUnmatched(), api.adminListBillingAppeals(), api.adminListDailyClose(),
+      api.adminListRefunds(), api.adminListBillingTasks(), api.adminBillingMetrics(),
+    ]);
+    if (!alive.current || seq !== billingSeq.current) return;
+    // 未读到的队列不能显示成已清空，其他可用的队列仍可处理。
+    const [u, ap, dc, rf, tk, mt] = results;
+    setUnmatched(u.status === "fulfilled" ? u.value.unmatched : null);
+    setAppeals(ap.status === "fulfilled" ? ap.value.appeals : null);
+    setCloses(dc.status === "fulfilled" ? dc.value.closes : null);
+    setRefundTasks(rf.status === "fulfilled" ? rf.value.refunds : null);
+    setOpsTasks(tk.status === "fulfilled" ? tk.value.tasks : null);
+    setOpsMetrics(mt.status === "fulfilled" ? mt.value : null);
+    const failed = ["流水", "申诉", "日终", "退款", "待办", "指标"].filter((_, i) => results[i].status === "rejected");
+    setBillingErrors(prev => [...prev.filter(key => key === "订单"), ...failed]);
+    setBillingLoading(false);
+    await orderRequest;
   }
 
   async function completeRefundRow(row: AdminRefund) {
@@ -416,11 +449,17 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section]);
 
+  const now = Date.now() / 1000;
   const members = overview.tenants.filter((t) =>
+    (!memberFilter || (memberFilter === "expiring"
+      ? t.current_period_end && t.current_period_end > now && t.current_period_end <= now + 7 * 86400
+      : memberFilter === "suspended" ? t.suspended : (t.tier ?? t.plan) === memberFilter)) &&
     (t.email + " " + t.id + " " + tierName(t.tier ?? t.plan ?? "free") + " " + (t.is_admin ? "管理员" : "用户"))
       .toLowerCase()
       .includes(memberQuery.trim().toLowerCase()),
   );
+  const relations = referrals?.relations.filter(r => [r.id, r.inviter, r.invitee].join(" ").toLowerCase().includes(refQuery.trim().toLowerCase()));
+  const visibleCodes = codes?.codes.filter(c => [c.id, tierName(c.tier), c.note].join(" ").toLowerCase().includes(codeQuery.trim().toLowerCase()));
   const launch = overview.launch_gift;
   const enabled = overview.membership_enabled === true;
   const business = overview.business;
@@ -709,7 +748,9 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
 
       {section === "membership" && (
         <section id="cloud-admin-membership" role="tabpanel" aria-label="会员管理">
-          <div className="panel cloud-list cloud-admin-panel">
+          <AdminSwitch label="会员操作" value={memberTab} onChange={setMemberTab}
+            options={[["members", "会员列表"], ["grant", "批量赠送"], ["settings", "额度与设置"]]} />
+          <div className="panel cloud-list cloud-admin-panel" hidden={memberTab !== "members"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">会员权益</p>
@@ -739,6 +780,11 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
                   aria-label="搜索会员"
                 />
               </label>
+              <select aria-label="会员筛选" value={memberFilter} onChange={e => setMemberFilter(e.target.value)}>
+                <option value="">全部会员</option><option value="expiring">7 天内到期</option><option value="suspended">权益暂停</option>
+                {[...new Set(overview.tenants.map(t => t.tier ?? t.plan))].map(t => t && <option value={t} key={t}>{tierName(t)}</option>)}
+              </select>
+              {(memberFilter || memberQuery) && <button className="btn btn-ghost btn-sm" onClick={() => { setMemberFilter(""); setMemberQuery(""); }}>清空</button>}
               <span className="cloud-admin-count">{members.length} / {overview.tenants.length} 个用户</span>
             </div>
             {overview.tenants.length === 0 && <p className="cloud-center-empty">还没有租户。</p>}
@@ -781,7 +827,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             })}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={memberTab !== "grant"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">批量赠送</p>
@@ -821,7 +867,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             <p className="membership-admin-note">赠送写入订阅（来源 grant），并从当前有效期顺延；管理员、已封禁账号不参与自动批次。</p>
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={memberTab !== "grant"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">首发赠送</p>
@@ -857,7 +903,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             )}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={memberTab !== "settings"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">会员开关</p>
@@ -868,7 +914,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             <button className="btn btn-ghost btn-sm" type="button" onClick={onGoToPlatform}>前往平台设置管理</button>
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel" id="membership-shadow-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={memberTab !== "settings"} id="membership-shadow-panel">
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">观察模式</p>
@@ -930,7 +976,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             )}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={memberTab !== "settings"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">计量时区</p>
@@ -971,18 +1017,26 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
 
       {section === "orders" && (
         <section id="cloud-admin-orders" role="tabpanel" aria-label="订单与对账">
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="admin-billing-head">
+            <AdminSwitch label="订单处理" value={billingTab} onChange={setBillingTab} options={[
+              ["orders", "订单"], ["unmatched", "流水", unmatched?.length], ["appeals", "申诉", appeals?.length],
+              ["refunds", "退款", opsMetrics?.refunds_pending], ["tasks", "待办", opsMetrics?.tasks_open],
+              ["daily", "日终"], ["metrics", "指标"],
+            ]} />
+            <button className="btn btn-ghost btn-sm" disabled={billingLoading || orderLoading || !!busy} onClick={() => void loadBilling(orderQuery)}>
+              <RefreshCw size={14} />刷新
+            </button>
+          </div>
+          {billingErrors.length > 0 && <p className="secondary-alert" role="alert">{billingErrors.join("、")}读取失败，请刷新重试。其他已加载的数据仍可查看。</p>}
+          <div className="panel cloud-list cloud-admin-panel" hidden={billingTab !== "unmatched"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">支付与对账</p>
                 <h2>待认领流水</h2>
                 <p>未匹配到订单的入账流水。关联到订单必须填原因，金额必须与订单应付完全一致。</p>
               </div>
-              <button className="btn btn-ghost btn-sm" type="button" onClick={() => void loadBilling(orderQuery)}>
-                <RefreshCw size={14} aria-hidden="true" />刷新
-              </button>
             </div>
-            {unmatched === null && <p className="cloud-center-empty">正在读取待认领流水…</p>}
+            {unmatched === null && billingLoading && <p className="cloud-center-empty">正在读取待认领流水…</p>}
             {unmatched !== null && unmatched.length === 0 && <p className="cloud-center-empty">待认领流水已清空。</p>}
             {(unmatched ?? []).map((row) => (
               <div className="cloud-list-row membership-unmatched" key={row.id}>
@@ -1024,7 +1078,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             ))}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={billingTab !== "appeals"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">用户申诉与退款申请</p>
@@ -1032,7 +1086,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
                 <p>用户在订单记录或付款弹窗里提交的「已付款但未到账」「退款申请」。通过退款申请会自动按订单实付登记退款；驳回必须填原因。</p>
               </div>
             </div>
-            {appeals === null && <p className="cloud-center-empty">正在读取申诉…</p>}
+            {appeals === null && billingLoading && <p className="cloud-center-empty">正在读取申诉…</p>}
             {appeals !== null && appeals.length === 0 && <p className="cloud-center-empty">没有待处理的申诉。</p>}
             {(appeals ?? []).map((row) => (
               <div className="cloud-list-row membership-unmatched membership-appeal-row" key={row.id}>
@@ -1089,16 +1143,13 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             ))}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={billingTab !== "metrics"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">支付健康指标</p>
                 <h2>自动化观测</h2>
-                <p>待认领、部分付款、待打款退款、日终失败与运营任务积压概览（P3-6）。</p>
+                <p>待认领、部分付款、退款与日终异常。</p>
               </div>
-              <button className="btn btn-ghost btn-sm" type="button" onClick={() => void loadBilling(orderQuery)}>
-                <RefreshCw size={14} aria-hidden="true" />刷新
-              </button>
             </div>
             {opsMetrics && (
               <div className="cloud-admin-kpis">
@@ -1116,7 +1167,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             )}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={billingTab !== "tasks"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">运营任务队列</p>
@@ -1124,7 +1175,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
                 <p>系统自动派生：待认领、部分付款、待打款退款、日终失败；同一事项去重，解决后自动关闭，也可人工填写说明后标记已处理。</p>
               </div>
             </div>
-            {opsTasks === null && <p className="cloud-center-empty">正在读取运营任务…</p>}
+            {opsTasks === null && billingLoading && <p className="cloud-center-empty">正在读取运营任务…</p>}
             {opsTasks !== null && opsTasks.length === 0 && <p className="cloud-center-empty">当前没有需要处理的支付运营任务。</p>}
             {(opsTasks ?? []).map((t) => (
               <div className="cloud-list-row membership-unmatched" key={t.id}>
@@ -1154,7 +1205,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             ))}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={billingTab !== "refunds"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">退款任务</p>
@@ -1162,7 +1213,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
                 <p>来源包括人工登记、撤销认领、部分付款超时关闭（closed_refund_due）与重复付款申请退款（duplicate）。线下转账完成后在此填写说明并标记完成；历史人工登记记录状态为 done。</p>
               </div>
             </div>
-            {refundTasks === null && <p className="cloud-center-empty">正在读取退款任务…</p>}
+            {refundTasks === null && billingLoading && <p className="cloud-center-empty">正在读取退款任务…</p>}
             {refundTasks !== null && refundTasks.length === 0 && <p className="cloud-center-empty">还没有退款任务。</p>}
             {(refundTasks ?? []).map((r) => (
               <div className="cloud-list-row membership-unmatched" key={r.refund_no}>
@@ -1203,7 +1254,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             ))}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={billingTab !== "daily"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">独立日终对账</p>
@@ -1211,7 +1262,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
                 <p>每天过零点后核对前一日：漏匹配流水、未关闭订单、已支付未结算订单与待认领流水。有异常会记入审计并在此列出。</p>
               </div>
             </div>
-            {closes === null && <p className="cloud-center-empty">正在读取日终对账记录…</p>}
+            {closes === null && billingLoading && <p className="cloud-center-empty">正在读取日终对账记录…</p>}
             {closes !== null && closes.length === 0 && <p className="cloud-center-empty">还没有日终对账记录（每天零点后自动生成）。</p>}
             {(closes ?? []).map((c) => (
               <div className="cloud-list-row membership-daily-close" key={c.day}>
@@ -1234,86 +1285,17 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             ))}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
-            <div className="cloud-admin-panel-head">
-              <div>
-                <p className="cloud-admin-eyebrow">订单</p>
-                <h2>最近订单</h2>
-                <p>搜索订单、查看渠道交易号与状态；已支付订单可登记人工退款（首版无 API 原路退款）。</p>
-              </div>
-            </div>
-            <div className="cloud-admin-list-tools">
-              <label className="cloud-admin-search">
-                <span>搜索订单</span>
-                <input
-                  type="search"
-                  value={orderQuery}
-                  onChange={(e) => setOrderQuery(e.target.value)}
-                  placeholder="订单号、邮箱或状态"
-                  aria-label="搜索订单"
-                />
-              </label>
-              <button className="btn btn-ghost btn-sm" type="button" onClick={() => void loadBilling(orderQuery)}>
-                搜索
-              </button>
-            </div>
-            {orders === null && <p className="cloud-center-empty">正在读取订单…</p>}
-            {orders !== null && orders.length === 0 && (
-              <p className="cloud-center-empty">还没有订单。用户下单后会出现在这里，并在云端中心订单记录里同步展示。</p>
-            )}
-            {orders !== null && orders.length > 0 && (
-              <div className="membership-table-wrap">
-                <table className="membership-table">
-                  <thead>
-                    <tr><th>订单号</th><th>用户</th><th>套餐</th><th>实付</th><th>状态</th><th /></tr>
-                  </thead>
-                  <tbody>
-                    {orders.map((o) => (
-                      <tr key={o.order_no}>
-                        <td><code>{o.order_no}</code></td>
-                        <td>{o.email}</td>
-                        <td>{o.tier_name} · {monthsLabel(o.months)}</td>
-                        <td>
-                          {o.status === "partial" ? `已认领 ${yuan(o.paid_cents ?? 0)} / 应付 ` : ""}
-                          {yuan(o.pay_cents)}{o.price_kind === "first" ? <span className="tag tag-warn">首购</span> : null}
-                        </td>
-                        <td>
-                          <span className={"secondary-badge " + (o.status === "paid" ? "ok" : o.status === "pending" || o.status === "partial" ? "warn" : "")}>
-                            {o.status === "paid" ? "已支付" : o.status === "pending" ? "待支付" : o.status === "partial" ? "部分付款（待补差）" : o.status === "closed_refund_due" ? "部分付款已关闭（待退款）" : o.status === "cancelled" ? "已关闭" : o.status === "expired" ? "已过期" : o.status === "refunded" ? "已退款" : o.status}
-                          </span>
-                        </td>
-                        <td>
-                          <div className="membership-row-actions">
-                            <button
-                              className="btn btn-ghost btn-sm"
-                              type="button"
-                              disabled={o.status !== "paid"}
-                              onClick={() => setRefundTarget(o)}
-                            >
-                              登记退款
-                            </button>
-                            <button
-                              className="btn btn-ghost btn-sm"
-                              type="button"
-                              onClick={() => setClaimTarget(o)}
-                            >
-                              认领明细
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+          <div className="panel cloud-list cloud-admin-panel" hidden={billingTab !== "orders"}>
+            <AdminOrders orders={orders} query={orderQuery} search={searchOrders} loading={orderLoading} refund={setRefundTarget} claim={setClaimTarget} />
           </div>
         </section>
       )}
 
       {section === "referrals" && (
         <section id="cloud-admin-referrals" role="tabpanel" aria-label="推荐运营">
-          <div className="panel cloud-list cloud-admin-panel">
+          <AdminSwitch label="推荐操作" value={refTab} onChange={setRefTab}
+            options={[["relations", "推荐记录", referrals?.stats.total], ["flags", "受限账号", referrals?.flags.length], ["rules", "数据与规则"]]} />
+          <div className="panel cloud-list cloud-admin-panel" hidden={refTab !== "rules"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">老用户推荐奖励</p>
@@ -1363,7 +1345,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             )}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={refTab !== "flags"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">风控名单</p>
@@ -1390,7 +1372,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             ))}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={refTab !== "relations"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">推荐关系</p>
@@ -1399,7 +1381,12 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
               </div>
             </div>
             {referrals && referrals.relations.length === 0 && <p className="cloud-center-empty">还没有推荐关系。</p>}
-            {(referrals?.relations ?? []).map((r) => (
+            <div className="cloud-admin-list-tools">
+              <input type="search" aria-label="搜索推荐关系" placeholder="编号、邀请人或被邀请人" value={refQuery} onChange={e => setRefQuery(e.target.value)} />
+              <button className="btn btn-ghost btn-sm" onClick={() => void loadReferrals()}>刷新推荐</button>
+            </div>
+            {refQuery && !relations?.length && <p className="cloud-center-empty">没有匹配的推荐关系。</p>}
+            {(relations ?? []).map((r) => (
               <div className="cloud-list-row membership-referral-row" key={r.id}>
                 <div>
                   <strong>
@@ -1458,7 +1445,9 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
 
       {section === "codes" && (
         <section id="cloud-admin-codes" role="tabpanel" aria-label="兑换码与赠送">
-          <div className="panel cloud-list cloud-admin-panel">
+          <AdminSwitch label="兑换码操作" value={codeTab} onChange={setCodeTab}
+            options={[["list", "兑换码列表", codes?.codes.length], ["batches", "批次记录", codeBatches?.length], ["create", "生成兑换码"]]} />
+          <div className="panel cloud-list cloud-admin-panel" hidden={codeTab !== "create"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">兑换码</p>
@@ -1533,7 +1522,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             <p className="membership-admin-note">用户侧入口在「云端中心 → 会员卡 → 兑换会员码」，先预览再确认；同一用户经所有兑换码累计获得时长不超过 365 天，各批次可另设本批次每人上限（只统计本批次兑换，不占用其它批次额度）。</p>
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={codeTab !== "list"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">已生成</p>
@@ -1548,15 +1537,19 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
                 <RefreshCw size={14} aria-hidden="true" />刷新
               </button>
             </div>
+            <div className="cloud-admin-list-tools">
+              <input type="search" aria-label="搜索兑换码" placeholder="摘要、套餐或备注" value={codeQuery} onChange={e => setCodeQuery(e.target.value)} />
+            </div>
+            {codeQuery && !visibleCodes?.length && <p className="cloud-center-empty">没有匹配的兑换码。</p>}
             {codes && codes.codes.length === 0 && <p className="cloud-center-empty">还没有生成过兑换码。</p>}
-            {codes && codes.codes.length > 0 && (
+            {!!visibleCodes?.length && (
               <div className="membership-table-wrap">
                 <table className="membership-table">
                   <thead>
                     <tr><th>摘要</th><th>套餐</th><th>时长</th><th>状态</th><th>截止</th><th>备注</th><th /></tr>
                   </thead>
                   <tbody>
-                    {codes.codes.map((c) => (
+                    {visibleCodes.map((c) => (
                       <tr key={c.id}>
                         <td><code>{c.id}</code></td>
                         <td>{tierName(c.tier)}</td>
@@ -1588,7 +1581,7 @@ export default function MembershipAdmin({ section, overview, onReload, onGoToPla
             )}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={codeTab !== "batches"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">批次</p>

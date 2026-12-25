@@ -111,7 +111,6 @@ export default function App() {
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("appearance");
   const [settingsLocation, setSettingsLocation] = useState<SettingsLocation | null>(null);
   const previousWorkspace = useRef<{ view: Exclude<View, "settings"> | "cloud" | "membership"; top: number }>({ view: "plan", top: 0 });
-  const [adminFocus, setAdminFocus] = useState(0);
   const [adminSection, setAdminSection] = useState(false);
   // 有没看过的更新说明时，在「设置」上挂一个点；点进去即标记已读
   const [unread, setUnread] = useState(() => unreadCount());
@@ -207,6 +206,7 @@ export default function App() {
   const onTitlebarDrag = useTitlebarDrag();
 
   function navigate(next: Exclude<View, "settings"> | "cloud" | "membership") {
+    setAdminSection(false);
     if (view === next) return;
     if (next !== "logs") setFocusRun(null);
     if (next !== "membership") setUpgrade(null);
@@ -366,9 +366,12 @@ export default function App() {
   const toggleLabel = collapsed ? "展开侧边栏" : "收起侧边栏";
   const themeLabel = dark ? "切换浅色" : "切换深色";
   const settings = view === "settings";
-  const admin = cloud.dashboard?.is_admin && cloud.dashboard.admin_api && cloud.cloud?.logged_in &&
+  const admin = cloud.dashboard?.is_admin && cloud.dashboard.admin_api && cloud.cloud?.logged_in && cloud.cloud.paired &&
     (!cloud.cloud.account_email || cloud.dashboard.email === cloud.cloud.account_email);
   const managing = view === "cloud" && admin && adminSection;
+  useEffect(() => {
+    if (!admin) setAdminSection(false);
+  }, [admin]);
 
   return (
     <div data-screen={managing ? "admin" : view} className={`app shell-redesign ${agentOpen ? "chatting" : ""} ${collapsed ? "sidebar-collapsed" : "sidebar-expanded"}`} data-platform={isMacRuntime() ? "mac" : "desktop"}>
@@ -426,7 +429,7 @@ export default function App() {
             {admin && <button aria-label="管理" title="管理" aria-current={managing ? "page" : undefined} onClick={() => {
               navigate("cloud");
               if (main.current) main.current.scrollTop = 0;
-              setAdminFocus(value => value + 1);
+              setAdminSection(true);
             }}><UsersRound size={17} /><span>管理</span></button>}
           </nav>
           <div className="sidebar-spacer" />
@@ -705,7 +708,7 @@ export default function App() {
           )}
           <CloudCenterView onViewCloudTasks={() => { navigate("plan"); setFocusTask({ cloud: true }); }}
             active={view === "cloud"}
-            adminFocus={adminFocus} focusSignal={cloudFocus} onAdminChange={setAdminSection}
+            managing={!!managing} focusSignal={cloudFocus}
             cloud={cloud}
             onOpenLogs={(run) => { setFocusRun(run ? { id: "cloud-" + run.id, cloudRun: run } : null); navigate("logs"); }}
             onOpenMembership={openMembership}

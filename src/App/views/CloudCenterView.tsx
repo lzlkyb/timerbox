@@ -25,7 +25,7 @@ import {
   type IssueKind,
 } from "./cloudIssues";
 
-type Section = "overview" | "tasks" | "devices" | "runs" | "jobs" | "admin";
+type Section = "overview" | "tasks" | "devices" | "runs" | "jobs";
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: "overview", label: "概览" },
@@ -55,25 +55,20 @@ interface Props {
   onNotify?: (msg: string, tone?: "info" | "error") => void;
   /** 递增信号：顶栏「云端」入口要求回到概览并定位会员摘要卡 */
   focusSignal?: number;
-  adminFocus?: number;
-  onAdminChange?: (selected: boolean) => void;
+  managing?: boolean;
   /** 打开本机统一执行日志；由父组件接线后，云端记录也能回到同一查看入口 */
   onOpenLogs?: (run?: AppCloudDashboard["runs"][number]) => void;
   /** 打开会员中心弹框：会员操作（套餐、订单、推荐、通知、兑换、续费）统一在弹框里完成 */
   onOpenMembership: (target: MembershipOpenTarget) => void;
 }
 
-export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNotify, focusSignal = 0, adminFocus = 0, onAdminChange, onOpenLogs, onOpenMembership }: Props) {
+export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNotify, focusSignal = 0, managing, onOpenLogs, onOpenMembership }: Props) {
   const state = cloud.cloud;
   const dashboard = state?.account_email && cloud.dashboard?.email !== state.account_email ? null : cloud.dashboard;
-  const adminReady = dashboard?.is_admin === true && dashboard.admin_api === true;
-  const sections = adminReady ? [...SECTIONS, { id: "admin" as const, label: "管理" }] : SECTIONS;
+  const sections = SECTIONS;
   const [deviceId, setDeviceId] = useState<number | null>(null);
   const [issuesOnly, setIssuesOnly] = useState(false);
-  const [section, setSection] = useState<Section>("overview");
-  // 账号或权限变化后「管理」分区可能消失：停留在旧分区会显示空白，回退到概览
-  const current: Section = sections.some((item) => item.id === section) ? section : "overview";
-  useEffect(() => { onAdminChange?.(current === "admin"); }, [current, onAdminChange]);
+  const [current, setSection] = useState<Section>("overview");
   const loading = cloud.refreshing;
   const [signOutError, setError] = useState("");
   const accountKey = issueStorageKey(
@@ -88,16 +83,12 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
   const needsLogin = /登录|会话|401/i.test(cloud.dashboardError ?? "");
   const panelRef = useRef<HTMLDivElement>(null);
 
-  // 从顶栏点「云端」进来：用户上次可能停在执行记录、云端作业或管理，会员摘要卡不在眼前；
+  // 从顶栏点「云端」进来：用户上次可能停在执行记录或云端作业，会员摘要卡不在眼前；
   // 这里统一回到概览，摘要卡渲染出来后由 MembershipSummary 负责滚到可见处并聚焦
   useEffect(() => {
     if (!focusSignal) return;
     setSection("overview");
   }, [focusSignal]);
-
-  useEffect(() => {
-    if (adminFocus) setSection("admin");
-  }, [adminFocus]);
 
   function selectSection(next: Section, issues = false, device: number | null = null) {
     setIssuesOnly(issues);
@@ -195,6 +186,16 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
   const issueToggle = <button className="btn btn-ghost btn-sm" aria-pressed={issuesOnly} onClick={() => setIssuesOnly(!issuesOnly)}>
     {issuesOnly ? "查看全部" : "只看异常"}
   </button>;
+
+  if (managing && dashboard?.is_admin && dashboard.admin_api && !showLogin) {
+    return (
+      <section className="secondary" id="view-cloud" aria-label="管理">
+        {error && <p className="secondary-alert" role="alert">{error}</p>}
+        {state?.insecure && <CloudInsecureNotice />}
+        <CloudAdminView key={accountKey} onSessionExpired={cloud.reload} onRefresh={refresh} />
+      </section>
+    );
+  }
 
   return (
     <section className="secondary" id="view-cloud" hidden={!active} aria-labelledby="cloud-center-heading">
@@ -392,7 +393,6 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
               {!(issuesOnly ? jobIssues : jobs).length && <p className="cloud-center-empty">暂无符合条件的云端作业。</p>}
             </div>
           )}
-          {dashboard && adminReady && current === "admin" && <CloudAdminView onSessionExpired={cloud.reload} />}
           {dashboard?.is_admin && !dashboard.admin_api && (
             <div className="panel cloud-admin-note">
               <ShieldCheck size={16} aria-hidden="true" />

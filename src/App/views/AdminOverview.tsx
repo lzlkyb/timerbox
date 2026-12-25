@@ -1,0 +1,113 @@
+import { useState } from "react";
+import { ArrowUpRight, RefreshCw } from "lucide-react";
+import type { CloudAdminOverview } from "../../api";
+import { workerLabel } from "../../api/labels";
+import { fmtDateTime, tierName, yuan } from "./membershipModel";
+
+interface Props {
+  overview: CloudAdminOverview;
+  loading: boolean;
+  refresh: () => void;
+  open: (target: "users" | "orders" | "membership" | "platform" | "audit", filter?: string) => void;
+}
+
+const percent = (value: number | null) => value == null ? "—" : value + "%";
+const seconds = (value: number | null) => value == null ? "未采集" : value + " 秒";
+
+export default function AdminOverview({ overview, loading, refresh, open }: Props) {
+  const { stats, trends = [], workers, business, launch_gift: gift, sites } = overview;
+  const capacity = business?.capacity;
+  const renewal = business?.renewal;
+  const conversion = business?.conversion;
+  const days = business?.window_days ?? 30;
+  const [selected, select] = useState("");
+  const day = trends.find(d => d.day === selected) ?? trends[trends.length - 1];
+  const peak = Math.max(1, ...trends.map(d => d.runs));
+  const limited = sites.filter(s => s.status === "paused" || s.used_today >= s.daily_cap);
+  const successRate = stats?.runs_7d ? (100 * stats.successful_runs_7d / stats.runs_7d).toFixed(1) + "%" : "—";
+
+  return (
+    <section className="admin-summary" id="cloud-admin-overview" role="tabpanel" aria-label="云端运营概览">
+      <header>
+        <h2>服务运行情况</h2>
+        <button className="btn btn-ghost btn-sm" type="button" onClick={refresh} disabled={loading}>
+          <RefreshCw size={14} />{loading ? "刷新中…" : "刷新数据"}
+        </button>
+      </header>
+      <div className="admin-metrics">
+        <button onClick={() => open("users")}><span>注册用户 <ArrowUpRight /></span><b>{stats?.tenants ?? overview.tenants.length}</b>
+          <small>{stats ? "正常 " + stats.active_tenants + " · 近 7 天新增 " + stats.new_tenants_7d : "查看用户列表"}</small></button>
+        {stats && <div><span>今日执行</span><b>{stats.runs_today}</b><small>近 7 天成功率 {successRate}</small></div>}
+        {business && <>
+          <button onClick={() => open("membership")}><span>有效付费会员 <ArrowUpRight /></span><b>{business.active_paid}</b><small>近 {days} 天付费 {business.new_paid_30d} 人</small></button>
+          <button onClick={() => open("orders")}><span>近 {days} 天实收 <ArrowUpRight /></span><b>{yuan(business.paid_30d_cents)}</b><small>退款 {business.refunds_30d} 笔 · {yuan(business.refunds_30d_cents)}</small></button>
+        </>}
+      </div>
+      <div className="admin-pair">
+        <section className="panel admin-plot">
+          <header><h3>每日执行{day && " · " + trends.length + " 天"}</h3><small>北京时间</small></header>
+          {day ? <>
+            <div className="admin-bars" role="group" aria-label="每日执行趋势">
+              {trends.map(d => <button key={d.day} aria-pressed={d === day} onClick={() => select(d.day)}
+                aria-label={d.day + " 共 " + d.runs + " 次，成功 " + d.successful_runs + " 次，失败 " + d.failed_runs + " 次"}>
+                <strong>{d.runs}</strong>
+                <i style={{ height: (d.runs / peak * 72) + "px" }}>
+                  <i style={{ height: d.runs ? (100 * d.failed_runs / d.runs) + "%" : 0 }} />
+                  <i style={{ height: d.runs ? (100 * d.successful_runs / d.runs) + "%" : 0 }} />
+                </i>
+                <time>{d.day.slice(5)}</time>
+              </button>)}
+            </div>
+            <div className="admin-day" aria-live="polite"><b>{day.day.slice(5)}</b><span>成功 {day.successful_runs}</span><span>失败 {day.failed_runs}</span>新增用户 {day.tenants}</div>
+            <small>{trends.reduce((n, d) => n + d.successful_runs, 0)} 次成功 / {trends.length} 天{stats && " · 近 7 天共 " + stats.runs_7d + " 次，失败 " + stats.failed_runs_7d + " 次"}</small>
+          </> : <p>暂无每日趋势数据</p>}
+        </section>
+        <section className="panel admin-queue">
+          <h3>需要关注</h3>
+          {business && <>
+            <button onClick={() => open("orders", "unmatched")}>待认领流水 <b>{business.unmatched_pending} 笔 <ArrowUpRight /></b></button>
+            <button onClick={() => open("membership", "expiring")}>7 天内到期 <b>{business.expiring_7d} 人 <ArrowUpRight /></b></button>
+          </>}
+          <button onClick={() => open("platform", "sites")}>暂停或达限站点 <b>{limited.length} 个 <ArrowUpRight /></b></button>
+          {stats && <>
+            <div>{stats.due_jobs ? "到期积压 · 最久 " + stats.oldest_due_seconds + " 秒" : "没有到期作业积压"}<b>{stats.due_jobs} 个</b></div>
+            <div>近 7 天需关注的执行 <b>{stats.attention_runs_7d} 次</b></div>
+            <div>通知投递失败 <b>{stats.failed_notifications} 条</b></div>
+          </>}
+        </section>
+      </div>
+      {stats && <div className="panel admin-infra">
+        <span>24 小时活跃设备 <b>{stats.active_devices_24h} / {stats.devices}</b></span>
+        <span>启用的云端任务 <b>{stats.cloud_tasks}</b></span>
+        <span>后台循环 <b>{workers?.length ? workers.filter(w => w.up).length + " / " + workers.length : "—"}</b></span>
+      </div>}
+      {business && <section className="panel admin-business">
+        <header><h3>商业概览 · 转化与续费 · 近 {days} 天</h3><small>有效订阅 {business.paid_subs} · 永久会员 {business.legacy}</small></header>
+        <div className="admin-rates">
+          {conversion && <div><b>免费转付费 {percent(conversion.rate_pct)}</b><small>首次付费 {conversion.paid_users} / 窗口初免费普通账号 {conversion.free_base}</small></div>}
+          {renewal && <div><b>到期续费 {percent(renewal.rate_pct)}</b><small>续费 {renewal.renewed_users} / 到期 {renewal.expired_users} · 流失 {renewal.churned_users} 人</small></div>}
+        </div>
+        <div className="admin-plans">套餐分布{business.plan_counts.map(p => <span key={p.tier}>{tierName(p.tier)} <b>{p.count}</b></span>)}{!business.plan_counts.length && " · 暂无数据"}</div>
+        {!!renewal?.trend?.length && <details><summary>每日续费明细</summary>{renewal.trend.map(d => <div key={d.day}>{d.day}　到期 {d.expired}　续费 {d.renewed}　流失 {d.churned}</div>)}</details>}
+      </section>}
+      {capacity && <section className="panel admin-capacity">
+        <h3>调度与容量</h3>
+        <p>排队 {capacity.queued_jobs} 个 · 队列逾期 {capacity.due_jobs} 个、最久 {capacity.oldest_due_seconds} 秒</p>
+        <p>今日执行 {capacity.runs_today} · 近 7 天执行 {capacity.runs_7d} · 作业完成 {capacity.finished_jobs_7d} · 重试 {capacity.retry_jobs_7d}（{percent(capacity.retry_rate_pct)}）</p>
+        <p>作业延迟　平均 {seconds(capacity.job_latency_avg_secs)} · 最长 {seconds(capacity.job_latency_max_secs)}</p>
+        <p>套餐使用率 {percent(capacity.plan_utilization_pct)}（{capacity.paid_tenants_with_limit} 个限额付费账号） · 站点饱和度 {capacity.busiest_site} {percent(capacity.site_saturation_pct)}</p>
+        <small>存储成本 {capacity.storage_cost} · 执行成本 {capacity.compute_cost}</small>
+      </section>}
+      {!!workers?.length && <section className="panel cloud-admin-workers"><h3>后台循环</h3>{workers.map(w => <div key={w.name}>
+        <span className={w.up ? "cloud-worker-dot is-up" : "cloud-worker-dot"} />
+        <strong>{w.label ?? workerLabel(w.name)}</strong><span>{w.up ? "运行中" : "异常或尚未启动"}</span>
+        <small>重启 {w.restarts} · 错误 {w.errors} · {w.last_poll_seconds == null ? "暂无轮询记录" : "上次轮询 " + w.last_poll_seconds + " 秒前"}</small>
+      </div>)}</section>}
+      {!!overview.zepp_egresses?.length && <section className="panel admin-capacity">
+        <h3>Zepp 出口</h3>
+        {overview.zepp_egresses.map(row => <p key={row.id}>{row.id} · {row.kind} · {row.summary} · 绑定 {row.bound_accounts} 个账号 · {row.cooldown_seconds > 0 ? "冷却剩余 " + row.cooldown_seconds + " 秒" : "正常"}</p>)}
+      </section>}
+      {gift && <div className="panel">首发赠送 {gift.batch_key} · 已发放 {gift.granted} 人 · 失败 {gift.failed} 人{gift.last_at ? " · 最近 " + fmtDateTime(gift.last_at) : ""}</div>}
+    </section>
+  );
+}

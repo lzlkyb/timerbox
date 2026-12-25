@@ -321,7 +321,7 @@ describe("管理端推荐运营分区", () => {
     backend.cloudAdmin = adminOverview();
     backend.adminReferrals = { ...adminReferrals(), ...over };
     await openCloud();
-    await press(host.querySelector<HTMLButtonElement>("#cloud-tab-admin"), "管理");
+    await press(host.querySelector<HTMLButtonElement>('.sidebar-nav [aria-label=管理]'), "管理");
     const nav = [...host.querySelectorAll<HTMLButtonElement>(".cloud-admin-nav button")].find(
       (b) => b.textContent?.trim().startsWith("推荐运营"),
     );

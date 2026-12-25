@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Check, CloudOff, Copy, Crown, Gauge, ReceiptText, RefreshCw, ServerCog, Ticket, Users } from "lucide-react";
+import { Activity, Check, CloudOff, Copy, Crown, Gauge, ReceiptText, RefreshCw, Share2, ServerCog, Ticket, Users } from "lucide-react";
 import { api, type CloudAdminInvite, type CloudAdminOverview, type CloudAdminTenant } from "../../api";
-import { actionLabel, auditDetailLabel, sourceLabel, workerLabel } from "../../api/labels";
+import { actionLabel, auditDetailLabel, sourceLabel } from "../../api/labels";
 import ConfirmDialog from "../../ConfirmDialog";
 import MembershipAdmin from "./MembershipAdmin";
-import { fmtDateTime, tierName, yuan } from "./membershipModel";
+import AdminSwitch from "./AdminSwitch";
+import AdminOverview from "./AdminOverview";
+import "./admin.css";
+import { fmtDate, tierName } from "./membershipModel";
 
 const REGISTRATION_LABELS: Record<string, string> = {
   invite: "邀请制",
@@ -32,14 +35,14 @@ const ADMIN_SECTIONS: { id: AdminSection; label: string; icon: typeof Users }[] 
   { id: "membership", label: "会员管理", icon: Crown },
   { id: "orders", label: "订单与对账", icon: ReceiptText },
   { id: "codes", label: "兑换码与赠送", icon: Ticket },
-  { id: "referrals", label: "推荐运营", icon: Users },
+  { id: "referrals", label: "推荐运营", icon: Share2 },
   { id: "incidents", label: "补偿管理", icon: CloudOff },
   { id: "platform", label: "平台设置", icon: ServerCog },
   { id: "audit", label: "安全审计", icon: Activity },
 ];
 
 /** 云端管理员分区：租户与邀请、注册方式、站点配额、密钥轮换、最近审计。 */
-export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?: () => void }) {
+export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSessionExpired?: () => void; onRefresh: () => void }) {
   const [overview, setOverview] = useState<CloudAdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -60,10 +63,41 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
   const [siteStatus, setSiteStatus] = useState("open");
   const [section, setSection] = useState<AdminSection>("overview");
   const [tenantQuery, setTenantQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [auditQuery, setAuditQuery] = useState("");
+  const [auditTenant, setAuditTenant] = useState<number | null>(null);
+  const [auditAction, setAuditAction] = useState("");
+  const [target, setTarget] = useState("");
+  const [platform, setPlatform] = useState("access");
+  const [siteQuery, setSiteQuery] = useState("");
+  const nav = useRef<HTMLElement>(null);
+  const siteInput = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
-  const visibleTenants = (overview?.tenants ?? []).filter((tenant) =>
-    (tenant.email + " " + tenant.id + " " + (tenant.is_admin ? "管理员" : "用户") + " " + (tenant.source_label ?? (tenant.source ? sourceLabel(tenant.source) : ""))).toLocaleLowerCase().includes(tenantQuery.trim().toLocaleLowerCase()),
+  const visibleTenants = (overview?.tenants ?? []).filter(t =>
+    (!statusFilter || (statusFilter === "suspended" ? t.suspended : t.status === statusFilter)) &&
+    [t.email, "#" + t.id, t.is_admin ? "管理员" : "用户", t.source_label ?? (t.source && sourceLabel(t.source)), tierName(t.tier ?? t.plan ?? "")]
+      .join(" ").toLowerCase().includes(tenantQuery.trim().toLowerCase()),
   );
+  const audit = (overview?.audit ?? []).filter(row =>
+    (auditTenant === null || row.tenant_id === auditTenant) && (!auditAction || row.action === auditAction) &&
+    [row.actor, row.tenant_id == null ? "" : "#" + row.tenant_id, row.action_label ?? actionLabel(row.action), row.detail_label ?? auditDetailLabel(row.detail)]
+      .join(" ").toLowerCase().includes(auditQuery.trim().toLowerCase()),
+  );
+  const sites = (overview?.sites ?? []).filter(row => row.site.toLowerCase().includes(siteQuery.trim().toLowerCase()));
+
+  function open(next: AdminSection, filter = "") {
+    if (next !== section) setNotice(null);
+    if (next === "platform" && filter) setPlatform(filter);
+    setTarget(filter);
+    setSection(next);
+    const scroller = nav.current?.closest<HTMLElement>(".app-main");
+    if (scroller) scroller.scrollTop = 0;
+  }
+
+  function refresh() {
+    onRefresh();
+    void load();
+  }
 
   const load = useCallback(async () => {
     const id = ++seq.current;
@@ -239,12 +273,12 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
   }
 
   return (
-    <div className="cloud-admin">
-      <nav className="cloud-admin-nav" aria-label="管理页面" role="tablist">
+    <div className="cloud-admin" id="cloud-panel-admin">
+      <nav ref={nav} className="cloud-admin-nav" aria-label="管理页面" role="tablist">
         {ADMIN_SECTIONS.map(({ id, label, icon: Icon }) => <button key={id} type="button" role="tab"
-          aria-selected={section === id} aria-controls={"cloud-admin-" + id} onClick={() => setSection(id)}>
+          aria-selected={section === id} aria-controls={"cloud-admin-" + id} onClick={() => open(id)} title={label}>
           <Icon size={15} aria-hidden="true" />{label}
-          {id === "users" && overview && <span>{overview.tenants.filter((tenant) => !tenant.is_admin).length}</span>}
+          {id === "users" && overview && <span title="普通用户">{overview.tenants.filter(t => !t.is_admin).length}</span>}
           {id === "membership" && overview?.business && <span>{overview.business.active_paid}</span>}
           {id === "orders" && overview?.business && overview.business.unmatched_pending > 0 && <span>{overview.business.unmatched_pending}</span>}
           {id === "audit" && overview && <span>{overview.audit.length}</span>}
@@ -255,125 +289,23 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
           {notice.text}
         </p>
       )}
-      {error && <p className="secondary-alert" role="alert">{error}</p>}
+      {error && <p className="secondary-alert" role="alert">{error}{overview && " · 以下为上次获取的数据"}</p>}
       {loading && !overview && <div className="panel cloud-center-empty">正在读取管理信息…</div>}
-      {error && !overview && !loading && <button className="btn btn-primary btn-sm" type="button" onClick={() => void load()}>重试读取管理信息</button>}
+      {error && !overview && !loading && <button className="btn btn-primary btn-sm" type="button" onClick={refresh}>重试读取管理信息</button>}
       {overview && (
         <>
           {(section === "membership" || section === "orders" || section === "codes" || section === "referrals" || section === "incidents") && (
-            <MembershipAdmin section={section} overview={overview} onReload={load} onGoToPlatform={() => setSection("platform")} />
+            <MembershipAdmin section={section} overview={overview} onReload={load} target={target} onGoToPlatform={() => open("platform", "access")} />
           )}
-          {section === "overview" && <section className="cloud-admin-overview" id="cloud-admin-overview" role="tabpanel" aria-label="云端运营概览">
-            <div className="cloud-admin-section-head"><div><p className="cloud-admin-eyebrow">运营状态</p><h2>服务运行情况</h2><p>先处理异常，再查看用户、配额和系统变更。</p></div>
-              <button className="btn btn-ghost btn-sm" type="button" onClick={() => void load()} disabled={loading || !!busy}><RefreshCw size={14} aria-hidden="true" />{loading ? "刷新中…" : "刷新数据"}</button>
-            </div>
-            {overview.stats && <>
-            <div className="cloud-admin-kpis">
-              <article className="is-primary"><strong>{overview.stats.tenants}<small> / {overview.stats.active_tenants}</small></strong><span>注册用户 · 正常</span></article>
-              <article><strong>{overview.stats.active_devices_24h}<small> / {overview.stats.devices}</small></strong><span>24 小时在线设备</span></article>
-              <article><strong>{overview.stats.cloud_tasks}</strong><span>启用的云端任务</span></article>
-              <article><strong>{overview.stats.runs_today}</strong><span>今日执行记录</span></article>
-            </div>
-            <details open className="cloud-admin-details">
-              <summary>查看趋势、队列与商业细项</summary>
-              <div className="cloud-admin-kpis">
-                <article><strong>{overview.stats.new_tenants_7d}</strong><span>近 7 天新增用户</span></article>
-                <article><strong>{overview.stats.runs_7d}</strong><span>近 7 天执行记录</span></article>
-                <article className={overview.stats.failed_runs_7d ? "is-danger" : "is-quiet"}><strong>{overview.stats.failed_runs_7d}</strong><span>近 7 天失败</span></article>
-                <article className={overview.stats.attention_runs_7d || overview.stats.due_jobs || overview.stats.failed_notifications ? "is-danger" : "is-quiet"}><strong>{overview.stats.attention_runs_7d + overview.stats.due_jobs + overview.stats.failed_notifications}</strong><span>需要处理 · 执行 / 队列 / 通知</span></article>
-              </div>
-            <div className="cloud-admin-trends">
-              <section className="cloud-admin-chart"><div className="cloud-admin-subhead"><div><h3>每日执行{overview.trends?.length ? " · " + overview.trends.length + " 天" : ""}</h3><p>按北京时间统计</p></div>{overview.trends?.length ? <b>{overview.trends.reduce((total, day) => total + day.successful_runs, 0)}<small> 次成功 / {overview.trends.length} 天</small></b> : <span>暂无趋势数据</span>}</div><div role="list" aria-label="每日执行趋势">{(overview.trends ?? []).map((day) => {
-                const max = Math.max(1, ...(overview.trends ?? []).map((item) => item.runs));
-                return <div className="cloud-admin-trend-row" role="listitem" aria-label={day.day + "：共 " + day.runs + " 次，成功 " + day.successful_runs + " 次，失败 " + day.failed_runs + " 次"} key={day.day} title={`${day.runs} 次 · 成功 ${day.successful_runs} · 失败 ${day.failed_runs}`}>
-                  <time>{day.day.slice(5)}</time><i><b style={{ width: `${day.runs * 100 / max}%` }} /></i><span>{day.runs}</span>
-                </div>;
-              })}</div></section>
-              <aside><h3>需要关注</h3>
-                <p>{overview.stats.due_jobs ? `${overview.stats.due_jobs} 个到期作业积压，最久 ${overview.stats.oldest_due_seconds} 秒` : "没有到期作业积压"}</p>
-                <p>{overview.stats.failed_notifications} 条通知投递失败</p>
-                <small>运行记录保留 90 天。旧版服务不返回趋势数据时，此区块会隐藏。</small>
-              </aside>
-            </div>
-            {!!overview.workers?.length && <section className="cloud-admin-workers"><h3>后台循环</h3>{overview.workers.map((worker) => <div key={worker.name}>
-              <span className={worker.up ? "cloud-worker-dot is-up" : "cloud-worker-dot"} />
-              <strong>{worker.label ?? workerLabel(worker.name)}</strong><span>{worker.up ? "运行中" : "异常或尚未启动"}</span>
-              <small>重启 {worker.restarts} · 错误 {worker.errors}{worker.last_poll_seconds == null ? " · 暂无轮询记录" : ` · 上次轮询 ${worker.last_poll_seconds} 秒前`}</small>
-            </div>)}</section>}
-            </details>
-          </>}
-          {overview.business && (
-            <details className="cloud-admin-details">
-              <summary>查看商业概览</summary>
-              <section className="cloud-admin-chart">
-                <div className="cloud-admin-subhead">
-                  <div>
-                    <h3>商业概览</h3>
-                    <p>会员体系 · 开关{overview.membership_enabled ? "已开启" : "关闭时只展示，不限制旧用户"}</p>
-                  </div>
-                  <b>{yuan(overview.business.paid_30d_cents)} <small>实收（近 {overview.business.window_days ?? 30} 天）</small></b>
-                </div>
-                <div className="membership-admin-kpis">
-                  <div><span>有效付费会员</span><strong>{overview.business.active_paid}</strong></div>
-                  <div><span>新付费用户（30 天）</span><strong>{overview.business.new_paid_30d}</strong></div>
-                  <div><span>退款</span><strong>{overview.business.refunds_30d} 笔 · {yuan(overview.business.refunds_30d_cents)}</strong></div>
-                  <div><span>到期用户（7 天）</span><strong>{overview.business.expiring_7d}</strong></div>
-                </div>
-                <p className="membership-admin-note" style={{ padding: 0 }}>
-                  套餐分布：{overview.business.plan_counts.length > 0
-                    ? overview.business.plan_counts.map((p) => `${tierName(p.tier)} ${p.count}`).join(" · ")
-                    : "暂无数据"}。
-                  {overview.launch_gift && (
-                    <> 首发赠送批次 <code>{overview.launch_gift.batch_key}</code> 已发放 {overview.launch_gift.granted} 人，失败 {overview.launch_gift.failed}。
-                      {overview.launch_gift.last_at ? ` 最近 ${fmtDateTime(overview.launch_gift.last_at)}。` : ""}</>
-                  )}
-                </p>
-                {(overview.business.conversion || overview.business.renewal) && (
-                  <p className="membership-admin-note" style={{ padding: 0 }}>
-                    转化与续费（近 {overview.business.window_days ?? 30} 天）：
-                    {overview.business.conversion ? (
-                      <>
-                        免费→付费 {overview.business.conversion.rate_pct == null ? "—" : `${overview.business.conversion.rate_pct}%`}
-                        （窗口内首次付费 {overview.business.conversion.paid_users} / 窗口初免费普通账号 {overview.business.conversion.free_base}）；
-                      </>
-                    ) : (
-                      <>免费→付费：当前云端版本未提供；</>
-                    )}
-                    {overview.business.renewal ? (
-                      <>
-                        到期续费 {overview.business.renewal.rate_pct == null ? "—" : `${overview.business.renewal.rate_pct}%`}
-                        （到期后再次付费 {overview.business.renewal.renewed_users} / 窗口内到期 {overview.business.renewal.expired_users}，流失 {overview.business.renewal.churned_users} 人）。
-                      </>
-                    ) : (
-                      <>到期续费：当前云端版本未提供。</>
-                    )}
-                  </p>
-                )}
-                {overview.business.capacity && (
-                  <p className="membership-admin-note" style={{ padding: 0 }}>
-                    容量（近 7 天）：执行量 {overview.business.capacity.runs_today}（今日） / {overview.business.capacity.runs_7d}（7 天）；
-                    队列逾期 {overview.business.capacity.due_jobs} 个、最久 {overview.business.capacity.oldest_due_seconds} 秒；
-                    作业完成延迟均值 {overview.business.capacity.job_latency_avg_secs == null ? "未采集" : `${overview.business.capacity.job_latency_avg_secs} 秒`}；
-                    重试率 {overview.business.capacity.retry_rate_pct == null ? "—" : `${overview.business.capacity.retry_rate_pct}%`}；
-                    套餐使用率 {overview.business.capacity.plan_utilization_pct == null ? "—" : `${overview.business.capacity.plan_utilization_pct}%`}；
-                    站点饱和度 {overview.business.capacity.site_saturation_pct == null
-                      ? "—"
-                      : `${overview.business.capacity.busiest_site ?? ""} ${overview.business.capacity.site_saturation_pct}%`}。
-                    成本：存储成本 {overview.business.capacity.storage_cost}、执行成本 {overview.business.capacity.compute_cost}。
-                  </p>
-                )}
-              </section>
-            </details>
-            )}
-          </section>}
+          {section === "overview" && <AdminOverview overview={overview} loading={loading || !!busy} refresh={refresh} open={open} />}
           {section === "users" && <section id="cloud-admin-users" role="tabpanel" aria-label="用户与邀请">
           <div className="panel cloud-list cloud-admin-panel">
             <div className="cloud-admin-panel-head">
-              <div><p className="cloud-admin-eyebrow">账户运营</p><h2>租户与邀请</h2><p>管理注册用户、邀请入口和账号状态。</p></div>
+              <div><p className="cloud-admin-eyebrow">账户运营</p><h2>租户与邀请</h2><p>查看账号、会员权益和关联记录。</p></div>
               <button
                 className="btn btn-ghost btn-sm"
                 type="button"
-                onClick={() => void load()}
+                onClick={refresh}
                 disabled={loading || !!busy}
               >
                 <RefreshCw size={14} aria-hidden="true" />刷新管理
@@ -418,18 +350,27 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
                   type="search"
                   value={tenantQuery}
                   onChange={(event) => setTenantQuery(event.target.value)}
-                  placeholder="邮箱、编号、角色或来源"
+                  placeholder="邮箱、编号、套餐或来源"
                   aria-label="搜索用户"
                 />
               </label>
+              <select aria-label="账号筛选" value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+                <option value="">全部账号</option><option value="active">正常</option><option value="disabled">已封禁</option><option value="suspended">权益暂停</option>
+              </select>
+              {(tenantQuery || statusFilter) && <button className="btn btn-ghost btn-sm" onClick={() => { setStatusFilter(""); setTenantQuery(""); }}>清空</button>}
               <span className="cloud-admin-count">{visibleTenants.length} / {overview.tenants.length} 个用户</span>
             </div>
             {overview.tenants.length === 0 && <p className="cloud-center-empty">还没有租户。</p>}
             {overview.tenants.length > 0 && visibleTenants.length === 0 && <p className="cloud-center-empty">没有匹配的用户。</p>}
             {visibleTenants.map((tenant) => (
-              <div className="cloud-list-row" key={tenant.id}>
+              <div className="cloud-list-row admin-user" key={tenant.id}>
                 <div>
                   <strong>{tenant.email}</strong>
+                  <small className="admin-entitlement">
+                    {tenant.tier || tenant.plan ? tierName(tenant.tier ?? tenant.plan!) : "未提供套餐"}
+                    {tenant.suspended && " · 权益暂停"}
+                    {tenant.current_period_end ? " · " + fmtDate(tenant.current_period_end) + " 到期" : ""}
+                  </small>
                   <small>
                     #{tenant.id} · {tenant.is_admin ? "管理员" : "用户"} · 创建于 {time(tenant.created_at)}
                     {tenant.source ? ` · ${tenant.source_label ?? sourceLabel(tenant.source)}` : ""}
@@ -438,6 +379,12 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
                 <span className={"tag" + (tenant.status === "active" ? " tag-online" : "")}>
                   {tenant.status_label ?? (tenant.status === "active" ? "正常" : "已封禁")}
                 </span>
+                <div className="admin-actions">
+                  <button className="btn btn-ghost btn-sm" onClick={() => open("membership", tenant.email)}>权益</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => open("orders", tenant.email)}>订单</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => {
+                    setAuditTenant(tenant.id); setAuditQuery(""); setAuditAction(""); open("audit");
+                  }}>审计</button>
                 {!tenant.is_admin && (
                   <button
                     className="btn btn-ghost btn-sm"
@@ -462,13 +409,16 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
                     {tenant.status === "active" ? "封禁" : "解封"}
                   </button>
                 )}
+                </div>
               </div>
             ))}
           </div>
           </section>}
 
           {section === "platform" && <section id="cloud-admin-platform" className="cloud-admin-platform" role="tabpanel" aria-label="平台设置">
-          <div className="panel cloud-list cloud-admin-panel">
+          <AdminSwitch label="平台操作" value={platform} onChange={setPlatform}
+            options={[["access", "注册与会员"], ["sites", "站点配额"], ["security", "密码与密钥"]]} />
+          <div className="panel cloud-list cloud-admin-panel" hidden={platform !== "access"}>
             <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">会员开关</p><h2>灰度与开关</h2><p>会员功能默认关闭；关闭时 Free 沿用旧额度（10 任务 / 5 凭据），打开后 Free 变为 1 任务 / 3 账号 / 30 次每日执行。</p></div>
               <span className={"tag" + (overview.membership_enabled ? " tag-online" : "")}>{overview.membership_enabled ? "已开启" : "关闭（默认）"}</span>
             </div>
@@ -487,7 +437,7 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
             </p>
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={platform !== "access"}>
             <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">访问控制</p><h2>注册方式</h2><p>决定新用户如何进入云端服务。</p></div></div>
             <p className="cloud-admin-hint">
               当前：{overview.registration_label ?? registrationLabel(overview.registration)}。开放注册需要先配置系统发信邮箱。
@@ -521,16 +471,22 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
             )}
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={platform !== "sites"}>
             <h2>站点配额</h2>
             <p className="cloud-admin-hint">
               同一个站点一天最多被云端访问多少次（全站所有租户合计）。暂停后该站点的云端任务会直接失败。
             </p>
             {overview.sites.length === 0 && <p className="cloud-center-empty">还没有站点被云端访问过。</p>}
-            {overview.sites.map((row) => (
+            <div className="cloud-admin-list-tools">
+              <input type="search" aria-label="搜索站点" placeholder="搜索域名" value={siteQuery} onChange={e => setSiteQuery(e.target.value)} />
+              <span>{sites.length} / {overview.sites.length} 个站点</span>
+            </div>
+            {overview.sites.length > 0 && !sites.length && <p className="cloud-center-empty">没有匹配的站点。</p>}
+            {sites.map((row) => (
               <div className="cloud-list-row" key={row.site}>
                 <div>
                   <strong>{row.site}</strong>
+                  <progress value={row.used_today} max={row.daily_cap} aria-label={row.site + " 今日用量"} />
                   <small>
                     今日已用 {row.used_today} 次 · 每日上限 {row.daily_cap} 次
                   </small>
@@ -538,13 +494,16 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
                 <span className={"tag" + (row.status === "open" ? " tag-online" : "")}>
                   {row.status_label ?? (row.status === "open" ? "正常" : "已暂停")}
                 </span>
+                <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => {
+                  setSite(row.site); setDailyCap(String(row.daily_cap)); setSiteStatus(row.status); siteInput.current?.focus();
+                }}>编辑配额</button>
               </div>
             ))}
             <form className="cloud-admin-form" onSubmit={(event) => void saveSite(event)}>
               <label htmlFor="cloud-admin-site">
                 站点域名
                 <input
-                  id="cloud-admin-site"
+                  ref={siteInput} id="cloud-admin-site"
                   placeholder="如 api.example.com"
                   value={site}
                   onChange={(event) => setSite(event.target.value)}
@@ -579,7 +538,7 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
             </form>
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={platform !== "security"}>
             <h2>密钥轮换</h2>
             <p className="cloud-admin-hint">
               当前凭据密钥版本：<b>{overview.key_version}</b>
@@ -595,7 +554,7 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
             </button>
           </div>
 
-          <div className="panel cloud-list cloud-admin-panel">
+          <div className="panel cloud-list cloud-admin-panel" hidden={platform !== "security"}>
             <h2>修改我的密码</h2>
             <p className="cloud-admin-hint">
               新密码至少 10 位。保存后服务端会吊销全部登录会话，这台电脑也需要用新密码重新登录。
@@ -633,9 +592,19 @@ export default function CloudAdminView({ onSessionExpired }: { onSessionExpired?
 
           {section === "audit" && <section id="cloud-admin-audit" role="tabpanel" aria-label="安全审计">
           <div className="panel cloud-list cloud-admin-panel">
-            <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">变更记录</p><h2>最近审计</h2><p>查看管理员对注册、租户、站点和密钥做过的操作。</p></div></div>
-            {overview.audit.length === 0 && <p className="cloud-center-empty">还没有记录。</p>}
-            {overview.audit.map((row, index) => (
+            <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">变更记录</p><h2>最近审计</h2><p>在最近返回的记录中筛选。</p></div><button className="btn btn-ghost btn-sm" onClick={refresh} disabled={loading}>刷新记录</button></div>
+            <div className="cloud-admin-list-tools">
+              <input type="search" aria-label="搜索审计" placeholder="操作者、租户编号或详情" value={auditQuery} onChange={e => setAuditQuery(e.target.value)} />
+              <select aria-label="审计操作" value={auditAction} onChange={e => setAuditAction(e.target.value)}>
+                <option value="">全部操作</option>
+                {[...new Map(overview.audit.map(r => [r.action, r.action_label ?? actionLabel(r.action)]))].map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+              </select>
+              {auditTenant != null && <span>租户 #{auditTenant}</span>}
+              {(auditTenant != null || auditQuery || auditAction) && <button className="btn btn-ghost btn-sm" onClick={() => { setAuditTenant(null); setAuditAction(""); setAuditQuery(""); }}>清空</button>}
+              <span>{audit.length} / {overview.audit.length} 条</span>
+            </div>
+            {!audit.length && <p className="cloud-center-empty">最近记录中没有匹配项。</p>}
+            {audit.map((row, index) => (
               <div className="cloud-list-row" key={`${row.at}-${index}`}>
                 <div>
                   <strong>{row.action_label ?? actionLabel(row.action)}</strong>

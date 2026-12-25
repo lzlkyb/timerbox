@@ -175,7 +175,7 @@ async function openAdminIncidents(over: Partial<ServiceIncidentOverview> = { inc
   await mount();
   const entry = host.querySelector<HTMLButtonElement>(".cloud-entry")!;
   await press(entry, "云端");
-  await press(host.querySelector<HTMLButtonElement>("#cloud-tab-admin"), "管理");
+  await press(host.querySelector<HTMLButtonElement>('.sidebar-nav [aria-label=管理]'), "管理");
   const nav = [...host.querySelectorAll<HTMLButtonElement>(".cloud-admin-nav button")].find(
     (b) => b.textContent?.trim().startsWith("补偿管理"),
   );
