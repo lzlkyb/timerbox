@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}会员中心 · TimerBox{% endblock %}
+{% block styles %}{% include "member.css" %}{% endblock %}
+{% block body %}
+{% include "shell.html" %}
+<main class="member">
+  <div class="m-head">
+    <h1>会员中心</h1>
+    <button id="m-redeem">兑换会员码</button>
+    <button id="m-read" hidden disabled>全部已读</button>
+    <button id="m-refresh">刷新</button>
+  </div>
+  <nav class="m-tabs" aria-label="会员中心">
+    <a href="#overview">会员概览</a><a href="#plans">套餐与权益</a>
+    <a href="#orders">订单与记录</a><a href="#invite">邀请有礼</a>
+  </nav>
+  <nav class="m-tabs" aria-label="通知中心" hidden>
+    <a href="#notices" aria-current="page">站内消息</a><a href="/notify">通知渠道与投递记录</a>
+  </nav>
+  <div id="m-status" role="status"></div>
+  <section id="m-content"><noscript>请启用 JavaScript 查看会员信息。</noscript></section>
+  <dialog aria-labelledby="m-title">
+    <div class="m-head"><h2 id="m-title"></h2><button aria-label="关闭">关闭</button></div>
+    <div id="m-detail"></div>
+    <div role="alert"></div>
+  </dialog>
+  <template id="m-art">
+    <div class="m-art" aria-hidden="true">
+      <svg viewBox="0 0 550 188" fill="none">
+        <g stroke="currentColor" stroke-width=".8" transform="translate(380 105)">
+          <circle r="122" opacity=".45"/><circle r="93"/><circle r="88"/>
+          <circle r="84" stroke-width="7" stroke-dasharray="1 7.8"/>
+          <circle r="82" stroke-width="11" stroke-dasharray="1.5 41.44"/>
+          <ellipse rx="202" ry="57" transform="rotate(-18)"/><ellipse rx="202" ry="57" transform="rotate(-15)" opacity=".5"/>
+        </g>
+        <path fill="currentColor" opacity=".32" d="M0 188L180 155 252 107 300 124 333 100 368 135 420 102 472 126 550 76V188Z"/>
+        <path fill="currentColor" opacity=".47" d="M50 188Q177 129 280 156T550 88V188Z"/>
+        <path stroke="white" opacity=".55" stroke-width="20" stroke-dasharray="1 2" d="M55 188Q183 143 315 174T560 116"/>
+        <path fill="currentColor" d="M300 34q1 9 8 10-7 1-8 10-1-9-8-10 7-1 8-10M513 55q1 8 7 9-6 1-7 9-1-8-7-9 6-1 7-9M220 93l2 5 4 1-4 2-2 5-2-5-4-2 4-1Z"/>
+      </svg>
+      <img src="/assets/yue.png" alt="">
+    </div>
+  </template>
+</main>
+{% endblock %}
+{% block scripts %}<script src="/member.js" defer></script>{% endblock %}

@@ -1,0 +1,30 @@
+<aside class="rail" data-email="{{ email }}" data-csrf="{{ csrf }}">
+  <a class="wordmark" href="/"><img src="/favicon.svg" width="27" alt=""><strong>TimerBox</strong><small>Web</small></a>
+  <small class="rail-label">工作区</small>
+  <nav class="rail-nav" aria-label="工作区">
+    <a href="/" data-icon="calendar-clock" title="计划">计划</a>
+    <a href="/#accounts" data-icon="users-round" title="账号">账号</a>
+    <a href="/#logs" data-icon="history" title="执行日志">执行日志</a>
+    <a href="/#cloud" data-icon="cloud" title="云端">云端</a>
+    <a href="/member" data-icon="shield-check" title="会员">会员</a>
+    <a href="/member#notices" data-icon="bell" title="通知">通知</a>
+    {% if is_admin %}<a href="/admin" data-icon="users-round" title="管理">管理</a>{% endif %}
+  </nav>
+  <div class="spacer"></div>
+  <a class="rail-account assistant" href="/#yue" title="盒仔玥玥"><img src="/assets/avatar.png" width="30" alt="盒仔玥玥"><span>盒仔玥玥<small>快捷查询</small></span></a>
+  <nav class="rail-nav"><a href="/account" data-icon="settings-2" title="设置">设置</a></nav>
+  <a class="rail-account" href="/account#security" title="{{ email }}"><b id="initial"></b><span>{% if is_admin %}管理员{% else %}我的账号{% endif %}<small>{{ email }}</small></span></a>
+  <form method="post" action="/logout" id="sign-out"><input type="hidden" name="_csrf" value="{{ csrf }}"><noscript><button type="submit">退出</button></noscript></form>
+</aside>
+<header class="toolbar">
+  <button id="collapse" aria-label="折叠或展开侧栏"></button>
+  <a class="home" href="/"><img src="/favicon.svg" width="25" alt="TimerBox"><i></i>云端控制台</a>
+  <a id="attention" href="/#pending" hidden></a>
+  <button data-theme-toggle aria-label="切换主题"></button>
+  <a href="/member#notices" id="bell" aria-label="通知中心" data-icon="bell"></a>
+</header>
+<nav class="dock" aria-label="移动导航">
+  <a href="/" data-icon="calendar-clock">计划</a><a href="/#logs" data-icon="history">执行日志</a>
+  <a href="/#cloud" data-icon="cloud">云端</a><a href="/#mine" data-icon="user-round">我的</a>
+</nav>
+<noscript><nav class="admin-subnav"><a href="/">看板</a><a href="/devices">设备</a><a href="/notify">通知</a><a href="/account">账号</a></nav></noscript>

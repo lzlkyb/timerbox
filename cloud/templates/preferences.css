@@ -1,0 +1,288 @@
+.prefs,
+.auth-box {
+  overflow-wrap: anywhere;
+}
+.pref-head,
+.pref-line,
+.pref-tabs,
+.channel-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pref-head {
+  justify-content: space-between;
+}
+.pref-head h1,
+.auth-box h1 {
+  margin: 0;
+  font-size: 21px;
+  letter-spacing: -0.025em;
+}
+.pref-tabs {
+  margin: 16px 0 18px;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.pref-tabs a {
+  padding: 8px 13px;
+  border-radius: 9px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+.pref-tabs a:hover {
+  background: var(--surface-3);
+}
+.pref-tabs a[aria-current] {
+  color: var(--accent-ink);
+  font-weight: 650;
+  background: var(--surface-elevated);
+  box-shadow:
+    0 0 0 1px var(--border),
+    var(--shadow-panel);
+}
+.pref-box,
+.auth-box {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: color-mix(in srgb, var(--surface-elevated) 70%, var(--surface-1));
+  box-shadow: var(--shadow-panel);
+}
+.prefs h2 {
+  font-size: 15px;
+  margin: 20px 0 10px;
+}
+.pref-line {
+  min-height: 68px;
+  padding: 13px 18px;
+}
+.pref-line + .pref-line {
+  border-top: 1px solid var(--border-subtle);
+}
+.pref-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 35px;
+  height: 35px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.pref-text {
+  min-width: 0;
+  flex: 1;
+}
+.pref-text small {
+  display: block;
+  color: var(--text-3);
+  font-size: 12px;
+  margin-top: 3px;
+}
+.pref-empty {
+  color: var(--text-3);
+  padding: 36px 18px;
+  text-align: center;
+  margin: 0;
+}
+.prefs button,
+.prefs .pref-btn,
+.prefs #light {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: auto;
+  margin: 0;
+  min-height: 34px;
+  padding: 6px 12px;
+  font: 550 13px/1.5 var(--font-ui);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  color: var(--text);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-panel);
+  transform: none;
+}
+.prefs #light {
+  width: 100px;
+}
+.prefs :is(button, .pref-btn):hover {
+  background: var(--surface-3);
+}
+.prefs .primary,
+.auth-box button {
+  color: var(--on-accent);
+  border-color: var(--accent);
+  font-weight: 650;
+  background: linear-gradient(var(--accent-hover), var(--accent));
+}
+.prefs .primary:hover,
+.auth-box button:hover {
+  background: var(--accent-hover);
+}
+.prefs .danger-btn,
+.prefs .danger-btn:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger-line);
+}
+.prefs button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.prefs summary {
+  cursor: pointer;
+  padding: 7px 0;
+  color: var(--accent-ink);
+}
+.prefs form summary {
+  color: var(--danger);
+}
+.pref-line:has(form details[open]) {
+  flex-wrap: wrap;
+}
+.pref-line form:has(details[open]) {
+  width: 100%;
+}
+html.dark .prefs .light-only,
+html:not(.dark) .prefs .dark-only {
+  display: none;
+}
+.pref-pane {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(440px, 100%);
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 0;
+  padding: 0 20px calc(24px + env(safe-area-inset-bottom));
+  background: var(--surface-1);
+  color: var(--text);
+  box-shadow: var(--shadow-float);
+}
+.pref-pane::backdrop {
+  background: var(--overlay);
+}
+.pref-pane .pref-head {
+  position: sticky;
+  top: 0;
+  background: var(--surface-1);
+  padding: 18px 0;
+  z-index: 1;
+}
+.pref-pane .pref-head h2 {
+  margin: 0;
+  font-size: 18px;
+}
+.pref-pane [data-close] {
+  border: none;
+  padding: 8px;
+  box-shadow: none;
+}
+.pref-pane h3 {
+  font-size: 15px;
+}
+.pref-pane p {
+  color: var(--text-3);
+  font-size: 13px;
+}
+.pref-pane .primary,
+.channel-actions {
+  margin-top: 16px;
+}
+.channel-actions {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  flex-wrap: wrap;
+}
+:is(.pref-pane, .auth-box) label {
+  color: var(--text-2);
+  min-width: 0;
+  font-weight: 500;
+}
+:is(.pref-pane, .auth-box) :is(input:not([type='checkbox']), select) {
+  background: var(--surface-1);
+  color: var(--text);
+  border-color: var(--border-strong);
+  min-height: 40px;
+  padding: 8px 10px;
+}
+.auth-page {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.auth-box {
+  width: min(390px, 100%);
+  padding: 28px;
+}
+.auth-box.legal {
+  width: min(780px, 100%);
+}
+.auth-box h1 {
+  margin: 9px 0 0;
+}
+.auth-box h1 + p {
+  margin: 5px 0 24px;
+}
+.auth-box .pref-tabs a {
+  padding: 8px 10px;
+}
+.auth-box button {
+  margin-top: 16px;
+  min-height: 38px;
+  width: 100%;
+}
+.auth-box form + form {
+  margin-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.auth-box p:last-child {
+  margin-bottom: 0;
+}
+@media (max-width: 600px) {
+  .pref-line {
+    gap: 8px;
+    padding: 12px;
+    min-height: 60px;
+  }
+  .prefs .pref-icon {
+    display: none;
+  }
+  .pref-tabs {
+    gap: 2px;
+    margin: 12px 0 16px;
+  }
+  .pref-tabs a,
+  .auth-box .pref-tabs a {
+    padding: 8px;
+  }
+  .prefs button,
+  .prefs .pref-btn {
+    padding-inline: 9px;
+    min-height: 36px;
+  }
+  .channel-row {
+    flex-wrap: wrap;
+  }
+  .channel-row .pref-text {
+    flex: 1 0 100%;
+  }
+  .pref-pane {
+    padding-inline: 16px;
+  }
+  .auth-box {
+    padding: 20px;
+  }
+  :is(.pref-pane, .auth-box) :is(input:not([type='checkbox']), select) {
+    font-size: 16px;
+  }
+}

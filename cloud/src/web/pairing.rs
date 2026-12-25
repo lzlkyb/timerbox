@@ -92,13 +92,8 @@ pub(super) async fn render_devices(
 ) -> Result<Response, AppError> {
     let devices = device::list_devices(&state.pool, auth.tenant).await?;
     let commands = device::recent_commands(&state.pool, auth.tenant, 20).await?;
-    let task_names: std::collections::HashMap<String, String> =
-        TenantRepo::new(&state.pool, auth.tenant)
-            .tasks()
-            .await?
-            .into_iter()
-            .map(|t| (t.local_id, t.name))
-            .collect();
+    let tasks = TenantRepo::new(&state.pool, auth.tenant).tasks().await?;
+    let task_name = task_names(&tasks);
     let now = chrono::Utc::now().timestamp();
     let view = DevicesView {
         csrf,
@@ -117,13 +112,10 @@ pub(super) async fn render_devices(
         commands: commands
             .iter()
             .map(|c| CommandRowView {
-                task: task_names
-                    .get(&c.task_local_id)
-                    .cloned()
-                    .unwrap_or_else(|| c.task_local_id.clone()),
+                task: task_name(Some(c.device_id), &c.task_local_id),
                 status: crate::labels::command_status_label(&c.status),
                 created: fmt_bj(c.created_at),
-                detail: c.detail.clone(),
+                detail: workspace::detail(&c.detail).into(),
             })
             .collect(),
         new_code,

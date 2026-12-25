@@ -1,9 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} · TimerBox{% endblock %}
+{% block styles %}{% include "preferences.css" %}{% endblock %}
 {% block body %}
-<main>
-  <section class="panel legal">
-    <h2>{{ title }}</h2>
+<main class="auth-page">
+  <section class="auth-box legal">
+    <img src="/favicon.svg" width="44" height="44" alt="TimerBox">
+    <h1>{{ title }}</h1>
     <p class="muted small">更新日期：{{ updated }}</p>
     <div>{{ body }}</div>
     <p><a href="/register">返回注册</a> · <a href="/">看板</a></p>

@@ -1,75 +1,81 @@
 {% extends "base.html" %}
-{% block title %}账号 · TimerBox{% endblock %}
+{% block title %}设置 · TimerBox{% endblock %}
+{% block styles %}{% include "preferences.css" %}{% endblock %}
 {% block body %}
-<header class="top">
-  <strong>TimerBox</strong>
-  <span class="spacer"></span>
-  <nav class="nav-links" aria-label="主导航">
-    <a href="/">看板</a>
-    <a href="/devices">设备</a>
-    <a href="/notify">通知</a>
-    <a href="/account" aria-current="page">账号</a>
-    {% if is_admin %}<a href="/admin">管理</a>{% endif %}
-  </nav>
-  <span class="spacer"></span>
-  <span class="muted">{{ email }}</span>
-  <form method="post" action="/logout" class="inline">
-    <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <button class="link" type="submit">退出</button>
-  </form>
-</header>
-<main>
-  <header class="page-heading">
-    <h1>账号与数据</h1>
-    <p>查看账号使用情况、导出个人数据，并管理操作记录。</p>
+{% include "shell.html" %}
+<main class="prefs">
+  <header class="pref-head">
+    <h1>设置</h1>
+    <button type="submit" form="sign-out" data-symbol="log-out">退出账号</button>
   </header>
-  <section class="stats">
-    <div class="stat"><b>{{ task_count }}</b><span>任务</span></div>
-    <div class="stat"><b>{{ device_count }}</b><span>已配对设备</span></div>
-    <div class="stat"><b>{{ credential_count }}</b><span>云端凭据</span></div>
+  <nav class="pref-tabs" aria-label="设置">
+    <a href="#appearance">外观</a><a href="#security">账号安全</a><a href="#audit">操作记录</a>
+  </nav>
+  <section data-page="appearance" class="pref-box">
+    <div class="pref-line">
+      <span class="pref-icon light-only" data-symbol="sun"></span>
+      <span class="pref-icon dark-only" data-symbol="moon"></span>
+      <div class="pref-text"><strong>主题</strong><small>主题同步应用到全部页面</small></div>
+      <button type="button" data-theme-toggle><span class="light-only">切换到深色</span><span class="dark-only">切换到浅色</span></button>
+    </div>
+    <div class="pref-line">
+      <span class="pref-icon" data-symbol="sun"></span>
+      <strong class="pref-text">山谷光线</strong>
+      <select id="light" aria-label="山谷光线">
+        <option value="auto">自动</option><option value="day">白天</option><option value="night">夜晚</option>
+      </select>
+    </div>
+    <div class="pref-line">
+      <span class="pref-icon" data-symbol="user-round"></span>
+      <strong class="pref-text">玥玥动态</strong>
+      <button type="button" id="motion">静止显示</button>
+    </div>
+    <p id="storage-error" class="error" role="alert" hidden>浏览器无法保存偏好，请检查网站存储权限。</p>
   </section>
-
-  <section class="panel">
+  <section data-page="security">
+    <div class="pref-box">
+      <div class="pref-line">
+        <span class="pref-icon" data-symbol="user-round"></span>
+        <div class="pref-text"><strong>{{ email }}</strong><small>{{ task_count }} 项任务 · {{ device_count }} 台已配对设备</small></div>
+        <a class="pref-btn" href="/devices">管理设备</a>
+      </div>
+      <div class="pref-line">
+        <span class="pref-icon" data-symbol="key-round"></span>
+        <div class="pref-text"><strong>云端凭据</strong><small>共 {{ credential_count }} 项</small></div>
+        <a class="pref-btn" href="/#credentials">查看凭据</a>
+      </div>
+    </div>
     <h2>我的数据</h2>
-    <p class="muted small">导出内容包含任务、运行记录、设备名称与凭据元数据（不含凭据明文与密文）。</p>
-    <p><a href="/account/export">下载我的数据（JSON）</a></p>
+    <div class="pref-box">
+      <div class="pref-line">
+        <span class="pref-icon" data-symbol="download"></span>
+        <div class="pref-text"><strong>导出个人数据</strong><small>包含任务、运行记录、设备名称与凭据元数据，不含凭据明文与密文。</small></div>
+        <a class="pref-btn" href="/account/export">下载 JSON</a>
+      </div>
+      {% if !is_admin %}
+      <form class="pref-line" method="post" action="/account/delete">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <span class="pref-icon" data-symbol="trash-2"></span>
+        <details class="pref-text">
+          <summary>注销账号</summary>
+          <p>这会永久删除全部任务、设备、运行记录和云端凭据，无法恢复。桌面端之后需要重新配对。</p>
+          <button type="submit" class="danger-btn">确认注销并删除全部数据</button>
+        </details>
+      </form>
+      {% endif %}
+    </div>
   </section>
-
-  <section class="panel">
-    <h2>操作记录</h2>
-    <p class="muted small">凭据上传与撤销、渠道变更、数据导出等敏感操作都会记在这里。</p>
-    {% if audit.is_empty() %}
-      <p class="muted">还没有记录。</p>
-    {% else %}
-      <table>
-        <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>详情</th></tr></thead>
-        <tbody>
-        {% for a in audit %}
-          <tr>
-            <td class="detail">{{ a.time }}</td>
-            <td>{{ a.actor }}</td>
-            <td title="{{ a.code }}">{{ a.action }}</td>
-            <td class="detail">{{ a.detail }}</td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    {% endif %}
+  <section data-page="audit" class="pref-box">
+    {% if audit.is_empty() %}<p class="pref-empty">还没有记录。</p>{% endif %}
+    {% for a in audit %}
+    <div class="pref-line">
+      <span class="pref-icon" data-symbol="history"></span>
+      <div class="pref-text"><strong title="{{ a.code }}">{{ a.action }}</strong> {{ a.detail }}<small>{{ a.time }} · {{ a.actor }}</small></div>
+    </div>
+    {% endfor %}
   </section>
-
-  {% if !is_admin %}
-  <section class="panel danger-zone">
-    <h2>注销账号</h2>
-    <p class="muted small">会删除你的全部任务、设备、运行记录与凭据密文，且无法恢复。桌面端需要重新配对才能再次使用云端功能。</p>
-    <form method="post" action="/account/delete">
-      <input type="hidden" name="_csrf" value="{{ csrf }}">
-      <details class="confirm-action">
-        <summary>注销账号</summary>
-        <p>这会永久删除全部任务、设备、运行记录和云端凭据，桌面端之后需要重新配对。</p>
-        <button type="submit" class="danger-btn">确认注销并删除全部数据</button>
-      </details>
-    </form>
-  </section>
-  {% endif %}
 </main>
+{% endblock %}
+{% block scripts %}
+<script src="/assets/preferences.js" defer></script>
 {% endblock %}

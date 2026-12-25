@@ -34,7 +34,10 @@ mod session;
 mod app_admin;
 pub(crate) mod app_api;
 mod console;
+mod member;
 mod membership_admin;
+mod schedule;
+mod workspace;
 
 mod api;
 
@@ -67,6 +70,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/me", get(api_me))
         .route("/api/tasks", get(api_tasks))
         .route("/api/runs", get(api_runs))
+        .route("/assets/{file}", get(console_asset))
+        .route("/assets/yue/{file}", get(yue_video))
+        .merge(schedule::routes())
+        .merge(member::routes())
+        .merge(workspace::routes())
         .merge(app_api::routes())
         .merge(app_admin::routes())
         .merge(membership_admin::routes())
@@ -305,15 +313,15 @@ async fn healthz(State(state): State<AppState>) -> impl IntoResponse {
 // `/metrics` 的实现搬到 `metrics.rs`：它要读配置里的口令、做定长比对，
 // 放在这里会让本文件越过 400 行。
 
-/// 安全响应头。页面只用内联样式，所以 CSP 允许 style-src 'unsafe-inline'，其余全禁。
+/// 安全响应头。样式随模板内联，脚本和工作台请求限于同源。
 async fn security_headers(req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; \
-             form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; \
+             media-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         ),
     );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));

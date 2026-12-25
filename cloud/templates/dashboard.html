@@ -1,24 +1,10 @@
 {% extends "base.html" %}
-{% block title %}看板 · TimerBox{% endblock %}
+{% block title %}今日计划 · TimerBox{% endblock %}
+{% block styles %}{% include "desk.css" %}{% include "valley.css" %}{% endblock %}
 {% block body %}
-<header class="top">
-  <strong>TimerBox</strong>
-  <span class="spacer"></span>
-  <nav class="nav-links" aria-label="主导航">
-    <a href="/" aria-current="page">看板</a>
-    <a href="/devices">设备</a>
-    <a href="/notify">通知</a>
-    <a href="/account">账号</a>
-    {% if is_admin %}<a href="/admin">管理</a>{% endif %}
-  </nav>
-  <span class="spacer"></span>
-  <span class="muted">{{ email }}</span>
-  <form method="post" action="/logout" class="inline">
-    <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <button class="link" type="submit">退出</button>
-  </form>
-</header>
-<main>
+{% include "shell.html" %}
+<main id="desk" hidden></main>
+<main id="summary">
   <header class="page-heading">
     <h1>看板</h1>
     <p>查看同步到云端的任务、作业进度和最近执行结果。</p>
@@ -142,4 +128,9 @@
     {% endif %}
   </section>
 </main>
+{% endblock %}
+{% block scripts %}
+<script src="/assets/yue.js"></script>
+<script src="/assets/valley.js"></script>
+<script src="/assets/desk.js"></script>
 {% endblock %}

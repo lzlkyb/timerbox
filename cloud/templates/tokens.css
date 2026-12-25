@@ -1,0 +1,138 @@
+:root[data-panel-paused] *,
+:root[data-panel-paused] *::before,
+:root[data-panel-paused] *::after {
+  animation-play-state: paused !important;
+}
+
+/* Theme roles are shared by the workbench, its editors, and update dialogs. */
+:root {
+  color-scheme: light;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, monospace;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 14px;
+  --fs-lg: 17px;
+  --fs-xl: 24px;
+  --r-sm: 8px;
+  --r-md: 11px;
+  --r-lg: 14px;
+  --r-pill: 999px;
+  --control-height: 38px;
+  --footer-height: 38px;
+  --gutter: 20px;
+  --t-fast: 140ms;
+  --t-base: 200ms;
+  --ease-out: cubic-bezier(.2, .75, .25, 1);
+
+  --bg: #f6f6f3;
+  --cloud-text: #316ba7;
+  --cloud-bg: #ebf4ff;
+  --chrome: #ffffff;
+  --surface-1: #ffffff;
+  --surface-2: #f7f8f5;
+  --surface-3: #edf0ea;
+  --surface-elevated: #fffdf8;
+  --border-subtle: #e5e7e1;
+  --border: #e0e3dd;
+  --border-strong: #aa9a83;
+
+  --text: #232621;
+  --text-strong: #1e1a15;
+  --text-2: #453b30;
+  --text-3: #5e675f;
+  --accent: #ffbf62;
+  --accent-hover: #ffcd7f;
+  --on-accent: #30200d;
+  --accent-ink: #784705;
+  --accent-soft: #fff1d7;
+  --accent-line: #d5a961;
+  --focus: #8a530b;
+  --track: #85796a;
+  --track-on: #8a530b;
+  --knob: #ffffff;
+  --scrollbar: #b9ad9c;
+
+  --ok: #296749;
+  --ok-soft: #e8f1e8;
+  --warn: #854609;
+  --warn-soft: #faebda;
+  --warn-line: #d5a877;
+  --danger: #a43630;
+  --danger-soft: #f8e8e4;
+  --danger-line: #dcb0aa;
+  /* 自绘窗口的关闭按钮 hover：取 Windows 原生标题栏那个红，不跟主题变 */
+  --close-hover: #c42b1c;
+  --overlay: rgba(30, 25, 20, 0.47);
+  --overlay-hard: rgba(25, 21, 17, 0.86);
+  --shadow-panel: 0 1px 2px rgba(54, 40, 21, .04), 0 5px 22px rgba(57, 49, 12, .02);
+  --shadow-float: 0 16px 42px rgba(37, 28, 17, 0.16);
+
+  --stage: #fffaf1;
+  --stage-edge: var(--border);
+  --stage-rule: var(--border);
+  --stage-track: #9a8467;
+  --stage-tick: var(--stage-track);
+  --stage-elapsed: #a36e30;
+  --stage-text: var(--text-strong);
+  --stage-muted: var(--text-3);
+  --stage-accent: var(--accent-ink);
+  --stage-ok: var(--ok);
+  --stage-warn: var(--warn);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --cloud-text: #9fcaff;
+  --cloud-bg: #243549;
+  --bg: #191817;
+  --chrome: #20201e;
+  --surface-1: #23221f;
+  --surface-2: #2a2824;
+  --surface-3: #343029;
+  --surface-elevated: #2b2823;
+  --border-subtle: #38332b;
+  --border: #474035;
+  --border-strong: #817361;
+
+  --text: #f0e9de;
+  --text-strong: #fff4e6;
+  --text-2: #e0d4c5;
+  --text-3: #bdb0a0;
+  --accent: #ffc46a;
+  --accent-hover: #ffd493;
+  --accent-ink: #ffd391;
+  --accent-soft: #493720;
+  --accent-line: #886339;
+  --focus: #ffca7a;
+  --track: #84786b;
+  --track-on: #ffc46a;
+  --knob: #fff4e6;
+  --scrollbar: #665d50;
+
+  --ok: #a4d5b7;
+  --ok-soft: #273b2e;
+  --warn: #f4c188;
+  --warn-soft: #432f1e;
+  --warn-line: #775839;
+  --danger: #ffb3a8;
+  --danger-soft: #482c28;
+  --danger-line: #805248;
+  --close-hover: #c42b1c;
+  --overlay: rgba(7, 6, 5, 0.65);
+  --overlay-hard: rgba(7, 6, 5, 0.9);
+  --shadow-float: 0 12px 36px rgba(0, 0, 0, 0.36);
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, .16), 0 12px 30px rgba(0, 0, 0, .12);
+
+  --stage: #211e1a;
+  --stage-edge: #544434;
+  --stage-rule: #625245;
+  --stage-track: #766653;
+  --stage-tick: var(--stage-rule);
+  --stage-elapsed: #9a7442;
+  --stage-text: #fff4e3;
+  --stage-muted: #d2c1aa;
+  --stage-accent: #ffc46a;
+  --stage-ok: #a8ddbc;
+  --stage-warn: #ffcb8a;
+}

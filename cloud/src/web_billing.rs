@@ -102,7 +102,7 @@ struct PlanRow {
     sort_order: i64,
 }
 
-async fn plans(State(state): State<AppState>, AppAuth(_auth): AppAuth) -> Response {
+pub(crate) async fn plans(State(state): State<AppState>, AppAuth(_auth): AppAuth) -> Response {
     let rows: Vec<PlanRow> = match sqlx::query_as(
         "SELECT tier, display_name, subtitle, monthly_price, max_tasks, max_accounts, \
                 max_devices, daily_runs, log_retention_days, sort_order \
@@ -165,7 +165,7 @@ async fn plans(State(state): State<AppState>, AppAuth(_auth): AppAuth) -> Respon
     axum::Json(json!({"plans": out})).into_response()
 }
 
-async fn status(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+pub(crate) async fn status(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
     match status_value(&state, auth.tenant).await {
         Ok(value) => axum::Json(value).into_response(),
         Err(message) => json_error(StatusCode::INTERNAL_SERVER_ERROR, message),
@@ -184,13 +184,15 @@ pub(crate) async fn status_value(
         .map_err(|_| "读取会员状态失败")?;
     let enabled = membership::enabled(&state.pool).await.unwrap_or(false);
     let limits = membership::limits_for(tier, enabled);
-    // 有效订阅：取到期最晚的一条（队列语义），拿到当前周期末端与来源
+    // 期限和来源必须属于实际生效的订阅，不能给管理员永久档附上普通订阅的到期日。
     let sub: Option<(String, i64, i64, String, String)> = sqlx::query_as(
         "SELECT tier, starts_at, ends_at, source, source_ref FROM subscriptions \
-         WHERE tenant_id = ? AND status = 'active' AND ends_at > ? AND starts_at <= ? \
+         WHERE tenant_id = ? AND tier = ? AND tier IN ('starter','plus','pro','max') \
+           AND status = 'active' AND ends_at > ? AND starts_at <= ? \
          ORDER BY ends_at DESC LIMIT 1",
     )
     .bind(tenant.0)
+    .bind(tier.as_str())
     .bind(now)
     .bind(now)
     .fetch_optional(&state.pool)
@@ -226,13 +228,12 @@ pub(crate) async fn status_value(
     let expires = sub.as_ref().map(|s| s.2);
     let source = sub.as_ref().map(|s| s.3.clone());
     let source_ref = sub.as_ref().map(|s| s.4.clone());
-    let first_used: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM billing_orders WHERE tenant_id = ? AND price_kind = 'first' AND first_purchase = 1",
-    )
-    .bind(tenant.0)
-    .fetch_one(&state.pool)
-    .await
-    .unwrap_or(0);
+    let first_used = {
+        let mut conn = state.pool.acquire().await.map_err(|_| "读取首购资格失败")?;
+        billing::first_purchase_used(&mut conn, tenant)
+            .await
+            .map_err(|_| "读取首购资格失败")?
+    };
     // 累计成果（方案 §9.3）：今日云端完成数、累计成功数、托管任务数、连续正常运行天数
     let achievements = crate::membership_achievements::for_tenant(&state.pool, tenant, now)
         .await
@@ -244,6 +245,7 @@ pub(crate) async fn status_value(
     let suspended_rows: Vec<(String, i64, String)> = sqlx::query_as(
         "SELECT tier, ends_at, suspend_note FROM subscriptions \
          WHERE tenant_id = ? AND status = 'suspended' AND suspended_by_admin = 1 AND ends_at > ? \
+             AND tier IN ('starter','plus','pro','max') \
          ORDER BY ends_at DESC",
     )
     .bind(tenant.0)
@@ -275,16 +277,16 @@ pub(crate) async fn status_value(
     .map_err(|_| "读取订阅区间失败")?;
     let periods: Vec<Value> = period_rows
         .into_iter()
-        .map(|(tier_s, starts_at, ends_at, source)| {
-            let t = Tier::from_plan(&tier_s).unwrap_or(Tier::Free);
-            json!({
+        .filter_map(|(tier_s, starts_at, ends_at, source)| {
+            let t = Tier::from_subscription(&tier_s)?;
+            Some(json!({
                 "tier": tier_s,
                 "tier_name": t.display_name(),
                 "starts_at": starts_at,
                 "ends_at": ends_at,
                 "source": source,
                 "pending": starts_at > now,
-            })
+            }))
         })
         .collect();
     Ok(json!({
@@ -301,7 +303,7 @@ pub(crate) async fn status_value(
         "subscription_tier": sub.as_ref().map(|s| s.0.clone()),
         "subscription_source": source,
         "subscription_source_ref": source_ref,
-        "first_purchase_used": first_used > 0,
+        "first_purchase_used": first_used,
         "auto_renew": false,
         "membership_enabled": enabled,
         "alipay_qr": state.config.alipay_qr,
@@ -333,7 +335,10 @@ pub(crate) async fn status_value(
 }
 
 /// 会员有效期变化明细（`GET /api/app/membership/history`）。
-async fn membership_history(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+pub(crate) async fn membership_history(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+) -> Response {
     match crate::membership_history::events_for_tenant(&state.pool, auth.tenant, 50).await {
         Ok(v) => axum::Json(v).into_response(),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取有效期明细失败"),
@@ -341,14 +346,14 @@ async fn membership_history(State(state): State<AppState>, AppAuth(auth): AppAut
 }
 
 #[derive(Deserialize)]
-struct CreateOrderRequest {
+pub(crate) struct CreateOrderRequest {
     tier: String,
     months: i64,
     #[serde(default)]
     idem_key: String,
 }
 
-async fn create_order(
+pub(crate) async fn create_order(
     State(state): State<AppState>,
     AppAuth(auth): AppAuth,
     axum::Json(req): axum::Json<CreateOrderRequest>,
@@ -653,7 +658,7 @@ async fn refresh_topup(
     }
 }
 
-async fn list_orders(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+pub(crate) async fn list_orders(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
     let rows = match sqlx::query_as::<_, Order>(&format!(
         "SELECT {ORDER_COLUMNS} FROM billing_orders WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 50"
     ))
@@ -668,7 +673,7 @@ async fn list_orders(State(state): State<AppState>, AppAuth(auth): AppAuth) -> R
     axum::Json(json!({"orders": list})).into_response()
 }
 
-async fn get_order(
+pub(crate) async fn get_order(
     State(state): State<AppState>,
     AppAuth(auth): AppAuth,
     Path(no): Path<String>,
@@ -688,7 +693,7 @@ async fn get_order(
     axum::Json(order_json(&row)).into_response()
 }
 
-async fn cancel_order(
+pub(crate) async fn cancel_order(
     State(state): State<AppState>,
     AppAuth(auth): AppAuth,
     Path(no): Path<String>,
@@ -841,7 +846,7 @@ async fn set_keep(
 }
 
 #[derive(Deserialize)]
-struct RedeemRequest {
+pub(crate) struct RedeemRequest {
     code: String,
 }
 
@@ -865,7 +870,7 @@ fn preview_json(p: &crate::membership_ops::RedeemPreview) -> Value {
 /// 兑换码限流：按租户计失败次数（15 分钟 8 次），防脚本枚举；成功不计数。
 const REDEEM_FAIL_LIMIT: u32 = 8;
 
-async fn redeem_preview(
+pub(crate) async fn redeem_preview(
     State(state): State<AppState>,
     AppAuth(auth): AppAuth,
     axum::Json(req): axum::Json<RedeemRequest>,
@@ -890,7 +895,7 @@ async fn redeem_preview(
     }
 }
 
-async fn redeem(
+pub(crate) async fn redeem(
     State(state): State<AppState>,
     AppAuth(auth): AppAuth,
     axum::Json(req): axum::Json<RedeemRequest>,
@@ -949,7 +954,10 @@ fn notice_json(row: &crate::notices::NoticeRow) -> Value {
     })
 }
 
-async fn list_notices(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+pub(crate) async fn list_notices(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+) -> Response {
     let rows = match crate::notices::list(&state.pool, auth.tenant, 100).await {
         Ok(rows) => rows,
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "读取通知失败"),
@@ -959,7 +967,7 @@ async fn list_notices(State(state): State<AppState>, AppAuth(auth): AppAuth) -> 
     axum::Json(json!({"notices": list, "unread": unread})).into_response()
 }
 
-async fn read_notice(
+pub(crate) async fn read_notice(
     State(state): State<AppState>,
     AppAuth(auth): AppAuth,
     Path(id): Path<i64>,
@@ -978,7 +986,10 @@ async fn read_notice(
     }
 }
 
-async fn read_all_notices(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+pub(crate) async fn read_all_notices(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+) -> Response {
     let now = chrono::Utc::now().timestamp();
     match crate::notices::mark_all_read(&state.pool, auth.tenant, now).await {
         Ok(n) => axum::Json(json!({"ok": true, "changed": n, "unread": 0})).into_response(),

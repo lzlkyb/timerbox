@@ -1,5 +1,16 @@
 use super::*;
 
+// 两台设备可从同一份本地配置恢复。历史记录失去设备关联时不能猜另一台的名称。
+pub(super) fn task_names<'a>(
+    tasks: impl IntoIterator<Item = &'a crate::models::Task>,
+) -> impl Fn(Option<i64>, &str) -> String {
+    let names: std::collections::HashMap<_, _> = tasks
+        .into_iter()
+        .map(|t| ((t.device_id, t.local_id.as_str()), t.name.as_str()))
+        .collect();
+    move |device, id| names.get(&(device, id)).copied().unwrap_or(id).to_owned()
+}
+
 #[derive(Template)]
 #[template(path = "login.html")]
 pub(super) struct LoginView {

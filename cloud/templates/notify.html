@@ -1,175 +1,161 @@
 {% extends "base.html" %}
 {% block title %}通知 · TimerBox{% endblock %}
+{% block styles %}{% include "preferences.css" %}{% endblock %}
 {% block body %}
-<header class="top">
-  <strong>TimerBox</strong>
-  <span class="spacer"></span>
-  <nav class="nav-links" aria-label="主导航">
-    <a href="/">看板</a>
-    <a href="/devices">设备</a>
-    <a href="/notify" aria-current="page">通知</a>
-    <a href="/account">账号</a>
-    {% if is_admin %}<a href="/admin">管理</a>{% endif %}
-  </nav>
-  <span class="spacer"></span>
-  <span class="muted">{{ email }}</span>
-  <form method="post" action="/logout" class="inline">
-    <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <button class="link" type="submit">退出</button>
-  </form>
-</header>
-<main>
-  <header class="page-heading">
-    <h1>通知设置</h1>
-    <p>配置 Webhook 或邮件渠道，设置成功通知与免打扰时段。</p>
+{% include "shell.html" %}
+<main class="prefs">
+  <header class="pref-head">
+    <h1>通知</h1>
+    <button class="primary" type="button" data-symbol="plus" id="add-channel">添加渠道</button>
   </header>
-  {% if !message.is_empty() %}<p class="{{ message_class }}">{{ message }}</p>{% endif %}
-
-  <section class="panel">
-    <h2>通知渠道</h2>
-    {% if channels.is_empty() %}
-      <p class="muted">还没有配置通知渠道。配置后，云端执行失败、需要重新授权时会通知你。</p>
-    {% else %}
-      <table>
-        <thead><tr><th>渠道</th><th>目标</th><th>状态</th><th>免打扰</th><th></th></tr></thead>
-        <tbody>
-        {% for c in channels %}
-          <tr>
-            <td>{{ c.label }}</td>
-            <td>{{ c.target }}</td>
-            <td>{% if c.enabled %}启用{% else %}停用{% endif %}</td>
-            <td class="detail">{% if c.quiet.is_empty() %}—{% else %}{{ c.quiet }}{% endif %}</td>
-            <td>
-              <form method="post" action="/notify/{{ c.kind }}/toggle" class="inline">
-                <input type="hidden" name="_csrf" value="{{ csrf }}">
-                <button class="link" type="submit">{% if c.enabled %}停用{% else %}启用{% endif %}</button>
-              </form>
-              <form method="post" action="/notify/{{ c.kind }}/test" class="inline">
-                <input type="hidden" name="_csrf" value="{{ csrf }}">
-                <button class="link" type="submit">发送测试</button>
-              </form>
-              <form method="post" action="/notify/{{ c.kind }}/delete" class="inline">
-                <input type="hidden" name="_csrf" value="{{ csrf }}">
-                <details class="confirm-action">
-                  <summary>删除</summary>
-                  <button class="danger-btn" type="submit">确认删除</button>
-                </details>
-              </form>
-            </td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-      <p class="muted small">成功类通知（签到成功、今天已签）只在渠道勾选「成功也通知」时才发；失败与需要重新授权总会发。</p>
-    {% endif %}
-  </section>
-
-  <section class="panel">
-    <h2>Webhook</h2>
-    <p class="muted small">企业微信、飞书、钉钉机器人选对应格式；其它服务选「通用 JSON」。</p>
-    <form method="post" action="/notify/webhook">
-      <input type="hidden" name="_csrf" value="{{ csrf }}">
-      <label>Webhook 地址
-        <input type="url" name="url" value="{{ webhook.url }}" placeholder="https://...">
-      </label>
-      <label>格式
-        <select name="format">
-          <option value="generic" {% if webhook.is("format", "generic") %}selected{% endif %}>通用 JSON</option>
-          <option value="wecom" {% if webhook.is("format", "wecom") %}selected{% endif %}>企业微信机器人</option>
-          <option value="feishu" {% if webhook.is("format", "feishu") %}selected{% endif %}>飞书机器人</option>
-          <option value="dingtalk" {% if webhook.is("format", "dingtalk") %}selected{% endif %}>钉钉机器人</option>
-        </select>
-      </label>
-      <label class="check"><input type="checkbox" name="notify_success" {% if webhook.notify_success %}checked{% endif %}> 成功也通知</label>
-      <div class="row">
-        <label>免打扰开始（时:分）
-          <input name="quiet_start" value="{{ webhook.quiet_start }}" placeholder="23:00">
-        </label>
-        <label>免打扰结束（时:分）
-          <input name="quiet_end" value="{{ webhook.quiet_end }}" placeholder="08:00">
-        </label>
+  <nav class="pref-tabs" aria-label="通知">
+    <a href="/member#notices">站内消息</a><a href="#channels">通知渠道</a><a href="#history">投递记录</a>
+  </nav>
+  {% if !message.is_empty() %}<p class="{{ message_class }}" role="status">{{ message }}</p>{% endif %}
+  <section data-page="channels">
+    <div class="pref-box">
+      {% if channels.is_empty() %}<p class="pref-empty">还没有配置通知渠道。配置后，云端执行失败、需要重新授权时会通知你。</p>{% endif %}
+      {% for c in channels %}
+      <div class="pref-line channel-row">
+        <span class="pref-icon" data-symbol="{% if c.kind == "smtp" %}bell{% else %}server{% endif %}"></span>
+        <div class="pref-text">
+          <strong>{{ c.label }}</strong>
+          <small>{{ c.target }} · {% if c.enabled %}启用{% else %}停用{% endif %}{% if !c.quiet.is_empty() %} · 免打扰 {{ c.quiet }}{% endif %}</small>
+        </div>
+        <form method="post" action="/notify/{{ c.kind }}/test">
+          <input type="hidden" name="_csrf" value="{{ csrf }}">
+          <button type="submit" {% if !c.enabled %}disabled{% endif %}>发送测试</button>
+        </form>
+        <button type="button" data-edit="{{ c.kind }}">设置</button>
       </div>
-      <label>时区
-        <input name="timezone" value="{{ webhook.timezone }}" placeholder="Asia/Shanghai">
-      </label>
-      <button type="submit">保存 Webhook</button>
-    </form>
+      {% endfor %}
+    </div>
+    <p class="muted small">支持邮件和 Webhook。启用后，失败与需要重新授权时会通知你。勾选「成功也通知」可接收签到成功、今天已签等消息。</p>
   </section>
-
-  <section class="panel">
-    <h2>邮件（SMTP）</h2>
-    <p class="muted small">邮箱的 SMTP 账号一般要从邮箱设置里单独开启，并用授权码而不是登录密码。</p>
-    <form method="post" action="/notify/smtp">
-      <input type="hidden" name="_csrf" value="{{ csrf }}">
-      <div class="row">
-        <label>SMTP 服务器
-          <input name="host" value="{{ smtp.host }}" placeholder="smtp.example.com">
-        </label>
-        <label>端口
-          <input name="port" value="{% if smtp.port > 0 %}{{ smtp.port }}{% endif %}" placeholder="465">
-        </label>
+  <section data-page="history" class="pref-box">
+    {% if history.is_empty() %}<p class="pref-empty">还没有发过通知。</p>{% endif %}
+    {% for h in history %}
+    <div class="pref-line">
+      <span class="pref-icon" data-symbol="history"></span>
+      <div class="pref-text">
+        <strong>{{ h.title }}</strong>
+        <small>{{ h.time }} · {{ h.status }}</small>
+        {% if !h.error.is_empty() %}
+        <p>{{ h.error }}</p>
+        {% if !h.error_raw.is_empty() && h.error_raw != h.error %}
+        <details><summary>原始错误</summary><code>{{ h.error_raw }}</code></details>
+        {% endif %}
+        {% endif %}
       </div>
-      <label>加密方式
-        <select name="security">
-          <option value="starttls" {% if smtp.is("security", "starttls") %}selected{% endif %}>STARTTLS（587）</option>
-          <option value="tls" {% if smtp.is("security", "tls") %}selected{% endif %}>SSL/TLS（465）</option>
-          <option value="none" {% if smtp.is("security", "none") %}selected{% endif %}>不加密（仅内网中继）</option>
-        </select>
-      </label>
-      <label>用户名
-        <input name="username" value="{{ smtp.username }}" autocomplete="off">
-      </label>
-      <label>密码 / 授权码（留空表示不修改）
-        <input type="password" name="password" value="" autocomplete="new-password">
-      </label>
-      <label>发件地址
-        <input type="email" name="from" value="{{ smtp.from }}" placeholder="noreply@example.com">
-      </label>
-      <label>收件地址
-        <input type="email" name="to" value="{{ smtp.to }}" placeholder="you@example.com">
-      </label>
-      <label class="check"><input type="checkbox" name="notify_success" {% if smtp.notify_success %}checked{% endif %}> 成功也通知</label>
-      <div class="row">
-        <label>免打扰开始（时:分）
-          <input name="quiet_start" value="{{ smtp.quiet_start }}" placeholder="23:00">
-        </label>
-        <label>免打扰结束（时:分）
-          <input name="quiet_end" value="{{ smtp.quiet_end }}" placeholder="08:00">
-        </label>
-      </div>
-      <label>时区
-        <input name="timezone" value="{{ smtp.timezone }}" placeholder="Asia/Shanghai">
-      </label>
-      <button type="submit">保存邮件渠道</button>
-    </form>
+    </div>
+    {% endfor %}
   </section>
+  <dialog class="pref-pane" aria-labelledby="channel-title">
+    <header class="pref-head">
+      <h2 id="channel-title">添加通知渠道</h2>
+      <button type="button" data-close data-symbol="x" aria-label="关闭"></button>
+    </header>
+    <label>渠道
+      <select id="channel-kind">
+        <option value="smtp">邮件（SMTP）</option>
+        <option value="webhook">Webhook</option>
+      </select>
+    </label>
+    <div data-editor="smtp">
+      <p class="muted small">邮箱的 SMTP 账号一般要从邮箱设置里单独开启，并用授权码而不是登录密码。</p>
+      <form method="post" action="/notify/smtp">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <div class="row">
+          <label>SMTP 服务器
+            <input name="host" value="{{ smtp.host }}" placeholder="smtp.example.com">
+          </label>
+          <label>端口
+            <input name="port" value="{% if smtp.port > 0 %}{{ smtp.port }}{% endif %}" placeholder="465">
+          </label>
+        </div>
+        <label>加密方式
+          <select name="security">
+            <option value="starttls" {% if smtp.is("security", "starttls") %}selected{% endif %}>STARTTLS（587）</option>
+            <option value="tls" {% if smtp.is("security", "tls") %}selected{% endif %}>SSL/TLS（465）</option>
+            <option value="none" {% if smtp.is("security", "none") %}selected{% endif %}>不加密（仅内网中继）</option>
+          </select>
+        </label>
+        <label>用户名
+          <input name="username" value="{{ smtp.username }}" autocomplete="off">
+        </label>
+        <label>密码 / 授权码（留空表示不修改）
+          <input type="password" name="password" value="" autocomplete="new-password">
+        </label>
+        <label>发件地址
+          <input type="email" name="from" value="{{ smtp.from }}" placeholder="noreply@example.com">
+        </label>
+        <label>收件地址
+          <input type="email" name="to" value="{{ smtp.to }}" placeholder="you@example.com">
+        </label>
+        <label class="check"><input type="checkbox" name="notify_success" {% if smtp.notify_success %}checked{% endif %}> 成功也通知</label>
+        <div class="row">
+          <label>免打扰开始（时:分）
+            <input type="time" name="quiet_start" value="{{ smtp.quiet_start }}" placeholder="23:00">
+          </label>
+          <label>免打扰结束（时:分）
+            <input type="time" name="quiet_end" value="{{ smtp.quiet_end }}" placeholder="08:00">
+          </label>
+        </div>
+        <label>时区
+          <input name="timezone" value="{{ smtp.timezone }}" placeholder="Asia/Shanghai">
+        </label>
+        <button type="submit" class="primary">保存邮件渠道</button>
+      </form>
+    </div>
+    <div data-editor="webhook">
+      <p class="muted small">企业微信、飞书、钉钉机器人选对应格式；其它服务选「通用 JSON」。</p>
+      <form method="post" action="/notify/webhook">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <label>Webhook 地址
+          <input type="url" name="url" value="{{ webhook.url }}" placeholder="https://...">
+        </label>
+        <label>格式
+          <select name="format">
+            <option value="generic" {% if webhook.is("format", "generic") %}selected{% endif %}>通用 JSON</option>
+            <option value="wecom" {% if webhook.is("format", "wecom") %}selected{% endif %}>企业微信机器人</option>
+            <option value="feishu" {% if webhook.is("format", "feishu") %}selected{% endif %}>飞书机器人</option>
+            <option value="dingtalk" {% if webhook.is("format", "dingtalk") %}selected{% endif %}>钉钉机器人</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" name="notify_success" {% if webhook.notify_success %}checked{% endif %}> 成功也通知</label>
+        <div class="row">
+          <label>免打扰开始（时:分）
+            <input type="time" name="quiet_start" value="{{ webhook.quiet_start }}" placeholder="23:00">
+          </label>
+          <label>免打扰结束（时:分）
+            <input type="time" name="quiet_end" value="{{ webhook.quiet_end }}" placeholder="08:00">
+          </label>
+        </div>
+        <label>时区
+          <input name="timezone" value="{{ webhook.timezone }}" placeholder="Asia/Shanghai">
+        </label>
+        <button type="submit" class="primary">保存 Webhook</button>
+      </form>
+    </div>
 
-  <section class="panel">
-    <h2>最近通知</h2>
-    {% if history.is_empty() %}
-      <p class="muted">还没有发过通知。</p>
-    {% else %}
-      <table>
-        <thead><tr><th>时间</th><th>标题</th><th>状态</th><th>说明</th></tr></thead>
-        <tbody>
-        {% for h in history %}
-          <tr>
-            <td class="detail">{{ h.time }}</td>
-            <td>{{ h.title }}</td>
-            <td>{{ h.status }}</td>
-            <td class="detail">
-              {% if h.error.is_empty() %}—{% else %}
-              {{ h.error }}
-              {% if !h.error_raw.is_empty() && h.error_raw != h.error %}
-              <details class="confirm-action confirm-action-neutral"><summary>原始错误</summary><code>{{ h.error_raw }}</code></details>
-              {% endif %}
-              {% endif %}
-            </td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    {% endif %}
-  </section>
+    {% for c in channels %}
+    <div class="channel-actions" data-actions="{{ c.kind }}">
+      <form method="post" action="/notify/{{ c.kind }}/toggle">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <button type="submit">{% if c.enabled %}停用{% else %}启用{% endif %}通知</button>
+      </form>
+      <form method="post" action="/notify/{{ c.kind }}/delete">
+        <input type="hidden" name="_csrf" value="{{ csrf }}">
+        <details>
+          <summary>删除渠道</summary>
+          <button class="danger-btn" type="submit">确认删除</button>
+        </details>
+      </form>
+    </div>
+    {% endfor %}
+  </dialog>
 </main>
+{% endblock %}
+{% block scripts %}
+<script src="/assets/preferences.js" defer></script>
 {% endblock %}

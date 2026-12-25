@@ -1,26 +1,14 @@
 {% extends "base.html" %}
 {% block title %}运维 · TimerBox{% endblock %}
 {% block body %}
-<header class="top">
-  <strong>TimerBox</strong>
-  <span class="spacer"></span>
-  <nav class="nav-links" aria-label="管理导航">
-    <a href="/admin">运营总览</a>
-    <a href="/admin/ops" aria-current="page">运维</a>
-    <a href="/">返回用户看板</a>
-  </nav>
-  <span class="spacer"></span>
-  <span class="muted">{{ email }}</span>
-  <form method="post" action="/logout" class="inline">
-    <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <button class="link" type="submit">退出</button>
-  </form>
-</header>
+{% let is_admin = true %}
+{% include "shell.html" %}
 <main>
   <header class="page-heading">
     <h1>云端运维</h1>
     <p>调整注册方式、按站点设置执行配额，并查看安全操作审计。</p>
   </header>
+  <nav class="admin-subnav admin-tabs" aria-label="管理导航"><a href="/admin">运营总览</a><a href="/admin#tenants">用户与租户</a><a href="/admin/report?section=runs">运行报表</a><a href="/admin/ops">云端运维</a></nav>
   {% if !message.is_empty() %}
     {% if message_is_error %}
       <p class="error" role="alert">{{ message }}</p>

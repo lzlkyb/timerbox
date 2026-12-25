@@ -1,24 +1,33 @@
 {% extends "base.html" %}
 {% block title %}登录 · TimerBox{% endblock %}
+{% block styles %}{% include "preferences.css" %}{% endblock %}
 {% block body %}
-<main class="card">
-  <h1>TimerBox</h1>
-  <p class="muted">云端控制面 · 登录</p>
-  {% if insecure %}
-  <p class="error">当前连接没有加密（http）。你的密码会以明文经过网络，请勿使用你在别处用过的密码。</p>
-  {% endif %}
-  {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
-  <form method="post" action="/login">
-    <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <label>邮箱
-      <input type="email" name="email" value="{{ email }}" autocomplete="username" required autofocus>
-    </label>
-    <label>密码
-      <input type="password" name="password" autocomplete="current-password" required>
-    </label>
-    <button type="submit">登录</button>
-  </form>
-  <p class="muted small"><a href="/forgot">管理员忘记密码？</a></p>
-  <p class="muted small">{% if registration_open %}没有账号？<a href="/register">注册一个</a>；有邀请码？<a href="/join">走邀请链接</a>。{% else %}没有账号？用管理员给的邀请链接注册。{% endif %}</p>
+<main class="auth-page">
+  <section class="auth-box">
+    <img src="/favicon.svg" width="44" height="44" alt="TimerBox">
+    <h1>TimerBox Web</h1>
+    <p class="muted small">云端控制台</p>
+    <nav class="pref-tabs" aria-label="账号入口">
+      <a href="/login" aria-current="page">登录</a>
+      {% if registration_open %}<a href="/register">注册</a>{% endif %}
+      <a href="/join">接受邀请</a>
+    </nav>
+    {% if insecure %}
+    <p class="error" role="alert">当前连接没有加密（http）。你的密码会以明文经过网络，请勿使用你在别处用过的密码。</p>
+    {% endif %}
+    {% if !error.is_empty() %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="/login">
+      <input type="hidden" name="_csrf" value="{{ csrf }}">
+      <label>邮箱
+        <input type="email" name="email" value="{{ email }}" autocomplete="username" required autofocus>
+      </label>
+      <label>密码
+        <input type="password" name="password" autocomplete="current-password" required>
+      </label>
+      <button type="submit">登录</button>
+    </form>
+    <p class="muted small"><a href="/forgot">管理员忘记密码？</a></p>
+    {% if !registration_open %}<p class="muted small">没有账号？用管理员给的邀请链接注册。</p>{% endif %}
+  </section>
 </main>
 {% endblock %}

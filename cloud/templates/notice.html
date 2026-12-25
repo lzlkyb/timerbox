@@ -1,7 +1,12 @@
 {% extends "base.html" %}
+{% block styles %}{% include "preferences.css" %}{% endblock %}
 {% block body %}
-<main class="card">
-  <p>{{ message }}</p>
-  <p><a href="{{ back }}">返回</a></p>
+<main class="auth-page">
+  <section class="auth-box">
+    <img src="/favicon.svg" width="44" height="44" alt="TimerBox">
+    <h1>TimerBox Web</h1>
+    <p role="status">{{ message }}</p>
+    <p><a href="{{ back }}">返回</a></p>
+  </section>
 </main>
 {% endblock %}

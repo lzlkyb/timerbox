@@ -2,20 +2,11 @@
 {% block title %}{{ report.title }} · TimerBox 管理{% endblock %}
 {% block body %}
 <a class="admin-skip" href="#report-content">跳到内容</a>
-<header class="top">
-  <strong>TimerBox</strong><span class="spacer"></span>
-  <nav class="nav-links" aria-label="管理导航">
-    <a href="/admin">总览</a>
-    <a href="/admin/report?section=users" {% if filter.section == "users" || filter.section == "devices" %}aria-current="page"{% endif %}>用户与设备</a>
-    <a href="/admin/report?section=tasks" {% if filter.section == "tasks" %}aria-current="page"{% endif %}>任务</a>
-    <a href="/admin/report?section=runs" {% if filter.section == "runs" %}aria-current="page"{% endif %}>执行分析</a>
-    <a href="/admin/ops">服务运维</a>
-    <a href="/admin/report?section=audit" {% if filter.section == "audit" %}aria-current="page"{% endif %}>安全审计</a>
-  </nav><span class="spacer"></span><a href="/">用户看板</a>
-  <form method="post" action="/logout" class="inline"><input type="hidden" name="_csrf" value="{{ csrf }}"><button class="link" type="submit">退出</button></form>
-</header>
+{% let is_admin = true %}
+{% include "shell.html" %}
 <main class="admin-main" id="report-content">
   <header class="page-heading"><p class="admin-eyebrow">TimerBox / 管理控制台</p><h1>{{ report.title }}</h1><p>{{ report.description }}</p></header>
+  <nav class="admin-subnav admin-tabs" aria-label="管理导航"><a href="/admin">运营总览</a><a href="/admin#tenants">用户与租户</a><a href="/admin/report?section=runs">运行报表</a><a href="/admin/ops">云端运维</a></nav>
   <nav class="admin-subnav" aria-label="报表分类">
     <a href="/admin/report?section=users">用户</a><a href="/admin/report?section=devices">设备</a><a href="/admin/report?section=tasks">任务</a><a href="/admin/report?section=runs">执行记录</a><a href="/admin/report?section=jobs">作业队列</a><a href="/admin/report?section=notifications">通知</a><a href="/admin/report?section=audit">审计</a>
   </nav>

@@ -49,7 +49,10 @@ fn forbid_non_admin(is_admin: bool) -> Option<Response> {
     }
 }
 
-async fn my_referrals(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+pub(crate) async fn my_referrals(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+) -> Response {
     let now = Utc::now().timestamp();
     match crate::membership_referral::summary(
         &state.pool,
@@ -64,7 +67,7 @@ async fn my_referrals(State(state): State<AppState>, AppAuth(auth): AppAuth) -> 
     }
 }
 
-async fn ensure_code(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+pub(crate) async fn ensure_code(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
     let now = Utc::now().timestamp();
     match crate::membership_referral::ensure_code(&state.pool, auth.tenant, now).await {
         Ok(code) => match crate::membership_referral::summary(

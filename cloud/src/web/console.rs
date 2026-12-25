@@ -10,17 +10,7 @@ pub(super) async fn dashboard(
     let runs = repo.runs(20).await?;
     let counts = repo.counts().await?;
     let devices = repo.devices().await?;
-    // 运行记录和作业只存 task_local_id，展示时优先换成任务中文名（回退本地 ID）。
-    let task_names: std::collections::HashMap<&str, &str> = tasks
-        .iter()
-        .map(|t| (t.local_id.as_str(), t.name.as_str()))
-        .collect();
-    let task_name = |local_id: &str| {
-        task_names
-            .get(local_id)
-            .map(|name| (*name).to_string())
-            .unwrap_or_else(|| local_id.to_string())
-    };
+    let task_name = task_names(&tasks);
 
     let view = DashboardView {
         csrf,
@@ -45,14 +35,16 @@ pub(super) async fn dashboard(
             .map(|r| RunRow {
                 time: fmt_bj(r.created_at),
                 task: match r.account.as_ref().filter(|s| !s.is_empty()) {
-                    Some(account) => format!("{} · {account}", task_name(&r.task_local_id)),
-                    None => task_name(&r.task_local_id),
+                    Some(account) => {
+                        format!("{} · {account}", task_name(r.device_id, &r.task_local_id))
+                    }
+                    None => task_name(r.device_id, &r.task_local_id),
                 },
                 site: r.site.clone().unwrap_or_default(),
                 outcome: crate::labels::outcome_label(&r.outcome),
                 detail: match crate::executor::balance_text(r.balance_json.as_deref()) {
-                    Some(b) => format!("{} · {b}", r.detail),
-                    None => r.detail.clone(),
+                    Some(b) => format!("{} · {b}", workspace::detail(&r.detail)),
+                    None => workspace::detail(&r.detail).into(),
                 },
             })
             .collect(),
@@ -64,10 +56,10 @@ pub(super) async fn dashboard(
             .await?
             .into_iter()
             .map(|j| JobRow {
-                task: task_name(&j.task_local_id),
+                task: task_name(j.device_id, &j.task_local_id),
                 day: j.business_day.clone(),
                 status: crate::labels::job_status_label(&j.status),
-                detail: j.detail.clone(),
+                detail: workspace::detail(&j.detail).into(),
                 at: fmt_bj(j.updated_at),
             })
             .collect(),

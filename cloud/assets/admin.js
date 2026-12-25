@@ -11,3 +11,11 @@ search?.addEventListener('input', () => {
   }
   if (empty) empty.hidden = visible !== 0;
 });
+
+document.querySelectorAll(".admin-bar-row").forEach(bar => {
+  bar.addEventListener("click", () => {
+    const chart = bar.closest(".admin-chart");
+    chart.querySelector("output").textContent = bar.title;
+    chart.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b === bar));
+  });
+});

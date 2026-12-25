@@ -1,38 +1,67 @@
 {% extends "base.html" %}
 {% block title %}设备 · TimerBox{% endblock %}
+{% block styles %}{% include "preferences.css" %}{% endblock %}
 {% block body %}
-<header class="top">
-  <strong>TimerBox</strong>
-  <span class="spacer"></span>
-  <nav class="nav-links" aria-label="主导航">
-    <a href="/">看板</a>
-    <a href="/devices" aria-current="page">设备</a>
-    <a href="/notify">通知</a>
-    <a href="/account">账号</a>
-    {% if is_admin %}<a href="/admin">管理</a>{% endif %}
-  </nav>
-  <span class="spacer"></span>
-  <span class="muted">{{ email }}</span>
-  <form method="post" action="/logout" class="inline">
-    <input type="hidden" name="_csrf" value="{{ csrf }}">
-    <button class="link" type="submit">退出</button>
-  </form>
-</header>
-<main>
-  <header class="page-heading">
-    <h1>设备管理</h1>
-    <p>配对桌面端、查看在线状态，并管理网页触发任务的设备。</p>
+{% include "shell.html" %}
+<main class="prefs">
+  <header class="pref-head">
+    <h1>云端</h1>
+    <a class="pref-btn primary" href="#pair" data-symbol="plus">连接设备</a>
   </header>
-  {% if !error.is_empty() %}<p class="error">{{ error }}</p>{% endif %}
-
-  <section class="panel">
-    <h2>连接一台电脑</h2>
-    <p class="muted small">在桌面端「设置 → 云端控制面」里填这个配对码。10 分钟内有效，只能用一次。</p>
+  <nav class="pref-tabs" aria-label="云端">
+    <a href="/#cloud">概览</a><a href="#devices">设备</a><a href="#commands">最近触发</a>
+  </nav>
+  {% if !error.is_empty() %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <section data-page="devices">
+    <h2>已连接的设备</h2>
+    <div class="pref-box">
+      {% if devices.is_empty() %}<p class="pref-empty">还没有设备。桌面端配对后会出现在这里。</p>{% endif %}
+      {% for d in devices %}
+      <div class="pref-line">
+        <span class="pref-icon" data-symbol="monitor"></span>
+        <div class="pref-text">
+          <strong>{{ d.name }}</strong>
+          <small>{% if d.online %}<span class="ok">在线</span>{% else %}离线{% endif %} · 最后在线 {{ d.last_seen }} · 配对时间 {{ d.created }}</small>
+        </div>
+        <form method="post" action="/devices/{{ d.id }}/revoke">
+          <input type="hidden" name="_csrf" value="{{ csrf }}">
+          <details>
+            <summary>吊销</summary>
+            <p>吊销「{{ d.name }}」后，令牌会立即失效，设备凭据与云端作业将被清理，相关任务回到本机执行。</p>
+            <button class="danger-btn" type="submit">确认吊销</button>
+          </details>
+        </form>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  <section data-page="commands" class="pref-box">
+    {% if commands.is_empty() %}<p class="pref-empty">还没有从网页触发过任务。任务列表里的「立即执行」会排在这里。</p>{% endif %}
+    {% for c in commands %}
+    <div class="pref-line">
+      <span class="pref-icon" data-symbol="play"></span>
+      <div class="pref-text"><strong>{{ c.task }}</strong> · {{ c.status }}<small>{{ c.created }} · {{ c.detail }}</small></div>
+    </div>
+    {% endfor %}
+  </section>
+  <dialog class="pref-pane" aria-labelledby="pair-title">
+    <header class="pref-head">
+      <h2 id="pair-title">连接一台电脑</h2>
+      <button type="button" data-close data-symbol="x" aria-label="关闭"></button>
+    </header>
+    <h3>推荐使用云端账号</h3>
+    <p>在电脑上打开 TimerBox → 云端中心，登录同一账号并连接此设备。同步任务后就能在网页查看。</p>
+    <h3>手动配对</h3>
+    <div class="pref-box pref-line">
+      <span class="pref-icon" data-symbol="monitor"></span>
+      <div class="pref-text"><strong>一次性配对码</strong><small>10 分钟内有效，只能用一次。</small></div>
+    </div>
+    <p>在桌面端「设置 → 云端 → 高级配置」中填写配对码。</p>
     {% if !new_code.is_empty() %}
       <div class="codebox">
         <div class="pairing-code">
           <b id="pairing-code">{{ new_code }}</b>
-          <button type="button" data-copy-pairing-code>复制配对码</button>
+          <button type="button" data-copy-pairing-code data-symbol="copy">复制配对码</button>
         </div>
         <p class="muted small">把这 8 位填进桌面端；成功后这个码作废。</p>
         <p id="pairing-copy-status" class="muted small pairing-copy-status" aria-live="polite"></p>
@@ -40,62 +69,12 @@
     {% endif %}
     <form method="post" action="/devices/pairing">
       <input type="hidden" name="_csrf" value="{{ csrf }}">
-      <button type="submit">生成配对码</button>
+      <button class="primary" type="submit">生成配对码</button>
     </form>
-  </section>
-
-  <section class="panel">
-    <h2>已连接的设备</h2>
-    {% if devices.is_empty() %}
-      <p class="muted">还没有设备。桌面端配对后会出现在这里。</p>
-    {% else %}
-      <table>
-        <thead><tr><th>设备</th><th>状态</th><th>最后在线</th><th>配对时间</th><th></th></tr></thead>
-        <tbody>
-        {% for d in devices %}
-          <tr>
-            <td>{{ d.name }}</td>
-            <td>{% if d.online %}<span class="dot ok"></span>在线{% else %}<span class="dot"></span>离线{% endif %}</td>
-            <td class="detail">{{ d.last_seen }}</td>
-            <td class="detail">{{ d.created }}</td>
-            <td>
-              <form method="post" action="/devices/{{ d.id }}/revoke">
-                <input type="hidden" name="_csrf" value="{{ csrf }}">
-                <details class="confirm-action">
-                  <summary>吊销</summary>
-                  <p>令牌会立即失效，设备凭据与云端作业将被清理，相关任务回到本机执行。</p>
-                  <button class="danger-btn" type="submit">确认吊销</button>
-                </details>
-              </form>
-            </td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-      <p class="muted small">重新连接这台电脑时，需要生成新的配对码。</p>
-    {% endif %}
-  </section>
-
-  <section class="panel">
-    <h2>最近触发</h2>
-    {% if commands.is_empty() %}
-      <p class="muted">还没有从网页触发过任务。任务列表里的「立即执行」会排在这里。</p>
-    {% else %}
-      <table>
-        <thead><tr><th>时间</th><th>任务</th><th>状态</th><th>说明</th></tr></thead>
-        <tbody>
-        {% for c in commands %}
-          <tr>
-            <td class="detail">{{ c.created }}</td>
-            <td>{{ c.task }}</td>
-            <td>{{ c.status }}</td>
-            <td class="detail">{{ c.detail }}</td>
-          </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-    {% endif %}
-  </section>
+  </dialog>
 </main>
 {% endblock %}
-{% block scripts %}<script src="/pairing-copy.js" defer></script>{% endblock %}
+{% block scripts %}
+<script src="/pairing-copy.js" defer></script>
+<script src="/assets/preferences.js" defer></script>
+{% endblock %}
