@@ -60,6 +60,15 @@ pub struct AdminTenant {
     #[serde(default)]
     pub source_label: Option<String>,
     pub created_at: i64,
+    // 旧服务没有会员字段，不能将缺失值解释为免费档或未暂停。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(default)]
+    pub current_period_end: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspended: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +110,26 @@ pub struct AdminOverview {
     pub trends: Vec<AdminDay>,
     #[serde(default)]
     pub workers: Vec<AdminWorker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_timezone: Option<String>,
+    // 与独立会员报表接口一致，聚合项在前端按服务端版本读取。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub business: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_gift: Option<serde_json::Value>,
+    #[serde(default)]
+    pub zepp_egresses: Vec<AdminZeppEgress>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminZeppEgress {
+    pub id: String,
+    pub kind: String,
+    pub summary: String,
+    pub bound_accounts: i64,
+    pub cooldown_seconds: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

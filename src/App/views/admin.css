@@ -1,0 +1,169 @@
+.shell-main .cloud-admin {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  font-variant-numeric: tabular-nums;
+  --plot: #358675;
+  --plot-danger: #da735d;
+  --plot-other: var(--accent);
+}
+[data-theme=dark] .cloud-admin { --plot: #71bba7; --plot-danger: #f69883; }
+.cloud-admin :is([role=tabpanel], .cloud-admin-section) { min-width: 0; display: grid; gap: 12px; }
+.cloud-admin [hidden] { display: none !important; }
+.cloud-admin :is(button, input, select, summary):focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
+.cloud-admin :is(.panel, .cloud-msg, .secondary-alert) { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.cloud-admin :is(.panel, .cloud-msg) { user-select: text; }
+.cloud-admin .cloud-msg { position: sticky; top: 76px; z-index: 3; }
+.shell-redesign .shell-main .cloud-admin-nav {
+  display: grid;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+  position: sticky;
+  top: 0;
+  gap: 2px;
+  padding: 4px;
+  border-color: var(--border-subtle);
+  box-shadow: var(--workspace-shade);
+  background: var(--surface-1);
+}
+.shell-redesign .shell-main .cloud-admin-nav button {
+  position: relative;
+  flex-direction: column;
+  justify-content: center;
+  padding: 8px 0 6px;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-2);
+  font-weight: 550;
+  line-height: 1.4;
+}
+.shell-redesign .cloud-admin-nav button span {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  font-size: 10px;
+  height: 15px;
+  min-width: 15px;
+  padding: 0 3px;
+}
+.shell-redesign .cloud-admin-nav button:nth-child(4) span { background: var(--danger-soft); color: var(--danger); }
+.shell-redesign .shell-main .cloud-admin-nav button[aria-selected=true] { background: var(--warn-soft); box-shadow: none; color: var(--workspace-gold); font-weight: 700; }
+.cloud-admin .cloud-admin-panel-head { align-items: center; padding: 16px; gap: 8px; }
+.cloud-admin .cloud-admin-panel-head > div:first-child { flex: 1 1 220px; }
+.cloud-admin .cloud-list h2, .admin-summary h2, .admin-summary h3 { padding: 0; margin: 0; line-height: 1.4; color: var(--text-strong); }
+.cloud-admin .cloud-list h2 { font-size: 16px; }
+.admin-summary h2 { font-size: 19px; letter-spacing: -.03em; }
+.admin-summary h3 { font-size: 14px; }
+.cloud-admin .cloud-admin-eyebrow { display: none; }
+.cloud-admin .cloud-admin-panel-head p:last-child { font-size: 12px; margin-top: 4px; line-height: 1.6; }
+.cloud-admin .cloud-admin-list-tools { align-items: center; justify-content: flex-start; gap: 8px; padding: 0 16px 14px; }
+.cloud-admin .cloud-admin-list-tools :is(input,select) { min-width: 0; max-width: 100%; height: 34px; }
+.cloud-admin .cloud-admin-list-tools :is(.cloud-admin-search, input[type=search]) { flex: 1 1 175px; min-width: 0; }
+.cloud-admin .cloud-admin-search > span { display: none; }
+.cloud-admin .cloud-admin-list-tools > span { font-size: 12px; color: var(--text-3); padding: 0; }
+.cloud-admin .cloud-admin-list-tools select { width: auto; max-width: 190px; }
+.cloud-admin .cloud-list-row { gap: 10px; padding: 12px 16px; }
+.cloud-admin :is(.cloud-list-row, .admin-order):hover { background: color-mix(in srgb, var(--accent-soft) 35%, transparent); }
+.cloud-admin .cloud-list-row > div { min-width: 0; }
+.cloud-admin .cloud-list-row progress { width: 100%; max-width: 340px; height: 7px; accent-color: var(--plot); }
+.cloud-admin .cloud-admin-form { align-items: flex-end; }
+.cloud-admin .cloud-admin-kpis { padding: 0 16px 16px; margin: 0; }
+.cloud-admin .cloud-admin-kpis article { min-width: 0; }
+.cloud-admin .cloud-list-row :is(.admin-actions,.membership-unmatched-actions), .admin-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; flex: 0 1 auto; }
+.cloud-admin .cloud-list-row .admin-actions { flex: none; }
+.cloud-admin .admin-actions .btn { padding-inline: 8px; }
+.cloud-admin .admin-user .admin-entitlement { color: var(--workspace-gold); }
+.admin-summary header, .admin-order header, .admin-billing-head, .admin-order-line, .admin-infra, .admin-plans, .admin-day {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.admin-summary .panel { padding: 16px; font-size: 13px; }
+.admin-summary small, .admin-order :is(time,small) { color: var(--text-3); font-size: 12px; font-weight: 400; }
+.admin-summary :is(button, .admin-metrics > div), .admin-switch button {
+  font: inherit;
+  text-align: left;
+  color: var(--text-2);
+  border: 0;
+  background: transparent;
+  padding: 0;
+  transition: background .16s, color .16s;
+}
+.admin-summary button, .admin-switch button, .admin-summary summary { cursor: pointer; }
+.admin-summary button:hover, .admin-switch button:hover, .shell-redesign .shell-main .cloud-admin-nav button:hover { background: var(--accent-soft); color: var(--accent-ink); }
+.admin-summary button svg { width: 14px; height: 14px; }
+.admin-metrics { display: grid; gap: 9px; grid-template-columns: repeat(auto-fit,minmax(min(22%, 165px),1fr)); }
+.admin-summary .admin-metrics > * {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--border-subtle);
+  padding: 13px;
+  background: var(--workspace-paper);
+  box-shadow: var(--workspace-shade);
+  border-radius: 13px;
+  font-size: 13px;
+}
+.admin-summary .admin-metrics button:last-child { background: var(--accent-soft); color: var(--accent-ink); }
+.admin-summary .admin-metrics button:hover { border-color: var(--accent-line); }
+.admin-metrics span { display: flex; align-items: center; justify-content: space-between; }
+.admin-metrics b { font-size: 25px; line-height: 1.3; letter-spacing: -.03em; color: var(--text-strong); overflow-wrap: anywhere; }
+.admin-pair { display: grid; gap: 12px; grid-template-columns: minmax(0, 1.6fr) minmax(234px, 1fr); }
+.admin-bars { display: flex; align-items: end; margin-block: 14px 9px; overflow-x: auto; scrollbar-width: thin; }
+.admin-bars button { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 6px; min-width: 38px; border-radius: 7px; padding: 6px 0; font-size: 11px; }
+.admin-bars button[aria-pressed=true] { background: var(--ok-soft); color: var(--ok); }
+.admin-bars button > i { display: flex; flex-direction: column; justify-content: space-between; width: 52%; max-width: 32px; background: var(--plot-other); overflow: hidden; border-radius: 5px 5px 1px 1px; }
+.admin-bars i i:first-child { background: var(--plot-danger); }
+.admin-bars i i:last-child { background: var(--plot); }
+.admin-bars time { color: var(--text-3); }
+.admin-day { font-size: 12px; padding: 9px 0; border-top: 1px solid var(--border-subtle); }
+.admin-day span:first-of-type { color: var(--ok); }
+.admin-day span:last-of-type { color: var(--danger); }
+.admin-summary .admin-queue { display: grid; align-content: stretch; padding-bottom: 9px; }
+.admin-queue h3 { margin-bottom: 7px; }
+.admin-queue > :is(button,div) { min-height: 32px; display: flex; align-items: center; justify-content: space-between; gap: 5px; border-top: 1px solid var(--border-subtle); color: var(--text-2); }
+.admin-queue button b { color: var(--workspace-gold); display: flex; align-items: center; gap: 5px; }
+.admin-infra, .admin-plans { color: var(--text-2); }
+.admin-infra b { margin-left: 6px; color: var(--text-strong); }
+.admin-rates { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.admin-rates > div { display: grid; gap: 5px; margin-block: 14px; }
+.admin-plans { justify-content: flex-start; gap: 15px; border-top: 1px solid var(--border-subtle); padding-top: 12px; }
+.admin-business details { margin-top: 12px; line-height: 2; }
+.admin-capacity p { margin: 7px 0; color: var(--text-2); }
+.admin-switch { display: flex; flex-wrap: wrap; gap: 3px; }
+.admin-switch button { display: inline-flex; align-items: center; gap: 4px; padding: 7px 10px; border-radius: 8px; font-size: 13px; font-weight: 600; }
+.admin-switch button[aria-pressed=true] { background: var(--text); color: var(--surface-1); }
+.admin-switch small { color: inherit; font-size: 11px; }
+.admin-order { padding: 14px 16px; border-top: 1px solid var(--border-subtle); }
+.admin-order header { justify-content: flex-start; }
+.admin-order code { font: 600 13px var(--font-mono); }
+.admin-order time { margin-inline-start: auto; }
+.admin-order small { display: block; margin-top: 4px; }
+.admin-order-line { margin: 10px 0; font-size: 13px; }
+.admin-order-line > div:first-child { flex: 1 1 160px; }
+.admin-order-line > div:nth-child(2) { flex: 1 1 95px; }
+@container workspace (max-width: 710px) {
+  .shell-redesign .shell-main .cloud-admin-nav button { font-size: 11px; }
+  .shell-redesign .cloud-admin-nav button span { display: none; }
+  .admin-summary .admin-metrics > * { padding: 9px; }
+  .admin-metrics small { font-size: 11px; }
+  .admin-summary .panel { padding: 12px; }
+  .cloud-admin .admin-user { flex-wrap: wrap; }
+  .cloud-admin .admin-user > div:first-child { flex-basis: 70%; }
+  .admin-switch button { padding-inline: 7px; }
+}
+@container workspace (max-width: 580px) {
+  .shell-redesign .shell-main .cloud-admin-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .shell-redesign .shell-main .cloud-admin-nav button { flex-direction: row; padding: 3px; min-height: 27px; }
+  .admin-metrics, .admin-rates { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .admin-pair { grid-template-columns: minmax(0,1fr); }
+  .cloud-admin .cloud-msg { top: 98px; }
+}
+@container workspace (min-width: 975px) {
+  .shell-redesign .shell-main .cloud-admin { grid-template-columns: 164px minmax(0,1fr); gap: 16px; }
+  .shell-redesign .shell-main .cloud-admin-nav { top: 8px; grid-template-columns: 1fr; }
+  .shell-redesign .shell-main .cloud-admin-nav button { flex-direction: row; justify-content: flex-start; gap: 8px; padding: 11px 8px; font-size: 13px; }
+  .shell-redesign .cloud-admin-nav button span { position: static; margin-left: auto; }
+  .cloud-admin .cloud-msg { top: 8px; }
+}

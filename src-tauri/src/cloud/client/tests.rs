@@ -808,6 +808,35 @@ fn admin_overview_decodes_optional_metrics_when_present() {
 }
 
 #[test]
+fn admin_overview_keeps_membership_and_egress_fields_through_desktop_ipc() {
+    let (client, _) = fake_cloud(|_| {
+        let data = json!({
+            "registration": "invite", "smtp_configured": true, "key_version": 1,
+            "tenants": [{"id": 3, "email": "demo@example.test", "is_admin": false,
+                "status": "active", "created_at": 123, "tier": "plus", "plan": "free",
+                "current_period_end": 1800000000, "suspended": false}],
+            "sites": [], "audit": [], "membership_enabled": true,
+            "usage_timezone": "Asia/Shanghai", "business": {"active_paid": 2},
+            "launch_gift": {"granted": 4},
+            "zepp_egresses": [{"id": "main", "kind": "direct", "summary": "direct",
+                "bound_accounts": 8, "cooldown_seconds": 3}]
+        });
+        (200, data.to_string())
+    });
+    let value = serde_json::to_value(client.admin_overview().unwrap()).unwrap();
+    assert_eq!(value["membership_enabled"], true);
+    assert_eq!(value["usage_timezone"], "Asia/Shanghai");
+    assert_eq!(value["business"]["active_paid"], 2);
+    assert_eq!(value["launch_gift"]["granted"], 4);
+    assert_eq!(value["zepp_egresses"][0]["cooldown_seconds"], 3);
+    let tenant = &value["tenants"][0];
+    assert_eq!(tenant["tier"], "plus");
+    assert_eq!(tenant["plan"], "free");
+    assert_eq!(tenant["current_period_end"], 1800000000);
+    assert_eq!(tenant["suspended"], false);
+}
+
+#[test]
 fn admin_actions_post_to_the_expected_paths_with_their_bodies() {
     let (client, got) = fake_cloud(|_| {
         (

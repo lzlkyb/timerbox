@@ -623,6 +623,7 @@ export interface CloudAdminOverview {
   stats?: CloudAdminStats;
   trends?: CloudAdminDay[];
   workers?: CloudAdminWorker[];
+  zepp_egresses?: { id: string; kind: string; summary: string; bound_accounts: number; cooldown_seconds: number }[];
   /** 会员开关（`settings.membership_enabled`）；旧服务端不返回。 */
   membership_enabled?: boolean;
   /** 每日执行额度的统一计量时区（`settings.usage_timezone`，默认 Asia/Shanghai） */
