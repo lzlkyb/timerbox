@@ -96,3 +96,8 @@
   .pet-body-frame { transition: none; }
   .pet-stage.is-dragging .pet-breathe { transform: none; }
 }
+
+/* 状态视频双缓冲：两槽叠放，280ms 交叉淡化；canvas 合成叠加版 MP4 的透明 */
+.pet-video-slot { position: absolute; inset: 0; display: block; transition: opacity 280ms cubic-bezier(.2,.7,.25,1); }
+.pet-video-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+@media (prefers-reduced-motion: reduce) { .pet-video-slot { transition: none; } }
