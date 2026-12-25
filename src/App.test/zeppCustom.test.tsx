@@ -153,16 +153,23 @@ describe("带步数设置新建刷步任务", () => {
     for (const p of [...host.querySelectorAll<HTMLInputElement>(".account-pick input")]) {
       await act(async () => { p.click(); });
     }
-    // 展开高级选项找到错峰输入
-    await act(async () => { host.querySelector<HTMLButtonElement>(".create-advanced")!.click(); });
+    // 选中第二个账号后直接展示错峰和各自的时点
     const stagger = input('input[aria-label="多账号错峰分钟数"]');
     await type(stagger, "15");
     await settle();
     expect(host.querySelector(".create-quota")?.textContent).toContain("2 条任务");
-    expect(host.querySelector(".create-quota")?.textContent).toContain("每天共 6 次计划执行");
+    expect(host.querySelector(".create-quota")?.textContent).toContain("每天共 6 次");
     await click("批量编辑");
     await type(input(".create-time textarea"), "08:30 23:55");
-    expect(host.querySelector(".create-quota")?.textContent).toContain("每天共 3 次计划执行");
+    expect(host.querySelector(".create-quota")?.textContent).toContain("每天共 3 次");
+    expect(host.querySelector(".create-preview")?.textContent).toContain("08:45");
+    expect(host.querySelector(".create-preview")?.textContent).toContain("跨午夜的时点会跳过");
+    await type(input(".create-time textarea"), "23:55");
+    expect(button("创建 2 条任务")?.disabled).toBe(false);
+    expect(host.querySelector(".create-quota")?.textContent).toContain("每天共 2 次");
+    expect([...host.querySelectorAll(".create-preview .create-estimate:last-child .create-slot b")]
+      .map((row) => row.textContent)).toEqual(["23:55", "23:55"]);
+    expect(host.querySelector(".create-preview")?.textContent).toContain("沿用原时间表");
     await type(input(".create-time textarea"), "08:30 12:39 22:49");
     await click("创建 2 条任务");
     await settle();
@@ -196,11 +203,9 @@ describe("带步数设置新建刷步任务", () => {
     await click("新建任务");
     const picks = [...host.querySelectorAll<HTMLInputElement>(".account-pick input")];
     await act(async () => { picks[0].click(); });
-    // 已选一个后，另一个账号不可再勾；提示升级
-    expect(picks[1].disabled).toBe(true);
+    expect(picks[1].type).toBe("radio");
     expect(host.querySelector(".create-batch-gate")?.textContent).toContain("多账号批量创建与错峰需要 Plus 或更高档位");
     // 换选账号：仍是单选，不会累加
-    await act(async () => { picks[0].click(); });
     expect(picks[1].disabled).toBe(false);
     await act(async () => { picks[1].click(); });
     expect(host.querySelectorAll(".account-pick input:checked")).toHaveLength(1);
@@ -245,6 +250,7 @@ describe("带步数设置新建刷步任务", () => {
     expect(gate.textContent).not.toContain("可到「云端中心 → 会员」升级");
     await press(create.querySelector(".create-advanced"), "更多设置");
     await type(input(".create-name input"), "待创建任务");
+    await click("返回任务");
     const upgradeButton = [...gate.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "升级会员")!;
     expect(upgradeButton).toBeDefined();
     // 守卫验证：去掉 TaskCreateModal 里 useModalFocus 的 !upgrading 暂停（改回只判 !confirmLeave），
@@ -257,7 +263,6 @@ describe("带步数设置新建刷步任务", () => {
     expect(membership).not.toBeNull();
     expect(membership.textContent).toContain("选择套餐");
     expect(create.isConnected).toBe(true);
-    expect(input(".create-name input").value).toBe("待创建任务");
     // Esc 只关最上层会员弹框：下面的新建任务弹窗不该被一起关掉，也不该弹未保存确认
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -272,6 +277,7 @@ describe("带步数设置新建刷步任务", () => {
     await settle();
     expect(host.querySelector('dialog[aria-label="会员中心"]')).toBeNull();
     expect(host.querySelector('[role="dialog"][aria-labelledby="task-create-title"]')).not.toBeNull();
+    await click("更多设置");
     expect(input(".create-name input").value).toBe("待创建任务");
   });
 
@@ -316,6 +322,7 @@ describe("带步数设置新建刷步任务", () => {
     const fixed = input('input[aria-label="固定步数"]');
     await type(fixed, "200000");
     await settle();
+    await click("返回任务");
     const submit = host.querySelector<HTMLButtonElement>('.create-actions button[type="submit"]')!;
     expect(submit.disabled).toBe(true);
     expect(host.querySelector(".create-block-reason")?.textContent).toContain("固定步数需在 1–100000 之间");

@@ -38,6 +38,7 @@ interface EditorProps {
   required?: boolean;
   /** 新建任务先展示时点，按需切换到输入框。任务详情仍直接编辑。 */
   compact?: boolean;
+  onPickingChange?: (open: boolean) => void;
 }
 
 /** 只收数字，最多两位；途中允许为空或一位，失焦时再补齐 */
@@ -49,10 +50,11 @@ function inRange(value: string, max: number) {
   return value !== "" && Number(value) <= max;
 }
 
-export function TimeEditor({ value, onInput, onChange, onCancel, required, compact }: EditorProps) {
+export function TimeEditor({ value, onInput, onChange, onCancel, required, compact, onPickingChange }: EditorProps) {
   const [hour, setHour] = useState("08");
   const [minute, setMinute] = useState("30");
   const [picking, setPicking] = useState(false);
+  const [replacing, setReplacing] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const editorRef = useRef<HTMLDivElement>(null);
   const hourRef = useRef<HTMLInputElement>(null);
@@ -76,6 +78,16 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required, compa
   const hourError = hour !== "" && !hourOk;
   const minuteError = minute !== "" && !minuteOk;
 
+  function pick(open: boolean, time: string | null = null) {
+    setReplacing(time);
+    setPicking(open);
+    onPickingChange?.(open);
+    if (time) {
+      setHour(time.slice(0, 2));
+      setMinute(time.slice(3));
+    }
+  }
+
   function update(next: string[]) {
     if (compact && !next.length) setEditing(true);
     if (onCancel) onInput(next.join(" "));
@@ -89,20 +101,25 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required, compa
 
   function addCandidate() {
     if (!candidate || exists) return;
-    update([...times, candidate].sort());
+    // 确认后才替换，取消或重复时保留原时点。
+    update([...times.filter((time) => time !== replacing), candidate].sort());
+    if (compact) {
+      pick(false);
+      setEditing(false);
+    }
   }
 
   return (
     <div className="time-picker time-editor" ref={editorRef}>
       {compact && <div className="create-line">
         <h3>执行时间</h3>
-        <button type="button" className="create-link" aria-expanded={expanded} disabled={!!problem}
-          onClick={() => { setPicking(false); setEditing(!expanded); }}>
-          {expanded ? <><Check size={14} />完成编辑</> : <><Pencil size={14} />批量编辑</>}
+        <button type="button" className="create-link" aria-expanded={expanded} disabled={!!problem && !picking}
+          onClick={() => { pick(false); setEditing(!expanded); }}>
+          {expanded ? <><Check size={14} />{picking ? "取消修改" : "完成编辑"}</> : <><Pencil size={14} />批量编辑</>}
         </button>
       </div>}
       {(!compact || expanded) && <>
-      <div className="time-input-row">
+      {(!compact || !picking) && <div className="time-input-row">
         <textarea
           rows={1}
           aria-label="执行时间"
@@ -116,12 +133,13 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required, compa
             onInput(event.target.value);
           }}
         />
-        <button type="button" className="btn btn-ghost" aria-expanded={picking} aria-controls={panelId} onClick={() => setPicking(!picking)}>
+        <button type="button" className="btn btn-ghost" disabled={compact && !!error} aria-expanded={picking} aria-controls={panelId} onClick={() => pick(!picking)}>
           <Plus size={15} aria-hidden="true" />逐个添加
         </button>
-      </div>
+      </div>}
       <p className="hint" id={hint} role={problem ? "alert" : undefined}>
-        {problem || <>可粘贴多个时间，用空格、逗号或换行分隔。{!!duplicates && `已合并 ${duplicates} 个重复时点。`}</>}
+        {compact && picking ? (replacing ? "修改 " + replacing + "，其他时点保持不变" : "选择要添加的时间") :
+          problem || <>可粘贴多个时间，用空格、逗号或换行分隔。{!!duplicates && `已合并 ${duplicates} 个重复时点。`}</>}
       </p>
       {picking && (
         <div className="time-panel" id={panelId} role="group" aria-label="逐个添加执行时间">
@@ -192,7 +210,7 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required, compa
           </div>
           <div className="time-panel-actions">
             <button type="button" className="btn btn-primary" disabled={!candidate || exists} onClick={addCandidate}>
-              {exists ? "已在列表" : "添加时间"}
+              {exists ? "已在列表" : replacing ? "更新时间" : "添加时间"}
             </button>
           </div>
         </div>
@@ -202,7 +220,8 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required, compa
         <div className="time-chips">
           {times.map((time) => (
             <span className="time-chip" key={time}>
-              {time}
+              {compact ? <button type="button" className="create-edit-time" aria-label={"修改 " + time}
+                onClick={() => { setEditing(true); pick(true, time); }}>{time}</button> : time}
               <button type="button" className="time-chip-x" aria-label={`删除 ${time}`}
                 onClick={() => update(times.filter((t) => t !== time))}>
                 <X size={13} aria-hidden="true" />
@@ -212,7 +231,7 @@ export function TimeEditor({ value, onInput, onChange, onCancel, required, compa
           {!times.length && !required && <span className="empty-inline">未设置时点，不会自动执行。</span>}
           {compact && <button type="button" className="create-add-time" onClick={() => {
             setEditing(true);
-            setPicking(true);
+            pick(true);
           }}><Plus size={15} />添加</button>}
         </div>
       )}

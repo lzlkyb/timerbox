@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { Loader2, LogIn } from "lucide-react";
+import { Loader2, LogIn, ShieldCheck } from "lucide-react";
 import { api } from "../../api";
 import type { TaskCreatePlan } from "./TaskCreateModal";
 
@@ -221,10 +221,10 @@ const XingchiLogin = forwardRef<XingchiLoginHandle, Props>(function XingchiLogin
           {target ? "重新登录并更新" : "登录星驰"}
         </button>
       )}
-      <p className="hint">
-        点登录后会弹出一个授权窗口，在窗口里用星驰账号登录一次即可，不需要填写续期令牌。
-        登录完成后会自动{target ? "更新这个账号的授权" : "保存并创建任务"}；凭据只加密保存在本机，到期会自动续期。
-      </p>
+      <div className="create-notice">
+        <ShieldCheck size={19} aria-hidden="true" />
+        <div><b>在应用授权窗口登录星驰</b><p className="hint">按提示完成人机验证。凭据加密保存在本机，到期自动续期。</p></div>
+      </div>
     </div>
   );
 });

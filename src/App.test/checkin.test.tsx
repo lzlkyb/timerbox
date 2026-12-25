@@ -9,6 +9,7 @@ import {
   calls,
   checkin,
   click,
+  chooseCreateSite,
   config,
   connection,
   emit,
@@ -275,11 +276,8 @@ describe("添加其它站点", () => {
     template: relay,
   };
 
-  function siteSelect(): HTMLSelectElement | null {
-    const field = [...host.querySelectorAll("label.field")].find(
-      (el) => el.querySelector("span")?.textContent === "签到站点",
-    );
-    return field?.querySelector("select") ?? null;
+  function siteSelect() {
+    return host.querySelector<HTMLButtonElement>(".create-web .create-selection");
   }
 
   it("填网址识别：结果摆出来；确认后保存的是后端给的草稿，并选中新站点", async () => {
@@ -428,8 +426,7 @@ describe("AgentRouter 账号密码直连", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { select.value = "agentrouter-claim"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await chooseCreateSite("agentrouter-claim");
     await type(input('input[name="alias"]'), "主账号");
     // 这三个输入框都已经不存在了：用户看得到的是账号和密码
     expect(host.querySelector('input[name="accountId"]')).toBeNull();
@@ -451,8 +448,7 @@ describe("AgentRouter 账号密码直连", () => {
     for (const [index, id] of ["42", "43"].entries()) {
       await click("新建任务");
       await click("后台自动签到");
-      const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-      await act(async () => { select.value = "agentrouter"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+      await chooseCreateSite("agentrouter");
       expect(host.textContent).toContain("不领取");
       expect(host.textContent).not.toContain("切换云端时才会上传");
       await type(input('input[name="alias"]'), "账号" + id);
@@ -472,8 +468,7 @@ describe("AgentRouter 账号密码直连", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { select.value = "agentrouter"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await chooseCreateSite("agentrouter");
     const strategy = host.querySelector<HTMLInputElement>('input[name="strategy"][value="password"]')!;
     expect(strategy).not.toBeNull();
     await act(async () => { strategy.click(); });
@@ -488,7 +483,9 @@ describe("AgentRouter 账号密码直连", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const options = [...host.querySelectorAll<HTMLOptionElement>(".checkin-form select option")].map((o) => o.value);
+    await press(host.querySelector(".create-selection"), "选择平台");
+    const options = [...host.querySelectorAll<HTMLButtonElement>(".create-options button")].map((o) => o.value);
+    expect(options).toHaveLength(7);
     expect(options).not.toContain("jianzhile");
     expect(host.textContent).not.toContain("简直了");
   });
@@ -500,9 +497,8 @@ describe("AgentRouter 账号密码直连", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { siteSelect.value = "agentrouter"; siteSelect.dispatchEvent(new Event("change", { bubbles: true })); });
-    const taskSelect = host.querySelectorAll<HTMLSelectElement>(".checkin-form select")[1];
+    await chooseCreateSite("agentrouter");
+    const taskSelect = host.querySelector<HTMLSelectElement>(".create-daily select")!;
     await act(async () => { taskSelect.value = "daily-ar"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
     const strategy = host.querySelector<HTMLInputElement>('input[name="strategy"][value="password"]')!;
     await act(async () => { strategy.click(); });
@@ -521,9 +517,8 @@ describe("AgentRouter 账号密码直连", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { siteSelect.value = "xingchi"; siteSelect.dispatchEvent(new Event("change", { bubbles: true })); });
-    const taskSelect = host.querySelectorAll<HTMLSelectElement>(".checkin-form select")[1];
+    await chooseCreateSite("xingchi");
+    const taskSelect = host.querySelector<HTMLSelectElement>(".create-daily select")!;
     await act(async () => { taskSelect.value = "daily-xc"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
     await click("重新登录并更新");
     await settle();
@@ -574,6 +569,7 @@ describe("WorkBuddy 后台签到", () => {
     await press(host.querySelector(".create-advanced"), "更多设置");
     await type(input('input[name="alias"]'), "主号");
     await type(input(".create-name input"), "早上签到");
+    await click("返回任务");
 
     await click("登录 WorkBuddy");
     await settle();
@@ -594,7 +590,7 @@ describe("WorkBuddy 后台签到", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const taskSelect = host.querySelectorAll<HTMLSelectElement>(".checkin-form select")[1];
+    const taskSelect = host.querySelector<HTMLSelectElement>(".create-daily select")!;
     await act(async () => { taskSelect.value = "wb-1"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(button("重新登录并更新")).toBeDefined();
     await click("重新登录并更新");
@@ -623,8 +619,7 @@ describe("WorkBuddy 后台签到", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { select.value = "workbuddy-ai"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await chooseCreateSite("workbuddy-ai");
     await click("登录 WorkBuddy");
     expect(argsOf("start_workbuddy_login")).toEqual({ site: "workbuddy-ai" });
     await settle();
@@ -633,8 +628,7 @@ describe("WorkBuddy 后台签到", () => {
     if (host.querySelector(".modal-overlay")) await click("取消");
     await click("新建任务");
     await click("后台自动签到");
-    const again = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { again.value = "xingchi"; again.dispatchEvent(new Event("change", { bubbles: true })); });
+    await chooseCreateSite("xingchi");
     // 星驰登录挂着人机验证：用户只点一下登录，由应用开授权窗口自己取回续期令牌，
     // 不再需要用户去开发者工具里翻 refresh_token
     expect(host.querySelector('input[name="access"]')).toBeNull();
@@ -648,8 +642,7 @@ describe("WorkBuddy 后台签到", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { select.value = "xingchi"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await chooseCreateSite("xingchi");
     // 新建时可直接调整时间，昵称和名称在更多设置里。
     expect(host.querySelector('input[name="alias"]')).toBeNull();
     expect(host.querySelector(".create-name")).toBeNull();
@@ -676,11 +669,11 @@ describe("WorkBuddy 后台签到", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { select.value = "xingchi"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await chooseCreateSite("xingchi");
     await press(host.querySelector(".create-advanced"), "高级选项");
     await type(input('input[name="alias"]'), "主号");
     await type(input(".create-name input"), "早上签到");
+    await click("返回任务");
 
     await click("登录星驰");
     await settle();
@@ -704,8 +697,7 @@ describe("WorkBuddy 后台签到", () => {
     });
     await click("新建任务");
     await click("后台自动签到");
-    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { select.value = "xingchi"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await chooseCreateSite("xingchi");
     await click("登录星驰");
     await settle();
     await settle();
@@ -721,8 +713,7 @@ describe("MiniMax Code 后台签到", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { select.value = "minimax"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await chooseCreateSite("minimax");
     // 新建时可直接调整时间，昵称和名称在更多设置里。
     expect(host.querySelector('input[name="access"]')).toBeNull();
     expect(host.querySelector('input[name="alias"]')).toBeNull();
@@ -756,8 +747,7 @@ describe("MiniMax Code 后台签到", () => {
     });
     await click("新建任务");
     await click("后台自动签到");
-    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { select.value = "minimax"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await chooseCreateSite("minimax");
     await click("登录 MiniMax Code");
     await settle();
     expect(host.textContent).toContain("ABCD12");
@@ -778,9 +768,8 @@ describe("MiniMax Code 后台签到", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { siteSelect.value = "minimax"; siteSelect.dispatchEvent(new Event("change", { bubbles: true })); });
-    const taskSelect = host.querySelectorAll<HTMLSelectElement>(".checkin-form select")[1];
+    await chooseCreateSite("minimax");
+    const taskSelect = host.querySelector<HTMLSelectElement>(".create-daily select")!;
     await act(async () => { taskSelect.value = "daily-mm"; taskSelect.dispatchEvent(new Event("change", { bubbles: true })); });
     await click("重新登录并更新");
     await settle();
@@ -802,8 +791,7 @@ describe("MiniMax Code 后台签到", () => {
     });
     await click("新建任务");
     await click("后台自动签到");
-    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => { select.value = "minimax"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await chooseCreateSite("minimax");
     await click("登录 MiniMax Code");
     await settle();
     await settle();
@@ -819,12 +807,14 @@ describe("本机签到提醒", () => {
     await mount();
     await click("新建任务");
     await click("人工签到提醒");
-    const options = [...host.querySelectorAll<HTMLOptionElement>(".checkin-form option")];
+    await press(host.querySelector(".create-selection"), "选择提醒目标");
+    const options = [...host.querySelectorAll<HTMLButtonElement>(".create-options button")];
     expect(options).toHaveLength(4);
     // 已下线的简直了 / SeekAI 不再出现在提醒目标里
     expect(options.map((o) => o.value)).not.toContain("jianzhile");
     expect(options.map((o) => o.value)).not.toContain("seekai");
-    expect(host.textContent).toContain("暂不自动领取");
+    await click("返回任务");
+    expect(host.textContent).toContain("不会自动领取");
     await click("创建提醒");
     expect(argsOf("add_manual_checkin")).toEqual({ site: "workbuddy", plan: { schedule: checkinSchedule } });
     expect(calls("start_site_bind")).toHaveLength(0);
@@ -846,11 +836,7 @@ describe("本机签到提醒", () => {
     await mount();
     await click("新建任务");
     await click("人工签到提醒");
-    const select = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => {
-      select.value = "xingchi";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await chooseCreateSite("xingchi");
     expect(host.textContent).toContain("https://xingchiapi.com");
     await click("创建提醒");
     expect(argsOf("add_manual_checkin")).toEqual({ site: "xingchi", plan: { schedule: checkinSchedule } });
@@ -900,4 +886,3 @@ it("独立签到可以单独查询，不触发任务", async () => {
   expect(calls("run_task")).toHaveLength(0);
   expect(toast()).toContain("今日尚未签到，未提交");
 });
-

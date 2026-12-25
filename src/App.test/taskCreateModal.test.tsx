@@ -7,6 +7,7 @@ import {
   button,
   calls,
   click,
+  chooseCreateSite,
   config,
   host,
   input,
@@ -60,10 +61,74 @@ describe("新建任务弹窗", () => {
     expect(argsOf("add_zepp_tasks")).toMatchObject({ plan: { schedule: { times: ["19:15"] } } });
   });
 
+  it("修改时点必须确认，自定义返回保留目标与星期，重复切换不残留面板", async () => {
+    backend.config = config({ tasks: [], accounts: [{ id: "one", user: "13900001234", password: "", enabled: true }] });
+    await mount();
+    await click("新建任务");
+    await type(input('.create-targets input[aria-label="最少步数"]'), "15000");
+    await click("22:49");
+    expect(button("创建任务")?.disabled).toBe(true);
+    await type(input('input[aria-label="小时"]'), "20");
+    await type(input('input[aria-label="分钟"]'), "30");
+    await click("更新时间");
+    await click("工作日");
+    await click("自定义");
+    expect(dialog()?.querySelector("fieldset")?.hidden).toBe(true);
+    await type(input('.zepp-fields input[aria-label="最多步数"]'), "23000");
+    await click("返回任务");
+    for (const label of ["站点签到", "后台自动签到", "人工签到提醒", "刷步"]) {
+      await click(label);
+      expect(dialog()?.querySelectorAll(".create-preview")).toHaveLength(1);
+      expect(dialog()?.querySelectorAll(".create-time")).toHaveLength(1);
+    }
+    await click("创建任务");
+    expect(argsOf("add_zepp_tasks")).toMatchObject({ plan: {
+      zepp: { min_step: 15000, max_step: 23000 },
+      schedule: { times: ["08:30", "12:39", "20:30"], weekdays: [1, 2, 3, 4, 5] },
+    } });
+  });
+
+  it("提醒切到后台携带排期，已有后台草稿不会被再次覆盖", async () => {
+    await mount();
+    await click("新建任务");
+    await click("人工签到提醒");
+    await click("工作日");
+    await click("更多设置");
+    await type(input(".create-name input"), "晚间提醒");
+    await click("15 分钟");
+    await click("返回任务");
+    await click("切换到 WorkBuddy 后台签到");
+    expect(dialog()?.querySelector(".create-preview")?.textContent).toContain("工作日");
+    await click("周末");
+    await click("人工签到提醒");
+    await click("切换到 WorkBuddy 后台签到");
+    await click("登录 WorkBuddy");
+    await settle();
+    expect(argsOf("commit_workbuddy_login")).toMatchObject({ plan: {
+      name: "晚间提醒", schedule: { weekdays: [0, 6], jitter_mins: 15 },
+    } });
+  });
+
+  it("更换授权平台清除凭据，进入更多设置再返回不会清除", async () => {
+    await mount();
+    await click("新建任务");
+    await click("后台自动签到");
+    await chooseCreateSite("agentrouter");
+    await type(input('input[name="password"]'), "example");
+    await click("更多设置");
+    await click("返回任务");
+    expect(input('input[name="password"]').value).toBe("example");
+    await chooseCreateSite("agentrouter-claim");
+    expect(input('input[name="password"]').value).toBe("");
+    expect(dialog()?.querySelector(".create-preview")?.textContent).toContain("未到账才登录领取");
+  });
+
   it("仅展开高级选项不会被当作未保存的修改", async () => {
     await mount();
     await click("新建任务");
     await act(async () => { host.querySelector<HTMLButtonElement>(".create-advanced")!.click(); });
+    await escapeKey();
+    expect(dialog()?.querySelector(".create-rules")).toBeNull();
     await escapeKey();
     expect(dialog()).toBeNull();
     expect(host.querySelector(".task-unsaved-dialog")).toBeNull();
@@ -86,7 +151,7 @@ describe("新建任务弹窗", () => {
     await click("新建任务");
     await press(host.querySelector(".create-advanced"), "更多设置");
     await type(input(".create-name input"), "未完成的任务");
-    await escapeKey();
+    await click("取消");
     expect(host.querySelector(".task-unsaved-dialog")?.textContent).toContain("尚有未保存的新任务");
     await click("继续编辑");
     expect(input(".create-name input").value).toBe("未完成的任务");
@@ -100,11 +165,7 @@ describe("新建任务弹窗", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const selects = [...host.querySelectorAll<HTMLSelectElement>(".checkin-form select")];
-    await act(async () => {
-      selects[0].value = "agentrouter";
-      selects[0].dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await chooseCreateSite("agentrouter");
     await type(input('input[name="alias"]'), "主号");
     await escapeKey();
     expect(host.querySelector(".task-unsaved-dialog")).not.toBeNull();
@@ -172,11 +233,7 @@ describe("新建任务弹窗", () => {
     await click("后台自动签到");
     // 用账号密码直连（AgentRouter）：WorkBuddy 与星驰都改走一键登录流程，
     // 这里要测的是「提交中锁住弹窗」
-    const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => {
-      siteSelect.value = "agentrouter";
-      siteSelect.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await chooseCreateSite("agentrouter");
     await type(input('input[name="alias"]'), "主号");
     await type(input('input[name="login"]'), "me@example.org");
     await type(input('input[name="password"]'), "pw-1");
@@ -206,11 +263,7 @@ describe("新建任务弹窗", () => {
     await mount();
     await click("新建任务");
     await click("后台自动签到");
-    const siteSelect = host.querySelector<HTMLSelectElement>(".checkin-form select")!;
-    await act(async () => {
-      siteSelect.value = "modelscope";
-      siteSelect.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    await chooseCreateSite("modelscope");
     expect(dialog()!.textContent).toContain("魔搭访问令牌");
     expect(dialog()!.textContent).not.toContain("星驰面板访问令牌");
     await click("去魔搭创建访问令牌");
@@ -241,6 +294,7 @@ describe("新建任务弹窗", () => {
     }
     await press(host.querySelector(".create-advanced"), "更多设置");
     await type(input(".create-name input"), "晚间刷步");
+    await click("返回任务");
     expect(button("创建 2 条任务")?.disabled).toBe(false);
     await click("创建 2 条任务");
 
@@ -291,6 +345,7 @@ describe("新建任务弹窗", () => {
     expect(form.textContent).toContain("步数写入成功但微信没收到？多半是第 2 步没做。");
     await act(async () => { form.querySelector<HTMLInputElement>('input[aria-label="注册 Zepp Life 账号"]')!.click(); });
     await act(async () => { form.querySelector<HTMLInputElement>('input[aria-label="绑定微信运动"]')!.click(); });
+    await click("返回任务");
     await click("创建任务");
     expect(localStorage.getItem("timerbox.zeppStepsAck")).toBe("1");
 

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import candidates from "../../../src-tauri/assets/sites/签到候选.json";
-import { Bell, ChevronDown, ChevronRight, CircleHelp, CircleAlert, Settings2, SlidersHorizontal, ChartNoAxesColumnIncreasing, Footprints, KeyRound, Monitor, X, CalendarCheck } from "lucide-react";
+import { Bell, ChevronDown, ChevronRight, CircleHelp, CircleAlert, Settings2, ArrowLeft, ArrowRight, Footprints, KeyRound, Monitor, X, CalendarCheck } from "lucide-react";
 import {
   KIND_LABEL,
   PASSWORD_SITES,
@@ -21,9 +21,9 @@ import type { NewCheckin } from "../meta";
 import { useModalFocus } from "../../useModalFocus";
 import BaseDialog from "../../BaseDialog";
 import type { Notify } from "../useToast";
-import CheckinForm from "./CheckinForm";
-import SiteLogo from "../../brand/SiteLogo";
-import { siteBrand } from "../../brand/sites";
+import CheckinForm, { AddCheckinSite } from "./CheckinForm";
+import { CreateSitePicker, dailyPlatforms, SiteButton } from "./CreateSitePicker";
+import { hostOf } from "../../checkin";
 import WorkbuddyLogin, { type WorkbuddyLoginHandle } from "./WorkbuddyLogin";
 import XingchiLogin, { type XingchiLoginHandle } from "./XingchiLogin";
 import MinimaxLogin, { type MinimaxLoginHandle } from "./MinimaxLogin";
@@ -33,10 +33,10 @@ import { TimeEditor } from "../../TimePicker";
 import TaskSchedulePreview from "./TaskSchedulePreview";
 import { parseTimes } from "../../timeEditor";
 import RandomDelay from "../../RandomDelay";
-import { defaultStepSettings, formatRange, stepModeLabel, stepSettingsOf, type StepSettings } from "../../zeppPlan";
-import { STEP_PRESETS, matchPreset, staggerTimes, stepErrors } from "../../zeppPresets";
+import { defaultStepSettings, formatRange, MAX_STEP_LIMIT, STEP_MODES, stepModeLabel, type StepMode, type StepSettings } from "../../zeppPlan";
+import { STEP_PRESETS, matchPreset, staggerTimes, stepErrors, stepWarnings } from "../../zeppPresets";
 import NumberField from "../../NumberField";
-import ZeppFields from "../../TaskCard/ZeppFields";
+import ZeppFields, { stepModePatch } from "../../TaskCard/ZeppFields";
 import WeekdayPicker from "../../WeekdayPicker";
 import "./TaskCreateModal.css";
 
@@ -87,7 +87,7 @@ function statusHint(t: SiteTemplate): string | null {
       return `「${t.label}」有一段时间没有成功记录，站点可能已经改版。`;
     case "pending":
       return t.id === "agentrouter.daily-login"
-        ? `「${t.label}」的签到方式待验证。绑定后按计划自动重登并核对到账流水。`
+        ? `「${t.label}」的签到方式待验证。请在绑定后核对实际到账流水。`
         : `「${t.label}」的签到方式待验证。先在任务卡单独执行，重启 TimerBox 后在另一天再执行一次。`;
     default:
       return null;
@@ -106,10 +106,14 @@ function initialDraft(kind: TaskKind) {
   };
 }
 
-// 等展开内容完成布局再滚动，否则短表单还没有可滚动的距离。
-function reveal(button: HTMLElement) {
-  requestAnimationFrame(() => button.scrollIntoView?.({ block: "start" }));
-}
+const subtitles = {
+  "zepp-step": "同步 Zepp Life 步数",
+  "site-checkin": "用浏览器绑定站点",
+  "daily-checkin": "授权平台定时处理",
+  "manual-checkin": "到点提醒，自己签到",
+};
+const titles = { custom: "自定义步数", guide: "刷步前准备", more: "更多设置", daily: "选择签到平台", manual: "选择提醒目标", site: "选择签到站点", add: "添加其它站点" };
+type Page = keyof typeof titles;
 
 function stepTarget(s: StepSettings) {
   switch (s.step_mode) {
@@ -129,12 +133,13 @@ export default function TaskCreateModal({
 }: Props) {
   const [kind, setKind] = useState<TaskKind>(newCheckin ? "site-checkin" : preset?.kind ?? "zepp-step");
   const [drafts, setDrafts] = useState<Partial<Record<TaskKind, ReturnType<typeof initialDraft>>>>({});
-  const [advanced, setAdvanced] = useState(false);
-  const [custom, setCustom] = useState(false);
+  const [page, setPage] = useState<Page | null>(null);
+  const [preview, setPreview] = useState(false);
+  const [picking, setPicking] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [manualSite, setManualSite] = useState(candidates[0].id);
   const [dailySite, setDailySite] = useState<DailySite>(preset?.dailySite ?? "workbuddy");
-  const [showDailySitePicker, setShowDailySitePicker] = useState(!preset?.dailySite);
+  const [platformName, method] = dailyPlatforms[dailySite];
   const claim = dailySite === "agentrouter-claim";
   const agent = claim || dailySite === "agentrouter";
   // 这几家的登录接口没开人机验证，用户只填账号密码就够了，不用去找访问令牌
@@ -162,11 +167,9 @@ export default function TaskCreateModal({
   const [picked, setPicked] = useState<string[]>(() =>
     enabledZepp.length === 1 ? [enabledZepp[0].id] : [],
   );
-  const [zeppGuide, setZeppGuide] = useState(false);
   const [firstSetup] = useState(() => !zeppStepsAcked());
   const [zeppChecks, setZeppChecks] = useState<ZeppChecks>([false, false]);
   // 多账号批量创建与错峰是 Plus 及以上权益（方案 §3.2）：不允许时同时只能勾一个账号
-  const batchBlocked = !batchCreate && picked.length >= 1;
   function togglePicked(id: string) {
     setPicked((prev) => {
       if (prev.includes(id)) return prev.filter((x) => x !== id);
@@ -178,15 +181,17 @@ export default function TaskCreateModal({
     });
   }
   // 新建刷步任务的步数设置：一次带参，保存时写进每个账号拆出的任务
-  const [step, setStep] = useState<StepSettings>(() => defaultStepSettings());
-  const currentStep = stepSettingsOf(step as unknown as Record<string, unknown>);
+  const [currentStep, setStep] = useState(defaultStepSettings);
+  function updateStep(patch: Partial<StepSettings>) {
+    setStep((prev) => ({ ...prev, ...patch }));
+  }
 
   const [confirmLeave, setConfirmLeave] = useState(false);
-  const [, setFormRevision] = useState(0);
-  // Only credentials are uncontrolled. Expanding advanced options must not count as editing.
+  const [siteDraft, setSiteDraft] = useState<NewCheckin | null>(null);
+  // 密码和令牌只记录是否填写，切换设置子页不应触发离开确认。
   const formSignature = () => JSON.stringify(Array.from(cardRef.current?.querySelectorAll<HTMLInputElement>('input[name="login"], input[name="password"], input[name="access"], input[name="accountId"]') ?? [])
     .map((field) => [field.name, field.type === "password" ? field.value.length > 0 : field.value]));
-  const signature = () => JSON.stringify({ kind, drafts: Object.keys(KIND_LABEL).map((key) => drafts[key as TaskKind] ?? initialDraft(key as TaskKind)), manualSite, dailySite, strategy, target, alias, picked, newCheckin, step: kind === "zepp-step" ? step : null, fields: formSignature() });
+  const signature = () => JSON.stringify({ kind, drafts: Object.keys(KIND_LABEL).map((key) => drafts[key as TaskKind] ?? initialDraft(key as TaskKind)), manualSite, dailySite, strategy, target, alias, picked, newCheckin, currentStep, fields: formSignature() });
   const initialState = useRef<string | null>(null);
   useLayoutEffect(() => { initialState.current = signature(); }, []);
   const isDirty = () => initialState.current !== null && signature() !== initialState.current;
@@ -195,7 +200,19 @@ export default function TaskCreateModal({
     if (isDirty()) setConfirmLeave(true);
     else onClose();
   }
-  useModalFocus(cardRef, requestClose, busy, !confirmLeave && !upgrading);
+  function navigate(next: Page | null) {
+    setPage(next);
+    setPreview(false);
+    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+  }
+  useLayoutEffect(() => {
+    if (page) bodyRef.current?.querySelector<HTMLButtonElement>(".create-back")?.focus();
+  }, [page]);
+  useModalFocus(cardRef, () => {
+    if (preview) setPreview(false);
+    else if (page) navigate(null);
+    else requestClose();
+  }, busy, !confirmLeave && !upgrading);
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => {
       if (!isDirty()) return;
@@ -221,24 +238,48 @@ export default function TaskCreateModal({
   const creating = !binding && !current;
   const zepp = kind === "zepp-step";
   const presetId = zepp ? matchPreset(currentStep) : null;
-  const stepPreset = STEP_PRESETS.find((item) => item.id === presetId);
+  const template = templates.find((item) => item.id === newCheckin?.template);
+  const reminder = kind === "manual-checkin";
+  const automatic = kind === "daily-checkin";
   // 跨午夜的错峰时点会被跳过，次数按实际生成的各账号时间表统计。
-  const runs = zepp ? picked.reduce((sum, _, i) => sum + staggerTimes(times, i, currentStep.stagger_mins).length, 0) : 0;
+  const plans = zepp ? picked.map((id, i) => ({
+    id, user: maskUser(enabledZepp.find((account) => account.id === id)?.user ?? ""),
+    times: staggerTimes(times, i, currentStep.stagger_mins),
+  })) : [];
+  const runs = plans.reduce((sum, plan) => sum + plan.times.length, 0);
   const loginSite = workbuddy || xingchi || minimax;
   const compactLogin = kind === "daily-checkin" && loginSite && creating;
-  const stepProblem = kind === "zepp-step" ? stepErrors(currentStep)[0] ?? null : null;
-  const blocked = busy || wbBusy || current?.cloud || (creating && !times.length) ||
-    (kind === "zepp-step" && picked.length === 0) ||
-    (kind === "zepp-step" && stepProblem !== null) ||
-    (kind === "site-checkin" && !templates.some((t) => t.id === newCheckin?.template && t.methods.length));
-  /** 主按钮为什么点不了：直接写在按钮旁边，用户不用猜 */
+  const stepProblem = zepp ? stepErrors(currentStep)[0] : undefined;
   const blockedReason = busy || wbBusy ? null
     : zepp && !enabledZepp.length ? "请先添加并启用 Zepp Life 账号"
-    : zepp && picked.length === 0 ? "请至少选择一个执行账号"
+    : zepp && !picked.length ? "请至少选择一个执行账号"
     : stepProblem ? stepProblem
-    : kind === "site-checkin" && !templates.some((t) => t.id === newCheckin?.template && t.methods.length) ? "当前没有可用的签到模板"
+    : zepp && picked.length > 1 && currentStep.stagger_mins > 15 ? "错峰不能超过 15 分钟"
+    : kind === "site-checkin" && !template?.methods.length ? "当前没有可用的签到模板"
+    : current?.cloud ? "请先切回本机再更新授权"
+    : automatic && current?.kind !== "daily-checkin" && !compactLogin && !alias.trim() ? "请填写账号昵称"
     : creating && !times.length ? "请填写有效的执行时间"
+    : creating && picking ? "请先确认或取消时间修改"
     : null;
+  const blocked = busy || wbBusy || !!blockedReason;
+
+  function changePlatform(next: DailySite) {
+    if (next !== dailySite) {
+      setDailySite(next);
+      setTarget("");
+      setAlias("");
+      setStrategy("token");
+    }
+    navigate(null);
+  }
+
+  function switchReminder() {
+    if (manualSite !== "workbuddy" && manualSite !== "xingchi") return;
+    // 在新建过程中切换时，避免覆盖用户已经填写的后台计划。
+    if (!drafts["daily-checkin"]) setDrafts({ ...drafts, "daily-checkin": draft });
+    choose("daily-checkin");
+    changePlatform(manualSite);
+  }
 
   function choose(next: TaskKind) {
     if (next === kind) return;
@@ -249,18 +290,25 @@ export default function TaskCreateModal({
         return;
       }
       const first = templates[0];
-      onNewCheckin({ template: first.id, method: first.methods[0]?.id ?? "" });
-    } else onNewCheckin(null);
-    setAdvanced(false);
-    setCustom(false);
-    setZeppGuide(false);
-    if (bodyRef.current) bodyRef.current.scrollTop = 0;
+      const saved = siteDraft && templates.find((item) => item.id === siteDraft.template);
+      onNewCheckin(saved?.methods.some((method) => method.id === siteDraft?.method)
+        ? siteDraft : { template: first.id, method: first.methods[0]?.id ?? "" });
+    } else {
+      if (newCheckin) setSiteDraft(newCheckin);
+      onNewCheckin(null);
+    }
+    navigate(null);
+    setPicking(false);
+    setAlias("");
+    setStrategy("token");
     setKind(next);
     setTarget("");
   }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (page) { navigate(null); return; }
+    setPreview(false);
     if (blocked) return;
     // 一键登录平台的授权由登录面板完成：底部主按钮就是登录入口，点了直接打开登录流程并等待结果。
     if (kind === "daily-checkin" && loginSite) {
@@ -327,12 +375,12 @@ export default function TaskCreateModal({
     "zepp-step": picked.length > 1 ? `创建 ${picked.length} 条任务` : "创建任务",
     "manual-checkin": "创建提醒",
     "site-checkin": binding ? "绑定账号" : "绑定账号并创建",
-    "daily-checkin": workbuddy
-      ? wbBusy ? "正在登录…" : current ? "重新登录并更新" : "登录 WorkBuddy"
+    "daily-checkin": wbBusy ? "正在登录…" : current?.kind === "manual-checkin" && loginSite ? "授权并升级提醒" : workbuddy
+      ? current ? "重新登录并更新" : "登录 WorkBuddy"
       : xingchi
-        ? wbBusy ? "正在登录…" : current ? "重新登录并更新" : "登录星驰"
+        ? current ? "重新登录并更新" : "登录星驰"
         : minimax
-          ? wbBusy ? "正在登录…" : current ? "重新登录并更新" : "登录 MiniMax Code"
+          ? current ? "重新登录并更新" : "登录 MiniMax Code"
           : current?.kind === "manual-checkin" ? "验证并升级提醒" : current ? "验证并更新授权" : "验证并创建任务",
   }[kind];
 
@@ -340,7 +388,7 @@ export default function TaskCreateModal({
   return createPortal(
     <>
     <div className="modal-overlay create-overlay" onClick={requestClose}>
-      <div className={creating ? "modal-card create-card" : "modal-card create-card is-binding"} ref={cardRef} role="dialog" aria-modal="true"
+      <div className={!binding ? "modal-card create-card" : "modal-card create-card is-binding"} ref={cardRef} role="dialog" aria-modal="true"
         aria-labelledby="task-create-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
         <div className="modal-head">
           <h2 id="task-create-title">{binding ? "绑定站点账号" : "新建任务"}</h2>
@@ -349,30 +397,76 @@ export default function TaskCreateModal({
             <X size={18} aria-hidden="true" />
           </button>
         </div>
-        <form ref={checkinForm} className={binding ? "create-form checkin-form" : "create-form"} onSubmit={submit} onChangeCapture={() => setFormRevision((revision) => revision + 1)}>
+        <form ref={checkinForm} className={binding ? "create-form checkin-form" : "create-form"} onSubmit={submit}
+          onInvalidCapture={(event) => {
+            // 窄窗下原生校验无法聚焦隐藏的必填项，先切回编辑页。
+            if (!preview) return;
+            event.preventDefault();
+            const field = event.target as HTMLInputElement;
+            setPreview(false);
+            requestAnimationFrame(() => field.form?.reportValidity());
+          }}>
           {!binding && (
             <div className="create-types" role="group" aria-label="任务类型">
               {(Object.keys(KIND_LABEL) as TaskKind[]).map((key) => {
                 const Icon = icons[key];
                 return (
-                  <button key={key} type="button" disabled={busy} aria-pressed={kind === key} onClick={() => choose(key)}>
-                    <Icon size={17} aria-hidden="true" />{KIND_LABEL[key]}
+                  <button key={key} type="button" disabled={busy || wbBusy} aria-label={KIND_LABEL[key]} aria-pressed={kind === key} onClick={() => choose(key)}>
+                    <Icon size={19} aria-hidden="true" /><span>{KIND_LABEL[key]}<small>{subtitles[key]}</small></span>
                   </button>
                 );
               })}
             </div>
           )}
-          <div className="create-layout">
+          <div className={preview ? "create-layout show-preview" : "create-layout"}>
           <div className="modal-body" ref={bodyRef}>
-            <fieldset disabled={busy}>
+            {page && <>
+              <div className="create-subhead">
+                <button type="button" className="create-link create-back" onClick={() => navigate(null)}><ArrowLeft size={16} />返回</button>
+                <h3>{titles[page]}</h3>
+              </div>
+              {page === "guide" && <>
+                <ZeppSteps checks={zeppChecks} onCheck={setZeppChecks} compact />
+                <p className="hint">步数写入成功但微信没收到？多半是第 2 步没做。</p>
+              </>}
+              {page === "custom" && <ZeppFields spec={{ ...currentStep, kind: "zepp-step", account_id: "" }}
+                schedule={schedule} onChange={(patch) => updateStep(patch as Partial<StepSettings>)} onCommit={() => {}} />}
+              {page === "more" && <div className="create-rules">
+                {compactLogin && <label className="field"><span>账号昵称</span>
+                  <input name="alias" placeholder="默认跟随账号，可留空" maxLength={24} value={alias} onChange={(event) => setAlias(event.target.value)} />
+                </label>}
+                <label className="field create-name"><span>任务名称</span>
+                  <input maxLength={100} value={draft.name} placeholder="留空自动命名" onChange={(event) => edit({ name: event.target.value })} />
+                </label>
+                <div className="field"><span>随机延迟</span>
+                  <RandomDelay value={draft.jitter} onChange={(jitter) => edit({ jitter })} />
+                </div>
+              </div>}
+              {page === "daily" && <CreateSitePicker current={dailySite}
+                options={Object.entries(dailyPlatforms).map(([id, [label, note]]) => ({ id, label, note }))}
+                onSelect={(id) => changePlatform(id as DailySite)} />}
+              {page === "manual" && <CreateSitePicker current={manualSite}
+                options={candidates.map(({ id, label, origin }) => ({ id, label, note: hostOf(origin) }))}
+                onSelect={(id) => { setManualSite(id); navigate(null); }} />}
+              {page === "site" && <CreateSitePicker current={template?.id ?? ""}
+                options={templates.map(({ id, label, origin }) => ({ id, label, note: hostOf(origin) }))}
+                onSelect={(id) => {
+                  const next = templates.find((item) => item.id === id);
+                  if (next && id !== template?.id) onNewCheckin({ template: id, method: next.methods[0]?.id ?? "" });
+                  navigate(null);
+                }} />}
+              {page === "add" && <AddCheckinSite onTemplates={onTemplates} notify={onNotify}
+                onChange={(value) => { onNewCheckin(value); navigate(null); }} />}
+            </>}
+            {/* 保持授权输入挂载，返回时无需重填。禁用隐藏字段，避免原生表单校验拦截子页。 */}
+            <fieldset disabled={busy || !!page} hidden={!!page}>
               {kind === "zepp-step" && (enabledZepp.length === 0 ? (
                 <p className="hint">还没有启用的 Zepp Life 账号。请先到「账号」页添加并启用账号，再回来创建刷步任务。</p>
               ) : (
                 <section className="create-accounts">
                   <div className="create-line">
                     <h3>执行账号{enabledZepp.length > 1 && <small>{batchCreate ? "可多选" : "单选"}</small>}</h3>
-                    <button type="button" className="create-link zepp-guide-toggle" aria-expanded={zeppGuide}
-                      onClick={() => setZeppGuide(!zeppGuide)}>
+                    <button type="button" className="create-link zepp-guide-toggle" onClick={() => navigate("guide")}>
                       <CircleHelp size={14} aria-hidden="true" />{firstSetup ? "首次刷步前准备" : "刷步前准备"}
                     </button>
                   </div>
@@ -380,9 +474,9 @@ export default function TaskCreateModal({
                     {enabledZepp.map((account) => (
                       <label key={account.id} className="account-pick">
                         <input
-                          type="checkbox"
+                          type={batchCreate ? "checkbox" : "radio"}
+                          name="zepp-account"
                           checked={picked.includes(account.id)}
-                          disabled={batchBlocked && !picked.includes(account.id)}
                           onChange={() => togglePicked(account.id)}
                         />
                         <span>{maskUser(account.user)}</span>
@@ -397,34 +491,21 @@ export default function TaskCreateModal({
                       )}
                     </p>
                   )}
-                  {zeppGuide && <>
-                    <ZeppSteps checks={zeppChecks} onCheck={setZeppChecks} compact />
-                    <p className="hint">步数写入成功但微信没收到？多半是第 2 步没做。</p>
-                  </>}
+                  {picked.length > 1 && <label className="create-stagger">账号间错峰
+                    <NumberField label="多账号错峰分钟数" unit="分钟" min={0} max={15} value={currentStep.stagger_mins}
+                      onChange={(stagger_mins) => updateStep({ stagger_mins })} />
+                  </label>}
                 </section>
               ))}
-              {kind === "daily-checkin" && <div className="checkin-form">
-                <div className="field create-platform"><span>签到平台</span>
-                  {showDailySitePicker ? <span className="site-select">
-                    {siteBrand(dailySite) && <SiteLogo brand={siteBrand(dailySite)!} size="sm" />}
-                    <select value={dailySite} onChange={(e) => { setDailySite(e.target.value as DailySite); setTarget(""); }}>
-                      <option value="workbuddy">WorkBuddy</option>
-                      <option value="workbuddy-ai">WorkBuddy 国际版</option>
-                      <option value="xingchi">星驰 API</option>
-                      <option value="minimax">MiniMax Code</option>
-                      <option value="modelscope">魔搭 ModelScope</option>
-                      <option value="agentrouter-claim">AgentRouter · 自动领取</option>
-                      <option value="agentrouter">AgentRouter · 只核验到账</option>
-                    </select>
-                  </span> : <div className="site-select">
-                    {siteBrand(dailySite) && <SiteLogo brand={siteBrand(dailySite)!} size="sm" />}
-                    <strong>{({ workbuddy: "WorkBuddy", "workbuddy-ai": "WorkBuddy 国际版", xingchi: "星驰 API", minimax: "MiniMax Code", modelscope: "魔搭 ModelScope", "agentrouter-claim": "AgentRouter · 自动领取", agentrouter: "AgentRouter · 只核验" } satisfies Record<DailySite, string>)[dailySite]}</strong>
-                    <button type="button" className="secondary-link" onClick={() => setShowDailySitePicker(true)}>更换平台</button>
-                  </div>}
+              {automatic && <div className="checkin-form create-daily" key={dailySite}>
+                <div className="create-line">
+                  <h3>签到平台</h3>
+                  {preset?.dailySite && <button type="button" className="create-link" disabled={wbBusy} onClick={() => navigate("daily")}>更换平台</button>}
                 </div>
-                {(dailyTasks.length > 0 || !compactLogin) && (
+                <SiteButton site={{ id: dailySite, label: platformName, note: method }} disabled={wbBusy} onOpen={() => navigate("daily")} />
+                {(dailyTasks.length > 0) && (
                   <label className="field"><span>账号任务</span>
-                    <select value={current?.id ?? ""} onChange={(e) => setTarget(e.target.value)}>
+                    <select disabled={wbBusy} value={current?.id ?? ""} onChange={(e) => { setTarget(e.target.value); setPicking(false); setAlias(""); setStrategy("token"); }}>
                       <option value="">添加新账号</option>
                       {dailyTasks.map((t) => <option key={t.id} value={t.id}>{t.name} · {t.kind === "manual-checkin" ? "升级提醒" : "更新授权"}</option>)}
                     </select>
@@ -460,13 +541,15 @@ export default function TaskCreateModal({
                   /> : passwordSite ? <>
                     {/* 账号密码直连：这几家的登录接口没有开人机验证，
                         后端登录一次就能换到长期凭据，用户不必去找「访问令牌」 */}
-                    <label className="field"><span>站点账号</span>
-                      <input key={dailySite + target} name="login" required autoComplete="username" maxLength={128}
-                        placeholder="邮箱或用户名" />
-                    </label>
-                    <label className="field"><span>站点密码</span>
-                      <input key={"pw" + target} name="password" type="password" required autoComplete="current-password" maxLength={512} />
-                    </label>
+                    <div className="create-credentials">
+                      <label className="field"><span>站点账号</span>
+                        <input key={dailySite + target} name="login" required autoComplete="username" maxLength={128}
+                          placeholder="邮箱或用户名" />
+                      </label>
+                      <label className="field"><span>站点密码</span>
+                        <input key={"pw" + target} name="password" type="password" required autoComplete="current-password" maxLength={512} />
+                      </label>
+                    </div>
                     <div className="field">
                       <span>授权方式</span>
                       <div className="choice-cards" role="radiogroup" aria-label="授权方式">
@@ -483,9 +566,8 @@ export default function TaskCreateModal({
                       </div>
                     </div>
                     <p className="hint">{strategy === "token"
-                      ? "登录一次换一个可吊销的长期令牌，密码用完即弃，本机和云端都不保存密码。"
-                      : "账号密码会加密保存在本机（云端执行时加密存储），每次执行前登录一次。适合站点不提供长期令牌的情况。"}
-                      {claim ? "领取时会核对流水，未到账才自动登录。" : "只读取余额与今日签到流水，不领取。"}</p>
+                      ? "仅登录时使用密码，换取可吊销的长期令牌。"
+                      : "账号密码加密保存，每次执行前登录。"}</p>
                   </> : xingchi ? <XingchiLogin
                     ref={xcRef}
                     showTrigger={false}
@@ -537,119 +619,92 @@ export default function TaskCreateModal({
                   </>}
                 </>}
               </div>}
-              {kind === "manual-checkin" && <div className="checkin-form">
-                <label className="field create-platform"><span>提醒目标</span>
-                  <span className="site-select">
-                    {siteBrand(manualSite) && <SiteLogo brand={siteBrand(manualSite)!} size="sm" />}
-                    <select value={manualSite} onChange={(event) => setManualSite(event.target.value)}>
-                      {candidates.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-                    </select>
-                  </span>
-                </label>
-                <p className="hint">{selected.origin} · 需自行签到并确认，暂不自动领取。{selected.note}</p>
+              {reminder && <div className="checkin-form create-manual">
+                <h3>提醒目标</h3>
+                <SiteButton site={{ id: manualSite, label: selected.label, note: selected.origin }} onOpen={() => navigate("manual")} />
+                <div className="create-notice"><Bell size={18} /><div><b>到点通知你，自行完成签到</b><p className="hint">无需授权账号或填写密码。</p></div></div>
+                {manualSite === "workbuddy" || manualSite === "xingchi" ? (
+                  <button type="button" className="create-link" onClick={switchReminder}>切换到 {selected.label} 后台签到<ArrowRight size={15} /></button>
+                ) : <p className="hint">{selected.note}</p>}
               </div>}
               {newCheckin && (
                 <CheckinForm templates={templates} value={newCheckin} onChange={onNewCheckin}
-                  onTemplates={onTemplates} hint={statusHint} notify={onNotify} />
+                  onOpen={navigate} onTemplates={onTemplates} hint={statusHint} notify={onNotify} />
               )}
               {zepp && enabledZepp.length > 0 && (
                 <section className="create-zepp">
                   <div className="create-line">
                     <h3>步数目标</h3>
-                    <button type="button" className="create-link" aria-expanded={custom}
-                      onClick={(event) => {
-                        setCustom(!custom);
-                        if (!custom) reveal(event.currentTarget);
+                    <label className="create-preset">套用预设<ChevronDown size={14} />
+                      <select aria-label="步数预设" value={presetId ?? "custom"} onChange={(event) => {
+                        const choice = STEP_PRESETS.find((item) => item.id === event.target.value);
+                        setStep(choice ? { ...currentStep, ...choice.patch } : defaultStepSettings());
                       }}>
-                      <SlidersHorizontal size={14} aria-hidden="true" />{custom ? "收起参数" : "自定义"}
-                    </button>
+                        <option value="custom" disabled>选择步数方案</option>
+                        {STEP_PRESETS.map((item) => <option key={item.id} value={item.id}>{item.label} · {item.desc}</option>)}
+                        <option value="default">恢复默认步数设置</option>
+                      </select>
+                    </label>
+                    <button type="button" className="create-link" onClick={() => navigate("custom")}><Settings2 size={14} />自定义</button>
                   </div>
-                  <label className="create-target">
-                    <ChartNoAxesColumnIncreasing size={20} aria-hidden="true" />
-                    <b>{stepPreset?.label ?? stepModeLabel(currentStep.step_mode)}</b>
-                    <span>{stepTarget(currentStep)}</span><ChevronDown size={16} aria-hidden="true" />
-                    <select aria-label="步数预设" value={presetId ?? "custom"} onChange={(event) => {
-                      const choice = STEP_PRESETS.find((item) => item.id === event.target.value);
-                      setStep(choice ? { ...currentStep, ...choice.patch } : defaultStepSettings());
+                  <div className="create-targets">
+                    <select aria-label="目标方式" value={currentStep.step_mode} onChange={(event) => {
+                      const mode = event.target.value as StepMode;
+                      updateStep(stepModePatch(currentStep, mode));
+                      if (mode === "segments" || mode === "incremental") navigate("custom");
                     }}>
-                      {!stepPreset && <option value="custom" disabled>{stepModeLabel(currentStep.step_mode)} · {stepTarget(currentStep)}</option>}
-                      <option value="default">恢复默认步数设置</option>
-                      {STEP_PRESETS.map((item) => <option key={item.id} value={item.id}>{item.label} · {item.desc}</option>)}
+                      {STEP_MODES.map((mode) => <option key={mode} value={mode}>{stepModeLabel(mode)}</option>)}
                     </select>
-                  </label>
-                  {custom && <ZeppFields
-                    spec={{ ...currentStep, kind: "zepp-step", account_id: "" }}
-                    schedule={schedule}
-                    onChange={(patch) => setStep((prev) => ({ ...prev, ...(patch as Partial<StepSettings>) }))}
-                    onCommit={() => {}}
-                  />}
+                    {currentStep.step_mode === "range" ? <>
+                      <NumberField label="最少步数" unit="步" max={MAX_STEP_LIMIT} value={currentStep.min_step} onChange={(min_step) => updateStep({ min_step })} />
+                      至
+                      <NumberField label="最多步数" unit="步" max={MAX_STEP_LIMIT} value={currentStep.max_step} onChange={(max_step) => updateStep({ max_step })} />
+                    </> : currentStep.step_mode === "fixed" ? (
+                      <NumberField label="固定步数" unit="步" min={1} max={MAX_STEP_LIMIT} value={currentStep.fixed_step} onChange={(fixed_step) => updateStep({ fixed_step })} />
+                    ) : <button type="button" className="create-link" onClick={() => navigate("custom")}>{stepTarget(currentStep)}<ChevronRight size={14} /></button>}
+                  </div>
+                  <p className="hint">
+                    {currentStep.step_mode === "range" && currentStep.ramp_floor_pct < 100 ? "按时刻折算，" + currentStep.ramp_end + " 起使用完整区间。"
+                      : currentStep.step_mode === "incremental" ? "按当天已有步数计算追加量。" : "每次显示当天目标总步数。"}
+                    {currentStep.keep_higher && currentStep.verify && currentStep.step_mode !== "incremental" && " 已开启只增不减。"}
+                  </p>
+                  {stepWarnings(currentStep).map((warning) => <p key={warning} className="hint">{warning}</p>)}
                 </section>
               )}
-              {creating && <>
-                <section className="create-time">
-                  <TimeEditor key={kind} compact required value={draft.text} onInput={(text) => edit({ text })}
-                    onChange={(values) => edit({ text: values.join(" ") })} />
-                </section>
-                <section className="create-extras">
-                  <button className="create-advanced" type="button" aria-expanded={advanced} onClick={(event) => {
-                    setAdvanced(!advanced);
-                    if (!advanced) reveal(event.currentTarget);
-                  }}>
-                    <Settings2 size={17} aria-hidden="true" />更多设置
-                    <small>{compactLogin && "账号昵称、"}{draft.name.trim() || "任务名称"}、重复星期、随机延迟{zepp && picked.length > 1 && "、错峰"}</small>
-                    {advanced ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
-                  </button>
-                  {advanced && <div className="create-rules">
-                    {compactLogin && <label className="field"><span>账号昵称</span>
-                      <input key={dailySite + target} name="alias" placeholder="默认跟随账号，可留空" maxLength={24}
-                        value={alias} onChange={(event) => setAlias(event.target.value)} />
-                    </label>}
-                    <label className="field create-name"><span>任务名称</span>
-                      <input maxLength={100} value={draft.name} placeholder="留空自动命名" onChange={(event) => edit({ name: event.target.value })} />
-                    </label>
-                    <div className="field"><span>重复星期</span>
-                      <WeekdayPicker value={draft.weekdays} onChange={(weekdays) => edit({ weekdays })} />
-                    </div>
-                    <div className="field"><span>随机延迟</span>
-                      <RandomDelay value={draft.jitter} onChange={(jitter) => edit({ jitter })} />
-                    </div>
-                    {kind === "zepp-step" && picked.length > 1 && (
-                      <div className="field">
-                        <span>多账号错峰（每个账号顺延的分钟数，0 = 同时）</span>
-                        <NumberField
-                          label="多账号错峰分钟数" unit="分钟" min={0} max={15}
-                          value={currentStep.stagger_mins}
-                          onChange={(stagger_mins) => setStep((prev) => ({ ...prev, stagger_mins }))}
-                        />
-                        {picked.slice(0, 3).map((id, i) => (
-                          <p className="hint" key={id}>
-                            {maskUser(enabledZepp.find((account) => account.id === id)?.user ?? "")} · {staggerTimes(times, i, currentStep.stagger_mins).join(" / ") || "—"}
-                          </p>
-                        ))}
-                      </div>
-                    )}
-                  </div>}
-                </section>
-              </>}
+              {creating && <section className="create-time" inert={wbBusy}>
+                <TimeEditor key={kind} compact required value={draft.text} onInput={(text) => edit({ text })}
+                  onPickingChange={setPicking} onChange={(values) => edit({ text: values.join(" ") })} />
+                <div className="create-repeat"><span>重复</span>
+                  <WeekdayPicker value={draft.weekdays} onChange={(weekdays) => edit({ weekdays })} />
+                </div>
+              </section>}
             </fieldset>
           </div>
-          {creating && <TaskSchedulePreview schedule={schedule} kind={kind} dailySite={dailySite}
-            step={zepp ? currentStep : undefined} count={picked.length} error={stepProblem} />}
+          {!binding && <TaskSchedulePreview key={kind} schedule={current?.schedule ?? schedule} kind={kind} dailySite={dailySite}
+            step={zepp ? currentStep : undefined} plans={plans} error={stepProblem} updating={!!current}
+            siteId={automatic ? dailySite : reminder ? manualSite : template?.id}
+            label={automatic ? platformName : reminder ? selected.label : template?.label}
+            siteLogin={newCheckin?.method === "site"} warning={template ? statusHint(template) : null} />}
           </div>
           <div className="create-actions">
-            {blockedReason ? (
+            {creating && !page && <button type="button" className="create-link create-advanced" disabled={busy || wbBusy} onClick={() => navigate("more")}>
+              <Settings2 size={15} />更多设置
+            </button>}
+            {!binding && <button type="button" className="create-peek" aria-pressed={preview} onClick={() => setPreview(!preview)}>{preview ? "返回编辑" : "预览"}</button>}
+            {page ? <span className="hint">{page === "add" ? "识别后确认添加站点" : "返回后保留当前设置"}</span> : blockedReason ? (
               <span className="hint create-block-reason" role="status"><CircleAlert size={16} aria-hidden="true" />{blockedReason}</span>
             ) : !creating ? (
               <span className="hint">保留原任务的时间和启用状态</span>
             ) : zepp ? (
-              <span className="hint create-quota" role="status">将创建 {picked.length} 条任务，{draft.weekdays.length === 7 ? "每天" : "每个执行日"}共 {runs} 次计划执行</span>
+              <span className="hint create-quota" role="status">共 {picked.length} 条任务，{draft.weekdays.length === 7 ? "每天" : "每个执行日"}共 {runs} 次</span>
             ) : (
-              <span className="hint">{compactLogin ? "登录成功后自动保存账号并创建任务" : kind === "manual-checkin" ? "仅提醒，不会自动领取" : "验证成功后创建任务"}</span>
+              <span className="hint">{compactLogin ? "授权成功后自动创建任务" : reminder ? "仅提醒，不会自动领取" : newCheckin ? "浏览器绑定成功后创建" : "验证成功后创建任务"}</span>
             )}
             <button type="button" className="create-cancel" onClick={requestClose} disabled={busy}>取消</button>
-            <button type="submit" className="btn btn-primary" disabled={blocked} title={blockedReason ?? undefined}>
+            {page ? <button key="back" type="button" className="btn btn-primary" onClick={() => navigate(null)}>返回任务</button> :
+            <button key="submit" type="submit" className="btn btn-primary" disabled={blocked} title={blockedReason ?? undefined}>
               {busy ? kind === "daily-checkin" ? "正在验证…" : kind === "site-checkin" ? "正在开始绑定…" : "正在创建…" : action}
-            </button>
+            </button>}
           </div>
         </form>
       </div>

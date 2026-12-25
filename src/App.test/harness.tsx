@@ -336,7 +336,7 @@ export async function emit(name: string, payload: unknown) {
 
 export function button(text: string): HTMLButtonElement | undefined {
   return [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === text ||
-    (b.classList.contains("settings-directory-item") && b.getAttribute("aria-label") === text));
+    (b.matches(".settings-directory-item, .create-types button") && b.getAttribute("aria-label") === text));
 }
 
 export async function press(target: HTMLButtonElement | undefined | null, what: string) {
@@ -347,6 +347,11 @@ export async function press(target: HTMLButtonElement | undefined | null, what: 
 
 export async function click(text: string) {
   await press(button(text), text);
+}
+
+export async function chooseCreateSite(id: string) {
+  await press(host.querySelector(".create-selection"), "选择站点或平台");
+  await press(host.querySelector('.create-options button[value="' + id + '"]'), id);
 }
 
 export function input(selector: string): HTMLInputElement {

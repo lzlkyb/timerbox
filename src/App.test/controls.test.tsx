@@ -19,7 +19,7 @@ import {
 setupAppTest();
 
 describe("交互控件升级", () => {
-  it("新建任务：未选账号时说明禁用原因，高级选项可选星期与随机延迟", async () => {
+  it("新建任务：未选账号时说明禁用原因，首屏可选星期，更多设置可选随机延迟", async () => {
     localStorage.setItem("timerbox.zeppStepsAck", "1");
     backend.config = config({
       accounts: [
@@ -41,7 +41,7 @@ describe("交互控件升级", () => {
     expect(dialog.querySelector(".create-block-reason")).toBeNull();
     expect(submit.disabled).toBe(false);
 
-    await act(async () => { dialog.querySelector<HTMLButtonElement>(".create-advanced")!.click(); });
+    expect(dialog.querySelector(".random-delay")).toBeNull();
     expect([...dialog.querySelectorAll(".week-pill")].map((b) => b.textContent?.trim()))
       .toEqual(["一", "二", "三", "四", "五", "六", "日"]);
     const workdays = [...dialog.querySelectorAll<HTMLButtonElement>(".week-preset")]
@@ -49,11 +49,13 @@ describe("交互控件升级", () => {
     await act(async () => { workdays.click(); });
     expect(dialog.querySelector(".create-preview")?.textContent).toContain("工作日");
 
+    await click("更多设置");
     const delay = [...dialog.querySelectorAll<HTMLButtonElement>(".random-delay .preset-btn")]
       .find((b) => b.textContent?.trim() === "15 分钟")!;
     await act(async () => { delay.click(); });
     expect(dialog.querySelector(".create-preview")?.textContent).toContain("随机延迟0–15 分钟");
 
+    await click("返回任务");
     await click("创建任务");
     expect(argsOf("add_zepp_tasks")).toMatchObject({
       plan: { schedule: { weekdays: [1, 2, 3, 4, 5], jitter_mins: 15 } },

@@ -762,6 +762,7 @@ test('create saves selected accounts and schedule, closes and provides feedback'
     t.d.querySelector('.account-pick input').click(); await pause(20);
     t.d.querySelector('.create-advanced').click(); await pause(25);
     await t.input(t.d.querySelector('.create-name input'), '新增演示计划');
+    await t.click('返回任务');
     await t.click('批量编辑');
     await t.input(t.d.querySelector('.create-time textarea'), '10:15 21:30');
     await t.click('创建任务'); await pause(450);

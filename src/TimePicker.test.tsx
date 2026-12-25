@@ -52,6 +52,22 @@ async function openPanel() {
 }
 
 describe("逐个添加执行时点", () => {
+  it("点击时点只替换这一项，重复或取消不改原计划", async () => {
+    const onChange = vi.fn();
+    await render(<TimeEditor compact required value="08:30 12:39 22:49" onInput={vi.fn()} onChange={onChange} />);
+    await click(button("22:49"));
+    expect(part("小时").value).toBe("22");
+    await type(part("小时"), "12");
+    await type(part("分钟"), "39");
+    expect(button("已在列表").disabled).toBe(true);
+    await click(button("取消修改"));
+    expect(onChange).not.toHaveBeenCalled();
+    await click(button("22:49"));
+    await type(part("小时"), "06");
+    await click(button("更新时间"));
+    expect(onChange).toHaveBeenCalledWith(["06:49", "08:30", "12:39"]);
+  });
+
   it("展开后不再有原生下拉，改成数字输入和常用分钟按钮", async () => {
     await render(<TimeEditor value="" onInput={vi.fn()} onChange={vi.fn()} required />);
     await openPanel();

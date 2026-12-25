@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { Check, Copy, ExternalLink, Loader2, LogIn } from "lucide-react";
+import { Check, Copy, ExternalLink, Loader2, LogIn, ShieldCheck } from "lucide-react";
 import { api } from "../../api";
 import type { TaskCreatePlan } from "./TaskCreateModal";
 
@@ -252,11 +252,12 @@ const MinimaxLogin = forwardRef<MinimaxLoginHandle, Props>(function MinimaxLogin
           {target ? "重新登录并更新" : "登录 MiniMax Code"}
         </button>
       )}
-      <p className="hint">
-        点登录后会在浏览器打开 MiniMax 官方授权页，确认一次授权码即可，不需要填写密码或令牌。
-        授权完成后会自动{target ? "更新这个账号的授权" : "保存并创建任务"}；凭据只加密保存在本机，到期会自动续期。
-        同一账号只会有一个刷新渠道，请勿同时在 MiniMax 桌面端与本软件登录。
-      </p>
+      <div className="create-notice">
+        <ShieldCheck size={19} aria-hidden="true" />
+        <div><b>在浏览器确认 MiniMax 设备授权码</b>
+          <p className="hint">凭据加密保存在本机，到期自动续期。同一账号只会有一个刷新渠道，请勿同时在 MiniMax 桌面端与本软件登录。</p>
+        </div>
+      </div>
     </div>
   );
 });

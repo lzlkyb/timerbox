@@ -24,6 +24,14 @@ interface Props {
   onCommit: () => void;
 }
 
+export function stepModePatch(s: StepSettings, next: StepMode) {
+  const p: Partial<StepSettings> = { step_mode: next };
+  if (next === "segments" && !segmentsValid(s.segments)) p.segments = ensureSegments(s.segments);
+  if (next === "fixed" && s.fixed_step <= 0) p.fixed_step = s.max_step > 0 ? s.max_step : 20000;
+  if (next === "incremental") p.verify = true;
+  return p;
+}
+
 /** 高级折叠区里的分组标题 */
 function Group({ title, open, onToggle, children }: { title: string; open: boolean; onToggle: () => void; children: React.ReactNode }) {
   return (
@@ -62,15 +70,6 @@ export default function ZeppFields({
   function patch(next: Partial<StepSettings>) {
     onChange(next as TaskPatch);
     onCommit();
-  }
-
-  function chooseMode(next: StepMode) {
-    if (next === mode) return;
-    const p: Partial<StepSettings> = { step_mode: next };
-    if (next === "segments" && !segmentsValid(s.segments)) p.segments = ensureSegments(s.segments);
-    if (next === "fixed" && s.fixed_step <= 0) p.fixed_step = s.max_step > 0 ? s.max_step : 20000;
-    if (next === "incremental") p.verify = true;
-    patch(p);
   }
 
   function applyPreset(id: string) {
@@ -117,7 +116,7 @@ export default function ZeppFields({
                 name={`step-mode-${taskId ?? "new"}`}
                 value={m}
                 checked={mode === m}
-                onChange={() => chooseMode(m)}
+                onChange={() => patch(stepModePatch(s, m))}
               />
               <span>
                 <strong>{stepModeLabel(m)}</strong>
@@ -241,7 +240,7 @@ export default function ZeppFields({
         </ul>
       )}
 
-      <StepPreview settings={s} schedule={schedule} taskId={taskId} current={current} />
+      {taskId && <StepPreview settings={s} schedule={schedule} taskId={taskId} current={current} />}
 
       <div className="step-more">
         <Group title="执行节奏与间隔" open={open("rhythm")} onToggle={() => toggle("rhythm")}>

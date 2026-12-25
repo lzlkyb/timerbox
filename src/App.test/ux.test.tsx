@@ -168,9 +168,10 @@ describe("添加账号弹窗", () => {
     await press(platform, "WorkBuddy 国际版");
 
     expect(host.querySelector("#task-create-title")?.textContent).toBe("新建任务");
-    expect(host.querySelector(".checkin-form .site-select strong")?.textContent).toBe("WorkBuddy 国际版");
+    expect(host.querySelector(".checkin-form .create-selection strong")?.textContent).toBe("WorkBuddy 国际版");
     await click("更换平台");
-    expect(host.querySelector<HTMLSelectElement>(".checkin-form .site-select select")?.value).toBe("workbuddy-ai");
+    expect(host.querySelector<HTMLButtonElement>('.create-options button[aria-pressed="true"]')?.value).toBe("workbuddy-ai");
+    await click("返回任务");
     expect(host.textContent).toContain("登录 WorkBuddy");
   });
 

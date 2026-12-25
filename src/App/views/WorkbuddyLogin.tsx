@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { ExternalLink, Loader2, LogIn } from "lucide-react";
+import { ExternalLink, Loader2, LogIn, ShieldCheck } from "lucide-react";
 import { api } from "../../api";
 import type { TaskCreatePlan } from "./TaskCreateModal";
 
@@ -221,10 +221,10 @@ const WorkbuddyLogin = forwardRef<WorkbuddyLoginHandle, Props>(function Workbudd
           {target ? "重新登录并更新" : "登录 WorkBuddy"}
         </button>
       )}
-      <p className="hint">
-        用你自己的 WorkBuddy 账号在浏览器里登录一次即可，不需要填写访问令牌。
-        登录完成后会自动{target ? "更新这个账号的授权" : "保存并创建任务"}；令牌只加密保存在本机，到期会自动续期。
-      </p>
+      <div className="create-notice">
+        <ShieldCheck size={19} aria-hidden="true" />
+        <div><b>在浏览器完成官方登录</b><p className="hint">无需填写令牌。凭据加密保存在本机，到期自动续期。</p></div>
+      </div>
     </div>
   );
 });
