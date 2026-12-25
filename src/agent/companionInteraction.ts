@@ -1,3 +1,5 @@
+import { PET_VIDEO_SECONDS } from "../api/agent.ts";
+
 /** 社交意图只接受独立短句，不能因业务请求中出现「谢谢」「晚安」就触发。 */
 export function socialReaction(text: string): "thanks" | "night" | null {
   const clean = text.trim().replace(/[，。！!？?～~\s]/g, "");
@@ -8,8 +10,8 @@ export function socialReaction(text: string): "thanks" | "night" | null {
 
 export type PetReaction = "tilt" | "nod" | "pat" | "thanks" | "night" | "guide" | "reassure" | "land";
 export const REACTION_MS: Record<PetReaction, number> = {
-  tilt: 1600, nod: 1200, pat: 2200, thanks: 2400, night: 3600,
-  guide: 2700, reassure: 2400, land: 700,
+  tilt: 1600, nod: 1200, pat: PET_VIDEO_SECONDS * 1000, thanks: PET_VIDEO_SECONDS * 1000, night: 3600,
+  guide: PET_VIDEO_SECONDS * 1000, reassure: 2400, land: 700,
 };
 export const REACTION_TEXT: Record<PetReaction, string> = {
   tilt: "在看你呢", nod: "嗯嗯，我在听", pat: "嘿嘿，摸摸头好舒服",

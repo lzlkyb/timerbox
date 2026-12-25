@@ -1,37 +1,39 @@
 /**
  * 玥玥的动作素材，按名字取。首页舞台、会话面板和计划卡都从这里拿同一份，
- * 换素材只改这里。每张图都是 256×256 的横排精灵图：站立身高 228px，脚底在 y=241，
- * 头的大小在各张之间一致，所以状态切换时人物不缩放也不跳位。
+ * 换素材只改这里。每段都是 512px「叠加版」MP4（上半颜色、下半 alpha 灰度，4 秒 24fps），
+ * 运行时由 PetVideo 用 canvas 合成透明；不用 WebM 透明通道，因为 macOS WKWebView 会把它丢弃。
+ * 文件名与旧精灵图同名，状态映射不用改。
  */
 import type { PetState } from "../api/agent";
 import { clipForSheets, type PetClipInfo, type PetCue } from "./petClipLogic";
 import avatar from "../assets/pet/avatar.png";
-import idleLoop from "../assets/pet/idle-loop.png";
-import walkLoop from "../assets/pet/walk-loop.png";
-import greetWave from "../assets/pet/greet-wave.png";
-import byeWave from "../assets/pet/bye-wave.png";
-import listen from "../assets/pet/listen.png";
-import thinkRead from "../assets/pet/think-read.png";
-import pointGuide from "../assets/pet/point-guide.png";
-import waitConfirm from "../assets/pet/wait-confirm.png";
-import celebrate from "../assets/pet/celebrate.png";
-import concerned from "../assets/pet/concerned.png";
-import sleep from "../assets/pet/sleep.png";
-import stretch from "../assets/pet/stretch.png";
-import sitToy from "../assets/pet/sit-toy.png";
-import rollPlay from "../assets/pet/roll-play.png";
-import handSuck from "../assets/pet/hand-suck.png";
-import talkLoop from "../assets/pet/talk-loop.png";
-import workingLoop from "../assets/pet/working-loop.png";
-import noticeCard from "../assets/pet/notice-card.png";
-import lookUser from "../assets/pet/look-user.png";
+import idleLoop from "../assets/pet-video/idle-loop.mp4";
+import walkLoop from "../assets/pet-video/walk-loop.mp4";
+import greetWave from "../assets/pet-video/greet-wave.mp4";
+import byeWave from "../assets/pet-video/bye-wave.mp4";
+import listen from "../assets/pet-video/listen.mp4";
+import thinkRead from "../assets/pet-video/think-read.mp4";
+import pointGuide from "../assets/pet-video/point-guide.mp4";
+import waitConfirm from "../assets/pet-video/wait-confirm.mp4";
+import celebrate from "../assets/pet-video/celebrate.mp4";
+import concerned from "../assets/pet-video/concerned.mp4";
+import sleep from "../assets/pet-video/sleep.mp4";
+import stretch from "../assets/pet-video/stretch.mp4";
+import sitToy from "../assets/pet-video/sit-toy.mp4";
+import rollPlay from "../assets/pet-video/roll-play.mp4";
+import handSuck from "../assets/pet-video/hand-suck.mp4";
+import talkLoop from "../assets/pet-video/talk-loop.mp4";
+import workingLoop from "../assets/pet-video/working-loop.mp4";
+import noticeCard from "../assets/pet-video/notice-card.mp4";
+import lookUser from "../assets/pet-video/look-user.mp4";
 
 export type { PetClipInfo, PetCue };
 
 /** 聊天头像：裁自待机循环首帧，和首页人物同一套素材。 */
 export const petAvatar = avatar;
 
-export const PET_SHEETS: Record<string, string> = {
+/** 19 个状态/彩蛋动作的视频素材，键名与 PET_STATE_CLIP / PET_EXTRA_CLIP 的 sheet 一致。 */
+export const PET_VIDEOS: Record<string, string> = {
   "idle-loop": idleLoop, "walk-loop": walkLoop, "greet-wave": greetWave, "bye-wave": byeWave, listen, "think-read": thinkRead,
   "point-guide": pointGuide, "wait-confirm": waitConfirm, celebrate, concerned, sleep, stretch, "sit-toy": sitToy,
   "roll-play": rollPlay, "hand-suck": handSuck, "talk-loop": talkLoop,
@@ -39,5 +41,5 @@ export const PET_SHEETS: Record<string, string> = {
 };
 
 export function clipFor(state: PetState, cue?: PetCue | null): PetClipInfo {
-  return clipForSheets(PET_SHEETS, state, cue);
+  return clipForSheets(PET_VIDEOS, state, cue);
 }

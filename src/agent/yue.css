@@ -47,8 +47,6 @@
   #view-plan .task-result { grid-area:2/2; }
 }
 .pet-stage[data-reaction=tilt]:has(.yue-art) .pet-breathe { animation:none; }
-/* 眼部叠层：eyes-look / eyes-blink 与底图 body-base 原生坐标对齐，只做绝对定位叠放，不做位移/旋转。 */
-.yue-layer { position:absolute; inset:0; background-repeat:no-repeat; }
 .pet-stage:has(.yue-art) .pet-status, .pet-stage:has(.yue-art) .pet-speech:not(.is-on),
 .pet-stage:has(.yue-art):is([data-clip="look"],[data-clip="greet"],[data-clip="bye"]) .pet-speech { display:none; }
 .pet-stage.is-floating:has(.yue-art) .pet-speech { max-width:calc(100% - var(--pet-size) * .78); }

@@ -5,7 +5,7 @@
  * 收到结束事件才让位；成功、关心、唤醒、招呼和彩蛋是一次性动作，到时间自动结束。
  * 调用方只需为 `dueOf` 返回的时刻设一个定时器，到点派发 tick——页面里不再有各自为政的定时器。
  */
-import { PET_CLIP_SECONDS, PET_EXTRA_CLIP, PET_STATE_MIN_MS, PET_STATE_PRIORITY, type PetGreeting, type PetIdleCue, type PetState } from "../api/agent.ts";
+import { PET_VIDEO_SECONDS, PET_EXTRA_CLIP, PET_STATE_MIN_MS, PET_STATE_PRIORITY, type PetGreeting, type PetIdleCue, type PetState } from "../api/agent.ts";
 import { REACTION_MS, type PetReaction } from "./companionInteraction.ts";
 import type { PetCue } from "./petClipLogic";
 
@@ -13,8 +13,8 @@ export type { PetCue } from "./petClipLogic";
 
 /** 一次性动作播多久（毫秒）。彩蛋只在待机时出现，招呼只在没事时出现。 */
 export const PET_FLASH_MS = Object.fromEntries(
-  Object.entries(PET_EXTRA_CLIP).map(([cue, clip]) =>
-    [cue, PET_CLIP_SECONDS[clip.sheet] * 1000 * (cue === "walk" ? 2 : 1) + 200]),
+  Object.keys(PET_EXTRA_CLIP).map(cue =>
+    [cue, PET_VIDEO_SECONDS * 1000 * (cue === "walk" ? 2 : 1) + 200]),
 ) as Record<PetIdleCue | PetGreeting, number>;
 
 /** 连续陪伴动作不重复；纯函数方便验证选择边界。 */
@@ -152,7 +152,7 @@ export function reducePet(m: PetMachine, event: PetEvent): PetMachine {
     }
     case "cue": {
       if (!atRest(m, now) || m.panelOpen) return { ...m, cuePending: false };
-      return { ...m, cuePending: false, flash: { clip: event.cue, until: now + (event.cue === "guide" ? PET_CLIP_SECONDS["point-guide"] * 1000 + 200 : PET_FLASH_MS[event.cue]) }, nextCueAt: event.cue === "guide" ? m.nextCueAt : now + cueGapAt(now) };
+      return { ...m, cuePending: false, flash: { clip: event.cue, until: now + (event.cue === "guide" ? PET_VIDEO_SECONDS * 1000 + 200 : PET_FLASH_MS[event.cue]) }, nextCueAt: event.cue === "guide" ? m.nextCueAt : now + cueGapAt(now) };
     }
     case "activity":
       return {

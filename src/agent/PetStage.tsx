@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { type PetState } from "../api/agent";
 import { clipFor, type PetCue } from "./petClips";
+import PetVideo from "./PetVideo";
 import type { PetReaction } from "./companionInteraction";
 import { dispatch as petEvent } from "./petStore";
 import { chromeHeight, clampPetSpot, defaultPetSpot, petBounds, petStageSize, snapPetSpot, viewportSize } from "./petLayout";
@@ -50,7 +51,7 @@ function stageSize(el: HTMLElement | null): { w: number; h: number } {
 }
 
 /**
- * 首页角色舞台。舞台和人物容器的位置固定，切帧只改 `.pet-body-frame` 的 background-position；
+ * 首页角色舞台。舞台和人物容器的位置固定，状态视频在 `.pet-body-frame` 内双缓冲交叉淡化；
  * 呼吸已在素材帧内，外层不再整身浮动；换动作不会移动舞台。
  *
  * 位置两种来源：计划页默认走 `.schedule-pet-anchor` 的卡内插槽（is-anchored），
@@ -69,36 +70,12 @@ export default function PetStage({
   /** 拖动期间挂在 window 上的监听清理函数；松手或卸载时调用 */
   const cleanupDragRef = useRef<(() => void) | null>(null);
   const patTimerRef = useRef<number | undefined>(undefined);
-  const outgoingTimerRef = useRef<number | undefined>(undefined);
-  const previousClipRef = useRef(clip);
-  const [outgoingClip, setOutgoingClip] = useState<typeof clip | null>(null);
   /** 拖动中的实时位置；松手后交给外层写进记忆（null = 没在拖） */
   const [live, setLive] = useState<Spot | null>(null);
   const [dragging, setDragging] = useState(false);
   /** 窗口尺寸变化时重算默认落点 / 夹紧已记位置（只影响本组件） */
   const [, setTick] = useState(0);
-  const frame = {
-    animationName: clip.key === "idle" ? "pet-idle" : undefined, animationTimingFunction: clip.key === "idle" ? "steps(1, end)" : undefined,
-    backgroundImage: 'url("' + clip.src + '")',
-    // 循环动作按「帧数」走 jump-none：最后一帧也占一格，不会被 steps 跳过
-    "--pet-frames": clip.frames,
-    "--pet-duration": clip.duration + "s",
-  } as CSSProperties;
-  const outgoingFrame = outgoingClip ? ({
-    backgroundImage: 'url("' + outgoingClip.src + '")',
-    "--pet-frames": outgoingClip.frames,
-    "--pet-duration": outgoingClip.duration + "s",
-  } as CSSProperties) : undefined;
 
-  // Keep the previous sheet under the new one briefly so state changes do not look like a slide cut.
-  useEffect(() => {
-    if (children || previousClipRef.current.key === clip.key) return;
-    setOutgoingClip(previousClipRef.current);
-    previousClipRef.current = clip;
-    window.clearTimeout(outgoingTimerRef.current);
-    outgoingTimerRef.current = window.setTimeout(() => setOutgoingClip(null), 180);
-    return () => window.clearTimeout(outgoingTimerRef.current);
-  }, [clip.key]);
 
   const isFloating = floating || live !== null;
   const pos: Spot | null = live ?? (isFloating ? resolveSpot(spot, stageSize(stageRef.current)) : null);
@@ -240,8 +217,7 @@ export default function PetStage({
     <span className="pet-character" aria-hidden="true">
       <span className="pet-shadow"/>
       <span className="pet-breathe">
-        {children ?? <>{outgoingClip && <span className={"pet-body-frame pet-clip-" + (outgoingClip.loop ? "loop" : "once") + " is-exiting"} style={outgoingFrame}/>}
-        <span key={clip.key} className={"pet-body-frame pet-clip-" + (clip.loop ? "loop" : "once")} style={frame}/></>}
+        {children ?? <span className="pet-body-frame"><PetVideo src={clip.src} loop={clip.loop} clipKey={clip.key} still={false} /></span>}
       </span>
     </span>
     <span className={"pet-speech" + (speech || reaction ? " is-on" : "")}>{dragging ? "轻轻放下我呀" : speech ?? (reaction ? ({ tilt: "在看你呢", nod: "嗯嗯，我在听", pat: "嘿嘿，摸摸头好舒服", thanks: "收到你的夸夸啦", night: "晚安呀，想聊时再叫我", guide: "看看这张计划，确认后我才会动手", reassure: "我还在处理，进度会留在对话里", land: "站稳啦，就在这里陪你" } as Record<PetReaction, string>)[reaction] : "点我聊天 · 按住可拖动")}</span>

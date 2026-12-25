@@ -90,22 +90,19 @@ test('pet stage keeps the character in fixed layers and only the frame layer ani
   try {
     assert.ok(stage(t).querySelector(':scope > .pet-character > .pet-shadow'));
     assert.ok(stage(t).querySelector(':scope > .pet-character > .pet-breathe > .pet-body-frame'));
-    assert.ok(stage(t).querySelector('.pet-body-frame').style.backgroundImage.startsWith('url("data:image/png;base64,'));
+    assert.ok(stage(t).querySelector('.pet-body-frame video').src.startsWith('data:video/mp4;base64,'));
     assert.match(stage(t).querySelector('.pet-status').textContent, /我在看今天的安排/);
     assert.deepEqual(petState(t), ['idle', 'idle']);
-    // 人物容器和舞台不参与动画，帧层只动 background-position
+    // 人物容器和舞台不参与动画，画布只交叉淡化
     const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
     const rule = sel => css.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{[^}]*\\}'))?.[0] ?? '';
     for (const sel of ['.pet-stage{', '.pet-character{']) assert.equal(/animation|transition|transform/.test(rule(sel.replace(/\{$/, ''))), false, sel + ' stays still');
     assert.doesNotMatch(rule('.pet-body-frame'), /animation|transform/);
-    assert.match(rule('.pet-body-frame'), /transition:opacity (?:180ms|\.18s)/);
-    const frames = css.match(/@keyframes pet-frame\{[^}]*\}[^}]*\}/)?.[0] ?? '';
-    assert.match(frames, /background-position/);
-    assert.equal(/transform|left|right|top|bottom/.test(frames), false);
+    assert.match(rule('.pet-video-slot'), /transition:opacity (?:280ms|\.28s)/);
+    assert.equal(stage(t).querySelectorAll('.pet-video-canvas:is(canvas)').length, 2);
     // 呼吸由素材负责，外层和影子都不叠加位移
     const breathe = css.match(/@keyframes pet-breathe\{[^}]*\}[^}]*\}/)?.[0] ?? '';
     assert.equal(breathe, "", "body breathing is in the source frames; no floating feet");
-    assert.match(css, /@keyframes pet-idle/);
     assert.equal(stage(t).querySelector(".pet-blink-frame"), null, "no mismatched eyes over another body");
     assert.equal(/translateX/.test(breathe + rule('pet-breathe') + rule('pet-shadow')), false);
     assert.doesNotMatch(rule('pet-breathe'), /left|right/);
@@ -128,23 +125,16 @@ test('a saved position over a task can be reset without changing tasks', async (
   } finally { t.close(); }
 });
 
-test('hover gaze leans the whole figure with the eyes and returns to neutral without swapping the base frame', async () => {
+test('hover plays the look clip without moving the stage or adding an eye layer', async () => {
   const t = await start();
   try {
     const art = stage(t).querySelector('.yue-art');
-    const base = art.style.backgroundImage;
-    // jsdom 没有布局：给角色一个真实尺寸，鼠标才落在脸中线右侧外门槛之外
-    art.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 300, right: 200, bottom: 300, x: 0, y: 0, toJSON() { return {}; } });
-    await pause(120);
-    stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseenter', { clientX: 180 }));
-    await until(() => art.dataset.tilt === '1', 'head tilt');
-    assert.ok(art.querySelector('.yue-layer[data-eye="gaze"]'), 'gaze layer stays on the shared face');
-    assert.ok(art.style.backgroundImage === base, 'base frame is not swapped for a fake tilt frame');
-    assert.match(art.style.transform, /rotate\(3\.5deg\)/);
-    stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseleave'));
-    await until(() => art.dataset.tilt === '0', 'neutral pose');
-    assert.ok(art.style.backgroundImage === base);
-    assert.ok(!art.style.transform || art.style.transform === 'none' || /rotate\(0deg\)/.test(art.style.transform));
+    const idle = art.querySelector('video').src;
+    stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseover', { bubbles: true }));
+    await until(() => art.dataset.sheet === 'look-user', 'look clip');
+    assert.notEqual(art.querySelector('video').src, idle);
+    assert.equal(art.querySelector('.yue-layer'), null);
+    assert.equal(art.style.transform, '');
   } finally { t.close(); }
 });
 
@@ -173,7 +163,7 @@ test('clicking the stage focuses immediately without triggering listening', asyn
     assert.ok(panel(t) && t.d.activeElement === askInput(t));
     assert.equal(petState(t)[0], 'idle');
     assert.equal(askInput(t).tagName, 'TEXTAREA');
-    assert.ok(t.d.querySelector('.agent-mark-sprite').style.backgroundImage.startsWith('url("data:image/png;base64,'));
+    assert.ok(t.d.querySelector('.agent-mark-sprite video').src.startsWith('data:video/mp4;base64,'));
   } finally { t.close(); }
 });
 
@@ -613,7 +603,9 @@ test('real app shell and create modal retain current component structure', async
     assert.equal(t.d.querySelector('.task-filter button.has-attention'), null);
     assert.ok(t.d.querySelector('.schedule-board .day-plot'));
     await t.click('新建任务');
-    assert.equal(t.d.querySelectorAll('.create-types button').length, 4);
+    t.d.querySelector('.ed-tile[value="zepp"]').click(); await pause(40);
+    assert.ok(t.d.querySelector('.ed-pet .yue-art video'));
+    assert.equal(stage(t).querySelector('video'), null);
     await t.click('批量编辑');
     assert.ok(t.d.querySelector('.create-card .create-time textarea'));
     t.d.querySelector('.create-card button[aria-label="关闭"]').click(); await pause(25);
@@ -759,6 +751,7 @@ test('create saves selected accounts and schedule, closes and provides feedback'
   const t = await start();
   try {
     await t.click('新建任务');
+    t.d.querySelector('.ed-tile[value="zepp"]').click(); await pause(40);
     t.d.querySelector('.account-pick input').click(); await pause(20);
     t.d.querySelector('.create-advanced').click(); await pause(25);
     await t.input(t.d.querySelector('.create-name input'), '新增演示计划');
@@ -837,6 +830,7 @@ test('new task dirty close keeps the form mounted until discard', async () => {
   const t = await start();
   try {
     await t.click('新建任务');
+    t.d.querySelector('.ed-tile[value="zepp"]').click(); await pause(40);
     t.d.querySelector('.create-advanced').click(); await pause(25);
     await t.input(t.d.querySelector('.create-name input'), '保留新建草稿');
     t.d.querySelector('.create-card button[aria-label="关闭"]').click(); await pause(25);
@@ -892,7 +886,8 @@ test('leaving the character cancels the pending greeting', async () => {
     assert.equal(petState(t)[1], 'look');
     stage(t).dispatchEvent(new t.dom.window.MouseEvent('mouseout', { bubbles: true, relatedTarget: t.d.body }));
     await pause(3100);
-    assert.equal(petState(t)[1], 'idle');
+    assert.notEqual(petState(t)[1], 'greet');
+    await until(() => petState(t)[1] === 'idle', 'look clip to finish', 2000);
   } finally { t.close(); }
 });
 

@@ -1,10 +1,4 @@
-@import "./petPlayback.css";
-/*
- * 盒仔玥玥首页角色舞台。
- * 舞台（.pet-stage）和人物容器（.pet-character）的位置固定：切帧只改 .pet-body-frame 的
- * background-position，.pet-breathe 仅承载素材，.pet-shadow 保持脚底阴影。人物不做任何 left / right / translateX。
- * 素材每格 256：站立身高 228px，脚底在 y=241，各张图的头一样大。
- */
+/* 视频与静态回退共用同一块舞台，动作切换只改变画布透明度。 */
 .pet-stage {
   /* 一格 256 缩到 158：人物可见高度约 141px */
   --floating-pet-size: 158px;
@@ -58,13 +52,7 @@
 /* 固定脚底阴影，呼吸使用素材内的身体变化，不让脚底浮动。 */
 .pet-shadow { position: absolute; right: 0; bottom: calc(100% - var(--pet-foot) - 4px); left: 0; display: block; width: 46%; height: 7%; margin: auto; border-radius: 50%; background: color-mix(in srgb, var(--text) 17%, transparent); opacity: .5; }
 .pet-breathe { position: absolute; inset: 0; display: block; }
-.pet-body-frame { position: absolute; inset: 0; display: block; background-position: 0 0; background-repeat: no-repeat; background-size: calc(var(--pet-frames) * 100%) 100%; opacity: 1; transition: opacity 180ms cubic-bezier(.2,.7,.25,1); }
-.pet-body-frame.is-exiting { opacity: 0; }
-@starting-style { .pet-body-frame:not(.is-exiting) { opacity: 0; } }
-/* 循环：帧数那么多格，最后一帧也要显示，所以用 jump-none；用 end 会跳过最后一帧 */
-.pet-body-frame.pet-clip-loop { animation: pet-frame var(--pet-duration) steps(var(--pet-frames), jump-none) infinite; }
-/* 一次性：从第一帧走到最后一帧就停住 */
-.pet-body-frame.pet-clip-once { animation: pet-frame var(--pet-duration) steps(calc(var(--pet-frames) - 1), end) 1 both; }
+.pet-body-frame { position: absolute; inset: 0; display: block; }
 
 /* 只在需要用户注意时出现的一句话；平时悬停或键盘聚焦给一句提示。右缘固定，话长了往左长，不挡人物 */
 .pet-speech { position: absolute; z-index: 3; top: 32px; right: calc(100% - 96px); padding: 7px 10px; border: 1px solid var(--accent-line); border-radius: 11px 11px 4px 11px; color: var(--accent-ink); background: var(--surface-elevated); box-shadow: var(--shadow-panel); font-size: 12px; font-weight: 650; line-height: 1.35; white-space: nowrap; opacity: 0; transform: translateY(4px); transition: opacity var(--t-fast), transform var(--t-fast); pointer-events: none; }
@@ -75,7 +63,6 @@
 /* 悬浮：坐标由 petLayout 算出后写在舞台的 left/top 上（默认右下角，拖过按页记忆） */
 .pet-stage.is-floating { position: fixed; z-index: 810; }
 
-@keyframes pet-frame { from { background-position: 0 0; } to { background-position: 100% 0; } }
 /* 呼吸已包含在素材内，不再叠加整体位移，脚底与影子保持稳定。 */
 
 @media (max-width: 900px) {
@@ -93,6 +80,10 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .pet-body-frame, .pet-breathe, .pet-shadow { animation: none; }
-  .pet-body-frame { transition: none; }
   .pet-stage.is-dragging .pet-breathe { transform: none; }
 }
+
+/* 状态视频双缓冲：两槽叠放，280ms 交叉淡化；canvas 合成叠加版 MP4 的透明 */
+.pet-video-slot { transition: opacity 280ms cubic-bezier(.2,.7,.25,1); }
+.pet-video-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+@media (prefers-reduced-motion: reduce) { .pet-video-slot { transition: none; } }

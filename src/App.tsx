@@ -593,7 +593,7 @@ export default function App() {
             onRemoveConnection={(c) => void site.removeConnection(c)}
             onNotify={notify}
             onPendingChange={reportPlanPending}
-            pet={<PetStageLive view={view} pending={petPending} onGreet={greet} onOpen={openAgent}><Yue paused={agentOpen || view !== "plan"}/></PetStageLive>}
+            pet={<PetStageLive view={view} pending={petPending} onGreet={greet} onOpen={openAgent}><Yue paused={agentOpen || showAddTask || view !== "plan"}/></PetStageLive>}
             onRunRemote={(deviceId, id) => {
               return api.triggerRemoteCloudTask(deviceId, id)
                 .then((result) => {
