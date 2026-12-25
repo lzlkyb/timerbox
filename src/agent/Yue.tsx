@@ -16,7 +16,7 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
   const { state, cue, reaction } = usePetVisual();
   const root = useRef<HTMLSpanElement>(null);
   const [prefs, setPrefs] = useState(loadLocalPreferences);
-  const [hidden, setHidden] = useState(document.hidden);
+  const [hidden, setHidden] = useState(document.hidden || document.documentElement.hasAttribute('data-panel-paused'));
   const [reduced, setReduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
   const [look, setLook] = useState<GazeDirection>(0);
   const [lid, setLid] = useState(0);
@@ -35,11 +35,12 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
   const still = limited || paused || hidden || reduced || prefs.companionMode === 'quiet' || isDoNotDisturb(Date.now(), prefs);
   useEffect(() => {
     const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const refresh = () => { setHidden(document.hidden); setReduced(media?.matches ?? false); };
+    const refresh = () => { setHidden(document.hidden || document.documentElement.hasAttribute('data-panel-paused')); setReduced(media?.matches ?? false); };
     document.addEventListener('visibilitychange', refresh);
+    document.addEventListener('timerbox:panel-activity', refresh);
     media?.addEventListener('change', refresh);
     const unsubscribe = subscribeLocalAgentStorage(() => setPrefs(loadLocalPreferences()));
-    return () => { document.removeEventListener('visibilitychange', refresh); media?.removeEventListener('change', refresh); unsubscribe(); };
+    return () => { document.removeEventListener('timerbox:panel-activity', refresh); document.removeEventListener('visibilitychange', refresh); media?.removeEventListener('change', refresh); unsubscribe(); };
   }, []);
   useEffect(() => {
     setLid(0);
@@ -55,7 +56,7 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
     return () => clearTimeout(timer);
   }, [still]);
 
-  const act = still ? '' : social || (reaction === 'pat' ? 'pat' : '') || (portrait && (reaction === 'night' || reaction === 'thanks') ? reaction : cue === 'greet' || cue === 'bye' || cue === 'look' ? cue : state);
+  const act = still ? '' : social || (reaction === 'pat' ? 'pat' : '') || (portrait && (reaction === 'night' || reaction === 'thanks') ? reaction : cue === 'guide' || cue === 'greet' || cue === 'bye' || cue === 'look' ? cue : state);
   const sleeping = act === 'sleep' || act === 'night';
   // 悬停注视只在非整身动作、非睡眠的待机分层态下启用；进入整身动作或睡眠时清掉旧视线，避免动作结束后突然跳回
   const hoverable = !still && !portrait && act === 'idle' && !sleeping;
@@ -114,9 +115,9 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
     setPose(spec.seq[0]);
     function next() {
       // 停在末帧直到动作结束；中途 setPose(null) 会让整身序列中途闪回站姿底图
-      if (!spec || i >= spec.seq.length - 1) return;
+      if (!spec || (!spec.loop && i >= spec.seq.length - 1)) return;
       timer = window.setTimeout(() => {
-        i += 1;
+        i = (i + 1) % spec.seq.length;
         setPose(spec.seq[i]);
         next();
       }, spec.delays[i]);

@@ -41,6 +41,7 @@ interface Props {
   connections: SiteConnection[];
   status: Status | null;
   last: LastRun | null;
+  sky?: string;
   logs: RunRecord[];
   onViewLog: (id: string) => void;
   running: boolean;
@@ -96,7 +97,7 @@ export default function PlanView({
   connections,
   status,
   last,
-  logs,
+  sky, logs,
   onViewLog,
   running,
   runningTaskId = null,
@@ -267,7 +268,7 @@ export default function PlanView({
       </div>
 
       <div className="schedule-pet-anchor">
-        <ScheduleOverview status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} showBrandMarkers onLocate={locate} />
+        <ScheduleOverview sky={sky} logs={logs} active={active} onViewLog={onViewLog} status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} showBrandMarkers onLocate={locate} />
         {pet}
       </div>
       {cloud.dashboardError && <div className="secondary-alert" role="status">

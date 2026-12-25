@@ -34,6 +34,7 @@ export function nextGazeDirection(previous: GazeDirection, clientX: number, left
 
 export interface SequenceSpec {
   sheet: string;
+  loop?: boolean;
   frames: number;
   seq: number[];
   delays: number[];
@@ -46,6 +47,9 @@ const CHEER_DELAYS = [110, 110, 110, 120, 130, 120, 120, 130, 130, 120, 120, 120
 
 /** 哪些动作播完整整身精灵图、用哪张图：摸头/谢谢/成功是开心庆祝，不再误用告别挥手。 */
 export function sequenceSpec(act: string): SequenceSpec | null {
+  if (act === "guide") return { sheet: "point-guide", frames: 10, seq: WAVE_SEQ, delays: Array(10).fill(250) };
+  if (act === "executing") return { sheet: "working-loop", frames: 12, seq: CHEER_SEQ, delays: Array(12).fill(230), loop: true };
+  if (act === "concern") return { sheet: "concerned", frames: 10, seq: WAVE_SEQ, delays: Array(10).fill(280) };
   if (act === "greet") return { sheet: "greet-wave", frames: 10, seq: WAVE_SEQ, delays: WAVE_DELAYS };
   if (act === "bye") return { sheet: "bye-wave", frames: 10, seq: WAVE_SEQ, delays: WAVE_DELAYS };
   // 被靠近/彩蛋触发「看你一眼」：播原生抬头亮眼微笑序列（结尾停在微笑帧直到 cue 结束），不再静态头加瞳孔漂移

@@ -417,6 +417,17 @@ export default function TaskCard({
 
   const cloudPending = task.cloud && (info.busy || sending);
   const blocked = switching || handingOff || isRunning || cloudPending;
+  const inFlight = blocked || sending;
+  const receiptId = useCloudResult ? snapshot?.run?.id : record?.id;
+  const previousReceipt = useRef(receiptId);
+  const [fresh, setFresh] = useState(false);
+  useEffect(() => {
+    if (inFlight || !receiptId || previousReceipt.current === receiptId) return;
+    previousReceipt.current = receiptId;
+    setFresh(true);
+    const timer = window.setTimeout(() => setFresh(false), 2200);
+    return () => { window.clearTimeout(timer); setFresh(false); };
+  }, [receiptId, inFlight]);
   const brandId = manual ? manual.site
     : task.kind === "zepp-step" ? "zepp-step"
     : checkin ? checkin.template
@@ -506,7 +517,7 @@ export default function TaskCard({
   </div>;
 
   return (
-    <div className="task" data-task-id={task.id}>
+    <div className="task" data-task-id={task.id} data-feedback={inFlight ? "busy" : fresh ? tone : undefined}>
       <div className="task-head">
         <div className="task-identity">
           {brand ? <SiteLogo brand={brand} /> : <span className={"task-tile tile-" + task.kind} aria-hidden="true"><Tile size={19} /></span>}
@@ -517,7 +528,7 @@ export default function TaskCard({
                 <button type="button" aria-pressed={cloudOn} disabled={locked || blocked || !cloudOffered}
                   title={cloudOn ? "切回本地执行" : cloudReason ?? "切换到云端，将" + uploadHint}
                   onClick={() => requestLocation(!cloudOn)}>
-                  {cloudOn ? <Cloud size={13} aria-hidden="true" /> : <Monitor size={13} aria-hidden="true" />}{cloudOn ? "云端" : "本地"}
+                  {handingOff || switching ? <><span className="spinner" aria-hidden="true"/>交接中</> : <>{cloudOn ? <Cloud size={13} aria-hidden="true" /> : <Monitor size={13} aria-hidden="true" />}{cloudOn ? "云端" : "本地"}</>}
                   {cloudOffered && <ChevronDown size={11} aria-hidden="true" />}
                 </button>
               </div>}
@@ -530,7 +541,7 @@ export default function TaskCard({
           {task.enabled && <span>{timeText ? weekdayText + " · " + (task.schedule.times.length > 1 ? shortTime : task.schedule.jitter_mins ? "随机延迟" : "准点") : "未设置时间"}</span>}
         </button>
         <button className="task-result" aria-expanded={receipt?.selected} title={"查看执行回执 · " + summary} onClick={receipt?.toggle ?? (() => setOpen(true))}>
-          <strong className={tone}>{tone === "ok" ? <CircleCheck size={14} aria-hidden="true" /> : tone === "warn" ? <CircleAlert size={14} aria-hidden="true" /> : <History size={14} aria-hidden="true" />}{resultLabel}</strong>
+          <strong aria-live="polite" className={inFlight ? "" : tone}>{inFlight ? <span className="spinner" aria-hidden="true" /> : tone === "ok" ? <CircleCheck size={14} aria-hidden="true" /> : tone === "warn" ? <CircleAlert size={14} aria-hidden="true" /> : <History size={14} aria-hidden="true" />}{resultLabel}</strong>
           <span>{resultTime || (!task.enabled ? "已暂停" : context || "查看详情")}</span>
         </button>
         <div className="task-actions">
@@ -570,7 +581,7 @@ export default function TaskCard({
             <button
               className="btn btn-ghost btn-sm"
               onClick={run}
-              disabled={handingOff || running || previewing || !canRun || switching || (task.cloud && waiting)}
+              disabled={handingOff || sending || running || previewing || !canRun || switching || (task.cloud && waiting)}
               title={
                 isRunning
                   ? "正在执行这个任务"
@@ -579,12 +590,12 @@ export default function TaskCard({
                     : blockReason ?? "立即执行这个任务"
               }
             >
-              {isRunning ? (
+              {isRunning || sending ? (
                 <span className="spinner" aria-hidden="true" />
               ) : (
                 <Play size={14} aria-hidden="true" />
               )}
-              {isRunning ? "执行中…" : "执行"}
+              {isRunning || sending ? "执行中…" : "执行"}
             </button>
           )}
           <button className="icon-btn expand-task" title="任务详情与设置" aria-label={"查看详情与设置 " + task.name}

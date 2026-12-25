@@ -46,13 +46,9 @@ const output = await build({configFile:false,root,publicDir:false,logLevel:'warn
       if(!name || !name.endsWith('.tsx'))return;
       const source = code.replaceAll('\r','').replace(/\x60\$\{import\.meta\.env\.BASE_URL\}timerbox\.svg\x60|import\.meta\.env\.BASE_URL \+ "timerbox.svg"/g, JSON.stringify(logo));
       if(member && !memberCurrent && name==='App/views/MembershipPart.tsx') return member.inject(source);
-      if(day && name==='App/views/PlanView.tsx') return source.replace('</time>', '</time><span className="day-sample">交互提案 · 演示数据</span>');
-      if(day && name==='ScheduleOverview.tsx') {
-        return 'import {Replay} from "../design-prototype/day-review/Replay";\n'+source
-          .replace('  return <section className={"schedule-board"',
-            '  const [replay,setReplay]=useState(true); if(replay)return <Replay rows={rows} onLocate={onLocate} back={()=>setReplay(false)}/>; return <section className={"schedule-board"')
-          .replace('<Scenery />', '<Scenery /><button className="day-enter" onClick={()=>setReplay(true)}>执行回放</button>');
-      }
+      if(day && name==='App.tsx') return source.replace('}{service}', '}演示数据 · {service}');
+      if(day && name==='App/views/Footprints.tsx') return source.replace('TimerBox  /  我的足迹','TimerBox  /  我的足迹（演示数据）');
+      if(day && name==='ScheduleOverview.tsx') return source.replace('[replay, setReplay] = useState(false)', '[replay, setReplay] = useState(true)');
       return current ? source : propose(name, source);
     }},react()],
   define:{'process.env.NODE_ENV':'"production"'},
@@ -63,7 +59,7 @@ const css=files.filter(f=>f.fileName.endsWith('.css')).map(f=>f.source).join('\n
 const js=files.find(f=>f.type==='chunk').code.replace(/<\/script/gi,'<\\/script');
 const stage='<!doctype html><html lang="zh-CN" data-theme="light" data-review="new"><head><meta charset="utf-8"><style>'+css+'</style></head><body><div id="root"></div><script>'+js+'</script></body></html>';
 if(day){
-  writeFileSync(resolve(dir,'../day-review.html'),stage.replace('<head>', '<head><title>TimerBox · 执行回放提案（演示数据）</title>'));
+  writeFileSync(resolve(dir,'../day-review.html'),stage.replace('<head>', '<head><title>TimerBox · 执行回放（演示数据）</title>'));
   console.log('Built day-review.html');
 }else if(memberCurrent){
   // 已确认的提案保留为快照，用相同场景验收生产组件。

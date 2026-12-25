@@ -9,6 +9,7 @@ import { balanceText, runVerdict, skippedStep, stepText, uncertainStep } from ".
 import { checkinDetail, checkinTone, retryText } from "../../checkin";
 import { useTwoStep } from "../../useTwoStep";
 import { accountKeys, accountResults, checkinAccount } from "../../accountResults";
+import Footprints from "./Footprints";
 import { localDay } from "./AccountAssets";
 
 export interface LogTarget {
@@ -50,6 +51,7 @@ function describe(record: RunRecord, accountKey?: string) {
 function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: Props) {
   const menu = useRef<HTMLDetailsElement>(null);
   const [filter, setFilter] = useState(empty);
+  const [showReport, setShowReport] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const items = useMemo(() => {
     const keys = accountKeys(logs);
@@ -93,6 +95,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
   useLayoutEffect(() => {
     if (!focusRun) return;
     setFilter(empty);
+    setShowReport(false);
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById("run-" + focusRun.id);
       if (target) {
@@ -152,6 +155,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
       <div className="page-head">
         <div className="secondary-line">
           <h1 className="workspace-title" id="logs-heading">执行日志</h1>
+          <button className="btn btn-ghost btn-sm" aria-expanded={showReport} onClick={() => setShowReport(!showReport)}>{showReport ? "收起足迹" : "我的足迹"}</button>
           {exportNote && <small role="status" className="log-export-note">{exportNote}</small>}
         </div>
         <details className="workspace-export" ref={menu}
@@ -195,6 +199,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
           </div>
         </details>
       </div>
+      {active && showReport && <Footprints logs={logs} />}
       {fallback && <article id={"run-" + focusRun!.id} tabIndex={-1} className="panel workspace-issue">
         <div><strong>云端回执 · {fallback.outcome_label || cloudLabel(fallback.outcome)}</strong>
           <p>{new Date(fallback.created_at * 1000).toLocaleString()} · {fallback.account || fallback.task_local_id}</p>

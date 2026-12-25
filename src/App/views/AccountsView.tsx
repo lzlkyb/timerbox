@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import "./secondary.css";
 import { Check, CircleAlert, ShieldCheck, Info, Plus, Trash2, UsersRound, Search, Gift, Cloud, Monitor, ChevronDown } from "lucide-react";
 import { api, maskUser, type Account, type BindProgress, type DailySite, type RunRecord, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
@@ -6,6 +6,8 @@ import AccountAddModal from "./AccountAddModal";
 import SiteLogo from "../../brand/SiteLogo";
 import { siteBrand } from "../../brand/sites";
 import { ZeppSteps } from "../../ZeppSteps";
+import { ActivityBars } from "./Footprints";
+import { activity } from "../../activity";
 import { accountUsage } from "../../accountUsage";
 import { creditText } from "../../执行明细";
 import { useLocalDay } from "../../useNow";
@@ -32,7 +34,7 @@ interface Props {
   onViewTask?: (taskId: string) => void;
   showAdd: boolean;
   onOpenAdd: () => void;
-  onAddDaily: (site: DailySite) => void;
+  onAddDaily: (site: DailySite, targetId?: string) => void;
   onAddWebsite: () => void;
   onCloseAdd: () => void;
   draftUser: string;
@@ -47,27 +49,35 @@ interface Props {
   confirmRemove: string | null;
 }
 
-/**
- * WorkBuddy 一键登录的授权剩余天数。后端按任务保存的续期令牌算剩余时间；
- * 旧手工令牌没有有效期信息（返回 null），此时不显示提示。
- */
-function WorkbuddyExpiry({ taskId }: { taskId: string }) {
-  const [days, setDays] = useState<number | null | undefined>(undefined);
+function isWorkbuddy(site: DailySite) {
+  return site === "workbuddy" || site === "workbuddy-ai";
+}
+
+// 与搜索、筛选无关，先查询整页的授权，再决定哪些行需要提示。旧版令牌没有有效期。
+function useExpiry(active: boolean, tasks: TaskConfig[] | undefined, day: string) {
+  const [expiry, setExpiry] = useState(new Map<string, number | null>());
   useEffect(() => {
+    if (!active) return;
     let alive = true;
-    setDays(undefined);
-    void api.workbuddyLoginState(taskId).then((left) => {
-      if (alive) setDays(left);
-    }).catch(() => {});
+    const ids = (tasks ?? []).filter(t => t.kind === "daily-checkin" && isWorkbuddy(t.site)).map(t => t.id);
+    void Promise.all(ids.map(async id => [id, await api.workbuddyLoginState(id).catch(() => null)] as const))
+      .then(rows => { if (alive) setExpiry(new Map(rows)); });
     return () => { alive = false; };
-  }, [taskId]);
-  if (typeof days !== "number") return null;
-  const text = days <= 0
-    ? "登录授权已到期，请重新登录"
-    : days === 1
-      ? "登录授权明天到期"
-      : `登录授权还剩 ${days} 天`;
-  return <p className={"account-login-label" + (days <= 0 ? " is-error" : "")} role={days <= 0 ? "alert" : undefined}>{text}</p>;
+  }, [active, tasks, day]);
+  return expiry;
+}
+
+function DailyRow({ children, records, day }: { children: ReactNode; records?: RunRecord[]; day: string }) {
+  const [open, setOpen] = useState(false);
+  const row = useRef<HTMLDetailsElement>(null);
+  const days = useMemo(() => open && records ? activity(records, day, 7).days : null, [open, records, day]);
+  useEffect(() => {
+    if (open) row.current?.scrollIntoView?.({ block: "nearest" });
+  }, [open]);
+  return <details ref={row} onToggle={event => setOpen(event.currentTarget.open)}>
+    {children}
+    {days && <div className="account-trend"><small>近 7 天执行次数</small><ActivityBars days={days} /></div>}
+  </details>;
 }
 
 /** 账号：密码单向下行（读回来的永远是空串，输入新值才提交） */
@@ -153,8 +163,12 @@ export default function AccountsView({
     onBind(task, "reauth");
   }, [active, focusConnectionId, onBind, sites]);
   const expiredSites = sites.filter(site => site.expired);
-  const affected = expiredSites.reduce((sum, site) => sum + site.linked.length, 0);
-  const onlyExpired = issuesOnly && expiredSites.length > 0;
+  const day = useLocalDay();
+  const expiry = useExpiry(active, tasks, day);
+  const urgentDaily = daily.filter(t => isWorkbuddy(t.site) && expiry.get(t.id) === 0);
+  const issues = expiredSites.length + urgentDaily.length;
+  const affected = expiredSites.reduce((sum, site) => sum + site.linked.length, urgentDaily.length);
+  const onlyExpired = issuesOnly && issues > 0;
   const bindingLabels = useMemo(() => {
     const latest = new Map<string, RunRecord>();
     for (const record of logs) {
@@ -167,18 +181,17 @@ export default function AccountsView({
     // 重新授权后旧回执属于原绑定，不能拿来充当新账号的身份。
     return binding ? bindingLabels.get(binding)?.checkin?.account : undefined;
   };
-  const day = useLocalDay();
   const { groups, byBinding } = useMemo(() => {
     const groups = accountUsage(logs, day, { tasks, connections });
     const byBinding = new Map<string, (typeof groups)[number]>();
     for (const group of groups) {
       for (const record of group.records) {
-        if (record.binding_id && record.checkin) byBinding.set(record.binding_id, group);
+        if (record.binding_id && record.checkin && bindingLabels.get(record.binding_id)?.id === record.id) byBinding.set(record.binding_id, group);
       }
     }
     return { groups, byBinding };
-  }, [logs, day, tasks, connections]);
-  const visibleDaily = onlyExpired ? [] : daily.filter(t => matches(dailySite[t.site], t.name, dailyIdentity(t) || ""));
+  }, [logs, day, tasks, connections, bindingLabels]);
+  const visibleDaily = (onlyExpired ? urgentDaily : daily).filter(t => matches(dailySite[t.site], t.name, dailyIdentity(t) || ""));
   const visibleSites = (onlyExpired ? expiredSites : sites).filter(({ connection, linked }) =>
     matches(templates.find(t => t.id === connection.template)?.label ?? connection.template, connection.account_label, ...linked.map(t => t.name)));
   const visibleAccounts = accounts.filter(a => matches("Zepp Life", maskUser(a.user), ...(zepp ?? []).filter(t => t.account_id === a.id).map(t => t.name)));
@@ -211,16 +224,16 @@ export default function AccountsView({
           <label className="task-search"><Search size={15} aria-hidden="true" />
             <input type="search" aria-label="搜索账号或关联任务" placeholder="搜索账号或关联任务" value={query} onChange={e => setQuery(e.target.value)} />
           </label>
-          {expiredSites.length > 0 && <button className="btn btn-ghost btn-sm" aria-pressed={onlyExpired} onClick={() => setIssuesOnly(!issuesOnly)}>
+          {issues > 0 && <button className="btn btn-ghost btn-sm" aria-pressed={onlyExpired} onClick={() => setIssuesOnly(!issuesOnly)}>
             <CircleAlert size={14} aria-hidden="true" />{onlyExpired ? "查看全部" : "只看异常"}
           </button>}
           {term && !visibleDaily.length && !visibleSites.length && !visibleAccounts.length && <small role="status">没有匹配的账号</small>}
           {term && !visibleDaily.length && !visibleSites.length && !visibleAccounts.length && <button className="btn btn-ghost btn-sm" type="button" onClick={() => { setQuery(""); setIssuesOnly(false); }}>清除搜索</button>}
         </div>}
-        {expiredSites.length > 0 && (
+        {issues > 0 && (
           <div className="secondary-alert">
             <CircleAlert size={16} aria-hidden="true" />
-            <span>{expiredSites.length} 个授权需更新，影响 {affected} 项任务</span>
+            <span>{issues} 个授权需检查，影响 {affected} 项任务</span>
           </div>
         )}
         {binding && <div className="secondary-line" role="status">
@@ -271,12 +284,18 @@ export default function AccountsView({
             const { credits, amount, readAt } = accountBalance(group?.records ?? []);
             const updated = readAt?.startsWith(day) ? readAt.slice(11, 16) : readAt?.slice(0, 16);
             const rewards = Array.from(group?.rewards ?? []);
-            return <details key={task.id}>
+            const workbuddy = isWorkbuddy(task.site);
+            const days = expiry.get(task.id);
+            return <DailyRow key={task.id} records={group?.records} day={day}>
               <summary>
                 {siteBrand(task.site) ? <SiteLogo brand={siteBrand(task.site)!} /> : <Gift size={18} />}
                 <span><b>{task.name}</b><small>{task.cloud ? <Cloud size={13} /> : <Monitor size={13} />}
                   {task.cloud ? "云端" : "本地"} · {task.enabled ? task.schedule.times.join(" / ") || "未设时间" : "已暂停"}</small>
-                  {identity && !task.name.includes(identity) && <small>{identity}</small>}</span>
+                  {identity && !task.name.includes(identity) && <small>{identity}</small>}
+                  {/* 后端只返回剩余的完整天数，0 不能证明已经过期。 */}
+                  {workbuddy && days != null && <small className="account-expiry" data-expiring={days <= 3}>
+                    {days === 0 ? "登录授权不足 1 天或已到期" : "登录授权还剩 " + days + " 天"}
+                  </small>}</span>
                 <span><small>今日获得</small>{rewards.length ? rewards.map(([unit, value]) =>
                   <b key={unit} className="workspace-plus">{value.today > 0 && "+"}{value.today.toLocaleString("zh-CN")} {unit}</b>) : "—"}</span>
                 <span><small>{credits ? "剩余积分" : "最近余额"}{updated && " · " + updated}</small>
@@ -285,17 +304,18 @@ export default function AccountsView({
               </summary>
               <div className="workspace-detail">
                 <div><p className="account-login-label">{dailySite[task.site]} · 账号标识：{identity || "首次执行后显示账号回执"}</p>
-                  {(task.site === "workbuddy" || task.site === "workbuddy-ai") && <WorkbuddyExpiry taskId={task.id} />}
+                  {workbuddy && task.cloud && <p>更新授权前，请先在计划中切回本地。</p>}
                   {credits && <p>积分更新于 {readAt} · 积分有效期未返回</p>}
                   {rewards.map(([unit, value]) => <p key={unit}>近期 7 天 +{value.week.toLocaleString("zh-CN")} {unit}</p>)}
                   <p>本机保留 {group?.totalRuns ?? 0} 条记录</p>
                 </div>
                 <div>
+                  {workbuddy && !task.cloud && <button className="btn btn-sm btn-ghost" onClick={() => onAddDaily(task.site, task.id)}>更新授权</button>}
                   {group && onViewLog && <button className="btn btn-sm btn-ghost" onClick={() => onViewLog(group.latest.id)}>执行明细</button>}
                   {onViewTask && <button className="btn btn-sm btn-ghost" onClick={() => onViewTask(task.id)}>查看计划</button>}
                 </div>
               </div>
-            </details>;
+            </DailyRow>;
           })}</div>
         </>}
         {!onlyExpired && logs.length > 0 && <details className="account-history">

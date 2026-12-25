@@ -1,0 +1,24 @@
+.footprints.panel { padding:16px 18px; margin-bottom:16px; background:linear-gradient(118deg,var(--workspace-paper),var(--stage)); font-size:13px; font-variant-numeric:tabular-nums; }
+.footprints :is(small,span), .activity-bars small { color:var(--text-3); }
+.footprint-head,.footprint-body,.footprint-badges,.footprint-rewards,.footprint-head button,.footprint-badges span { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.footprint-head { color:var(--workspace-gold); }
+.footprint-head strong { font-size:16px; margin-right:auto; }
+.footprint-head button { padding:6px 9px; color:var(--text-2); background:transparent; border:1px solid transparent; cursor:pointer; border-radius:9px; font:inherit; }
+.footprint-head button:disabled { opacity:.5; cursor:default; }
+.footprint-head button:is(:hover,[aria-pressed=true]) { background:var(--workspace-paper); border-color:var(--stage-rule); color:var(--workspace-gold); }
+.footprint-body { gap:20px; padding-block:16px; }
+.footprint-body h2 { margin:6px 0; font-size:18px; }
+.footprint-body b { color:var(--workspace-gold); font-size:32px; }
+.activity-bars { flex:1 1 205px; display:flex; align-items:end; gap:3px; }
+.activity-bars>div { flex:1; min-width:0; text-align:center; }
+.activity-bars span { height:56px; display:flex; align-items:end; justify-content:center; }
+.activity-bars i { background:linear-gradient(#ffca79,#df8d36); min-height:2px; width:min(100%,22px); border-radius:6px 6px 2px 2px; }
+.activity-bars small { display:flex; justify-content:center; white-space:nowrap; height:16px; font-size:11px; margin-top:4px; }
+.footprint-rewards { gap:16px; }
+.footprint-rewards b { color:var(--ok); }
+.footprint-badges { margin:12px 0 8px; }
+.footprint-badges span { font-size:12px; border-radius:8px; background:var(--workspace-paper); padding:6px 9px; }
+.footprint-badges [data-earned=true] { color:var(--workspace-gold); background:var(--warn-soft); }
+.account-trend { display:flex; align-items:center; gap:18px; padding:0 16px 12px 64px; background:var(--stage); }
+.account-trend .activity-bars span { height:26px; }
+.account-trend .activity-bars i { width:min(80%,36px); }

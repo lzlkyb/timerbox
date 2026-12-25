@@ -18,6 +18,8 @@ interface Props {
   category: SettingsCategory;
   location?: SettingsLocation | null;
   active: boolean;
+  sky?: string;
+  onSkyChange?: (value: string) => void;
   mode?: ThemeMode;
   onModeChange?: (mode: ThemeMode) => void;
   onOpenCloud?: () => void;
@@ -39,7 +41,7 @@ interface Props {
 /** 设置：开机自启、任务内账号间隔、云端控制面，以及关于与更新历史 */
 export default function SettingsView({
   category, location,
-  active, mode, onModeChange, onOpenCloud,
+  active, sky, onSkyChange, mode, onModeChange, onOpenCloud,
   notifications, onNotifications, autostart,
   onAutostart,
   gapSeconds,
@@ -153,6 +155,13 @@ export default function SettingsView({
               </span>
             </button>)}
           </div>
+        </div>}
+        {onSkyChange && <div className="setting-row" data-setting="sky">
+          <div><label htmlFor="sky">山谷光线</label><p>计划与执行回放共用同一片天空。</p></div>
+          <select id="sky" value={sky} onChange={event => { onSkyChange(event.target.value); announceSaved("山谷光线已更新"); }}>
+            <option value="auto">跟随本地时间</option><option value="morning">晨光</option>
+            <option value="noon">暖阳</option><option value="sunset">晚霞</option><option value="night">星夜</option>
+          </select>
         </div>}
         <div className="setting-row" data-setting="motion">
           <div><label htmlFor="motion">减少动画</label><p>关闭页面切换、面板进入和按钮按压动效。</p></div>

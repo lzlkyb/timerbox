@@ -105,6 +105,9 @@ export default function App() {
     setSidebarCollapsed(next);
     try { localStorage.setItem("timerbox.sidebarCollapsed", String(next)); } catch { /* 仅本次生效 */ }
   }
+  const [sky, setSky] = useState(() => {
+    try { return localStorage.getItem("timerbox.sky") || "auto"; } catch { return "auto"; }
+  });
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("appearance");
   const [settingsLocation, setSettingsLocation] = useState<SettingsLocation | null>(null);
   const previousWorkspace = useRef<{ view: Exclude<View, "settings"> | "cloud" | "membership"; top: number }>({ view: "plan", top: 0 });
@@ -127,6 +130,14 @@ export default function App() {
   const [agentSource, setAgentSource] = useState<"model" | "local">("local");
   const [agentModel, setAgentModel] = useState<string | undefined>(undefined);
   const [showAddTask, setShowAddTask] = useState(false);
+  const beforeCreate = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (showAddTask && !beforeCreate.current) beforeCreate.current = new Set(data.cfg.tasks.map(t => t.id));
+    if (!showAddTask && beforeCreate.current) {
+      if (data.cfg.tasks.some(t => !beforeCreate.current!.has(t.id))) petEvent({ type: "cue", cue: "guide", now: Date.now() });
+      beforeCreate.current = null;
+    }
+  }, [showAddTask, data.cfg.tasks]);
   const [taskPreset, setTaskPreset] = useState<TaskCreatePreset | null>(null);
   const [newCheckin, setNewCheckin] = useState<NewCheckin | null>(null);
   const main = useRef<HTMLElement>(null);
@@ -471,6 +482,7 @@ export default function App() {
           )}
 
           <PlanView
+            sky={sky}
             active={view === "plan"}
             tasks={cfg.tasks}
             focusTask={focusTask}
@@ -586,10 +598,10 @@ export default function App() {
             focusConnectionId={focusConnectionId}
             showAdd={accounts.showAdd}
             onOpenAdd={() => accounts.setShowAdd(true)}
-            onAddDaily={(dailySite: DailySite) => {
+            onAddDaily={(dailySite: DailySite, targetId?: string) => {
               accounts.closeAdd();
               setNewCheckin(null);
-              setTaskPreset({ kind: "daily-checkin", dailySite });
+              setTaskPreset({ kind: "daily-checkin", dailySite, targetId });
               setShowAddTask(true);
             }}
             onAddWebsite={async () => {
@@ -628,7 +640,10 @@ export default function App() {
 
           <LogsView tasks={cfg.tasks} focusRun={focusRun} onViewTask={viewTask} active={view === "logs"} logs={data.logs} last={data.last} onClear={doClearLogs} />
 
-          <SettingsView mode={mode} onModeChange={setMode} onOpenCloud={() => navigate("cloud")}
+          <SettingsView sky={sky} onSkyChange={value => {
+            setSky(value);
+            try { localStorage.setItem("timerbox.sky", value); } catch { /* 仅本次有效 */ }
+          }} mode={mode} onModeChange={setMode} onOpenCloud={() => navigate("cloud")}
             category={settingsCategory}
             location={settingsLocation}
             active={view === "settings"}
@@ -692,6 +707,7 @@ export default function App() {
       <AgentPanel
         open={agentOpen}
         page={agentPage}
+        logs={data.logs}
         membership={view === "membership"}
         source={agentSource}
         modelName={agentModel}

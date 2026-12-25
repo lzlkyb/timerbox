@@ -52,6 +52,7 @@ export interface TaskCreatePlan {
 export interface TaskCreatePreset {
   kind: TaskKind;
   dailySite?: DailySite;
+  targetId?: string;
 }
 
 interface Props {
@@ -153,7 +154,7 @@ export default function TaskCreateModal({
   // WorkBuddy 两版共用登录流程，只是平台标识与计费域名不同
   const workbuddy = dailySite === "workbuddy" || dailySite === "workbuddy-ai";
   const workbuddySite = dailySite === "workbuddy-ai" ? "workbuddy-ai" : "workbuddy";
-  const [target, setTarget] = useState("");
+  const [target, setTarget] = useState(preset?.targetId ?? "");
   const [alias, setAlias] = useState("");
   const [busy, setBusy] = useState(false);
   // 登录面板正在等待浏览器登录 / 保存：底部主按钮随之停住

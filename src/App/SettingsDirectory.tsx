@@ -2,7 +2,7 @@ import { ArrowLeft, Search, X, SlidersHorizontal, Timer, Sparkles, Cloud, Info }
 import { useRef, useState } from "react";
 
 export const SETTINGS_CATEGORIES = [
-  { id:'appearance', label:'应用与外观', summary:'启动、主题和通知', items:[['startup','开机启动','登录系统后开机自启动与托盘'],['theme','界面主题','浅色、深色或跟随系统'],['motion','减少动画','降低界面动效'],['notification','任务通知','发送测试通知、系统通知权限']] },
+  { id:'appearance', label:'应用与外观', summary:'启动、主题和通知', items:[['startup','开机启动','登录系统后开机自启动与托盘'],['theme','界面主题','浅色、深色或跟随系统'],['sky','山谷光线','计划与执行回放的天空，跟随本地时间、晨光、暖阳、晚霞或星夜'],['motion','减少动画','降低界面动效'],['notification','任务通知','发送测试通知、系统通知权限']] },
   { id:'execution', label:'任务执行', summary:'账号之间的等待时间', items:[['gap','账号执行间隔','设置账号之间的等待时间']] },
   { id:'pet', label:'盒仔玥玥', summary:'模型、陪伴与安全记录', items:[['model','模型配置','模型服务地址'],['key','API Key','模型密钥'],['timeout','模型超时','模型等待时间'],['reminders','主动提醒','设置玥玥何时主动联系你'],['quiet','免打扰时段','安排不接收主动提醒的时间'],['history','AI 操作记录','查看本机安全历史和操作结果']] },
   { id:'cloud', label:'云端', summary:'连接、同步与配对', items:[['connection','连接状态','查看设备和账号连接情况'],['server','云端服务器','管理服务器地址'],['pair','设备配对','输入配对码'],['sync','任务同步','查看云端同步入口']] },

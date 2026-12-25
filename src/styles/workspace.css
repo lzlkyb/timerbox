@@ -3,6 +3,23 @@
   --workspace-paper:#fffdfbdf;--workspace-gold:#995008;--workspace-shade:0 4px 16px #69441108,0 1px 2px #553b1f09;
   &[data-theme=dark]{--workspace-bg:linear-gradient(125deg,#342a21,#201f20 60%,#25242c);--workspace-paper:#292827ed;--workspace-gold:#ffc66d;--workspace-shade:none}
   & .shell-redesign{background:var(--workspace-bg)}
+  & .workspace-assets .account-expiry[data-expiring=true]{color:var(--warn);font-weight:600}
+  & .yue-brief{display:grid;gap:4px;justify-items:center;border:0;background:none;cursor:pointer;font-size:13px;color:var(--text-2)}
+  & .yue-brief b{display:flex;align-items:center;gap:4px;color:var(--workspace-gold)}
+  & .yue-brief:hover b{text-decoration:underline}
+  & .task-result strong>.spinner{width:14px;height:14px;flex:none}
+  & .task[data-feedback=busy] .task-result strong{color:var(--workspace-gold)}
+  & .task[data-feedback=ok] .task-head{background:var(--ok-soft)}
+  & .task[data-feedback=warn] .task-head{background:var(--warn-soft)}
+  & .task-head{transition:background-color .22s var(--ease-out)}
+  @media(prefers-reduced-motion:no-preference){
+    & .shell-redesign:not(:has(#view-settings[data-reduced-motion=true])){
+      & .workspace>section:not([hidden]){animation-duration:.22s}
+      & :is(.replay-summary,.footprints,.workspace-detail,.task[data-feedback=ok] .task-result strong){animation:valley-reveal .22s var(--ease-out)}
+      & :is(.btn,.sidebar-nav button,.replay-controls button,.replay-links button,.valley-enter):active:enabled{scale:.96}
+    }
+  }
+  & .shell-redesign:has(#view-settings[data-reduced-motion=true]) :is(.task-head,.replay-track>div,.replay-controls button,.replay-links button,.valley-enter){transition:none}
   & :is(.app-sidebar,.shell-topbar,.app-frame,.shell-main){background:transparent;border-color:transparent}
   & .app-sidebar{padding-inline:10px;scrollbar-width:none}
   & .sidebar-collapsed .app-sidebar{padding-inline:7px}

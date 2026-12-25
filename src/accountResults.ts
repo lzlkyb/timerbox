@@ -51,10 +51,10 @@ export function accountKeys(logs: RunRecord[]) {
   return collect(logs).keys;
 }
 
-export function accountResults(logs: RunRecord[], day: string) {
+export function accountResults(logs: RunRecord[], day: string, period = 7) {
   const { groups } = collect(logs);
   const start = new Date(day + "T00:00:00Z");
-  start.setUTCDate(start.getUTCDate() - 6);
+  start.setUTCDate(start.getUTCDate() - period + 1);
   const weekStart = start.toISOString().slice(0, 10);
   return [...groups.values()].map(group => {
     group.records.sort((a, b) => b.time.localeCompare(a.time));

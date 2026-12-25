@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, useLayoutEffect, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useLayoutEffect, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ArrowUp, Check, ChevronRight, CircleAlert, ClipboardCheck, Clock3, ListChecks, Play, Settings2, ArrowDown, Copy, Ellipsis, MessageCircle, Pencil, Plus, Square, X } from "lucide-react";
-import { type Account } from "../api";
+import { type Account, type RunRecord } from "../api";
+import { activity } from "../activity";
+import { useLocalDay } from "../useNow";
 import { AGENT_TOOLS, type AgentPage, type AgentProgress, type AgentQuota, type AgentResultAction, type AgentResultCard, type AgentStep, type PetState } from "../api/agent";
 import Yue from "./Yue";
 import { socialReaction } from "./companionInteraction";
@@ -48,17 +50,29 @@ function quotaText(quota: AgentQuota | null): string | null {
   return quota.limit > 0 ? `云端今日剩余 ${quota.remaining} / ${quota.limit} 次` : `云端今日剩余 ${quota.remaining} 次`;
 }
 
+function DayBrief({ logs, openLog }: { logs: RunRecord[]; openLog: (id: string) => void }) {
+  const today = useLocalDay();
+  const report = useMemo(() => activity(logs.filter(r => r.time.startsWith(today)), today, 1), [logs, today]);
+  const latest = report.issue ?? report.latest;
+  if (!latest) return <p>可以查安排、改时间，保存前我会先问你。</p>;
+  return <button className="yue-brief" onClick={() => openLog(latest.id)}>
+    <span>今日执行 {report.total} 次 · 成功 {report.done} 次 · 云端 {report.cloud} 次</span>
+    <b>{report.issue ? report.attention + " 条异常或待核实 · 看最近一条" : "查看最近一次执行"}<ChevronRight size={14} /></b>
+  </button>;
+}
+
 /**
  * 玥玥会话：一条时间线。用户消息 → 状态条 → 回复 → 结果卡或计划卡 → 执行进度 → 结果卡 → 继续追问。
  * 查询、创建、修改、执行都走同一套结构；面板关了再开，时间线和上下文还在。
  */
 export default function AgentPanel({
-  open, page, membership, source = "local", modelName, runtime, accounts, collapsed,
+  open, page, membership, logs, source = "local", modelName, runtime, accounts, collapsed,
   onClose, onOpenTask, onOpenResult, onOpenLogs, onOpenSettings, onRefresh, onNotify,
 }: {
   open: boolean;
   page: AgentPage;
   membership?: boolean;
+  logs?: RunRecord[];
   /** 这一份会话由什么在回答：正式软件传 model / local，设计稿是 demo */
   source?: "demo" | "model" | "local";
   /** 使用模型服务时的模型名，显示在更多选项与输入区下方 */
@@ -506,7 +520,8 @@ export default function AgentPanel({
       <div className="agent-body" ref={bodyRef} onScroll={onScroll}>
         {!entries.length && <div className="agent-welcome yue-intro">{portrait}
           <h3>{page === "logs" ? "一起看看执行情况？" : "我在呀，想先做点什么？"}</h3>
-          <p>可以查安排、改时间，保存前我会先问你。</p>
+          {logs ? <DayBrief logs={logs} openLog={id => onOpenResult({ page: "logs", id })} />
+            : <p>可以查安排、改时间，保存前我会先问你。</p>}
           <div className="agent-prompts">
             <button onClick={() => void ask("看看今天的执行安排")}><Clock3 size={17}/><strong>查看今天的安排</strong><ChevronRight size={15}/></button>
             <button onClick={() => void ask("解释最近的失败记录")}><ListChecks size={17}/><strong>检查运行记录</strong><ChevronRight size={15}/></button>

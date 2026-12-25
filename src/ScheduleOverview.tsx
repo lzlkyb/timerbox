@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { ChevronRight, Clock3 } from "lucide-react";
-import type { AppConfig, LastRun, Status, TaskConfig } from "./api";
+import { ChevronRight, Clock3, History } from "lucide-react";
+import type { AppConfig, LastRun, RunRecord, Status, TaskConfig } from "./api";
 import { runSummary } from "./执行明细";
 import { MINUTES_PER_DAY, splitNextRun } from "./scheduleTimeline";
 import { displayTime, taskKey, type CloudSnapshot, type CloudTask } from "./planState";
@@ -10,7 +10,14 @@ import SiteLogo from "./brand/SiteLogo";
 import { siteBrand } from "./brand/sites";
 import { useNow } from "./useNow";
 
+import Replay from "./Replay";
+import "./styles/valley.css";
+
 interface Props {
+  sky?: string;
+  logs?: RunRecord[];
+  active?: boolean;
+  onViewLog?: (id: string) => void;
   onLocate: (key: string) => void;
   status: Status | null;
   last: LastRun | null;
@@ -25,11 +32,26 @@ interface Props {
 
 const position = (minute: number) => (minute / MINUTES_PER_DAY) * 100 + "%";
 
-export default function ScheduleOverview({ status, last, tasks, remote, device, cloudData, handoffs, onLocate, showBrandMarkers = false }: Props) {
+export default function ScheduleOverview({ sky = "auto", logs, active, onViewLog, status, last, tasks, remote, device, cloudData, handoffs, onLocate, showBrandMarkers = false }: Props) {
   const [open, setOpen] = useState(false);
   const plotRef = useRef<HTMLDivElement>(null);
   const [plotWidth, setPlotWidth] = useState(720);
   const now = useNow();
+  const [replay, setReplay] = useState(false);
+  // 云端回执已经同步进本机日志，不能再拼接含其他设备同名任务的仪表盘记录。
+  const recent = useMemo(() => {
+    const receipts = new Map<string, RunRecord>();
+    for (const run of logs ?? []) {
+      if (!run.system_event && !receipts.has(run.id)) receipts.set(run.id, run);
+    }
+    return [...receipts.values()].sort((a, b) => b.time.localeCompare(a.time)).slice(0, 6).reverse();
+  }, [logs]);
+  const reviewing = replay && recent.length > 0 && !!onViewLog;
+  useEffect(() => {
+    if (!recent.length) setReplay(false);
+  }, [recent.length]);
+  const hour = now.getHours();
+  const period = hour < 5 || hour >= 19 ? "night" : hour < 11 ? "morning" : hour < 15 ? "noon" : "sunset";
   useEffect(() => {
     const plot = plotRef.current;
     if (!showBrandMarkers || !plot || typeof ResizeObserver === "undefined") return;
@@ -37,7 +59,7 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
     setPlotWidth(plot.clientWidth);
     observer.observe(plot);
     return () => observer.disconnect();
-  }, [showBrandMarkers]);
+  }, [showBrandMarkers, reviewing]);
   const localStatus = new Map(status?.tasks.map(t => [t.task_id, t]));
   const rows = tasks.map(t => {
     const local = localStatus.get(t.id);
@@ -94,14 +116,19 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
     return { group, lane, badgeWidth, edge };
   });
   const maxBrandLane = brandMarkers.reduce((max, marker) => Math.max(max, marker.lane), 0);
-  return <section className={"schedule-board" + (showBrandMarkers ? " schedule-board-brands" : "")} aria-label="调度概览">
+  return <section className={"schedule-board" + (showBrandMarkers ? " schedule-board-brands" : "")} aria-label="调度概览" data-period={sky === "auto" ? period : sky}>
     <Scenery />
+    {reviewing ? <Replay events={recent} active={active !== false} back={() => setReplay(false)}
+      onViewLog={onViewLog} onLocate={id => onLocate(taskKey(null, id))} tasks={tasks} /> : <>
     <div className="next-execution"><span><Clock3 size={14} /> 下次执行</span><strong>{clock || "—"}</strong></div>
     <div className="next-info">
       <b>{title?.name || localLabel || (status ? "暂无计划" : "正在读取计划…")}</b>
       <span>{title ? [title.source, clock ? context : localLabel].filter(Boolean).join(" · ") : "按计划自动运行"}</span>
     </div>
-    <button className="agenda-open" onClick={() => { setSubset(null); setOpen(true); }}>今日时间表<ChevronRight size={16} /></button>
+    <div className="valley-actions">
+      <button className="agenda-open" onClick={() => { setSubset(null); setOpen(true); }}>今日时间表<ChevronRight size={16} /></button>
+      {recent.length > 0 && onViewLog && <button className="valley-enter" onClick={() => setReplay(true)}><History size={14} />执行回放</button>}
+    </div>
     <div ref={plotRef} className={"day-plot" + (showBrandMarkers ? " day-plot-brands" : "")} style={showBrandMarkers ? { "--slot-margin": 42 + maxBrandLane * 23 + "px" } as CSSProperties : undefined} role="group" aria-label="今日计划时点，不含随机延迟和重试">
       <div className="day-elapsed" style={{ width: current }} />
       <time className="day-now" style={{ left: current }}><span>{now.toTimeString().slice(0, 5)}</span></time>
@@ -130,6 +157,7 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
       })}
       <div className="axis-labels" aria-hidden="true">{[0,3,6,9,12,15,18,21,24].map(hour => <span key={hour}>{String(hour).padStart(2, "0")}</span>)}</div>
     </div>
+    </>}
     {open && <PlanDrawer title="今日时间表" close={() => setOpen(false)}>
       <p className="hint">{now.toLocaleDateString("zh-CN")} · 按计划设定时点排列，不含随机延迟和重试。</p>
       {!slots.length && <p>今日暂无本时区计划</p>}
@@ -145,7 +173,8 @@ export default function ScheduleOverview({ status, last, tasks, remote, device, 
 }
 
 function Scenery(){return <svg aria-hidden="true" className="workspace-scenery" viewBox="0 0 600 180" preserveAspectRatio="none">
- <defs><linearGradient id="haze" x2="0" y2="1"><stop stopColor="#f9b572"/><stop offset="1" stopColor="#fff5d9"/></linearGradient><linearGradient id="hill" x2="1" y2=".1"><stop stopColor="#e29754" stopOpacity="0"/><stop offset=".9" stopColor="#ed995a"/></linearGradient></defs>
- <circle cx="399" cy="77" r="106" fill="#fff6c9" opacity=".28"/><circle cx="399" cy="77" r="79" fill="#fff8de" opacity=".54"/><circle cx="399" cy="77" r="54" fill="#fff8df"/><path fill="url(#haze)" opacity=".85" d="M0 117 Q64 111 123 87 T222 83 Q269 102 318 76 T417 73 Q462 87 508 61 T600 41 V180H0Z"/>
+ <defs><linearGradient id="haze" x2="0" y2="1"><stop stopColor="var(--mist, #f9b572)"/><stop offset="1" stopColor="#fff5d9"/></linearGradient><linearGradient id="hill" x2="1" y2=".1"><stop stopColor="#e29754" stopOpacity="0"/><stop offset=".9" stopColor="var(--hill, #ed995a)"/></linearGradient></defs>
+ <g className="valley-sun"><circle cx="399" cy="77" r="106" fill="#fff6c9" opacity=".28"/><circle cx="399" cy="77" r="79" fill="#fff8de" opacity=".54"/><circle cx="399" cy="77" r="54" fill="#fff8df"/></g><path fill="url(#haze)" opacity=".85" d="M0 117 Q64 111 123 87 T222 83 Q269 102 318 76 T417 73 Q462 87 508 61 T600 41 V180H0Z"/>
  <path fill="url(#hill)" opacity=".6" d="M0 134 Q97 70 186 95 T337 97 Q422 121 481 82 T600 74 V180H0Z"/><path fill="url(#hill)" opacity=".48" d="M0 116 Q64 110 151 124 T332 111 Q438 104 492 117 T600 85V180H0Z"/>
- <g fill="none" stroke="#a46235" strokeWidth="1.6" strokeLinecap="round" opacity=".68"><path d="M244 45q6 -1 10 4q2 -6 9 -7M273 32q4 0 7 3q3 -5 8 -5M278 59q4 0 6 3q3 -4 7 -4"/></g></svg>}
+ <path className="valley-stars" fill="currentColor" d="M232 25l2 6 5 2-5 2-2 6-2-6-5-2 5-2z M308 46l1 4 4 1-4 1-1 4-1-4-4-1 4-1z M504 38l2 5 4 1-4 2-2 5-1-5-5-2 5-1z"/>
+ <g className="valley-birds" fill="none" stroke="#a46235" strokeWidth="1.6" strokeLinecap="round" opacity=".68"><path d="M244 45q6 -1 10 4q2 -6 9 -7M273 32q4 0 7 3q3 -5 8 -5M278 59q4 0 6 3q3 -4 7 -4"/></g></svg>}

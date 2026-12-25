@@ -1,6 +1,7 @@
 import { useCallback, useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type BindComplete } from "../api";
+import { runState } from "../activity";
 import { runSummary } from "../执行明细";
 import { checkinLabel } from "../checkin";
 import { dispatch as petEvent } from "../agent/petStore";
@@ -67,7 +68,8 @@ export function useEvents(
       const p = event.payload as LiveResult;
       // 结果已由后端核对：先松开执行状态，再按成败让角色庆祝或担心
       petEvent({ type: "leave", state: "executing", now: Date.now() });
-      petEvent({ type: "result", ok: p.failed === 0, now: Date.now() });
+      const state = runState(p);
+      if (state !== "other") petEvent({ type: "result", ok: state === "done", now: Date.now() });
       const who = p.task_name ? "「" + p.task_name + "」" : "";
       const account = p.checkin?.account || (p.results?.length === 1 ? p.results[0].user : "");
       const prefix = account && account !== p.task_name ? account + " · " : "";

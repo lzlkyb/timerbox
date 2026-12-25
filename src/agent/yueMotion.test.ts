@@ -36,7 +36,7 @@ describe("nextGazeDirection 迟滞死区", () => {
 });
 
 describe("sequenceSpec 整身素材映射", () => {
-  it("摸头/谢谢/成功用 celebrate 12 帧，招呼/告别用各自 10 帧，其余不播整身序列", () => {
+  it("摸头/谢谢/成功用 celebrate 12 帧，招呼、告别、引导和执行状态用各自的动作", () => {
     expect(sequenceSpec("pat")).toMatchObject({ sheet: "celebrate", frames: 12 });
     expect(sequenceSpec("thanks")).toMatchObject({ sheet: "celebrate", frames: 12 });
     expect(sequenceSpec("success")).toMatchObject({ sheet: "celebrate", frames: 12 });
@@ -47,7 +47,9 @@ describe("sequenceSpec 整身素材映射", () => {
     expect(look!.seq).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(look!.delays).toHaveLength(10);
     expect(sequenceSpec("idle")).toBeNull();
-    expect(sequenceSpec("concern")).toBeNull();
+    expect(sequenceSpec("concern")).toMatchObject({ sheet: "concerned", frames: 10 });
+    expect(sequenceSpec("guide")).toMatchObject({ sheet: "point-guide", frames: 10 });
+    expect(sequenceSpec("executing")).toMatchObject({ sheet: "working-loop", frames: 12, loop: true });
     expect(sequenceSpec("night")).toBeNull();
     // 序列内所有帧号都是合法整数下标，末帧不在 seq 末尾之前变成 null
     const spec = sequenceSpec("greet")!;
