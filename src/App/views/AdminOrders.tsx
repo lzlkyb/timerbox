@@ -47,7 +47,7 @@ export default function AdminOrders({ orders, query, search, refund, claim, load
             </div>
           </div>
           {(o.pay_trade_no || o.paid_at) && <small>渠道交易号 {o.pay_trade_no || "—"}{o.paid_at ? " · " + fmtDateTime(o.paid_at) + " 支付" : ""}</small>}
-          {o.status === "partial" && <small>待补 {yuan(Math.max(0, o.pay_cents - (o.paid_cents ?? 0)))}{o.partial_deadline ? " · 截止 " + fmtDateTime(o.partial_deadline) : ""}</small>}
+          {o.status === "partial" && <small>待补 {o.paid_cents == null ? "—" : yuan(Math.max(0, o.pay_cents - o.paid_cents))}{o.partial_deadline ? " · 截止 " + fmtDateTime(o.partial_deadline) : ""}</small>}
           {!!o.overpay_cents && <small>多付 {yuan(o.overpay_cents)}</small>}
           {(o.closed_at || o.close_reason) && <small>关闭于 {o.closed_at ? fmtDateTime(o.closed_at) : "—"} · {o.close_reason}</small>}
         </article>

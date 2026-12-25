@@ -433,7 +433,7 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
   async function loadShadow(days = shadowDays) {
     try {
       const data = await api.adminListShadowDiffs(days);
-      if (alive.current) setShadow(data);
+      if (alive.current) setShadow(data?.summary && Array.isArray(data.diffs) ? data : null);
     } catch {
       if (alive.current) setShadow(null);
     }
@@ -454,7 +454,7 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
     (!memberFilter || (memberFilter === "expiring"
       ? t.current_period_end && t.current_period_end > now && t.current_period_end <= now + 7 * 86400
       : memberFilter === "suspended" ? t.suspended : (t.tier ?? t.plan) === memberFilter)) &&
-    (t.email + " " + t.id + " " + tierName(t.tier ?? t.plan ?? "free") + " " + (t.is_admin ? "管理员" : "用户"))
+    (t.email + " " + t.id + " " + tierName(t.tier ?? t.plan ?? "未提供套餐") + " " + (t.is_admin ? "管理员" : "用户"))
       .toLowerCase()
       .includes(memberQuery.trim().toLowerCase()),
   );
@@ -740,7 +740,7 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
 
   return (
     <div className="cloud-admin-section" data-section={section}>
-      {notice && (
+      {section !== "incidents" && notice && (
         <p className={"cloud-msg cloud-msg-" + notice.kind} role={notice.kind === "error" ? "alert" : "status"}>
           {notice.text}
         </p>
@@ -764,7 +764,7 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
             {business && (
               <div className="membership-admin-kpis" style={{ padding: "0 17px 12px" }}>
                 <div><span>有效付费会员</span><strong>{business.active_paid}</strong></div>
-                <div><span>历史档用户</span><strong>{business.legacy}</strong></div>
+                <div><span>永久会员</span><strong>{business.legacy}</strong></div>
                 <div><span>到期用户（7 天）</span><strong>{business.expiring_7d}</strong></div>
                 <div><span>待认领流水</span><strong>{business.unmatched_pending}</strong></div>
               </div>
@@ -790,7 +790,7 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
             {overview.tenants.length === 0 && <p className="cloud-center-empty">还没有租户。</p>}
             {overview.tenants.length > 0 && members.length === 0 && <p className="cloud-center-empty">没有匹配的会员。</p>}
             {members.map((tenant: CloudAdminTenant) => {
-              const tier = tenant.tier ?? tenant.plan ?? "free";
+              const tier = tenant.tier ?? tenant.plan ?? "未提供套餐";
               return (
                 <div className="cloud-list-row" key={tenant.id}>
                   <div>
@@ -802,7 +802,7 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
                         ? ` · 到期 ${fmtDate(tenant.current_period_end)}`
                         : tier === "legacy_pro" || tier === "legacy_invite"
                           ? " · 历史权益有效"
-                          : " · 无到期时间"}
+                          : tier === "未提供套餐" ? "" : " · 无到期时间"}
                     </small>
                   </div>
                   <div className="membership-unmatched-actions">
@@ -908,7 +908,7 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
               <div>
                 <p className="cloud-admin-eyebrow">会员开关</p>
                 <h2>灰度与开关</h2>
-                <p>当前{enabled ? "已开启" : "关闭"}。会员开关统一在平台设置管理；新注册用户注册赠 1 个月 Starter 仅在开启时生效。</p>
+                <p>当前{overview.membership_enabled == null ? "状态未知" : enabled ? "已开启" : "关闭"}。会员开关统一在平台设置管理；新注册用户注册赠 1 个月 Starter 仅在开启时生效。</p>
               </div>
             </div>
             <button className="btn btn-ghost btn-sm" type="button" onClick={onGoToPlatform}>前往平台设置管理</button>

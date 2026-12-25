@@ -1121,6 +1121,42 @@ describe("管理端会员运营分区", () => {
     await press(button, label);
   }
 
+  it("概览直达临期会员，用户列表带账号查询订单并保留筛选", async () => {
+    const { tenants } = adminOverview();
+    tenants[1].current_period_end = Math.floor(Date.now() / 1000) + 86400;
+    await openAdmin({ tenants });
+    await press(host.querySelector<HTMLButtonElement>(".admin-queue button:nth-of-type(2)"), "7 天内到期");
+    expect(host.querySelector<HTMLSelectElement>('[aria-label="会员筛选"]')?.value).toBe("expiring");
+    expect(host.querySelectorAll("#cloud-admin-membership .cloud-list-row")).toHaveLength(1);
+    await section("用户与邀请");
+    await type(host.querySelector<HTMLInputElement>('[aria-label="搜索用户"]')!, "lin@");
+    await clickIn(host.querySelector(".admin-user")!, "订单");
+    expect(argsOf("admin_list_billing_orders").query).toBe("lin@example.com");
+    expect(host.querySelector<HTMLInputElement>('[aria-label="搜索订单"]')?.value).toBe("lin@example.com");
+    await section("用户与邀请");
+    expect(host.querySelector<HTMLInputElement>('[aria-label="搜索用户"]')?.value).toBe("lin@");
+  });
+
+  it("申诉接口失败不显示为空，订单仍能独立搜索并区分到账和应付", async () => {
+    await openAdmin();
+    backend.adminOrders = [adminOrder({ status: "partial", pay_cents: 1997, paid_cents: 600, pay_trade_no: "T-DEMO" })];
+    mocks.invoke.mockImplementation((name, args) => name === "admin_list_billing_appeals" ? Promise.reject("未提供") : answer(name, args));
+    await section("订单与对账");
+    const panel = host.querySelector("#cloud-admin-orders")!;
+    expect(panel.querySelector('[role="alert"]')?.textContent).toContain("申诉读取失败");
+    expect(panel.textContent).not.toContain("没有待处理的申诉");
+    expect(panel.textContent).toContain("到账 ¥6");
+    expect(panel.textContent).toContain("应付 ¥19.97");
+    expect(panel.textContent).toContain("T-DEMO");
+    await type(panel.querySelector<HTMLInputElement>('[aria-label="搜索订单"]')!, "TB003");
+    await clickIn(panel, "搜索");
+    expect(argsOf("admin_list_billing_orders", 1).query).toBe("TB003");
+    expect(calls("admin_list_billing_appeals")).toHaveLength(1);
+    mocks.invoke.mockImplementation(answer);
+    await clickIn(panel, "刷新");
+    expect(panel.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("运营概览显示商业 KPI 与首发批次状态", async () => {
     await openAdmin({ launch_gift: { batch_key: "launch_gift_2026", cutoff: 1_700_000_000, granted: 12, failed: 0, last_at: 1_700_001_000 } });
     const text = host.querySelector(".cloud-admin")!.textContent ?? "";

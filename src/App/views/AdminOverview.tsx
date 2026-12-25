@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowUpRight, RefreshCw } from "lucide-react";
+import { ArrowUpRight, ChevronLeft, ChevronRight, ExternalLink, RefreshCw } from "lucide-react";
 import type { CloudAdminOverview } from "../../api";
 import { workerLabel } from "../../api/labels";
 import { fmtDateTime, tierName, yuan } from "./membershipModel";
@@ -8,20 +8,24 @@ interface Props {
   overview: CloudAdminOverview;
   loading: boolean;
   refresh: () => void;
+  openReport: (filters: Record<string, string>) => void;
   open: (target: "users" | "orders" | "membership" | "platform" | "audit", filter?: string) => void;
 }
 
 const percent = (value: number | null) => value == null ? "—" : value + "%";
 const seconds = (value: number | null) => value == null ? "未采集" : value + " 秒";
 
-export default function AdminOverview({ overview, loading, refresh, open }: Props) {
+export default function AdminOverview({ overview, loading, refresh, open, openReport }: Props) {
   const { stats, trends = [], workers, business, launch_gift: gift, sites } = overview;
   const capacity = business?.capacity;
   const renewal = business?.renewal;
   const conversion = business?.conversion;
   const days = business?.window_days ?? 30;
   const [selected, select] = useState("");
-  const day = trends.find(d => d.day === selected) ?? trends[trends.length - 1];
+  const [offset, setOffset] = useState(0);
+  const end = trends.length > offset ? trends.length - offset : trends.length;
+  const visible = trends.slice(Math.max(0, end - 7), end);
+  const day = visible.find(d => d.day === selected) ?? visible[visible.length - 1];
   const peak = Math.max(1, ...trends.map(d => d.runs));
   const limited = sites.filter(s => s.status === "paused" || s.used_today >= s.daily_cap);
   const successRate = stats?.runs_7d ? (100 * stats.successful_runs_7d / stats.runs_7d).toFixed(1) + "%" : "—";
@@ -37,7 +41,7 @@ export default function AdminOverview({ overview, loading, refresh, open }: Prop
       <div className="admin-metrics">
         <button onClick={() => open("users")}><span>注册用户 <ArrowUpRight /></span><b>{stats?.tenants ?? overview.tenants.length}</b>
           <small>{stats ? "正常 " + stats.active_tenants + " · 近 7 天新增 " + stats.new_tenants_7d : "查看用户列表"}</small></button>
-        {stats && <div><span>今日执行</span><b>{stats.runs_today}</b><small>近 7 天成功率 {successRate}</small></div>}
+        {stats && <div><span>今日执行</span><b>{stats.runs_today}</b><small>7 天 {stats.runs_7d} 次 · 成功 {successRate}</small></div>}
         {business && <>
           <button onClick={() => open("membership")}><span>有效付费会员 <ArrowUpRight /></span><b>{business.active_paid}</b><small>近 {days} 天付费 {business.new_paid_30d} 人</small></button>
           <button onClick={() => open("orders")}><span>近 {days} 天实收 <ArrowUpRight /></span><b>{yuan(business.paid_30d_cents)}</b><small>退款 {business.refunds_30d} 笔 · {yuan(business.refunds_30d_cents)}</small></button>
@@ -45,10 +49,17 @@ export default function AdminOverview({ overview, loading, refresh, open }: Prop
       </div>
       <div className="admin-pair">
         <section className="panel admin-plot">
-          <header><h3>每日执行{day && " · " + trends.length + " 天"}</h3><small>北京时间</small></header>
+          <header>
+            <h3>每日执行{day && " · " + visible.length + " 天"}</h3>
+            <small>北京时间</small>
+            {trends.length > 7 && <div className="admin-weeks">
+              <button aria-label="前 7 天" disabled={end <= 7} onClick={() => setOffset(offset + 7)}><ChevronLeft /></button>
+              <button aria-label="后 7 天" disabled={!offset} onClick={() => setOffset(offset - 7)}><ChevronRight /></button>
+            </div>}
+          </header>
           {day ? <>
             <div className="admin-bars" role="group" aria-label="每日执行趋势">
-              {trends.map(d => <button key={d.day} aria-pressed={d === day} onClick={() => select(d.day)}
+              {visible.map(d => <button key={d.day} aria-pressed={d === day} onClick={() => select(d.day)}
                 aria-label={d.day + " 共 " + d.runs + " 次，成功 " + d.successful_runs + " 次，失败 " + d.failed_runs + " 次"}>
                 <strong>{d.runs}</strong>
                 <i style={{ height: (d.runs / peak * 72) + "px" }}>
@@ -59,8 +70,11 @@ export default function AdminOverview({ overview, loading, refresh, open }: Prop
               </button>)}
             </div>
             <div className="admin-day" aria-live="polite"><b>{day.day.slice(5)}</b><span>成功 {day.successful_runs}</span><span>失败 {day.failed_runs}</span>新增用户 {day.tenants}</div>
-            <small>{trends.reduce((n, d) => n + d.successful_runs, 0)} 次成功 / {trends.length} 天{stats && " · 近 7 天共 " + stats.runs_7d + " 次，失败 " + stats.failed_runs_7d + " 次"}</small>
-          </> : <p>暂无每日趋势数据</p>}
+            <small>{visible.reduce((n, d) => n + d.successful_runs, 0)} 次成功 / {visible.length} 天 · 共 {visible.reduce((n, d) => n + d.runs, 0)} 次，失败 {visible.reduce((n, d) => n + d.failed_runs, 0)} 次</small>
+            <button className="admin-report" onClick={() => openReport({ section: "runs", day: day.day })}>
+              当日明细 <ExternalLink />
+            </button>
+          </> : <p>{!stats && !business ? "当前云端未返回运营统计。可继续查看用户和站点配额。" : "暂无每日趋势数据"}</p>}
         </section>
         <section className="panel admin-queue">
           <h3>需要关注</h3>
@@ -70,14 +84,21 @@ export default function AdminOverview({ overview, loading, refresh, open }: Prop
           </>}
           <button onClick={() => open("platform", "sites")}>暂停或达限站点 <b>{limited.length} 个 <ArrowUpRight /></b></button>
           {stats && <>
-            <div>{stats.due_jobs ? "到期积压 · 最久 " + stats.oldest_due_seconds + " 秒" : "没有到期作业积压"}<b>{stats.due_jobs} 个</b></div>
-            <div>近 7 天需关注的执行 <b>{stats.attention_runs_7d} 次</b></div>
-            <div>通知投递失败 <b>{stats.failed_notifications} 条</b></div>
+            <button title="网页报表 · 近 90 天到期积压" onClick={() => openReport({ section: "jobs", status: "due", days: "90" })}>
+              {stats.due_jobs ? "到期积压 · 最久 " + stats.oldest_due_seconds + " 秒" : "没有到期作业积压"}<b>{stats.due_jobs} 个 <ExternalLink /></b>
+            </button>
+            <div>7 天需授权或结果不明 <b>{stats.attention_runs_7d} 次</b></div>
+            <button title="网页报表 · 近 30 天失败通知" onClick={() => openReport({ section: "notifications", status: "failed", days: "30" })}>
+              通知投递失败 <b>{stats.failed_notifications} 条 <ExternalLink /></b>
+            </button>
           </>}
         </section>
       </div>
       {stats && <div className="panel admin-infra">
         <span>24 小时活跃设备 <b>{stats.active_devices_24h} / {stats.devices}</b></span>
+        <button title="网页报表 · 北京时间近 7 个自然日" onClick={() => openReport({ section: "runs", status: "failed", days: "7" })}>
+          7 天失败 <b>{stats.failed_runs_7d} 次</b> <ExternalLink />
+        </button>
         <span>启用的云端任务 <b>{stats.cloud_tasks}</b></span>
         <span>后台循环 <b>{workers?.length ? workers.filter(w => w.up).length + " / " + workers.length : "—"}</b></span>
       </div>}

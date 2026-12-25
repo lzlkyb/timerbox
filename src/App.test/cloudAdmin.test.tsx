@@ -80,6 +80,8 @@ describe("云端中心管理员分区", () => {
     backend.cloudDashboard = { email: "admin@example.com", is_admin: true, admin_api: true, tasks: [], devices: [], runs: [], jobs: [] };
     backend.cloudAdmin = adminOverview();
     await openCloudCenter();
+    expect(host.querySelectorAll(".sidebar-nav [aria-label=管理]")).toHaveLength(1);
+    expect(host.querySelector("#cloud-tab-admin")).toBeNull();
     const active = () => host.querySelector(".sidebar-nav [aria-current=page]");
     const admin = host.querySelector<HTMLButtonElement>('.sidebar-nav [aria-label="管理"]');
     await press(admin, "管理");
@@ -89,6 +91,70 @@ describe("云端中心管理员分区", () => {
     expect(active()?.classList.contains("cloud-entry")).toBe(true);
     await press(host.querySelector<HTMLButtonElement>('.sidebar-nav [aria-label=管理]'), "管理");
     expect(active()).toBe(admin);
+  });
+
+  it("明细报表跟随选中日期和租户，不向网页传递邮箱或本地搜索词", async () => {
+    backend.cloud = cloudState({ logged_in: true, paired: true, account_email: "admin@example.com", device_id: 1 });
+    backend.cloudDashboard = { email: "admin@example.com", is_admin: true, admin_api: true, tasks: [], devices: [], runs: [], jobs: [] };
+    backend.cloudAdmin = adminOverview({ trends: [
+      { day: "2026-12-15", tenants: 1, runs: 3, successful_runs: 2, failed_runs: 1 },
+      { day: "2026-12-16", tenants: 1, runs: 2, successful_runs: 2, failed_runs: 0 },
+    ] });
+    mocks.openUrl.mockReset().mockResolvedValue(undefined);
+    await openCloudCenter();
+    await click("管理");
+    await press(host.querySelector<HTMLButtonElement>(".admin-bars button"), "前一天");
+    await adminClick("当日明细");
+    const base = "https://timerbox.example.com/admin/report?section=";
+    expect(mocks.openUrl).toHaveBeenLastCalledWith(base + "runs&day=2026-12-15");
+    for (const button of host.querySelectorAll<HTMLButtonElement>(".admin-queue button[title], .admin-infra button")) {
+      await press(button, button.title);
+    }
+    expect(mocks.openUrl).toHaveBeenCalledWith(base + "jobs&status=due&days=90");
+    expect(mocks.openUrl).toHaveBeenCalledWith(base + "notifications&status=failed&days=30");
+    expect(mocks.openUrl).toHaveBeenCalledWith(base + "runs&status=failed&days=7");
+    await adminSection("用户与邀请");
+    await adminClick("审计");
+    await type(host.querySelector<HTMLInputElement>('[aria-label="搜索审计"]')!, "admin@example.com");
+    await adminClick("近 180 天网页报表");
+    expect(mocks.openUrl).toHaveBeenLastCalledWith(base + "audit&days=180&tenant=1");
+  });
+
+  it("旧服务缺少统计时不虚报收入和执行次数，保留用户与站点入口", async () => {
+    backend.cloud = cloudState({ logged_in: true, paired: true, account_email: "admin@example.com", device_id: 1 });
+    backend.cloudDashboard = { email: "admin@example.com", is_admin: true, admin_api: true, tasks: [], devices: [], runs: [], jobs: [] };
+    backend.cloudAdmin = adminOverview({ stats: undefined, trends: [], workers: [] });
+    await openCloudCenter();
+    await click("管理");
+    const summary = host.querySelector(".admin-summary")!;
+    expect(summary.textContent).toContain("当前云端未返回运营统计");
+    expect(summary.textContent).not.toMatch(/今日执行|实收|NaN|undefined/);
+    expect(summary.textContent).toContain("查看用户列表");
+    expect(summary.textContent).toContain("暂停或达限站点");
+  });
+
+  it("概览按周查看明细，达限站点可以直接回填并编辑", async () => {
+    backend.cloud = cloudState({ logged_in: true, paired: true, account_email: "admin@example.com", device_id: 1 });
+    backend.cloudDashboard = { email: "admin@example.com", is_admin: true, admin_api: true, tasks: [], devices: [], runs: [], jobs: [] };
+    backend.cloudAdmin = adminOverview({
+      trends: Array.from({ length: 14 }, (_, i) => ({ day: "2026-12-" + (10 + i), runs: 20, tenants: i, successful_runs: 18, failed_runs: 2 })),
+      sites: [
+        { site: "limit.example.test", status: "paused", daily_cap: 37, used_today: 10 },
+        { site: "ok.example.test", status: "open", daily_cap: 100, used_today: 10 },
+      ],
+    });
+    await openCloudCenter();
+    await click("管理");
+    expect(host.querySelector(".admin-day")?.textContent).toContain("新增用户 13");
+    await press(host.querySelector<HTMLButtonElement>('[aria-label="前 7 天"]'), "前 7 天");
+    expect(host.querySelector(".admin-day")?.textContent).toContain("新增用户 6");
+    await press(host.querySelector<HTMLButtonElement>(".admin-queue button"), "站点");
+    expect(host.querySelector("#cloud-admin-platform")?.textContent).not.toContain("ok.example.test");
+    await adminClick("编辑配额");
+    expect(host.querySelector<HTMLInputElement>("#cloud-admin-site")?.value).toBe("limit.example.test");
+    expect(host.querySelector<HTMLInputElement>("#cloud-admin-cap")?.value).toBe("37");
+    expect(host.querySelector<HTMLSelectElement>("#cloud-admin-site-status")?.value).toBe("paused");
+    expect(calls("set_cloud_site_limit")).toHaveLength(0);
   });
 
   it("首次加载失败时能从错误页重试", async () => {
@@ -346,6 +412,7 @@ describe("云端中心管理员分区", () => {
     expect(writeText).toHaveBeenCalledWith("http://127.0.0.1/join?code=INVITE88");
     expect(host.querySelector(".cloud-admin")?.textContent).toContain("已复制");
 
+    await adminClick("账号操作");
     // 封禁：先确认，取消不调用；确认后刷新为已封禁
     await adminClick("封禁");
     expect(host.querySelector("dialog")?.textContent).toContain("封禁 user@example.com？");
@@ -429,6 +496,7 @@ describe("云端中心管理员分区", () => {
     await press(host.querySelector<HTMLButtonElement>('.sidebar-nav [aria-label=管理]'), "管理");
     await adminSection("用户与邀请");
 
+    await adminClick("账号操作");
     // 管理员自己没有「重置密码」入口
     expect(
       [...host.querySelectorAll<HTMLButtonElement>(".cloud-admin button")].filter(

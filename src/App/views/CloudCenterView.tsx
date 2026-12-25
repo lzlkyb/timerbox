@@ -117,13 +117,15 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
     void cloud.refreshDashboard();
   }
 
-  function openWebConsole() {
+  function openWebConsole(report?: Record<string, string>) {
     const origin = (state?.origin || state?.default_origin || "").replace(/\/+$/, "");
     if (!origin) {
       setError("尚未配置云端地址，无法打开网页控制台");
       return;
     }
-    void openUrl(origin + "/admin").catch((e) => setError(String(e)));
+    setError("");
+    const path = report ? "/admin/report?" + new URLSearchParams(report) : "/admin";
+    void openUrl(origin + path).catch((e) => setError(String(e)));
   }
 
   async function signOut() {
@@ -192,7 +194,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
       <section className="secondary" id="view-cloud" aria-label="管理">
         {error && <p className="secondary-alert" role="alert">{error}</p>}
         {state?.insecure && <CloudInsecureNotice />}
-        <CloudAdminView key={accountKey} onSessionExpired={cloud.reload} onRefresh={refresh} />
+        <CloudAdminView key={accountKey} onSessionExpired={cloud.reload} onRefresh={refresh} openReport={openWebConsole} />
       </section>
     );
   }

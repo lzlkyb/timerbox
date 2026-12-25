@@ -51,14 +51,16 @@
 .cloud-admin .cloud-admin-panel-head > div:first-child { flex: 1 1 220px; }
 .cloud-admin .cloud-list h2, .admin-summary h2, .admin-summary h3 { padding: 0; margin: 0; line-height: 1.4; color: var(--text-strong); }
 .cloud-admin .cloud-list h2 { font-size: 16px; }
+.cloud-admin .cloud-list > h2 { padding: 16px 16px 8px; }
+.cloud-admin .cloud-list > .btn { margin: 0 16px 14px; }
 .admin-summary h2 { font-size: 19px; letter-spacing: -.03em; }
 .admin-summary h3 { font-size: 14px; }
 .cloud-admin .cloud-admin-eyebrow { display: none; }
 .cloud-admin .cloud-admin-panel-head p:last-child { font-size: 12px; margin-top: 4px; line-height: 1.6; }
 .cloud-admin .cloud-admin-list-tools { align-items: center; justify-content: flex-start; gap: 8px; padding: 0 16px 14px; }
-.cloud-admin .cloud-admin-list-tools :is(input,select) { min-width: 0; max-width: 100%; height: 34px; }
+.cloud-admin .cloud-admin-list-tools :is(input:not([type=checkbox]),select) { min-width: 0; max-width: 100%; height: 34px; }
 .cloud-admin .cloud-admin-list-tools :is(.cloud-admin-search, input[type=search]) { flex: 1 1 175px; min-width: 0; }
-.cloud-admin .cloud-admin-search > span { display: none; }
+.cloud-admin .cloud-admin-search:has(input[type=search]) > span { display: none; }
 .cloud-admin .cloud-admin-list-tools > span { font-size: 12px; color: var(--text-3); padding: 0; }
 .cloud-admin .cloud-admin-list-tools select { width: auto; max-width: 190px; }
 .cloud-admin .cloud-list-row { gap: 10px; padding: 12px 16px; }
@@ -71,6 +73,12 @@
 .cloud-admin .cloud-list-row :is(.admin-actions,.membership-unmatched-actions), .admin-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; flex: 0 1 auto; }
 .cloud-admin .cloud-list-row .admin-actions { flex: none; }
 .cloud-admin .admin-actions .btn { padding-inline: 8px; }
+.cloud-admin .admin-user .admin-actions { gap: 2px; }
+.cloud-admin .admin-user .admin-actions > .btn { border-color: transparent; background: transparent; box-shadow: none; color: var(--text-2); }
+.cloud-admin .admin-user .admin-actions > .btn:hover { background: var(--accent-soft); color: var(--accent-ink); }
+.cloud-admin .admin-user .admin-actions > .btn[aria-expanded] { border-color: var(--border); }
+.cloud-admin .admin-sensitive { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: flex-end; padding: 8px 16px; background: var(--surface-2); font-size: 12px; }
+.cloud-admin .admin-sensitive .btn:last-child { color: var(--danger); }
 .cloud-admin .admin-user .admin-entitlement { color: var(--workspace-gold); }
 .admin-summary header, .admin-order header, .admin-billing-head, .admin-order-line, .admin-infra, .admin-plans, .admin-day {
   display: flex;
@@ -81,7 +89,7 @@
 }
 .admin-summary .panel { padding: 16px; font-size: 13px; }
 .admin-summary small, .admin-order :is(time,small) { color: var(--text-3); font-size: 12px; font-weight: 400; }
-.admin-summary :is(button, .admin-metrics > div), .admin-switch button {
+.admin-summary button, .admin-switch button {
   font: inherit;
   text-align: left;
   color: var(--text-2);
@@ -91,10 +99,10 @@
   transition: background .16s, color .16s;
 }
 .admin-summary button, .admin-switch button, .admin-summary summary { cursor: pointer; }
-.admin-summary button:hover, .admin-switch button:hover, .shell-redesign .shell-main .cloud-admin-nav button:hover { background: var(--accent-soft); color: var(--accent-ink); }
+.admin-summary button:not(:disabled):hover, .admin-switch button:hover, .shell-redesign .shell-main .cloud-admin-nav button:hover { background: var(--accent-soft); color: var(--accent-ink); }
 .admin-summary button svg { width: 14px; height: 14px; }
 .admin-metrics { display: grid; gap: 9px; grid-template-columns: repeat(auto-fit,minmax(min(22%, 165px),1fr)); }
-.admin-summary .admin-metrics > * {
+.admin-summary .admin-metrics > :is(div,button) {
   min-width: 0;
   display: grid;
   gap: 4px;
@@ -105,14 +113,18 @@
   border-radius: 13px;
   font-size: 13px;
 }
-.admin-summary .admin-metrics button:last-child { background: var(--accent-soft); color: var(--accent-ink); }
+.admin-summary .admin-metrics button:nth-child(4) { background: var(--accent-soft); color: var(--accent-ink); }
 .admin-summary .admin-metrics button:hover { border-color: var(--accent-line); }
 .admin-metrics span { display: flex; align-items: center; justify-content: space-between; }
+.admin-metrics small { font-size: 11px; }
 .admin-metrics b { font-size: 25px; line-height: 1.3; letter-spacing: -.03em; color: var(--text-strong); overflow-wrap: anywhere; }
 .admin-pair { display: grid; gap: 12px; grid-template-columns: minmax(0, 1.6fr) minmax(234px, 1fr); }
+.admin-weeks { display: flex; gap: 4px; }
+.admin-summary .admin-weeks button { display: grid; place-items: center; border-radius: 6px; width: 25px; height: 24px; background: var(--surface-2); }
+.admin-summary .admin-weeks button:disabled { opacity: .4; cursor: default; }
 .admin-bars { display: flex; align-items: end; margin-block: 14px 9px; overflow-x: auto; scrollbar-width: thin; }
-.admin-bars button { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 6px; min-width: 38px; border-radius: 7px; padding: 6px 0; font-size: 11px; }
-.admin-bars button[aria-pressed=true] { background: var(--ok-soft); color: var(--ok); }
+.admin-summary .admin-bars button { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 6px; min-width: 0; border-radius: 7px; padding: 6px 0; font-size: 11px; }
+.admin-summary .admin-bars button[aria-pressed=true] { background: var(--ok-soft); color: var(--ok); }
 .admin-bars button > i { display: flex; flex-direction: column; justify-content: space-between; width: 52%; max-width: 32px; background: var(--plot-other); overflow: hidden; border-radius: 5px 5px 1px 1px; }
 .admin-bars i i:first-child { background: var(--plot-danger); }
 .admin-bars i i:last-child { background: var(--plot); }
@@ -120,9 +132,11 @@
 .admin-day { font-size: 12px; padding: 9px 0; border-top: 1px solid var(--border-subtle); }
 .admin-day span:first-of-type { color: var(--ok); }
 .admin-day span:last-of-type { color: var(--danger); }
+.admin-summary .admin-report { margin-left: 10px; color: var(--workspace-gold); font-size: 12px; }
+.admin-summary :is(.admin-report, .admin-infra button) svg { vertical-align: middle; }
 .admin-summary .admin-queue { display: grid; align-content: stretch; padding-bottom: 9px; }
 .admin-queue h3 { margin-bottom: 7px; }
-.admin-queue > :is(button,div) { min-height: 32px; display: flex; align-items: center; justify-content: space-between; gap: 5px; border-top: 1px solid var(--border-subtle); color: var(--text-2); }
+.admin-summary .admin-queue > :is(button,div) { min-height: 32px; display: flex; align-items: center; justify-content: space-between; gap: 5px; border-top: 1px solid var(--border-subtle); color: var(--text-2); }
 .admin-queue button b { color: var(--workspace-gold); display: flex; align-items: center; gap: 5px; }
 .admin-infra, .admin-plans { color: var(--text-2); }
 .admin-infra b { margin-left: 6px; color: var(--text-strong); }
@@ -146,8 +160,8 @@
 @container workspace (max-width: 710px) {
   .shell-redesign .shell-main .cloud-admin-nav button { font-size: 11px; }
   .shell-redesign .cloud-admin-nav button span { display: none; }
-  .admin-summary .admin-metrics > * { padding: 9px; }
-  .admin-metrics small { font-size: 11px; }
+  .admin-summary .admin-metrics > :is(div,button) { padding: 9px; }
+  .admin-metrics small { line-height: 1.5; }
   .admin-summary .panel { padding: 12px; }
   .cloud-admin .admin-user { flex-wrap: wrap; }
   .cloud-admin .admin-user > div:first-child { flex-basis: 70%; }

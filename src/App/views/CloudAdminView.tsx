@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Activity, Check, CloudOff, Copy, Crown, Gauge, ReceiptText, RefreshCw, Share2, ServerCog, Ticket, Users } from "lucide-react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Activity, Check, CloudOff, Copy, Crown, ExternalLink, Gauge, ReceiptText, RefreshCw, Share2, ServerCog, Ticket, Users } from "lucide-react";
 import { api, type CloudAdminInvite, type CloudAdminOverview, type CloudAdminTenant } from "../../api";
 import { actionLabel, auditDetailLabel, sourceLabel } from "../../api/labels";
 import ConfirmDialog from "../../ConfirmDialog";
@@ -42,7 +42,11 @@ const ADMIN_SECTIONS: { id: AdminSection; label: string; icon: typeof Users }[] 
 ];
 
 /** 云端管理员分区：租户与邀请、注册方式、站点配额、密钥轮换、最近审计。 */
-export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSessionExpired?: () => void; onRefresh: () => void }) {
+export default function CloudAdminView({ onSessionExpired, onRefresh, openReport }: {
+  onSessionExpired?: () => void;
+  onRefresh: () => void;
+  openReport: (filters: Record<string, string>) => void;
+}) {
   const [overview, setOverview] = useState<CloudAdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -63,12 +67,14 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
   const [siteStatus, setSiteStatus] = useState("open");
   const [section, setSection] = useState<AdminSection>("overview");
   const [tenantQuery, setTenantQuery] = useState("");
+  const [actionsFor, setActionsFor] = useState<number | null>(null);
   const [statusFilter, setStatusFilter] = useState("");
   const [auditQuery, setAuditQuery] = useState("");
   const [auditTenant, setAuditTenant] = useState<number | null>(null);
   const [auditAction, setAuditAction] = useState("");
   const [target, setTarget] = useState("");
   const [platform, setPlatform] = useState("access");
+  const [onlyLimited, setOnlyLimited] = useState(false);
   const [siteQuery, setSiteQuery] = useState("");
   const nav = useRef<HTMLElement>(null);
   const siteInput = useRef<HTMLInputElement>(null);
@@ -83,11 +89,18 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
     [row.actor, row.tenant_id == null ? "" : "#" + row.tenant_id, row.action_label ?? actionLabel(row.action), row.detail_label ?? auditDetailLabel(row.detail)]
       .join(" ").toLowerCase().includes(auditQuery.trim().toLowerCase()),
   );
-  const sites = (overview?.sites ?? []).filter(row => row.site.toLowerCase().includes(siteQuery.trim().toLowerCase()));
+  const sites = (overview?.sites ?? []).filter(row =>
+    (!onlyLimited || row.status === "paused" || row.used_today >= row.daily_cap) &&
+    row.site.toLowerCase().includes(siteQuery.trim().toLowerCase()),
+  );
 
   function open(next: AdminSection, filter = "") {
     if (next !== section) setNotice(null);
-    if (next === "platform" && filter) setPlatform(filter);
+    if (next === "platform" && filter) {
+      setPlatform(filter);
+      setSiteQuery("");
+      setOnlyLimited(filter === "sites");
+    }
     setTarget(filter);
     setSection(next);
     const scroller = nav.current?.closest<HTMLElement>(".app-main");
@@ -160,7 +173,7 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
   async function saveRegistration() {
     await act("registration", async () => {
       await api.setCloudRegistration(registration);
-      setNotice({ kind: "success", text: `注册方式已改为「${overview?.registration_label ?? registrationLabel(registration)}」` });
+      setNotice({ kind: "success", text: `注册方式已改为「${registrationLabel(registration)}」` });
       await load();
     });
   }
@@ -184,6 +197,8 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
       await api.setCloudSiteLimit(trimmed, cap, siteStatus);
       setNotice({ kind: "success", text: `已更新 ${trimmed.toLowerCase()} 的站点配额` });
       setSite("");
+      setSiteQuery("");
+      setOnlyLimited(false);
       setDailyCap("200");
       setSiteStatus("open");
       await load();
@@ -221,6 +236,8 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
       setConfirmReset(null);
       setTempPassword(temp ? { email: tenant.email, password: temp } : null);
       setCopiedPassword(false);
+      const scroller = nav.current?.closest<HTMLElement>(".app-main");
+      if (scroller) scroller.scrollTop = 0;
       setNotice({
         kind: "success",
         text: temp ? `已重置 ${tenant.email} 的密码，临时密码只显示这一次。` : `已重置 ${tenant.email} 的密码。`,
@@ -279,8 +296,8 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
           aria-selected={section === id} aria-controls={"cloud-admin-" + id} onClick={() => open(id)} title={label}>
           <Icon size={15} aria-hidden="true" />{label}
           {id === "users" && overview && <span title="普通用户">{overview.tenants.filter(t => !t.is_admin).length}</span>}
-          {id === "membership" && overview?.business && <span>{overview.business.active_paid}</span>}
-          {id === "orders" && overview?.business && overview.business.unmatched_pending > 0 && <span>{overview.business.unmatched_pending}</span>}
+          {id === "membership" && overview?.business && <span title="有效付费会员">{overview.business.active_paid}</span>}
+          {id === "orders" && overview?.business && overview.business.unmatched_pending > 0 && <span title="待认领流水">{overview.business.unmatched_pending}</span>}
           {id === "audit" && overview && <span>{overview.audit.length}</span>}
         </button>)}
       </nav>
@@ -297,11 +314,19 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
           {(section === "membership" || section === "orders" || section === "codes" || section === "referrals" || section === "incidents") && (
             <MembershipAdmin section={section} overview={overview} onReload={load} target={target} onGoToPlatform={() => open("platform", "access")} />
           )}
-          {section === "overview" && <AdminOverview overview={overview} loading={loading || !!busy} refresh={refresh} open={open} />}
+          {section === "overview" && <AdminOverview overview={overview} loading={loading || !!busy} refresh={refresh} open={open} openReport={openReport} />}
           {section === "users" && <section id="cloud-admin-users" role="tabpanel" aria-label="用户与邀请">
           <div className="panel cloud-list cloud-admin-panel">
             <div className="cloud-admin-panel-head">
               <div><p className="cloud-admin-eyebrow">账户运营</p><h2>租户与邀请</h2><p>查看账号、会员权益和关联记录。</p></div>
+              <button
+                className="btn btn-primary btn-sm"
+                type="button"
+                onClick={() => void createInvite()}
+                disabled={!!busy}
+              >
+                {busy === "invite" ? "生成中…" : "生成邀请码"}
+              </button>
               <button
                 className="btn btn-ghost btn-sm"
                 type="button"
@@ -311,17 +336,8 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
                 <RefreshCw size={14} aria-hidden="true" />刷新管理
               </button>
             </div>
-            <div className="cloud-admin-invite">
-              <button
-                className="btn btn-primary btn-sm"
-                type="button"
-                onClick={() => void createInvite()}
-                disabled={!!busy}
-              >
-                {busy === "invite" ? "生成中…" : "生成邀请码"}
-              </button>
               {invite && (
-                <div className="cloud-admin-code" role="status">
+                <div className="cloud-admin-invite"><div className="cloud-admin-code" role="status">
                   <strong>{invite.code}</strong>
                   <code>{invite.url}</code>
                   <small>{invite.expires_in_days} 天内有效，只显示这一次；注册一次后作废。</small>
@@ -329,9 +345,8 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
                     {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
                     {copied ? "已复制" : "复制链接"}
                   </button>
-                </div>
+                </div></div>
               )}
-            </div>
             {tempPassword && (
               <div className="cloud-admin-code" role="status">
                 <strong>{tempPassword.email} 的临时密码</strong>
@@ -341,6 +356,7 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
                   {copiedPassword ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
                   {copiedPassword ? "已复制" : "复制密码"}
                 </button>
+                <button className="btn btn-ghost btn-sm" onClick={() => setTempPassword(null)}>收起并清除密码</button>
               </div>
             )}
             <div className="cloud-admin-list-tools">
@@ -363,7 +379,8 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
             {overview.tenants.length === 0 && <p className="cloud-center-empty">还没有租户。</p>}
             {overview.tenants.length > 0 && visibleTenants.length === 0 && <p className="cloud-center-empty">没有匹配的用户。</p>}
             {visibleTenants.map((tenant) => (
-              <div className="cloud-list-row admin-user" key={tenant.id}>
+              <Fragment key={tenant.id}>
+              <div className="cloud-list-row admin-user">
                 <div>
                   <strong>{tenant.email}</strong>
                   <small className="admin-entitlement">
@@ -385,32 +402,21 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
                   <button className="btn btn-ghost btn-sm" onClick={() => {
                     setAuditTenant(tenant.id); setAuditQuery(""); setAuditAction(""); open("audit");
                   }}>审计</button>
-                {!tenant.is_admin && (
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    type="button"
-                    disabled={!!busy}
-                    onClick={() => setConfirmReset(tenant)}
-                  >
-                    重置密码
-                  </button>
-                )}
-                {!tenant.is_admin && (
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    type="button"
-                    disabled={!!busy}
-                    onClick={() =>
-                      tenant.status === "active"
-                        ? setConfirmBan(tenant)
-                        : void setTenantStatus(tenant, "active")
-                    }
-                  >
-                    {tenant.status === "active" ? "封禁" : "解封"}
-                  </button>
-                )}
+                  {!tenant.is_admin && <button className="btn btn-ghost btn-sm" aria-expanded={actionsFor === tenant.id}
+                    onClick={() => setActionsFor(actionsFor === tenant.id ? null : tenant.id)}>账号操作</button>}
                 </div>
               </div>
+              {!tenant.is_admin && actionsFor === tenant.id && (
+                <div className="admin-sensitive">
+                  <span>{tenant.email}</span>
+                  <button className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => setConfirmReset(tenant)}>重置密码</button>
+                  <button className="btn btn-ghost btn-sm" disabled={!!busy}
+                    onClick={() => tenant.status === "active" ? setConfirmBan(tenant) : void setTenantStatus(tenant, "active")}>
+                    {tenant.status === "active" ? "封禁" : "解封"}
+                  </button>
+                </div>
+              )}
+              </Fragment>
             ))}
           </div>
           </section>}
@@ -420,13 +426,13 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
             options={[["access", "注册与会员"], ["sites", "站点配额"], ["security", "密码与密钥"]]} />
           <div className="panel cloud-list cloud-admin-panel" hidden={platform !== "access"}>
             <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">会员开关</p><h2>灰度与开关</h2><p>会员功能默认关闭；关闭时 Free 沿用旧额度（10 任务 / 5 凭据），打开后 Free 变为 1 任务 / 3 账号 / 30 次每日执行。</p></div>
-              <span className={"tag" + (overview.membership_enabled ? " tag-online" : "")}>{overview.membership_enabled ? "已开启" : "关闭（默认）"}</span>
+              <span className={"tag" + (overview.membership_enabled ? " tag-online" : "")}>{overview.membership_enabled == null ? "服务端未提供" : overview.membership_enabled ? "已开启" : "关闭（默认）"}</span>
             </div>
             <div className="cloud-admin-form">
               <button
                 className="btn btn-sm"
                 type="button"
-                disabled={!!busy}
+                disabled={!!busy || overview.membership_enabled == null}
                 onClick={() => void toggleMembership(!overview.membership_enabled)}
               >
                 {busy === "membership-switch" ? "保存中…" : overview.membership_enabled ? "关闭会员开关" : "开启会员开关"}
@@ -479,6 +485,7 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
             {overview.sites.length === 0 && <p className="cloud-center-empty">还没有站点被云端访问过。</p>}
             <div className="cloud-admin-list-tools">
               <input type="search" aria-label="搜索站点" placeholder="搜索域名" value={siteQuery} onChange={e => setSiteQuery(e.target.value)} />
+              <label className="membership-inline-check"><input type="checkbox" checked={onlyLimited} onChange={e => setOnlyLimited(e.target.checked)} />仅暂停或达限</label>
               <span>{sites.length} / {overview.sites.length} 个站点</span>
             </div>
             {overview.sites.length > 0 && !sites.length && <p className="cloud-center-empty">没有匹配的站点。</p>}
@@ -592,7 +599,13 @@ export default function CloudAdminView({ onSessionExpired, onRefresh }: { onSess
 
           {section === "audit" && <section id="cloud-admin-audit" role="tabpanel" aria-label="安全审计">
           <div className="panel cloud-list cloud-admin-panel">
-            <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">变更记录</p><h2>最近审计</h2><p>在最近返回的记录中筛选。</p></div><button className="btn btn-ghost btn-sm" onClick={refresh} disabled={loading}>刷新记录</button></div>
+            <div className="cloud-admin-panel-head">
+              <div><h2>最近审计</h2><p>本地筛选最近 {overview.audit.length} 条。网页报表仅沿用租户筛选。</p></div>
+              <button className="btn btn-ghost btn-sm" onClick={() => openReport({
+                section: "audit", days: "180", ...(auditTenant == null ? {} : { tenant: String(auditTenant) }),
+              })}><ExternalLink size={14} />近 180 天网页报表</button>
+              <button className="btn btn-ghost btn-sm" onClick={refresh} disabled={loading}>刷新记录</button>
+            </div>
             <div className="cloud-admin-list-tools">
               <input type="search" aria-label="搜索审计" placeholder="操作者、租户编号或详情" value={auditQuery} onChange={e => setAuditQuery(e.target.value)} />
               <select aria-label="审计操作" value={auditAction} onChange={e => setAuditAction(e.target.value)}>

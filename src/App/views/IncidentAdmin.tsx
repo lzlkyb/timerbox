@@ -9,6 +9,7 @@ import {
   type ServiceIncidentCandidates,
   type ServiceIncidentOverview,
 } from "../../api";
+import AdminSwitch from "./AdminSwitch";
 import ConfirmDialog from "../../ConfirmDialog";
 import { downloadBlob } from "../../download";
 import { fmtDateTime, tierName } from "./membershipModel";
@@ -89,6 +90,7 @@ export default function IncidentAdmin({ overview, onNotice }: Props) {
   const [incPublic, setIncPublic] = useState("");
 
   // 候选名单与批次
+  const [tab, setTab] = useState("events");
   const [selectedIncident, setSelectedIncident] = useState<number | null>(null);
   const [include, setInclude] = useState<Record<string, boolean>>({ failed_jobs: true, runs: true, devices: true });
   const [extraIds, setExtraIds] = useState("");
@@ -173,6 +175,9 @@ export default function IncidentAdmin({ overview, onNotice }: Props) {
         });
         say({ kind: "success", text: `已创建故障事件 #${r.id}，可继续预览受影响用户并建立补偿批次。` });
         setSelectedIncident(r.id);
+        setCandidates(null);
+        setPicked({});
+        setTab("preview");
         setIncTitle("");
         setIncEnd("");
         setIncRoot("");
@@ -286,6 +291,7 @@ export default function IncidentAdmin({ overview, onNotice }: Props) {
         setBatchPublic("");
         setBatchReason("");
         await load();
+        setTab("batches");
         await openDetail(r.batch.id);
       } catch (err) {
         say({ kind: "error", text: String(err) });
@@ -412,13 +418,21 @@ export default function IncidentAdmin({ overview, onNotice }: Props) {
 
   return (
     <section id="cloud-admin-incidents" role="tabpanel" aria-label="补偿管理">
+      <AdminSwitch label="补偿操作" value={tab} onChange={setTab} options={[
+        ["events", "事件记录", incidents.length], ["create", "新建事件"], ["preview", "批量补偿"],
+        ["batches", "批次发放", batches.length], ["single", "单人补偿"],
+      ]} />
+      {current && (tab === "preview" || tab === "single") && <div className="admin-billing-head">
+        <strong>当前事件 #{current.id} · {current.title}</strong>
+        <button className="btn btn-ghost btn-sm" onClick={() => setTab("events")}>切换事件</button>
+      </div>}
       {notice && (
         <p className={"cloud-msg cloud-msg-" + notice.kind} role={notice.kind === "error" ? "alert" : "status"}>
           {notice.text}
         </p>
       )}
 
-      <div className="panel cloud-list cloud-admin-panel">
+      <div className="panel cloud-list cloud-admin-panel" hidden={tab !== "create"}>
         <div className="cloud-admin-panel-head">
           <div>
             <p className="cloud-admin-eyebrow">系统故障补偿</p>
@@ -471,12 +485,12 @@ export default function IncidentAdmin({ overview, onNotice }: Props) {
           </button>
         </form>
         <p className="membership-admin-note">
-          {data?.scopes.find((s) => s.id === incScope)?.hint ?? "具体天数由管理员根据事件影响确认，表格是运营起始建议，不是对外承诺。"}
+          {data?.scopes?.find((s) => s.id === incScope)?.hint ?? "具体天数由管理员根据事件影响确认，表格是运营起始建议，不是对外承诺。"}
           ；Max 故障补偿 Max，免费用户补偿 Starter。
         </p>
       </div>
 
-      <div className="panel cloud-list cloud-admin-panel">
+      <div className="panel cloud-list cloud-admin-panel" hidden={tab !== "events"}>
         <div className="cloud-admin-panel-head">
           <div>
             <p className="cloud-admin-eyebrow">故障事件</p>
@@ -538,7 +552,7 @@ export default function IncidentAdmin({ overview, onNotice }: Props) {
         ))}
       </div>
 
-      <div className="panel cloud-list cloud-admin-panel">
+      <div className="panel cloud-list cloud-admin-panel" hidden={tab !== "preview"}>
         <div className="cloud-admin-panel-head">
           <div>
             <p className="cloud-admin-eyebrow">受影响用户</p>
@@ -615,7 +629,7 @@ export default function IncidentAdmin({ overview, onNotice }: Props) {
         )}
       </div>
 
-      <div className="panel cloud-list cloud-admin-panel">
+      <div className="panel cloud-list cloud-admin-panel" hidden={tab !== "preview"}>
         <div className="cloud-admin-panel-head">
           <div>
             <p className="cloud-admin-eyebrow">补偿批次</p>
@@ -657,7 +671,7 @@ export default function IncidentAdmin({ overview, onNotice }: Props) {
         </form>
       </div>
 
-      <div className="panel cloud-list cloud-admin-panel">
+      <div className="panel cloud-list cloud-admin-panel" hidden={tab !== "batches"}>
         <div className="cloud-admin-panel-head">
           <div>
             <p className="cloud-admin-eyebrow">已建批次</p>
@@ -765,7 +779,7 @@ export default function IncidentAdmin({ overview, onNotice }: Props) {
         )}
       </div>
 
-      <div className="panel cloud-list cloud-admin-panel">
+      <div className="panel cloud-list cloud-admin-panel" hidden={tab !== "single"}>
         <div className="cloud-admin-panel-head">
           <div>
             <p className="cloud-admin-eyebrow">单用户手工补偿</p>
@@ -775,10 +789,10 @@ export default function IncidentAdmin({ overview, onNotice }: Props) {
         </div>
         <form className="cloud-admin-form" onSubmit={(e) => void manualCompensate(e)} aria-label="单用户补偿">
           <label>
-            用户（账号 #，可从下方列表看）
+            用户编号（可输入邮箱搜索）
             <input value={manualId} onChange={(e) => setManualId(e.target.value)} list="incident-members" placeholder="如 12" aria-label="手工补偿用户 ID" />
             <datalist id="incident-members">
-              {members.slice(0, 200).map((m) => (
+              {members.map((m) => (
                 <option key={m.id} value={String(m.id)}>{m.email}</option>
               ))}
             </datalist>
