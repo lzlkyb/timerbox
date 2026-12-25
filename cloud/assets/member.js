@@ -399,6 +399,24 @@
       );
     if (r.code && !reason)
       actions.push(
+        btn('分享邀请链接', async () => {
+          if (r.link && navigator.share) {
+            try {
+              await navigator.share({ title: 'TimerBox 好友邀请', text: '注册并体验 TimerBox 云端功能', url: r.link });
+              return;
+            } catch (error) {
+              if (error.name === 'AbortError') return;
+            }
+          }
+          if (!navigator.clipboard) throw Error('当前环境不支持自动复制，请复制下方邀请链接');
+          await navigator.clipboard.writeText(r.link || r.code);
+          status.textContent = r.link ? '邀请链接已复制' : '邀请码已复制';
+        }, 'm-primary'),
+        ...(r.link ? [btn('复制邀请链接', async () => {
+          if (!navigator.clipboard) throw Error('请手动复制邀请链接');
+          await navigator.clipboard.writeText(r.link);
+          status.textContent = '邀请链接已复制';
+        })] : []),
         btn('复制邀请码', async () => {
           if (!navigator.clipboard) throw Error('请手动复制邀请码');
           await navigator.clipboard.writeText(r.code);
@@ -414,25 +432,60 @@
       achieved: '已达成',
       rejected: '未通过',
     };
-    const records = r.relations.map((item) =>
-      row(
-        'users-round',
-        item.invitee,
-        date(item.created_at) +
-          ' · ' +
-          (labels[item.reward_status] || labels[item.status] || item.status) +
-          (item.reward_status === 'granted' ? ' · ' + item.reward_tier + ' ' + item.reward_days + ' 天' : ''),
-      ),
-    );
+    const records = r.relations.map((item) => {
+      const achievement = item.achievement_by === 'device' ? '首次绑定设备' : item.achievement_by === 'cloud_task' ? '完成云端任务' : '';
+      const next = item.status === 'pending'
+        ? '等待好友首次绑定设备或完成云端任务'
+        : item.reward_status === 'limit_reached'
+          ? '本月名额已用完，此记录不会自动顺延发放'
+          : item.reward_status === 'blocked'
+            ? '奖励未发放，如有疑问请联系管理员复核'
+            : item.reward_status === 'revoked'
+              ? '奖励已撤销，如有疑问请联系管理员'
+              : achievement;
+      const period = item.reward_status === 'granted' && item.reward_start_at && item.reward_end_at
+        ? date(item.reward_start_at) + ' 至 ' + date(item.reward_end_at)
+        : item.achieved_at ? '达成于 ' + date(item.achieved_at) : date(item.created_at);
+      return row('users-round', item.invitee, [
+        date(item.created_at),
+        labels[item.reward_status] || labels[item.status] || item.status,
+        achievement,
+        item.reward_status === 'granted' ? item.reward_tier + ' ' + item.reward_days + ' 天' : '',
+        period,
+        next,
+      ].filter(Boolean).join(' · '));
+    });
+    const progress = rule.monthly_limit > 0
+      ? el('section', 'm-referral-progress',
+          el('div', '', el('strong', '', String(stats.rewarded_this_month)), el('span', '', ' / ' + rule.monthly_limit + ' 人已获得')) ,
+          el('progress', ''),
+          note('还可获得 ' + stats.remaining_this_month + ' 人的奖励'))
+      : el('section', 'm-referral-progress', el('strong', '', '本月奖励已暂停'), note('当前每月奖励名额为 0，已达成的邀请仍会保留记录。'));
+    if (rule.monthly_limit > 0) {
+      const meter = progress.querySelector('progress');
+      meter.max = rule.monthly_limit;
+      meter.value = Math.min(stats.rewarded_this_month, rule.monthly_limit);
+      meter.setAttribute('aria-label', '本月奖励名额使用情况');
+    }
     return [
       box(
         row(
           'ticket',
           '我的邀请码',
-          reason || [r.code, r.link].filter(Boolean).join(' · ') || '尚未生成',
+          reason || r.code || '尚未生成',
           ...actions,
         ),
       ),
+      el('section', 'm-referral-steps',
+        el('h2', '', '邀请流程'),
+        el('ol', '',
+          ...[['分享链接', '好友打开后自动带入推荐码'], ['好友注册', '好友仍可领取自己的注册福利'], ['完成首次使用', '首次绑定设备或完成云端任务'], ['奖励到账', rule.days + ' 天 ' + rule.tier_name + ' 发给你']].map(([title, detail], index) =>
+            el('li', '', el('b', '', String(index + 1)), el('div', '', el('strong', '', title), note(detail))),
+          ),
+        ),
+        el('p', '', '奖励归邀请人；好友的注册福利不受影响。'),
+      ),
+      progress,
       el(
         'p',
         '',

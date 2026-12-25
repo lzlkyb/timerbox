@@ -71,6 +71,19 @@ export default function MembershipReferral({ notify, refresh }: { refresh: numbe
     }
   }
 
+  async function shareInvite() {
+    if (!data?.link) return;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: "TimerBox 好友邀请", text: "注册并体验 TimerBox 云端功能", url: data.link });
+        return;
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") return;
+      }
+    }
+    await copy(data.link);
+  }
+
   async function submitAppeal(e: React.FormEvent) {
     e.preventDefault();
     const note = appeal.trim();
@@ -162,11 +175,16 @@ export default function MembershipReferral({ notify, refresh }: { refresh: numbe
               </h2>
               <p>好友注册后首次绑定设备或完成一次云端任务即可达成。</p>
               {data.code ? (
-                <div className="ma-line">
+                <div className="ma-line membership-referral-actions">
                   {data.link && (
-                    <button className="ma-main" onClick={() => data.link && void copy(data.link)}>
+                    <button className="ma-main" onClick={() => void shareInvite()}>
                       <Share2 />
-                      复制邀请链接
+                      分享邀请链接
+                    </button>
+                  )}
+                  {data.link && (
+                    <button className="ma-soft" title="复制邀请链接" onClick={() => void copy(data.link!)}>
+                      <Copy />复制链接
                     </button>
                   )}
                   <button className="ma-soft" title="复制推荐码" onClick={() => data.code && void copy(data.code)}>
@@ -182,12 +200,35 @@ export default function MembershipReferral({ notify, refresh }: { refresh: numbe
               )}
             </section>
           )}
+          {data.enabled && (
+            <section className="membership-referral-steps" aria-label="邀请流程">
+              <h3>邀请流程</h3>
+              <ol>
+                <li><span>1</span><strong>分享链接</strong><small>好友打开后自动带入推荐码</small></li>
+                <li><span>2</span><strong>好友注册</strong><small>好友仍可领取自己的注册福利</small></li>
+                <li><span>3</span><strong>完成首次使用</strong><small>首次绑定设备或完成云端任务</small></li>
+                <li><span>4</span><strong>奖励到账</strong><small>{data.rule.days} 天 {data.rule.tier_name} 发给你</small></li>
+              </ol>
+              <p>奖励归邀请人；好友的注册福利不受影响。</p>
+            </section>
+          )}
           {data.enabled && !data.eligible && !data.flagged && (
             <p role="status">{data.reason || "当前账号暂不参与推荐活动"}</p>
           )}
           <div className="ma-title">
             <h2>本月奖励</h2>累计获得 {data.stats.total_reward_days} 天
           </div>
+          <section className="membership-referral-month" aria-label="本月奖励进度">
+            {data.rule.monthly_limit > 0 ? (
+              <>
+                <div><strong>{data.stats.rewarded_this_month}</strong><span> / {data.rule.monthly_limit} 人已获得</span></div>
+                <progress max={data.rule.monthly_limit} value={Math.min(data.stats.rewarded_this_month, data.rule.monthly_limit)} aria-label="本月奖励名额使用情况" />
+                <small>还可获得 {data.stats.remaining_this_month} 人的奖励</small>
+              </>
+            ) : (
+              <><strong>本月奖励已暂停</strong><small>当前每月奖励名额为 0，已达成的邀请仍会保留记录。</small></>
+            )}
+          </section>
           {data.rule.monthly_limit > 0 && data.rule.monthly_limit <= 5 ? (
             <section className="ma-box ma-prizes" aria-label="推荐进度">
               {Array.from({ length: data.rule.monthly_limit }, (_, i) => (
@@ -220,6 +261,10 @@ export default function MembershipReferral({ notify, refresh }: { refresh: numbe
                       : ""}
                 </span>
                 <span>{statusText(r)}</span>
+                {r.status === "pending" && <small className="membership-referral-next">等待好友首次绑定设备或完成云端任务</small>}
+                {r.reward_status === "limit_reached" && <small className="membership-referral-next">本月名额已用完，此记录不会自动顺延发放</small>}
+                {r.reward_status === "blocked" && <small className="membership-referral-next">如认为有误，可在页面上方提交申诉</small>}
+                {r.reward_status === "revoked" && <small className="membership-referral-next">奖励已撤销；如有疑问请联系管理员</small>}
                 {r.reward_status === "granted" && (
                   <b>
                     +{r.reward_days} 天 {tierName(r.reward_tier)}

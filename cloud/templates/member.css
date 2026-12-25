@@ -299,6 +299,53 @@ html.dark .member .m-main {
   display: block;
   margin: auto;
 }
+.member .m-referral-steps,
+.member .m-referral-progress {
+  padding: 13px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-panel);
+}
+.member .m-referral-steps h2 { margin-bottom: 10px; }
+.member .m-referral-steps ol {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.member .m-referral-steps li {
+  display: grid;
+  grid-template-columns: 25px minmax(0, 1fr);
+  align-items: start;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.member .m-referral-steps li > b {
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 11px;
+}
+.member .m-referral-steps li strong { color: var(--text); font-size: var(--fs-sm); }
+.member .m-referral-steps > p { margin: 10px 0 0; color: var(--text-3); font-size: var(--fs-xs); }
+.member .m-referral-progress { display: grid; gap: 6px; }
+.member .m-referral-progress > div { display: flex; align-items: baseline; gap: 4px; color: var(--text-3); }
+.member .m-referral-progress > div strong { color: var(--text); font-size: 20px; }
+.member .m-referral-progress progress { margin: 0; }
+.member .m-referral-progress > strong { color: var(--text); font-size: var(--fs-sm); }
+.member .m-referral-progress small { color: var(--text-3); }
+@media (max-width: 700px) {
+  .member .m-referral-steps ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .member .m-referral-steps, .member .m-referral-progress { padding: 11px 12px; }
+}
 .member #m-status:not(:empty) {
   margin: 0 0 14px;
   color: var(--accent-ink);

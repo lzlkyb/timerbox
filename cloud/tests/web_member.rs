@@ -138,6 +138,28 @@ async fn web_order_replay_cancel_and_redeem_preview() {
 }
 
 #[tokio::test]
+async fn web_member_invite_page_exposes_clear_flow_and_sharing_controls() {
+    let t = setup().await;
+    let b = Browser::login(&t).await;
+    let response = b.request("/member.js", Value::Null).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let script = body_text(response).await;
+    for phrase in [
+        "分享邀请链接",
+        "复制邀请链接",
+        "邀请流程",
+        "好友仍可领取自己的注册福利",
+        "本月奖励名额使用情况",
+        "等待好友首次绑定设备或完成云端任务",
+    ] {
+        assert!(
+            script.contains(phrase),
+            "missing invite UI content: {phrase}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn notice_read_and_read_all_are_tenant_scoped() {
     let t = setup().await;
     let b = Browser::login(&t).await;

@@ -146,6 +146,8 @@ describe("推荐有礼（会员中心）", () => {
     expect(box.textContent).toContain("7 天 Starter");
     expect(box.textContent).toContain("每自然月最多奖励 5 人");
     expect(box.textContent).toContain("首次成功绑定设备或完成一次云端任务");
+    expect(box.textContent).toContain("邀请流程");
+    expect(box.textContent).toContain("奖励归邀请人");
     // 生成推荐码
     await clickIn(box, "生成我的推荐码");
     expect(calls("create_referral_code")).toHaveLength(1);
@@ -180,6 +182,12 @@ describe("推荐有礼（会员中心）", () => {
           reward_start_at: null, reward_end_at: null, risk_status: "clean", risk_reason: "",
           rule_version: "v1", created_at: 1_799_999_500,
         },
+        {
+          id: 13, invitee: "w***@mail.test", status: "pending", achievement_by: "", achieved_at: null,
+          reward_tier: "starter", reward_days: 7, monthly_limit: 5, reward_status: "pending",
+          reward_start_at: null, reward_end_at: null, risk_status: "clean", risk_reason: "",
+          rule_version: "v1", created_at: 1_799_999_600,
+        },
       ],
     });
     await openCloud();
@@ -190,6 +198,8 @@ describe("推荐有礼（会员中心）", () => {
     expect(box.textContent).toContain("累计获得会员天数");
     expect(box.textContent).toContain("已达成 · 已发放奖励");
     expect(box.textContent).toContain("本月奖励名额已满");
+    expect(box.textContent).toContain("还可获得 4 人的奖励");
+    expect(box.textContent).toContain("等待好友首次绑定设备或完成云端任务");
     expect(box.textContent).toContain("首次绑定设备");
     expect(box.textContent).toContain("完成云端任务");
     expect(box.textContent).toContain("14");
