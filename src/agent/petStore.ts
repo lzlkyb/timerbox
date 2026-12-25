@@ -1,13 +1,14 @@
-import { loadLocalPreferences } from "./localPreferences";
+import { isDoNotDisturb } from "./companionReminders";
+import { loadLocalPreferences, subscribeLocalAgentStorage, LOCAL_PREFERENCES_KEY, type LocalPreferences } from "./localPreferences";
 import { useSyncExternalStore } from "react";
 import { type PetIdleCue } from "../api/agent";
-import { pickIdleCue, dueOf, initialPet, reducePet, visualOf, type PetEvent, type PetMachine, type PetVisual } from "./petState";
+import { dueOf, initialPet, reducePet, visualOf, type PetEvent, type PetMachine, type PetVisual } from "./petState";
 
 /**
  * 玥玥状态机放在组件外面：只有真正订阅它的地方（首页舞台、面板头像）跟着重渲染，
  * 任务列表、编辑器、顶栏这些都不因为玥玥换了个动作重画一遍。
  *
- * 定时器也只有这一个：它等状态机给出的下一个时刻，到点派发 tick；该出彩蛋时从里面挑一个。
+ * 状态机共用一个计时器，到点派发 tick。靠近招呼和舞台返程各自在离开时取消。
  */
 let lastCue: PetIdleCue | null = null;
 let lastApproachAt: number | null = null;
@@ -21,53 +22,134 @@ function emit() {
   listeners.forEach(listener => listener());
 }
 
+const executors = new Set<"agent" | "local">();
+let walkAfter = 0;
+let offStorage: (() => void) | undefined;
+let awayAt: number | null = null;
+let blurred = false;
+
+export function panelHidden() {
+  return document.hidden || document.documentElement.hasAttribute("data-panel-paused");
+}
+
+export function quietMotion(now = Date.now(), prefs = loadLocalPreferences()) {
+  return panelHidden() || prefs.companionMode === "quiet" || isDoNotDisturb(now, prefs) ||
+    !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || !!document.querySelector('#view-settings[data-reduced-motion="true"]');
+}
+
+export function busySurface() {
+  return blurred || !!document.querySelector('dialog[open], [aria-modal="true"]') ||
+    !!document.activeElement?.matches('textarea, input, select, [contenteditable="true"]');
+}
+
 function schedule() {
   if (typeof window === "undefined") return;
   window.clearTimeout(timer);
-  timer = undefined;
-  // 没有舞台在订阅（面板关闭、页面卸载、测试卸载）时不留悬空定时器
-  if (!listeners.size) return;
-  const due = dueOf(machine);
-  if (due === null) return;
-  timer = window.setTimeout(() => dispatch({ type: "tick", now: Date.now() }), Math.max(0, due - Date.now()));
+  if (!listeners.size || panelHidden()) return;
+  const prefs = loadLocalPreferences();
+  let due = dueOf(machine, prefs.sleepMinutes * 60000);
+  // 深睡时也要能准时进入/退出免打扰时段。
+  if (prefs.doNotDisturb.enabled) {
+    const hour = new Date();
+    hour.setMinutes(60, 0, 0);
+    due = Math.min(due ?? Infinity, hour.getTime());
+  }
+  if (due !== null) timer = window.setTimeout(() => dispatch({ type: "tick", now: Date.now() }), Math.max(0, due - Date.now()));
 }
 
-/** 派发一个事件。状态机是纯函数，这里只负责排下一次 tick 和通知订阅者。 */
+function between(min: number, max: number) {
+  return Math.round(min + Math.random() * (max - min));
+}
+
+function idleCue(now: number, prefs: LocalPreferences): PetIdleCue | null {
+  const lively = prefs.companionMode === "lively";
+  const idle = now - machine.quietSince;
+  if (quietMotion(now, prefs) || busySurface() || document.querySelector(".pet-stage:hover, .pet-stage:focus-visible, .pet-stage.is-dragging")) return null;
+  if (idle < 30000) return Math.random() < (lively ? .8 : .4) ? "look" : null;
+  if (prefs.autoWalk && !prefs.fixedPosition && now >= walkAfter && (prefs.walkArea === "window" || document.querySelector('#view-plan:not([hidden])'))) {
+    walkAfter = now + (lively ? between(45000, 70000) : between(75000, 120000));
+    return "walk";
+  }
+  if (idle < 60000 || (idle >= 120000 && Math.random() > (lively ? .7 : .35))) return null;
+  const choices = (["sitToy", "handSuck", "roll", "look"] as const).filter(cue => cue !== lastCue && (idle >= 120000 || cue === "sitToy" || cue === "handSuck"));
+  return choices[Math.floor(Math.random() * choices.length)];
+}
+
 export function dispatch(event: PetEvent) {
-  if (event.type === "enter" || event.type === "panel" || event.type === "result" || event.type === "greet") leavePet();
-  const previousRest = machine.restPhase;
-  machine = reducePet(machine, event);
-  if (previousRest !== machine.restPhase && machine.restPhase === "play" && loadLocalPreferences().companionMode !== "quiet") {
-    machine = reducePet(machine, { type: "cue", cue: "sitToy", now: event.now });
+  const { now } = event;
+  const prefs = loadLocalPreferences();
+  // 本地调度和对话确认可能同时执行，一方结束不能提前释放另一方的占位。
+  if ((event.type === "enter" || event.type === "leave") && event.state === "executing") {
+    const owner = event.source ?? "agent";
+    if (event.type === "enter") {
+      if (executors.has(owner)) return;
+      executors.add(owner);
+    } else {
+      if (!executors.delete(owner) || executors.size) return;
+    }
+  }
+  if (["enter", "panel", "result", "greet"].includes(event.type) || event.type === "reaction" && event.kind === "pat") leavePet();
+  const previous = machine;
+  machine = reducePet(machine, event, prefs.sleepMinutes * 60000);
+  if (machine === previous) return;
+  if (event.type === "activity" || event.type === "panel" || event.type === "leave" || event.type === "result") {
+    machine = { ...machine, nextCueAt: machine.quietSince + between(15000, 29500) };
   }
   if (machine.cuePending) {
-    if (loadLocalPreferences().companionMode === "quiet") {
-      machine = { ...machine, cuePending: false };
-    } else {
-      const cue = pickIdleCue(lastCue, Math.random());
+    const idle = now - machine.quietSince;
+    const cue = idleCue(now, prefs);
+    if (cue) {
       lastCue = cue;
-      machine = reducePet(machine, { type: "cue", cue, now: event.now });
+      machine = reducePet(machine, { type: "cue", cue, now });
     }
+    const nextCueAt = idle < 30000 ? machine.quietSince + between(32000, 55000)
+      : now + (prefs.companionMode === "lively" ? between(16000, 26000) : between(30000, 42000));
+    machine = { ...machine, nextCueAt, cuePending: false };
   }
   schedule();
   emit();
 }
 
+/** 收起与系统隐藏可能连续发生，用第一次离开到最后一次可见的时长判断。 */
+function visibilityChanged(event: Event) {
+  const now = Date.now();
+  if (event.type === "blur") blurred = true;
+  if (event.type === "focus") blurred = false;
+  if (panelHidden() || blurred) {
+    awayAt ??= now;
+    leavePet();
+    dispatch({ type: "interrupt", now });
+    schedule();
+    return;
+  }
+  if (awayAt === null) { schedule(); return; }
+  const away = now - awayAt;
+  awayAt = null;
+  dispatch({ type: "tick", now });
+  if (machine.holding.length || machine.panelOpen || quietMotion(now) || busySurface()) return;
+  if (away < 30000) { dispatch({ type: "interrupt", now }); return; }
+  // 长时间离开后只做一次欢迎，不叠加刚恢复时推算出来的睡醒动作。
+  if (away >= 600000) machine = { ...machine, sleeping: false };
+  dispatch({ type: "activity", now });
+  if (away >= 180000) dispatch({ type: "greet", greeting: "greet", now });
+  else dispatch({ type: "cue", cue: "look", now });
+}
+
 /** 靠近角色先让她看向用户，停顿后再招手；冷却避免鼠标来回经过时反复打断。 */
 export function approachPet(now: number = Date.now()) {
-  if (machine.panelOpen || machine.holding.length || machine.sleeping ||
+  if (quietMotion(now) || blurred) return;
+  if (machine.sleeping) { dispatch({ type: "activity", now }); return; }
+  if (machine.flash && machine.flash.clip !== "look") dispatch({ type: "interrupt", now });
+  if (machine.panelOpen || machine.holding.length ||
       (lastApproachAt !== null && now - lastApproachAt < 12000)) return;
   dispatch({ type: "cue", cue: "look", now });
   if (visualOf(machine, now).cue !== "look") return;
   lastApproachAt = now;
-  if (typeof window !== "undefined" && loadLocalPreferences().companionMode !== "quiet") {
-    dispatch({ type: "reaction", kind: "tilt", now });
-    window.clearTimeout(approachTimer);
-    approachTimer = window.setTimeout(() => {
-      approachTimer = undefined;
-      dispatch({ type: "greet", greeting: "greet", now: Date.now() });
-    }, 3000);
-  }
+  window.clearTimeout(approachTimer);
+  approachTimer = window.setTimeout(() => {
+    approachTimer = undefined;
+    if (!quietMotion() && machine.flash?.clip === "look") dispatch({ type: "greet", greeting: "greet", now: Date.now() });
+  }, 3000);
 }
 
 /** 用户离开、打开聊天或开始业务时，取消尚未发生的招呼。 */
@@ -81,6 +163,10 @@ export function resetPet(now: number = Date.now()) {
   if (typeof window !== "undefined") window.clearTimeout(timer);
   timer = undefined;
   machine = initialPet(now);
+  executors.clear();
+  blurred = false;
+  awayAt = null;
+  walkAfter = 0;
   lastCue = null;
   lastApproachAt = null;
   if (typeof window !== "undefined") window.clearTimeout(approachTimer);
@@ -91,10 +177,27 @@ export function resetPet(now: number = Date.now()) {
 
 export function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  if (listeners.size === 1) schedule();
+  if (listeners.size === 1) {
+    window.addEventListener("blur", visibilityChanged);
+    window.addEventListener("focus", visibilityChanged);
+    document.addEventListener("visibilitychange", visibilityChanged);
+    document.addEventListener("timerbox:panel-activity", visibilityChanged);
+    offStorage = subscribeLocalAgentStorage(key => {
+      if (key === LOCAL_PREFERENCES_KEY) {
+        leavePet();
+        dispatch({ type: "activity", now: Date.now() });
+      }
+    });
+    schedule();
+  }
   return () => {
     listeners.delete(listener);
     if (!listeners.size) {
+      window.removeEventListener("blur", visibilityChanged);
+      window.removeEventListener("focus", visibilityChanged);
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      document.removeEventListener("timerbox:panel-activity", visibilityChanged);
+      offStorage?.();
       leavePet();
       window.clearTimeout(timer);
       timer = undefined;
@@ -115,4 +218,21 @@ export function usePet(): PetMachine {
 export function usePetVisual(): PetVisual {
   const current = usePet();
   return visualOf(current, Date.now());
+}
+
+/** 保持客户端与交互稿的键鼠打断规则一致。 */
+export function trackPetActivity() {
+  let last = 0;
+  const wake = (event: Event) => {
+    const now = Date.now();
+    // 视频换源也会触发 resize，不能把它当作窗口变化打断当前动作。
+    if (event.type === "resize" && event.target !== event.currentTarget) return;
+    if (event.type === "pointermove" && event.target instanceof Element && event.target.closest(".pet-stage")) return;
+    if ((event.type === "pointermove" || event.type === "scroll" || event.type === "wheel") && now - last < 750) return;
+    last = now;
+    dispatch({ type: "activity", now });
+  };
+  const events = ["pointerdown", "keydown", "pointermove", "wheel", "scroll", "resize"];
+  for (const type of events) window.addEventListener(type, wake, { capture: true, passive: true });
+  return () => { for (const type of events) window.removeEventListener(type, wake, true); };
 }

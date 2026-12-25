@@ -82,7 +82,7 @@ test('busy states and an open panel block sleep and idle cues', () => {
   }
 });
 
-test('sleeps after three quiet minutes and wakes with a stretch on any activity', () => {
+test('sleeps after five quiet minutes and wakes with a stretch on any activity', () => {
   const { m } = run([['tick', undefined, T0 + PET_SLEEP_AFTER_MS - 1]]);
   assert.equal(m.sleeping, false);
   const slept = run([['tick', undefined, T0 + PET_SLEEP_AFTER_MS]]).m;

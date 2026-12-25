@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type BindComplete } from "../api";
 import { runState } from "../activity";
@@ -20,6 +20,20 @@ export function useEvents(
   cloudReload: () => void,
 ) {
   const { loadAll, refreshConfig, refreshStatus, refreshLogs, setTemplates } = data;
+
+  // 后端按任务发事件。等登记清空且没有紧跟的新任务，再给整批一次反馈。
+  const [batch, setBatch] = useState<{ finished: boolean; ok: boolean | null } | null>(null);
+  const running = !!data.status?.running;
+  useEffect(() => {
+    if (running || batch) petEvent({ type: "enter", state: "executing", source: "local", now: Date.now() });
+    else petEvent({ type: "leave", state: "executing", source: "local", now: Date.now() });
+    if (running || !batch?.finished) return;
+    const timer = window.setTimeout(() => {
+      setBatch(null);
+      if (batch.ok !== null) petEvent({ type: "result", ok: batch.ok, now: Date.now() });
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [batch, running]);
 
   /** 绑定结束：成败都会改界面状态（授权、任务的启用与否），配置重新读一遍。 */
   const onBindComplete = useCallback(
@@ -61,15 +75,14 @@ export function useEvents(
     // 这样一个接一个跑的多任务之间不会闪一下「没在跑」
     const offStart = listen("run-start", () => {
       // 玥玥跟着进入「执行中」，直到后端登记完这一轮
-      petEvent({ type: "enter", state: "executing", now: Date.now() });
+      setBatch(previous => ({ finished: false, ok: previous?.ok ?? null }));
       refreshStatus();
     });
     const offDone = listen("run-complete", (event) => {
       const p = event.payload as LiveResult;
-      // 结果已由后端核对：先松开执行状态，再按成败让角色庆祝或担心
-      petEvent({ type: "leave", state: "executing", now: Date.now() });
       const state = runState(p);
-      if (state !== "other") petEvent({ type: "result", ok: state === "done", now: Date.now() });
+      setBatch(previous => ({ finished: true, ok: state === "attention" || previous?.ok === false
+        ? false : state === "done" ? true : previous?.ok ?? null }));
       const who = p.task_name ? "「" + p.task_name + "」" : "";
       const account = p.checkin?.account || (p.results?.length === 1 ? p.results[0].user : "");
       const prefix = account && account !== p.task_name ? account + " · " : "";

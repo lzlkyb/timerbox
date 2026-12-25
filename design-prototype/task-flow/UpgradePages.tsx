@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { loadLocalPreferences, saveLocalPreferences, subscribeLocalAgentStorage } from '../../src/agent/localPreferences';
 import { ArrowUpRight, Check, RefreshCw, ShieldCheck } from 'lucide-react';
-import { resetPetSpots, usePetSpots } from '../../src/agent/petSpots';
+import CompanionSettings from '../../src/agent/CompanionSettings';
 import type { ThemeMode } from '../../src/theme';
 
 export const SETTINGS_SECTIONS = [
   { id:'appearance', label:'应用与外观', summary:'启动、主题和通知', items:[['startup','开机启动','登录系统后自动启动 TimerBox'],['theme','界面主题','浅色、深色或跟随系统'],['motion','减少动画','降低界面动效'],['notification','任务通知','任务执行结束后提醒']] },
   { id:'execution', label:'任务执行', summary:'执行间隔与默认行为', items:[['gap','账号执行间隔','设置账号之间的等待时间']] },
-  { id:'pet', label:'盒仔玥玥', summary:'模型、陪伴与安全记录', items:[['model','模型配置','查看当前模型和连接状态'],['position','盒仔玥玥位置','恢复默认位置'],['reminders','主动提醒','设置玥玥何时主动联系你'],['quiet','免打扰时段','安排不接收主动提醒的时间'],['history','AI 操作记录','查看本机安全历史和操作结果']] },
+  { id:'pet', label:'盒仔玥玥', summary:'模型、陪伴与安全记录', items:[['model','模型配置','查看当前模型和连接状态'],['position','陪伴模式','动作预览、自主走动、活动范围、悬浮位置与空闲休息'],['reminders','主动提醒','设置玥玥何时主动联系你'],['quiet','免打扰时段','安排不接收主动提醒的时间'],['history','AI 操作记录','查看本机安全历史和操作结果']] },
   { id:'cloud', label:'云端', summary:'连接、同步与配对', items:[['connection','连接状态','查看设备和账号连接情况'],['server','云端服务器','管理服务器地址和配对信息'],['sync','任务同步','查看云端同步入口']] },
   { id:'about', label:'关于与诊断', summary:'版本、更新和问题排查', items:[['version','软件版本','TimerBox v0.6.0'],['update','软件更新','查看更新状态和版本记录'],['diagnostics','诊断信息','了解本机服务运行情况']] },
 ] as const;
@@ -35,7 +35,6 @@ export default function UpgradePages({ page, navigate, notify, reduce, setReduce
   const { proactiveReminders: proactive, doNotDisturb } = prefs;
   const quiet = doNotDisturb.enabled;
   const [gap, setGap] = useState('15');
-  const customPages = Object.keys(usePetSpots()).length;
   const [settingsSaved, setSettingsSaved] = useState('');
   const settingsRoot = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -75,8 +74,7 @@ export default function UpgradePages({ page, navigate, notify, reduce, setReduce
     {settingsSection === 'appearance' && <>{settingRow('startup','开机启动','登录系统后自动启动 TimerBox',<button className="upgrade-toggle" role="switch" aria-label="开机启动" aria-checked={autostart} onClick={() => { setAutostart(v => !v); setSettingsSaved('启动选项已保存'); }}>{autostart ? '已开启' : '已关闭'}</button>)}<div className="settings-item settings-theme-row" id="setting-theme" data-setting-id="theme"><div><strong>界面主题</strong><p>选择你偏好的明暗显示方式</p></div><div className="settings-theme-options" role="group" aria-label="界面主题">{(['light','dark','system'] as ThemeMode[]).map(value => <button key={value} aria-pressed={mode === value} onClick={() => { setMode(value); setSettingsSaved('主题已更新'); }}>{value === 'light' ? '浅色' : value === 'dark' ? '深色' : '跟随系统'}</button>)}</div></div>{settingRow('motion','减少动画','降低页面和面板的过渡效果',<button className="upgrade-toggle" role="switch" aria-label="减少动画" aria-checked={reduce} onClick={() => { setReduce(!reduce); setSettingsSaved('动画偏好已保存'); }}>{reduce ? '已开启' : '已关闭'}</button>)}{settingRow('notification','任务通知','任务结束或需要处理时提醒你',<button className="upgrade-toggle" role="switch" aria-label="任务通知" aria-checked={notice} onClick={() => { setNotice(v => !v); setSettingsSaved('通知偏好已保存'); }}>{notice ? '已开启' : '已关闭'}</button>)}</>}
     {settingsSection === 'execution' && <>{settingRow('gap','账号执行间隔','两次账号执行之间的等待时间',<label className="settings-unit"><select aria-label="账号执行间隔" value={gap} onChange={e => { setGap(e.target.value); setSettingsSaved('执行间隔已保存'); }}><option value="15">15 秒</option><option value="30">30 秒</option><option value="60">60 秒</option></select></label>)}<div className="settings-note">间隔较长时可减少连续请求；具体任务计划仍可在任务编辑页单独调整。</div></>}
     {settingsSection === 'pet' && <>{settingRow('model','当前模型','本地规则 · 演示数据',<button className="btn btn-ghost btn-sm" onClick={() => setSettingsSaved('模型设置入口已打开')}>模型设置</button>)}
-      {settingRow('position','盒仔玥玥位置',customPages ? '已自定义 ' + customPages + ' 个页面，恢复后玥玥会回到计划卡和其他页面的默认位置。' : '当前所有页面都使用默认位置。',
-        <button className="btn btn-ghost btn-sm" disabled={!customPages} onClick={() => { resetPetSpots(); setSettingsSaved('已恢复默认位置'); }}>恢复默认位置</button>)}
+      <div className="ai-panel settings-item" data-setting-id="position"><CompanionSettings active prefs={prefs} onChange={setPrefs}/></div>
       {settingRow('reminders','主动提醒','玥玥只在你空闲且有待处理事项时提醒',<button className="upgrade-toggle" role="switch" aria-label="主动提醒" aria-checked={proactive} onClick={() => { saveLocalPreferences({ proactiveReminders: !proactive }); setSettingsSaved('提醒偏好已保存'); }}>{proactive ? '已开启' : '已关闭'}</button>)}{settingRow('quiet','免打扰时段','本机时间 ' + doNotDisturb.startHour + ':00 至 ' + doNotDisturb.endHour + ':00 隐藏主动提醒',<button className="upgrade-toggle" role="switch" aria-label="开启免打扰" aria-checked={quiet} onClick={() => { saveLocalPreferences({ doNotDisturb: { ...doNotDisturb, enabled: !quiet } }); setSettingsSaved('免打扰偏好已保存'); }}>{quiet ? '已开启' : '已关闭'}</button>)}{settingRow('history','AI 操作记录','查看本机保留的操作摘要和结果',<button className="btn btn-ghost btn-sm" onClick={() => setSettingsSaved('当前没有待处理的 AI 操作记录')}>查看记录</button>)}</>}
     {settingsSection === 'cloud' && <>{settingRow('connection','连接状态','演示设备已连接 · 未连接真实服务器',<span className="upgrade-badge">演示状态</span>)}{settingRow('server','服务器与配对','管理云端地址、账号和设备配对',<button className="btn btn-ghost btn-sm" onClick={() => navigate('cloud')}>打开云端中心</button>)}{settingRow('sync','任务同步','查看设备同步和云端执行状态',<button className="btn btn-ghost btn-sm" onClick={() => navigate('cloud')}>管理同步</button>)}</>}
     {settingsSection === 'about' && <>{settingRow('version','软件版本','TimerBox v0.6.0',<span className="upgrade-badge">当前版本</span>)}{settingRow('update','软件更新','更新状态和版本信息放在侧栏设置入口下方',<button className="btn btn-ghost btn-sm" onClick={() => setSettingsSaved('当前显示的是设计稿更新状态')}>查看更新状态</button>)}{settingRow('diagnostics','本机服务','本地任务服务运行正常',<span className="settings-health"><i/>运行正常</span>)}</>}

@@ -41,10 +41,10 @@ afterEach(() => {
 });
 
 describe("Yue 状态视频", () => {
-  it("19 个动作素材齐全", () => {
+  it("19 个基础动作素材齐全，新增动作独立加载", () => {
     const clips = [...Object.values(PET_STATE_CLIP), ...Object.values(PET_EXTRA_CLIP)];
-    expect(Object.keys(PET_VIDEOS).sort()).toEqual([...clips.map(c => c.sheet), "point-guide"].sort());
-    expect(new Set(Object.values(PET_VIDEOS)).size).toBe(19);
+    expect(Object.keys(PET_VIDEOS)).toEqual(expect.arrayContaining([...clips.map(c => c.sheet), "point-guide"]));
+    expect(new Set(Object.values(PET_VIDEOS)).size).toBe(Object.keys(PET_VIDEOS).length);
     for (const ms of [...Object.values(PET_STATE_MIN_MS), ...Object.values(PET_FLASH_MS)]) {
       expect(ms).toBeGreaterThanOrEqual(4000);
     }
@@ -79,7 +79,7 @@ describe("Yue 状态视频", () => {
   it("招呼播 greet-wave，睡觉播 sleep", () => {
     act(() => { dispatch({ type: "greet", greeting: "greet", now: Date.now() }); });
     expect(mountYue().dataset.sheet).toBe("greet-wave");
-    act(() => { dispatch({ type: "tick", now: Date.now() + 200000 }); });
+    act(() => { dispatch({ type: "tick", now: Date.now() + 300001 }); });
     const art = mountYue();
     expect(art.dataset.act).toBe("sleep");
     expect(art.dataset.sheet).toBe("sleep");

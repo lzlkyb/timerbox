@@ -8,6 +8,10 @@ import { isDoNotDisturb } from './companionReminders';
 
 let introduced = false;
 
+function isHidden() {
+  return document.hidden || document.documentElement.hasAttribute('data-panel-paused') || !!document.querySelector('.motion-preview[open]');
+}
+
 /** 当前动作 → 视频素材名。状态机与彩蛋定义不变，只换渲染层。 */
 function sheetFor(act: string): { sheet: string; loop: boolean } {
   if (act === 'pat' || act === 'thanks' || act === 'success') return { sheet: 'celebrate', loop: false };
@@ -24,7 +28,7 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
   const { state, cue, reaction } = usePetVisual();
   const root = useRef<HTMLSpanElement>(null);
   const [prefs, setPrefs] = useState(loadLocalPreferences);
-  const [hidden, setHidden] = useState(document.hidden || document.documentElement.hasAttribute('data-panel-paused'));
+  const [hidden, setHidden] = useState(isHidden);
   const [reduced, setReduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
   const [hint, setHint] = useState(false);
   const [limited, setLimited] = useState(false);
@@ -48,15 +52,17 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
   const still = offscreen || limited || paused || hidden || reduced || prefs.companionMode === 'quiet' || isDoNotDisturb(Date.now(), prefs);
   useEffect(() => {
     const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const refresh = () => { setHidden(document.hidden || document.documentElement.hasAttribute('data-panel-paused')); setReduced(media?.matches ?? false); };
+    const refresh = () => { setHidden(isHidden()); setReduced(media?.matches ?? false); };
     document.addEventListener('visibilitychange', refresh);
+    document.addEventListener('timerbox:motion-preview', refresh);
     document.addEventListener('timerbox:panel-activity', refresh);
     media?.addEventListener('change', refresh);
     const unsubscribe = subscribeLocalAgentStorage(() => setPrefs(loadLocalPreferences()));
-    return () => { document.removeEventListener('timerbox:panel-activity', refresh); document.removeEventListener('visibilitychange', refresh); media?.removeEventListener('change', refresh); unsubscribe(); };
+    return () => { document.removeEventListener('timerbox:motion-preview', refresh); document.removeEventListener('timerbox:panel-activity', refresh); document.removeEventListener('visibilitychange', refresh); media?.removeEventListener('change', refresh); unsubscribe(); };
   }, []);
 
-  const act = social || (reaction === 'pat' ? 'pat' : '') || (portrait && (reaction === 'night' || reaction === 'thanks') ? reaction : cue ?? state);
+  const action = portrait && cue === 'walk' ? null : cue;
+  const act = social || (reaction === 'pat' ? 'pat' : '') || (portrait && (reaction === 'night' || reaction === 'thanks') ? reaction : action ?? state);
   const hoverable = !still && !portrait && act === 'idle';
 
   useEffect(() => {

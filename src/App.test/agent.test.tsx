@@ -1,4 +1,5 @@
-import { saveLocalPreferences } from "../agent/localPreferences";
+import { getPet } from "../agent/petStore";
+import { loadLocalPreferences, saveLocalPreferences } from "../agent/localPreferences";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentPlan, AgentTurn } from "../api";
@@ -224,6 +225,7 @@ describe("盒仔玥玥接入正式应用", () => {
     await press(settings, "模型设置");
     expect(host.querySelector(".agent-panel")).toBeNull();
     expect(host.querySelector("#view-settings")?.hasAttribute("hidden")).toBe(false);
+    await act(async () => { await new Promise(requestAnimationFrame); });
     expect(document.activeElement?.classList.contains("ai-panel")).toBe(true);
   });
 
@@ -262,7 +264,14 @@ describe("盒仔玥玥接入正式应用", () => {
     await press(panel.querySelector<HTMLButtonElement>('.yue-compose button[type="submit"]'), "发送");
     await emit("agent-progress", { requestId: "stale", step: "delta", text: "过期内容" });
     expect(panel.querySelector(".agent-streaming")).toBeNull();
+    const sheet = () => panel.querySelector(".yue-art")?.getAttribute("data-sheet");
+    expect(sheet()).toBe("think-read");
+    await emit("agent-progress", { requestId: argsOf("agent_send").requestId, step: "delta", text: "初稿" });
+    expect(sheet()).toBe("talk-loop");
+    await emit("agent-progress", { requestId: argsOf("agent_send").requestId, step: "fallback", reason: "重试" });
+    expect(sheet()).toBe("think-read");
     await emit("agent-progress", { requestId: argsOf("agent_send").requestId, step: "delta", text: "今天有" });
+    expect(sheet()).toBe("talk-loop");
     expect(panel.querySelector(".agent-state-line")?.textContent).toContain("正在回复");
     expect(panel.querySelector(".agent-streaming")?.textContent).toContain("今天有");
     await emit("agent-progress", { requestId: argsOf("agent_send").requestId, step: "delta", text: " 3 项任务" });
@@ -304,14 +313,21 @@ describe("盒仔玥玥接入正式应用", () => {
 
   it("后端跑任务时角色进入执行中，结果回来按成败庆祝或担心；错误提示也会触发关心", async () => {
     await mount();
+    vi.useFakeTimers();
     await emit("run-start", {});
     expect(host.querySelector(".pet-stage")?.getAttribute("data-state")).toBe("executing");
 
     await emit("run-complete", { task_id: "zepp-step", task_name: "刷步", trigger: "手动", success: 0, failed: 1, results: [] });
+    await act(async () => { vi.advanceTimersByTime(300); });
+    expect(host.querySelector(".pet-stage")?.getAttribute("data-state")).toBe("executing");
+    await emit("run-start", {});
+    await emit("run-complete", { task_id: "next", success: 1, failed: 0, results: [] });
+    await act(async () => { vi.advanceTimersByTime(650); });
     expect(host.querySelector(".pet-stage")?.getAttribute("data-state")).toBe("concern");
 
     await emit("run-start", {});
     await emit("run-complete", { task_id: "zepp-step", task_name: "刷步", trigger: "手动", success: 1, failed: 0, results: [] });
+    await act(async () => { vi.advanceTimersByTime(650); });
     expect(host.querySelector(".pet-stage")?.getAttribute("data-state")).toBe("success");
   });
 
@@ -505,6 +521,27 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
     });
     await settle();
   }
+
+  it("切换陪伴模式和预览只影响本地偏好，不触发真实业务动作", async () => {
+    await mount();
+    await click("设置");
+    await click("盒仔玥玥");
+    const walking = host.querySelector<HTMLInputElement>('[aria-label="自主走动"]')!;
+    await click("安静陪伴");
+    expect(walking.disabled).toBe(true);
+    await click("活泼陪伴");
+    expect(walking.disabled).toBe(false);
+    expect(loadLocalPreferences().companionMode).toBe("lively");
+    await click("动作预览");
+    const preview = host.querySelector("dialog.motion-preview")!;
+    expect(preview.querySelectorAll(".motion-list button").length).toBeGreaterThanOrEqual(19);
+    await press([...preview.querySelectorAll("button")].find(b => b.textContent === "执行"), "预览执行");
+    expect(preview.querySelector("video")?.getAttribute("src")).toContain("working-loop");
+    expect(getPet().holding).toEqual([]);
+    expect(getPet().mood).toBeNull();
+    await press(preview.querySelector('[aria-label="关闭预览"]'), "关闭预览");
+    expect(host.querySelector(".motion-preview")).toBeNull();
+  });
 
   it("非计划页默认落在右下角：不再用固定右上方的老位置", async () => {
     saveLocalPreferences({ floatingPet: true });

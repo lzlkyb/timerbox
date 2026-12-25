@@ -8,11 +8,16 @@ export type LocalPreferences = {
   floatingPet?: boolean;
   allowSend: boolean;
   proactiveReminders: boolean;
-  companionMode: "quiet" | "lively";
+  companionMode: "quiet" | "natural" | "lively";
+  autoWalk: boolean;
+  fixedPosition: boolean;
+  walkArea: "valley" | "window";
+  sleepMinutes: 3 | 5 | 10;
   doNotDisturb: { enabled: boolean; startHour: number; endHour: number };
 };
 export const DEFAULT_LOCAL_PREFERENCES: Readonly<LocalPreferences> = Object.freeze({
-  allowSend: false, proactiveReminders: false, companionMode: "lively",
+  allowSend: false, proactiveReminders: false, companionMode: "natural",
+  autoWalk: true, fixedPosition: false, walkArea: "window", sleepMinutes: 5,
   doNotDisturb: Object.freeze({ enabled: false, startHour: 22, endHour: 8 }),
 });
 export type SafeHistoryOutcome = "success" | "failure" | "cancelled" | "blocked";
@@ -36,7 +41,11 @@ function parsePrefs(raw: string | null): LocalPreferences {
     const dnd = value.doNotDisturb;
     return {
       ...(value.floatingPet === true && { floatingPet: true }),
-      companionMode: value.companionMode === "quiet" ? "quiet" : "lively",
+      companionMode: value.companionMode === "quiet" || value.companionMode === "lively" ? value.companionMode : "natural",
+      autoWalk: value.autoWalk !== false,
+      fixedPosition: value.fixedPosition === true,
+      walkArea: value.walkArea === "valley" ? "valley" : "window",
+      sleepMinutes: value.sleepMinutes === 3 || value.sleepMinutes === 10 ? value.sleepMinutes : 5,
       allowSend: value.allowSend === true, proactiveReminders: value.proactiveReminders === true,
       doNotDisturb: { enabled: dnd?.enabled === true, startHour: validHour(dnd?.startHour, 22), endHour: validHour(dnd?.endHour, 8) },
     };
@@ -53,6 +62,10 @@ export function saveLocalPreferences(patch: Partial<LocalPreferences>, storage?:
     ...((patch.floatingPet ?? current.floatingPet) && { floatingPet: true }),
     allowSend: patch.allowSend ?? current.allowSend,
     proactiveReminders: patch.proactiveReminders ?? current.proactiveReminders,
+    autoWalk: patch.autoWalk ?? current.autoWalk,
+    fixedPosition: patch.fixedPosition ?? current.fixedPosition,
+    walkArea: patch.walkArea ?? current.walkArea,
+    sleepMinutes: patch.sleepMinutes ?? current.sleepMinutes,
     companionMode: patch.companionMode ?? current.companionMode,
     doNotDisturb: dnd ? { enabled: dnd.enabled === true, startHour: validHour(dnd.startHour, current.doNotDisturb.startHour), endHour: validHour(dnd.endHour, current.doNotDisturb.endHour) } : current.doNotDisturb,
   };

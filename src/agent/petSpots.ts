@@ -9,6 +9,9 @@ import {
  *
  * 记忆落在 localStorage（见 petLayout.PET_SPOT_KEY）。
  */
+const stayUntil = new Map<string, number>();
+export function recentlyDragged(page: string) { return Date.now() < (stayUntil.get(page) ?? 0); }
+
 let spots: PetSpotMap = readPetSpots();
 const listeners = new Set<() => void>();
 
@@ -31,6 +34,7 @@ export function getPetSpots(): PetSpotMap {
 
 /** 记住某一页的位置（松手时调用） */
 export function setPetSpot(page: string, spot: { x: number; y: number }): void {
+  stayUntil.set(page, Date.now() + 180000);
   spots = withPetSpot(spots, page, spot);
   writePetSpots(spots);
   emit();
@@ -38,6 +42,7 @@ export function setPetSpot(page: string, spot: { x: number; y: number }): void {
 
 /** 清空所有页的位置记忆：各页回到默认落点，计划页回到概览卡插槽 */
 export function resetPetSpots(): void {
+  stayUntil.clear();
   spots = {};
   writePetSpots(spots);
   emit();

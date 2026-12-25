@@ -25,7 +25,8 @@ import { defaultStepSettings } from '../../src/zeppPlan';
 import Editor from './Editor';
 import AgentPanel from './AgentPanel';
 import PetStageLive from './PetStageLive';
-import { approachPet, dispatch as petEvent } from './petStore';
+import { approachPet, dispatch as petEvent, trackPetActivity } from './petStore';
+import { loadLocalPreferences, subscribeLocalAgentStorage } from '../../src/agent/localPreferences';
 import type { PetState } from '../../src/api/agent';
 import { createMockRuntime, type MockWorld } from './mockRuntime';
 import UpgradePages, { SETTINGS_SECTIONS, type SettingsSectionId } from './UpgradePages';
@@ -175,12 +176,9 @@ export function PreviewApp() {
   function notify(text: string, tone?: 'info' | 'error') { setToast({ text, tone }); clearTimeout(toastTimer.current); toastTimer.current = window.setTimeout(() => setToast(null), 4500); if (tone === 'error') petEvent({ type: 'result', ok: false, now: Date.now() }); }
   useEffect(() => { applyTheme(mode); }, [mode]);
   useEffect(() => { document.documentElement.dataset.reduceMotion = String(reduceMotion); }, [reduceMotion]);
-  // 首页只有一个定时器，在 petStore 里；这里只把用户活动告诉状态机
-  useEffect(() => {
-    const wake = () => petEvent({ type: 'activity', now: Date.now() });
-    window.addEventListener('pointerdown', wake); window.addEventListener('keydown', wake);
-    return () => { window.removeEventListener('pointerdown', wake); window.removeEventListener('keydown', wake); };
-  }, [petEvent]);
+  useEffect(trackPetActivity, []);
+  const [prefs, setPrefs] = useState(loadLocalPreferences);
+  useEffect(() => subscribeLocalAgentStorage(() => setPrefs(loadLocalPreferences())), []);
   useEffect(() => () => { clearTimeout(toastTimer.current); clearTimeout(runTimer.current); }, []);
   useEffect(() => {
     if (!creating) return;
@@ -375,7 +373,7 @@ export function PreviewApp() {
           <button className="btn btn-ghost" disabled={!!running || !tasks.some(t => t.enabled && !t.cloud)} onClick={() => run(tasks.filter(t => t.enabled && !t.cloud))}><Play size={15}/>执行本机任务</button>
           <button className="btn btn-primary" onClick={() => { createDirtyRef.current = false; setCreating(true); }}><Plus size={16}/>新建任务</button>
         </div></div>
-        <div className="schedule-pet-anchor"><ScheduleOverview tasks={tasks} remote={[]} device={device} cloudData={cloudData} status={status} last={logs[0] || null} showBrandMarkers onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/>{view === 'plan' && <PetStageLive view={view} pending={tasks.filter(needsAttention).map(t => '「' + t.name + '」待处理')} onGreet={approachPet} onOpen={openAgent}><Yue paused={agentOpen || reduceMotion || !!selected || creating}/></PetStageLive>}</div>
+        <div className="schedule-pet-anchor"><ScheduleOverview tasks={tasks} remote={[]} device={device} cloudData={cloudData} status={status} last={logs[0] || null} showBrandMarkers onLocate={key => { const match = tasks.find(t => key.endsWith(t.id)); if (match) openTask(match.id); }}/>{view === 'plan' && <PetStageLive paused={agentOpen || reduceMotion || !!selected || creating} view={view} pending={tasks.filter(needsAttention).map(t => '「' + t.name + '」待处理')} onGreet={approachPet} onOpen={openAgent}><Yue paused={agentOpen || reduceMotion || !!selected || creating}/></PetStageLive>}</div>
         <div className="task-list-toolbar"><div className="task-filter" role="group" aria-label="筛选任务">{filters.map(([f,label]) => <button key={f} className={f === 'attention' && tasks.some(needsAttention) ? 'has-attention' : undefined} aria-pressed={filter === f} data-count={tasks.filter(t => include(t,f)).length} onClick={() => setFilter(f)}>{label}</button>)}</div>
           <label className="task-search"><Search size={15}/><input type="search" aria-label="搜索任务或账号" placeholder="搜索任务或账号" value={query} onChange={e => setQuery(e.target.value)}/></label></div>
         <div className="plan-workspace"><div className="panel task-list">
@@ -397,7 +395,7 @@ export function PreviewApp() {
       <LogsView active={view === 'logs'} logs={logs} last={logs[0] || null} tasks={tasks} onViewTask={openTask} onClear={() => { setLogs([]); notify('演示日志已清空'); }}/>
       {['cloud','membership','admin','settings'].includes(view) && <UpgradePages page={view} navigate={setView} notify={notify} reduce={reduceMotion} setReduce={setReduceMotion} settingsSection={settingsSection} settingsTarget={settingsTarget} mode={mode} setMode={setMode}/>}
     </div>
-      {view !== 'plan' && <div className="pet-dock"><PetStageLive floating view={view} onGreet={approachPet} onOpen={openAgent}><Yue paused={agentOpen || reduceMotion || !!selected || creating}/></PetStageLive></div>}
+      {prefs.floatingPet && view !== 'plan' && <div className="pet-dock"><PetStageLive floating paused={agentOpen || reduceMotion || !!selected || creating} view={view} onGreet={approachPet} onOpen={openAgent}><Yue paused={agentOpen || reduceMotion || !!selected || creating}/></PetStageLive></div>}
     </main>
     </div>
     {creating && <TaskCreateModal logs={logs} accounts={accounts} tasks={tasks} templates={templates} onTemplates={() => {}} newCheckin={newCheckin} onNewCheckin={setNewCheckin} onAddTask={addTask} onReload={async () => {}} onCreateCheckin={async plan => { await addTask('site-checkin', undefined, undefined, plan); }} onClose={closeCreate} onNotify={notify} checkinForm={checkinForm}/>}

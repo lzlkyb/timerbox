@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type AgentSettingsPatch, type AgentSettingsView } from "../../api";
-import { resetPetSpots, usePetSpots } from "../../agent/petSpots";
-import { customPetPages } from "../../agent/petLayout";
+import CompanionSettings from "../../agent/CompanionSettings";
 import { isMacRuntime } from "../macWindow";
 import { clearSafeHistory, loadSafeHistory, loadLocalPreferences, saveLocalPreferences, subscribeLocalAgentStorage, type SafeHistoryEntry } from "../../agent/localPreferences";
 
@@ -39,9 +38,6 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
   const [busy, setBusy] = useState<"" | "save" | "test">("");
   /** 这次配置测试通过了吗。改了设置或密钥就要重新测 */
   const [connected, setConnected] = useState(false);
-  const spots = usePetSpots();
-  const customPages = customPetPages(spots);
-  const [resetDone, setResetDone] = useState(false);
   const [audit, setAudit] = useState<Array<{ time: string; event: string; tool: string; risk: string; summary: string }>>([]);
   const [auditOpen, setAuditOpen] = useState(false);
   const [localPrefs, setLocalPrefs] = useState(loadLocalPreferences);
@@ -189,6 +185,7 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
           </span>
         </div>
 
+        <CompanionSettings prefs={localPrefs} active={active} onChange={setLocalPrefs} />
         {view && (
           <>
             <div className="setting-row" data-setting="reminders">
@@ -325,30 +322,6 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
               </div>
               <button className="btn btn-ghost btn-sm" disabled={!!busy || view.source === "none"} onClick={() => void test()}>
                 {busy === "test" ? "测试中…" : "测试模型"}
-              </button>
-            </div>
-
-            <div className="setting-row">
-              <div>
-                <strong>盒仔玥玥位置</strong>
-                <label className="secondary-line">在其他页面悬浮显示<span className="switch">
-                  <input type="checkbox" role="switch" aria-label="在其他页面悬浮显示" checked={!!localPrefs.floatingPet}
-                    onChange={event => setLocalPrefs(saveLocalPreferences({ floatingPet: event.target.checked }))} /><span className="track" />
-                </span></label>
-                <p>
-                  角色可以按住拖到任意位置，每个页面分别记住。任务计划页默认在概览卡右上，开启悬浮后，其他页面默认在右下角。
-                  {customPages > 0 ? `已自定义 ${customPages} 个页面。` : "当前都是默认位置。"}
-                </p>
-              </div>
-              <button
-                className="btn btn-ghost btn-sm"
-                disabled={customPages === 0}
-                onClick={() => {
-                  resetPetSpots();
-                  setResetDone(true);
-                }}
-              >
-                {resetDone && customPages === 0 ? "已恢复默认" : "恢复默认位置"}
               </button>
             </div>
 

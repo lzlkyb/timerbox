@@ -34,6 +34,7 @@ export default function AgentPanel({ open, notice, page, runtime, accounts, task
   const [prefs, setPrefs] = useState(loadLocalPreferences);
   useEffect(() => subscribeLocalAgentStorage(() => setPrefs(loadLocalPreferences())), []);
   const [social, setSocial] = useState('');
+  const lastMode = useRef<'natural' | 'lively'>('natural');
   const [showLatest, setLatest] = useState(false);
   const [target, setTarget] = useState<string | undefined | null>();
   const [width, setWidth] = useState(window.innerWidth);
@@ -115,7 +116,7 @@ export default function AgentPanel({ open, notice, page, runtime, accounts, task
     setBusy('send'); pet('leave', 'concern');
     const delay = window.setTimeout(() => pet('enter', 'thinking'), 350);
     try {
-      const reply: AnyTurn = friendly ? { mode: 'local', outcome: 'answered', reply: friendly === 'thanks' ? '嘿嘿，能帮上忙就好。' : '晚安呀，明天见。' }
+      const reply: AnyTurn = friendly ? { mode: 'local', outcome: 'answered', reply: friendly === 'thanks' ? '嘿嘿，能帮上忙就好。' : friendly === 'bye' ? '下次见呀。' : '晚安呀，明天见。' }
         : await runtime.send({ sessionId: 'demo-' + session.current, text: raw.trim(), page: page as AgentPage, selectedId, slot, signal: controller.signal });
       if (controller.signal.aborted) return;
       const plan = reply.plan;
@@ -214,7 +215,10 @@ export default function AgentPanel({ open, notice, page, runtime, accounts, task
       </header>
       {more && <div className="yue-options" onClick={e => e.stopPropagation()}>
         <b>本地规则 · 演示数据</b><small>密码、令牌和完整日志不会发送。</small>
-        <button aria-label="安静陪伴" aria-pressed={prefs.companionMode === 'quiet'} onClick={() => saveLocalPreferences({ companionMode: prefs.companionMode === 'quiet' ? 'lively' : 'quiet' })}>安静陪伴{prefs.companionMode === 'quiet' && <Check size={14}/>}</button>
+        <button aria-label="安静陪伴" aria-pressed={prefs.companionMode === 'quiet'} onClick={() => {
+          if (prefs.companionMode !== 'quiet') lastMode.current = prefs.companionMode;
+          saveLocalPreferences({ companionMode: prefs.companionMode === 'quiet' ? lastMode.current : 'quiet' });
+        }}>安静陪伴{prefs.companionMode === 'quiet' && <Check size={14}/>}</button>
         <button aria-pressed={prefs.proactiveReminders} onClick={() => saveLocalPreferences({ proactiveReminders: !prefs.proactiveReminders })}>主动提醒{prefs.proactiveReminders && <Check size={14}/>}</button>
         <button onClick={onOpenSettings}>模型设置</button>
         <label>修改任务演示<select disabled={!!busy} value={scenario} onChange={e => { runtime.scenario = e.target.value as MockRuntime['scenario']; setScenario(runtime.scenario); }}>

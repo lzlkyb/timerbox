@@ -1,10 +1,10 @@
 import PetStage from "./PetStage";
 import { useEffect, useRef, useState } from "react";
-import { leavePet, dispatch, usePet, usePetVisual } from "./petStore";
+import { leavePet, dispatch, getPet, busySurface, quietMotion, usePet, usePetVisual } from "./petStore";
 import { PET_STATE_LABEL, type PetState } from "../api/agent";
 import { savedPetSpot } from "./petLayout";
 import { setPetSpot, usePetSpots } from "./petSpots";
-import { isDoNotDisturb, canShowReminder, markReminderShown, reminderEventId } from "./companionReminders";
+import { canShowReminder, markReminderShown, reminderEventId } from "./companionReminders";
 import { loadLocalPreferences, subscribeLocalAgentStorage } from "./localPreferences";
 
 /** 角色旁常驻的短状态语：待机时按当前页面说，其它状态按状态说 */
@@ -42,9 +42,10 @@ export function petSpeech(visual: { state: PetState; cue?: string | null }, pend
  *
  * 位置按页记忆（petSpots）：拖动松手写进 localStorage；计划页没拖过时仍走卡内锚定插槽。
  */
-export default function PetStageLive({ children, view, floating = false, pending = [], onGreet, onOpen }: {
+export default function PetStageLive({ children, view, paused = false, floating = false, pending = [], onGreet, onOpen }: {
   children?: React.ReactNode;
   view: string;
+  paused?: boolean;
   floating?: boolean;
   /** 首页当前需要用户处理的事项；有内容时角色旁出现气泡 */
   pending?: string[];
@@ -59,9 +60,10 @@ export default function PetStageLive({ children, view, floating = false, pending
   const pendingKey = pending.join("\u001f");
   const reminderId = pending.length ? reminderEventId(pendingKey) : null;
   const readyAt = machine.quietSince + 8000;
-  const allowed = preferences.proactiveReminders && preferences.companionMode !== "quiet" && !isDoNotDisturb(Date.now(), preferences);
-  const idle = allowed && !machine.panelOpen && !machine.holding.length && visual.state === "idle";
-  const reminderReady = reminderId && idle && Date.now() >= readyAt &&
+  const quiet = paused || quietMotion(Date.now(), preferences);
+  const allowed = preferences.proactiveReminders && !quiet;
+  const idle = allowed && !busySurface() && !machine.panelOpen && !machine.holding.length && visual.state === "idle";
+  const reminderReady = reminderId && idle && !visual.reaction && (!visual.cue || visual.cue === "guide") && Date.now() >= readyAt &&
     (shownReminder.current === reminderId || canShowReminder(reminderId, Date.now()));
   useEffect(() => subscribeLocalAgentStorage(() => refreshReminder(value => value + 1)), []);
   useEffect(() => {
@@ -75,21 +77,29 @@ export default function PetStageLive({ children, view, floating = false, pending
   useEffect(() => {
     if (!reminderReady) { shownReminder.current = null; return; }
     if (reminderId && shownReminder.current !== reminderId) {
+      dispatch({ type: "cue", cue: "guide", now: Date.now() });
+      if (getPet().flash?.clip !== "guide") return;
       shownReminder.current = reminderId;
       markReminderShown(reminderId, Date.now());
-      dispatch({ type: "cue", cue: "guide", now: Date.now() });
     }
   }, [reminderReady, reminderId]);
   const spots = usePetSpots();
   const spot = savedPetSpot(spots, view);
+  let status = petStatus(visual, view);
+  if (visual.state === "idle" && !visual.cue) {
+    if (machine.restPhase === "drowsy") status = "有点困了，准备休息";
+    else if (machine.mood && Date.now() < machine.moodUntil) status = machine.mood === "success" ? "刚才的事情处理好啦，继续陪你" : "我陪你一起处理";
+  }
   return (
     <PetStage
       children={children}
+      view={view}
+      paused={paused}
       state={visual.state}
       cue={visual.cue}
-      reaction={visual.reaction}
-      status={visual.state === "idle" && !visual.cue && machine.mood && Date.now() < machine.moodUntil ? (machine.mood === "success" ? "刚才的事情处理好啦，继续陪你" : "我陪你一起处理") : petStatus(visual, view)}
-      speech={reminderReady ? petSpeech(visual, pending) : petSpeech(visual)}
+      reaction={quiet ? null : visual.reaction}
+      status={status}
+      speech={quiet ? null : reminderReady ? petSpeech(visual, pending) : petSpeech(visual)}
       // 计划页没拖过时走卡内锚定插槽；拖过或其它页面都按坐标悬浮
       floating={floating || spot !== null}
       spot={spot}

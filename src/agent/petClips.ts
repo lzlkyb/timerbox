@@ -1,6 +1,6 @@
 /**
  * 玥玥的动作素材，按名字取。首页舞台、会话面板和计划卡都从这里拿同一份，
- * 换素材只改这里。每段都是 512px「叠加版」MP4（上半颜色、下半 alpha 灰度，4 秒 24fps），
+ * 换素材只改这里。每段都是 512px「叠加版」MP4（上半颜色、下半 alpha 灰度，24fps），
  * 运行时由 PetVideo 用 canvas 合成透明；不用 WebM 透明通道，因为 macOS WKWebView 会把它丢弃。
  * 文件名与旧精灵图同名，状态映射不用改。
  */
@@ -32,13 +32,17 @@ export type { PetClipInfo, PetCue };
 /** 聊天头像：裁自待机循环首帧，和首页人物同一套素材。 */
 export const petAvatar = avatar;
 
-/** 19 个状态/彩蛋动作的视频素材，键名与 PET_STATE_CLIP / PET_EXTRA_CLIP 的 sheet 一致。 */
+/** 状态/彩蛋动作的视频素材，键名与 PET_STATE_CLIP / PET_EXTRA_CLIP 的 sheet 一致。 */
 export const PET_VIDEOS: Record<string, string> = {
   "idle-loop": idleLoop, "walk-loop": walkLoop, "greet-wave": greetWave, "bye-wave": byeWave, listen, "think-read": thinkRead,
   "point-guide": pointGuide, "wait-confirm": waitConfirm, celebrate, concerned, sleep, stretch, "sit-toy": sitToy,
   "roll-play": rollPlay, "hand-suck": handSuck, "talk-loop": talkLoop,
   "working-loop": workingLoop, "notice-card": noticeCard, "look-user": lookUser,
 };
+
+// 独立动作按文件名接入。未交付的片段不出现在预览或自动播放列表里。
+const additions = import.meta.glob<string>("../assets/pet-video/{walk-left,walk-right,turn,jog,sit-down,stand-up,tilt,yawn,rub-eyes,rest}.mp4", { eager: true, import: "default" });
+for (const [path, url] of Object.entries(additions)) PET_VIDEOS[path.split("/").pop()!.slice(0, -4)] = url;
 
 export function clipFor(state: PetState, cue?: PetCue | null): PetClipInfo {
   return clipForSheets(PET_VIDEOS, state, cue);

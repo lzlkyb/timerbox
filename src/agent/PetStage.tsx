@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as R
 import { type PetState } from "../api/agent";
 import { clipFor, type PetCue } from "./petClips";
 import PetVideo from "./PetVideo";
-import type { PetReaction } from "./companionInteraction";
+import { usePetRoam } from "./petRoam";
+import { REACTION_TEXT, type PetReaction } from "./companionInteraction";
 import { dispatch as petEvent } from "./petStore";
 import { chromeHeight, clampPetSpot, defaultPetSpot, petBounds, petStageSize, snapPetSpot, viewportSize } from "./petLayout";
 import "./pet.css";
@@ -23,6 +24,8 @@ type DragState = {
 
 export type PetStageProps = {
   children?: React.ReactNode;
+  view?: string;
+  paused?: boolean;
   state: PetState;
   /** 叠在待机上的彩蛋或招呼 */
   cue?: PetCue | null;
@@ -60,7 +63,7 @@ function stageSize(el: HTMLElement | null): { w: number; h: number } {
  * 按下的点如果没动过 4px，仍按点击处理（开面板）。
  */
 export default function PetStage({
-  children, state, cue = null, reaction = null, status, speech = null, floating = false, spot = null, onMove, onOpen, onGreet, onAway,
+  children, view = "plan", paused = false, state, cue = null, reaction = null, status, speech = null, floating = false, spot = null, onMove, onOpen, onGreet, onAway,
 }: PetStageProps) {
   const clip = clipFor(state, cue);
   const stageRef = useRef<HTMLButtonElement>(null);
@@ -77,6 +80,7 @@ export default function PetStage({
   const [, setTick] = useState(0);
 
 
+  usePetRoam(stageRef, view, cue === "walk", paused, dragging, state === "idle" && !cue && !reaction);
   const isFloating = floating || live !== null;
   const pos: Spot | null = live ?? (isFloating ? resolveSpot(spot, stageSize(stageRef.current)) : null);
   const style = pos ? ({ left: pos.x + "px", top: pos.y + "px" } as CSSProperties) : undefined;
@@ -97,7 +101,7 @@ export default function PetStage({
   }, [floating]);
 
   // 组件卸载时把还挂着的拖动监听摘掉（正常松手时已经摘过，这里是兜底）
-  useEffect(() => () => cleanupDragRef.current?.(), []);
+  useEffect(() => () => { cleanupDragRef.current?.(); window.clearTimeout(patTimerRef.current); }, []);
 
   function boundsFor() {
     const viewport = viewportSize();
@@ -105,9 +109,11 @@ export default function PetStage({
   }
 
   function onPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || dragRef.current) return;
     const el = stageRef.current;
     if (!el) return;
+    suppressClickRef.current = false;
+    onAway?.();
     const rect = el.getBoundingClientRect();
     // 卡内角色切到更大的悬浮舞台时，让人物中心仍在原处，不让它从指针下跳走。
     const character = el.querySelector(".pet-character")?.getBoundingClientRect();
@@ -150,6 +156,7 @@ export default function PetStage({
       setLive(clampPetSpot({ x: drag.originX + dx, y: drag.originY + dy }, boundsFor()));
     };
     const finish = (e: PointerEvent, commit: boolean) => {
+      if (e.pointerId !== drag.pointerId) return;
       cleanup();
       window.clearTimeout(patTimerRef.current);
       if (dragRef.current !== drag) return;
@@ -175,16 +182,19 @@ export default function PetStage({
     };
     const up = (e: PointerEvent) => finish(e, true);
     const cancel = (e: PointerEvent) => finish(e, false);
+    const blur = () => finish(event.nativeEvent, false);
     const cleanup = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", blur);
       if (cleanupDragRef.current === cleanup) cleanupDragRef.current = null;
     };
     cleanupDragRef.current = cleanup;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", blur);
   }
 
   return <button
@@ -220,7 +230,7 @@ export default function PetStage({
         {children ?? <span className="pet-body-frame"><PetVideo src={clip.src} loop={clip.loop} clipKey={clip.key} still={false} /></span>}
       </span>
     </span>
-    <span className={"pet-speech" + (speech || reaction ? " is-on" : "")}>{dragging ? "轻轻放下我呀" : speech ?? (reaction ? ({ tilt: "在看你呢", nod: "嗯嗯，我在听", pat: "嘿嘿，摸摸头好舒服", thanks: "收到你的夸夸啦", night: "晚安呀，想聊时再叫我", guide: "看看这张计划，确认后我才会动手", reassure: "我还在处理，进度会留在对话里", land: "站稳啦，就在这里陪你" } as Record<PetReaction, string>)[reaction] : "点我聊天 · 按住可拖动")}</span>
+    <span className={"pet-speech" + (speech || reaction ? " is-on" : "")}>{dragging ? "轻轻放下我呀" : speech ?? (reaction ? REACTION_TEXT[reaction] : "点我聊天 · 按住可拖动")}</span>
   </button>;
 }
 

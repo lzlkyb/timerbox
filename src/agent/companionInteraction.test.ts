@@ -36,9 +36,9 @@ describe("玥玥互动反馈", () => {
     let pet = initialPet(0);
     pet = reducePet(pet, { type: "tick", now: 60000 });
     expect(pet.restPhase).toBe("play");
-    pet = reducePet(pet, { type: "tick", now: 120000 });
+    pet = reducePet(pet, { type: "tick", now: 240000 });
     expect(pet.restPhase).toBe("drowsy");
-    pet = reducePet(pet, { type: "activity", now: 120001 });
+    pet = reducePet(pet, { type: "activity", now: 240001 });
     expect(pet.restPhase).toBe("awake");
     expect(pet.sleeping).toBe(false);
   });

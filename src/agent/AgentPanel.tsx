@@ -129,8 +129,9 @@ export default function AgentPanel({
   const listenTimer = useRef<number | undefined>(undefined);
   const [composing, setComposing] = useState(false);
   const speakTimer = useRef<number | undefined>(undefined);
-  /** 过程事件回调里也要切角色状态，用 ref 拿最新的 enter（不把回调跟着每次渲染重订阅） */
-  const enterRef = useRef<(state: PetState) => void>(() => {});
+  const lastMode = useRef<"natural" | "lively">("natural");
+  const enter = (state: PetState) => petEvent({ type: "enter", state, now: Date.now() });
+  const leave = (state: PetState) => petEvent({ type: "leave", state, now: Date.now() });
 
   const draft = Object.values(plans).find(item => item.phase === "open")?.plan;
   const sourceText = source === "model" && modelName ? `模型服务 · ${modelName}` : SOURCE_LABEL[source];
@@ -144,7 +145,7 @@ export default function AgentPanel({
         setProgress(null);
         if (!streamingOpen.current) {
           streamingOpen.current = true;
-          if (panelRef.current) enterRef.current("speaking");
+          if (panelRef.current) { leave("thinking"); enter("speaking"); }
         }
         partial.current += step.text;
         setStreaming(partial.current);
@@ -152,6 +153,7 @@ export default function AgentPanel({
       }
       // 换阶段或降级时丢掉半截流式文字，以最终返回为准
       if (step.step === "thinking" || step.step === "fallback" || step.step === "local") {
+        if (streamingOpen.current) { leave("speaking"); enter("thinking"); }
         streamingOpen.current = false;
         partial.current = "";
         setStreaming("");
@@ -160,9 +162,6 @@ export default function AgentPanel({
     });
   }, [runtime]);
 
-  const enter = (state: PetState) => petEvent({ type: "enter", state, now: Date.now() });
-  enterRef.current = enter;
-  const leave = (state: PetState) => petEvent({ type: "leave", state, now: Date.now() });
   const settle = (ok: boolean) => petEvent({ type: "result", ok, now: Date.now() });
   /** 回复出现时短暂进入「播报」 */
   const speak = (text = "") => {
@@ -193,7 +192,10 @@ export default function AgentPanel({
   // 「需要处理」是对话里看到危险结果给的担心，不是首页待办：关掉面板就松开，
   // 否则角色会一直停在「我来帮你看看」，直到下次发消息或点「稍后处理」。
   useEffect(() => {
-    if (open) return;
+    if (open) {
+      if (streamingOpen.current) { leave("thinking"); enter("speaking"); }
+      return;
+    }
     window.clearTimeout(listenTimer.current);
     window.clearTimeout(speakTimer.current);
     setComposing(false);
@@ -269,7 +271,8 @@ export default function AgentPanel({
     partial.current = "";
     setStreaming("");
     // 用户开口了：不再是在听；上一轮的「需处理」也让位，卡片还留在时间线里
-    leave("listening"); leave("concern"); enter("thinking");
+    window.clearTimeout(speakTimer.current);
+    leave("speaking"); leave("listening"); leave("concern"); enter("thinking");
     const reassureTimer = window.setTimeout(() => petEvent({ type: "reaction", kind: "reassure", now: Date.now() }), 8000);
     try {
       const selection = selected?.record ? { runId: selected.id } : selected ? { taskId: selected.id, slot,
@@ -278,8 +281,8 @@ export default function AgentPanel({
       const turn = response.outcome === "cancelled" && partial.current && !response.reply?.includes(partial.current)
         ? { ...response, reply: partial.current + "\n" + (response.reply || "已停止生成。") } : response;
       if (turn.quota) setQuota(turn.quota);
-      const reaction = socialReaction(text);
-      if (reaction) petEvent({ type: "reaction", kind: reaction, now: Date.now() });
+      leave("thinking");
+      leave("speaking");
       const plan = turn.plan;
       // 同一份草稿只在最近的修改下显示，避免旧卡片仍能提交。
       setEntries(items => items.map(item => {
@@ -299,13 +302,19 @@ export default function AgentPanel({
       const cards = turn.results ?? [];
       // 追问缺的字段时把焦点放回输入框，玥玥接着听
       if (turn.outcome === "need_input") inputRef.current?.focus();
-      if (panelRef.current && cards.some(danger)) enter("concern");
+      if (cards.some(danger)) { if (panelRef.current) enter("concern"); else settle(false); }
       else if (cards.some(warn)) enter("notice");
-      if (turn.outcome === "success") settle(true);
-      else if (panelRef.current) speak(turn.reply ?? "");
+      else if (turn.outcome === "success") settle(true);
+      else if (["failed", "uncertain", "unavailable"].includes(turn.outcome)) settle(false);
+      else if (panelRef.current && turn.outcome !== "cancelled" && !plan) {
+        speak(turn.reply ?? "");
+        const reaction = socialReaction(text);
+        if (reaction) petEvent({ type: "reaction", kind: reaction, now: Date.now() });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setEntries(items => items.map(item => item.id === id && item.kind === "ask" ? { ...item, error: message } : item));
+      leave("speaking");
       settle(false);
     } finally {
       window.clearTimeout(reassureTimer);
@@ -351,7 +360,8 @@ export default function AgentPanel({
       setEntries(items => [...items.map(item => updated.tool === "task.update" && phase === "succeeded" && item.kind === "result" ? { ...item, undo: undefined } : item), { id, kind: "result", reply: turn, taskId, undo: canUndo ? planId : undefined }]);
       // 执行结果直接让角色庆祝或担忧，不先经过「播报」：结果已在时间线里
       if (turn.results?.some(danger)) enter("concern");
-      settle(turn.outcome === "success");
+      else if (turn.outcome === "success" && turn.results?.some(warn)) enter("notice");
+      else settle(turn.outcome === "success");
       onRefresh?.();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -512,7 +522,10 @@ export default function AgentPanel({
       </header>
       {more && <div className="yue-options" onClick={e => e.stopPropagation()}>
         <b>{sourceText}</b>{quota && <small className="agent-quota">{quotaText(quota)}</small>}<small>密码、令牌和完整日志不会发送。</small>
-        <button aria-label="安静陪伴" aria-pressed={prefs.companionMode === 'quiet'} onClick={() => saveLocalPreferences({ companionMode: prefs.companionMode === 'quiet' ? 'lively' : 'quiet' })}>安静陪伴{prefs.companionMode === 'quiet' && <Check size={14}/>}</button>
+        <button aria-label="安静陪伴" aria-pressed={prefs.companionMode === 'quiet'} onClick={() => {
+          if (prefs.companionMode !== 'quiet') lastMode.current = prefs.companionMode;
+          saveLocalPreferences({ companionMode: prefs.companionMode === 'quiet' ? lastMode.current : 'quiet' });
+        }}>安静陪伴{prefs.companionMode === 'quiet' && <Check size={14}/>}</button>
         <button aria-pressed={prefs.proactiveReminders} onClick={() => saveLocalPreferences({ proactiveReminders: !prefs.proactiveReminders })}>主动提醒{prefs.proactiveReminders && <Check size={14}/>}</button>
         <button disabled={closeBlocked} onClick={onOpenSettings}>模型设置</button>
         <button disabled={!!busy || previewing} onClick={resetConversation}>新对话<Plus size={14}/></button>

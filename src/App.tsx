@@ -7,7 +7,7 @@ import AgentPanel from "./agent/AgentPanel";
 import { loadLocalPreferences, subscribeLocalAgentStorage } from "./agent/localPreferences";
 import PetStageLive from "./agent/PetStageLive";
 import { createAgentRuntime } from "./agent/runtime";
-import { approachPet, dispatch as petEvent, resetPet } from "./agent/petStore";
+import { approachPet, dispatch as petEvent, resetPet, trackPetActivity } from "./agent/petStore";
 import UpdatePanel from "./UpdatePanel";
 import UpgradeWelcomeBar from "./update/UpgradeWelcomeBar";
 import pkg from "../package.json";
@@ -279,16 +279,7 @@ export default function App() {
       agentOpener.current = null;
     }
   }, [agentOpen]);
-  // 首页只有一个定时器，在 petStore 里；这里只把用户活动告诉状态机
-  useEffect(() => {
-    const wake = () => petEvent({ type: "activity", now: Date.now() });
-    window.addEventListener("pointerdown", wake);
-    window.addEventListener("keydown", wake);
-    return () => {
-      window.removeEventListener("pointerdown", wake);
-      window.removeEventListener("keydown", wake);
-    };
-  }, []);
+  useEffect(trackPetActivity, []);
   useEffect(() => {
     petEvent({ type: "panel", open: agentOpen, now: Date.now() });
   }, [agentOpen]);
@@ -593,7 +584,7 @@ export default function App() {
             onRemoveConnection={(c) => void site.removeConnection(c)}
             onNotify={notify}
             onPendingChange={reportPlanPending}
-            pet={<PetStageLive view={view} pending={petPending} onGreet={greet} onOpen={openAgent}><Yue paused={agentOpen || showAddTask || view !== "plan"}/></PetStageLive>}
+            pet={<PetStageLive view="plan" paused={agentOpen || showAddTask || view !== "plan"} pending={petPending} onGreet={greet} onOpen={openAgent}><Yue paused={agentOpen || showAddTask || view !== "plan"}/></PetStageLive>}
             onRunRemote={(deviceId, id) => {
               return api.triggerRemoteCloudTask(deviceId, id)
                 .then((result) => {
@@ -724,7 +715,7 @@ export default function App() {
           )}
         </div>
         {data.ready && floatingPet && view !== "plan" && <div className="pet-dock">
-          <PetStageLive floating view={view} pending={petPending} onGreet={greet} onOpen={openAgent}><Yue paused={agentOpen}/></PetStageLive>
+          <PetStageLive floating paused={agentOpen} view={view} pending={petPending} onGreet={greet} onOpen={openAgent}><Yue paused={agentOpen}/></PetStageLive>
         </div>}
         </main>
       </div>

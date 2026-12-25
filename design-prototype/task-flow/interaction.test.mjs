@@ -28,7 +28,7 @@ async function start(saved, { clock = false, plan = false, spots } = {}) {
       // 长定时器（睡眠、彩蛋）缩到 40ms，有没有到点由测试拨动的时钟决定
       const realNow = w.Date.now.bind(w.Date); const realSetTimeout = w.setTimeout.bind(w); let extra = 0;
       w.Date.now = () => realNow() + extra;
-      w.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms > 20000 ? 40 : ms, ...args);
+      w.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms >= 15000 ? 40 : ms, ...args);
       w.__advance = ms => { extra += ms; };
     }
     if (spots) w.localStorage.setItem('timerbox.pet.spot.v1', JSON.stringify(spots));
@@ -167,12 +167,12 @@ test('clicking the stage focuses immediately without triggering listening', asyn
   } finally { t.close(); }
 });
 
-test('the stage sleeps after three quiet minutes and wakes with a stretch', async () => {
+test('the stage sleeps after five quiet minutes and wakes with a stretch', async () => {
   const t = await start(null, { clock: true });
   try {
     await pause(120);
     assert.equal(petState(t)[0], 'idle');
-    t.dom.window.__advance(200000);
+    t.dom.window.__advance(300001);
     await until(() => petState(t)[0] === 'sleep', 'the pet to fall asleep');
     assert.match(stage(t).querySelector('.pet-status').textContent, /休息中/);
     t.d.body.dispatchEvent(new t.dom.window.Event('pointerdown', { bubbles: true }));
