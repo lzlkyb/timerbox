@@ -17,7 +17,10 @@
 //! `hide()`（保留状态），干净时才真正销毁。宁可偶尔多留一个 webview，也不能静默
 //! 吞掉用户刚敲进去的东西。
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 
 use crate::app_state::AppState;
 use crate::config::{MAX_WIN_H, MAX_WIN_W, MIN_WIN_H, MIN_WIN_W, WindowPrefs};
@@ -25,10 +28,7 @@ use crate::config::{MAX_WIN_H, MAX_WIN_W, MIN_WIN_H, MIN_WIN_W, WindowPrefs};
 /// 主窗口 label。托盘、菜单、单实例回调都靠它定位窗口，只在这里写一次。
 pub const MAIN: &str = "main";
 
-/// 首次启动的窗口尺寸，必须与 `tauri.conf.json` 的 `width/height` 一致，
-/// 否则重建出来的窗口和首次启动的窗口大小不一。
-const DEFAULT_W: u32 = 980;
-const DEFAULT_H: u32 = 760;
+mod placement;
 
 /// 显示或重建主窗口。
 ///
@@ -67,9 +67,10 @@ pub fn ensure(app: &AppHandle) {
 fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let prefs = read_prefs(app);
 
+    let defaults = WindowPrefs::default();
     let mut builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title(crate::APP_NAME)
-        .inner_size(DEFAULT_W as f64, DEFAULT_H as f64)
+        .inner_size(defaults.width as f64, defaults.height as f64)
         .min_inner_size(MIN_WIN_W as f64, MIN_WIN_H as f64)
         .resizable(true)
         .visible(false);
@@ -94,7 +95,7 @@ fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 
     let window = builder.build()?;
 
-    apply_geometry(&window, &prefs, app);
+    apply_geometry(&window, &prefs);
     apply_round_corners(&window);
     reveal(&window);
     Ok(window)
@@ -139,52 +140,63 @@ fn apply_background(window: &WebviewWindow) {
 /// `build`）如果各写一份，迟早会出现「重建的窗口记不住位置」这种只在特定路径
 /// 复现的差异。
 pub fn apply_saved_geometry(window: &WebviewWindow, prefs: &WindowPrefs) {
-    let app = window.app_handle().clone();
-    apply_geometry(window, prefs, &app);
+    apply_geometry(window, prefs);
     apply_round_corners(window);
 }
 
-/// 应用尺寸与位置。
-///
-/// **全部用物理像素**：`inner_size()` 读回来的就是物理像素，而构建器的
-/// `inner_size(f64, f64)` 是逻辑单位。两者混用会在 150% 缩放的屏幕上把窗口
-/// 记成 1.5 倍大，而且每次启动都再放大一轮。
-fn apply_geometry(window: &WebviewWindow, prefs: &WindowPrefs, app: &AppHandle) {
-    // 没记忆过位置（首次启动）就什么都不做：保持 conf 里的默认尺寸与系统定位。
-    // 判断依据是 x/y 而非尺寸 —— 首次保存一定会写入坐标（最大化除外，那时也不需要尺寸）。
-    let (Some(x), Some(y)) = (prefs.x, prefs.y) else {
-        return;
-    };
-
-    let _ = window.set_size(tauri::PhysicalSize::new(prefs.width, prefs.height));
-
-    // 坐标合法性必须在这里校验：显示器拔掉后，记忆的 x/y 可能落在不存在的屏幕上，
-    // 窗口会被建到可见区域之外，用户只看到托盘有图标、点开什么都没有。
-    if is_on_some_monitor(app, x, y) {
-        let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+/// 在显示前按目标屏幕的缩放和可用区域计算，避免把任务栏算进窗口高度。
+fn apply_geometry(window: &WebviewWindow, prefs: &WindowPrefs) {
+    // 按物理坐标匹配；macOS 的 monitor_from_point 接收的是点，Retina 下会选错屏。
+    let saved = prefs.x.zip(prefs.y).and_then(|(x, y)| {
+        window.available_monitors().ok()?.into_iter().find(|m| {
+            let pos = m.position();
+            let size = m.size();
+            (pos.x..pos.x.saturating_add(size.width as i32)).contains(&x)
+                && (pos.y..pos.y.saturating_add(size.height as i32)).contains(&y)
+        })
+    });
+    let restore_position = saved.is_some();
+    let monitor = saved
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
+        let area = monitor.work_area();
+        let mut available = area.size;
+        // work_area 限制外框，set_size 接收内容区。
+        if let (Ok(outer), Ok(inner)) = (window.outer_size(), window.inner_size()) {
+            available.width = available
+                .width
+                .saturating_sub(outer.width.saturating_sub(inner.width));
+            available.height = available
+                .height
+                .saturating_sub(outer.height.saturating_sub(inner.height));
+        }
+        if available.width > 0 && available.height > 0 {
+            let (position, size) = placement::resolve(
+                prefs,
+                monitor.scale_factor(),
+                area.position,
+                available,
+                restore_position,
+            );
+            // 先切换显示器，避免跨屏 DPI 变化再次缩放刚设置的物理尺寸。
+            let _ = window.set_position(position);
+            // 极高缩放下工作区可能小于常规下限，仅此时放宽当前窗口的限制。
+            let logical = size.to_logical::<f64>(monitor.scale_factor());
+            if logical.width < MIN_WIN_W as f64 || logical.height < MIN_WIN_H as f64 {
+                let _ = window.set_min_size(Some(tauri::LogicalSize::new(
+                    logical.width.min(MIN_WIN_W as f64),
+                    logical.height.min(MIN_WIN_H as f64),
+                )));
+            }
+            let _ = window.set_size(size);
+        }
     } else {
-        log::warn!("记忆的窗口位置 ({x}, {y}) 不在任何显示器内，改为居中");
         let _ = window.center();
     }
-
     if prefs.maximized {
         let _ = window.maximize();
     }
-}
-
-/// 给定坐标是否落在任一显示器内（窗口左上角即可，不必整窗可见）。
-fn is_on_some_monitor(app: &AppHandle, x: i32, y: i32) -> bool {
-    let Ok(monitors) = app.available_monitors() else {
-        return false;
-    };
-    monitors.iter().any(|m| {
-        let pos = m.position();
-        let size = m.size();
-        x >= pos.x
-            && x < pos.x.saturating_add(size.width as i32)
-            && y >= pos.y
-            && y < pos.y.saturating_add(size.height as i32)
-    })
 }
 
 /// 读取记忆的几何信息；没有则给默认值。
@@ -223,6 +235,7 @@ pub fn save_prefs(window: &tauri::Window) {
     {
         let mut cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
         cfg.window.maximized = maximized;
+        cfg.window.wide_default_applied = true;
         if let Some(s) = size {
             cfg.window.width = s.width.clamp(MIN_WIN_W, MAX_WIN_W);
             cfg.window.height = s.height.clamp(MIN_WIN_H, MAX_WIN_H);

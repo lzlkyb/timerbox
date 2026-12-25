@@ -25,16 +25,20 @@ pub struct WindowPrefs {
     pub x: Option<i32>,
     pub y: Option<i32>,
     pub maximized: bool,
+    /// 新版关窗后即使手动调回 980×760，也不再将它当作旧版默认尺寸。
+    #[serde(default)]
+    pub wide_default_applied: bool,
 }
 
 impl Default for WindowPrefs {
     fn default() -> Self {
         Self {
-            width: 980,
-            height: 760,
+            width: 1280,
+            height: 800,
             x: None,
             y: None,
             maximized: false,
+            wide_default_applied: true,
         }
     }
 }

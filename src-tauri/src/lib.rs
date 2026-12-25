@@ -319,7 +319,7 @@ pub fn run() {
             app.manage(agent::AgentState::default());
             tray_update::start(handle.clone());
 
-            // 恢复上次的窗口尺寸/位置（首次启动 prefs 里没有坐标，直接跳过）。
+            // 恢复上次的窗口尺寸/位置，首次启动按工作区居中。
             // 放在 setup 里而不是等前端，是为了避免「先按默认尺寸画一帧再跳」。
             if let Some(w) = app.get_webview_window(window::MAIN) {
                 window::apply_saved_geometry(&w, &window_prefs);

@@ -75,8 +75,11 @@ pub(super) fn legacy_config_without_window_field_still_loads() {
     let json = r#"{"schema":2,"accounts":[],"tasks":[],"sleep_gap_secs":15,"autostart":true}"#;
     let c = load_from_json(json);
     assert_eq!(c.schema, SCHEMA_VERSION, "加字段不应改变 schema 版本");
-    assert_eq!(c.window.width, 980, "缺省应回到默认尺寸");
-    assert_eq!(c.window.height, 760);
-    assert_eq!(c.window.x, None, "没有记忆位置时应交给系统定位");
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tauri.conf.json")).unwrap();
+    let main = &conf["app"]["windows"][0];
+    assert_eq!(main["width"], c.window.width);
+    assert_eq!(main["height"], c.window.height);
+    assert_eq!(c.window.x, None, "没有记忆位置时应按工作区居中");
     assert!(!c.window.maximized);
 }
