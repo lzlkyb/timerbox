@@ -93,7 +93,7 @@ pub struct DowngradeState {
 /// 到期影响评估（到期提醒与到期前卡片用）：按到期后回落的档位核算任务与账号。
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct ExpiryImpact {
-    /// 回落后档位（`tenants.plan`，通常为 free）
+    /// 回落后档位（普通用户为 free）
     pub tier: String,
     pub tier_name: String,
     pub limit_tasks: i64,
@@ -135,7 +135,7 @@ async fn cloud_tasks(db: &mut SqliteConnection, tenant: TenantId) -> Result<Vec<
                     t.enabled, t.keep, t.paused \
              FROM tasks t LEFT JOIN devices d ON d.id = t.device_id AND d.tenant_id = t.tenant_id \
              WHERE t.tenant_id = ? AND t.executor = 'cloud' \
-             ORDER BY t.keep DESC, t.enabled DESC, COALESCE(d.name, ''), t.name, t.local_id",
+             ORDER BY t.keep DESC, t.enabled DESC, COALESCE(d.name, ''), t.name, t.local_id, t.id",
     )
     .bind(tenant.0)
     .fetch_all(&mut *db)
@@ -164,45 +164,42 @@ async fn task_limit(db: &mut SqliteConnection, tenant: TenantId, now: i64) -> Re
     Ok(limits.tasks)
 }
 
-async fn current_end(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<Option<i64>> {
+async fn current_end(
+    conn: &mut SqliteConnection,
+    tenant: TenantId,
+    tier: Tier,
+    now: i64,
+) -> Result<Option<i64>> {
+    if !matches!(tier, Tier::Starter | Tier::Plus | Tier::Pro | Tier::Max) {
+        return Ok(None);
+    }
     let end: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
+        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND tier = ? \
+         AND status = 'active' AND starts_at <= ? AND ends_at > ?",
     )
     .bind(tenant.0)
+    .bind(tier.as_str())
     .bind(now)
-    .fetch_one(pool)
+    .bind(now)
+    .fetch_one(conn)
     .await?;
     Ok(end)
 }
 
-/// 保留名单：按排序（keep 优先、启用优先）取前 `limit` 个；返回它们的 local_id。
-fn kept_set(tasks: &[CloudTask], limit: i64) -> std::collections::HashSet<String> {
+/// 保留名单：按排序（keep 优先、启用优先）取前 `limit` 个；不同设备的 local_id 可能相同，按任务主键计数。
+fn kept_set(tasks: &[CloudTask], limit: i64) -> std::collections::HashSet<i64> {
     if limit < 0 {
         return Default::default();
     }
-    tasks
-        .iter()
-        .take(limit as usize)
-        .map(|t| t.local_id.clone())
-        .collect()
+    tasks.iter().take(limit as usize).map(|t| t.id).collect()
 }
 
-/// 到期（或没有有效订阅）后回落的档位与额度：只看 `tenants.plan` 与会员开关。
-/// 到期后回落的档位：只看 `tenants.plan`。历史档（`legacy_invite` / `legacy_pro` 与迁移前
-/// 的 `invite`）都记在这一列，由 `Tier::from_plan` 解析，所以与 `effective_tier` 到期后的
-/// 结果一致；到期提醒、到期前卡片与降级对账共用这一口径。
+/// 到期预览、提醒和实际降级共用同一角色判定。
 async fn expiry_target(
     conn: &mut SqliteConnection,
     tenant: TenantId,
 ) -> Result<(Tier, crate::quota::Limits)> {
-    let plan: Option<String> = sqlx::query_scalar("SELECT plan FROM tenants WHERE id = ?")
-        .bind(tenant.0)
-        .fetch_optional(&mut *conn)
-        .await?;
-    let tier = plan
-        .as_deref()
-        .and_then(Tier::from_plan)
-        .unwrap_or(Tier::Free);
+    let tier = membership::base_tier_in(conn, tenant).await?;
     let enabled = membership::enabled_in(conn).await?;
     Ok((tier, membership::limits_for(tier, enabled)))
 }
@@ -213,7 +210,7 @@ pub async fn expiry_impact(pool: &SqlitePool, tenant: TenantId, _now: i64) -> Re
     let (target, limits) = expiry_target(&mut conn, tenant).await?;
     let tasks = cloud_tasks(&mut conn, tenant).await?;
     let kept = kept_set(&tasks, limits.tasks);
-    let affected_tasks = tasks.iter().filter(|t| !kept.contains(&t.local_id)).count() as i64;
+    let affected_tasks = tasks.iter().filter(|t| !kept.contains(&t.id)).count() as i64;
     let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM credentials WHERE tenant_id = ?")
         .bind(tenant.0)
         .fetch_one(&mut *conn)
@@ -238,25 +235,32 @@ pub async fn state(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<Down
     let limit = task_limit(&mut conn, tenant, now).await?;
     let tasks = cloud_tasks(&mut conn, tenant).await?;
     // 到期后回落的档位与影响（到期前卡片与到期提醒同一口径）
-    let (exp_target, exp_limits) = expiry_target(&mut conn, tenant).await?;
+    let period_end = current_end(&mut conn, tenant, tier, now).await?;
+    let (exp_target, exp_limits) = if let Some(end) = period_end {
+        // 当前段结束时可能已有下一段，预览应与届时实际执行的额度一致。
+        let next = membership::effective_tier_in(&mut conn, tenant, end).await?;
+        (
+            next,
+            membership::limits_for(next, membership::enabled_in(&mut conn).await?),
+        )
+    } else {
+        expiry_target(&mut conn, tenant).await?
+    };
     let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM credentials WHERE tenant_id = ?")
         .bind(tenant.0)
         .fetch_one(&mut *conn)
         .await?;
     drop(conn);
     let exp_kept = kept_set(&tasks, exp_limits.tasks);
-    let expiry_will_pause = tasks
-        .iter()
-        .filter(|t| !exp_kept.contains(&t.local_id))
-        .count() as i64;
+    let expiry_will_pause = tasks.iter().filter(|t| !exp_kept.contains(&t.id)).count() as i64;
     let total = tasks.len() as i64;
     let kept = kept_set(&tasks, limit);
-    let will_pause = tasks.iter().filter(|t| !kept.contains(&t.local_id)).count() as i64;
+    let will_pause = tasks.iter().filter(|t| !kept.contains(&t.id)).count() as i64;
     let paused_now = tasks.iter().filter(|t| t.paused).count() as i64;
     let list: Vec<DowngradeTask> = tasks
         .into_iter()
         .map(|t| {
-            let kept_now = kept.contains(&t.local_id);
+            let kept_now = kept.contains(&t.id);
             DowngradeTask {
                 local_id: t.local_id,
                 name: t.name,
@@ -277,8 +281,7 @@ pub async fn state(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<Down
             .fetch_optional(pool)
             .await?
             .flatten();
-    let period_end = current_end(pool, tenant, now).await?;
-    let keep_until = if period_end.is_none() {
+    let keep_until = if tier == Tier::Free && period_end.is_none() {
         expired_at.map(|e| e + KEEP_DAYS * 86_400)
     } else {
         None
@@ -332,7 +335,7 @@ async fn reconcile_in_tx(
     let mut paused = Vec::new();
     let mut resumed = Vec::new();
     for t in &tasks {
-        let should_pause = !kept.contains(&t.local_id);
+        let should_pause = !kept.contains(&t.id);
         if should_pause && !t.paused {
             sqlx::query("UPDATE tasks SET paused = 1, paused_at = ? WHERE id = ?")
                 .bind(now)
@@ -354,7 +357,7 @@ async fn reconcile_in_tx(
     }
     // 用户曾显式选择过保留项但额度变化后不在名单内：清掉 keep，避免下次恢复时误解
     for t in &tasks {
-        if t.keep && !kept.contains(&t.local_id) {
+        if t.keep && !kept.contains(&t.id) {
             sqlx::query("UPDATE tasks SET keep = 0 WHERE id = ?")
                 .bind(t.id)
                 .execute(&mut *db)
@@ -369,8 +372,8 @@ async fn reconcile_in_tx(
     })
 }
 
-/// 事务内降级核对（`device::snapshot` 写完任务镜像后调用，暂停新超限的任务）。
-pub async fn reconcile_after_snapshot(
+/// 写完任务镜像或撤销权益后，在同一事务内暂停超限任务并释放预留。
+pub async fn reconcile_tasks_in(
     db: &mut SqliteConnection,
     tenant: TenantId,
     now: i64,
@@ -378,7 +381,7 @@ pub async fn reconcile_after_snapshot(
     let out = reconcile_in_tx(db, tenant, now).await?;
     if !out.paused.is_empty() {
         tracing::info!(
-            "快照后降级核对：tenant={} 上限 {} / 共 {}，暂停 {} 个",
+            "云端任务额度核对：tenant={} 上限 {} / 共 {}，暂停 {} 个",
             tenant.0,
             out.limit,
             out.total,
@@ -396,14 +399,37 @@ async fn apply_one(
     notify: bool,
 ) -> Result<u64> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    // 在写锁内复核，避免刚续费或已成为管理员的账号收到回落通知。
+    let ends_at = if notify {
+        if membership::effective_tier_in(&mut tx, tenant, now).await? != Tier::Free {
+            return Ok(0);
+        }
+        let last: Option<(i64, String)> = sqlx::query_as(
+            "SELECT ends_at, tier FROM subscriptions WHERE tenant_id = ? AND ends_at <= ? \
+             AND status IN ('active','expired') AND tier IN ('starter','plus','pro','max') \
+             AND starts_at < ends_at ORDER BY ends_at DESC, id DESC LIMIT 1",
+        )
+        .bind(tenant.0)
+        .bind(now)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((end, last_tier)) = last {
+            sqlx::query("UPDATE tenants SET expired_at = ?, expired_tier = ? WHERE id = ?")
+                .bind(end)
+                .bind(last_tier)
+                .bind(tenant.0)
+                .execute(&mut *tx)
+                .await?;
+            end
+        } else {
+            0
+        }
+    } else {
+        membership::queue_end(&mut tx, tenant, now)
+            .await?
+            .unwrap_or(0)
+    };
     let out = reconcile_in_tx(&mut tx, tenant, now).await?;
-    let ends_at: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(ends_at), 0) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
-    )
-    .bind(tenant.0)
-    .bind(now)
-    .fetch_one(&mut *tx)
-    .await?;
     let action = if !out.paused.is_empty() || out.total > out.limit {
         "paused"
     } else if !out.resumed.is_empty() {
@@ -473,47 +499,60 @@ async fn apply_one(
     Ok(out.paused.len() as u64)
 }
 
-/// 后台循环调用：刚过期（没有任何有效订阅、且 48 小时内有过期订阅）的租户执行降级核对。
-/// 每轮幂等；到期时间与套餐写回 `tenants.expired_at/expired_tier` 供续费恢复判断。
-pub async fn sync_downgrades(pool: &SqlitePool, now: i64) -> Result<u64> {
-    let rows: Vec<(i64,)> = sqlx::query_as(
-        // 刚过期（48 小时内）的租户每轮核对；另外补上历史上还没记录到期时间的
-        // 租户（`tenants.expired_at = 0`），保证保留窗口（到期后 30 天）有起点。
-        "SELECT DISTINCT t.id FROM tenants t \
-         WHERE t.status = 'active' \
-           AND (EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id = t.id AND s.ends_at > ? AND s.ends_at <= ?) \
-                OR (t.expired_at = 0 AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id = t.id AND s.ends_at <= ?))) \
-           AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id = t.id AND s.ends_at > ? AND s.status = 'active')",
+/// 启动和后台巡检共用：两段订阅无缝衔接也会改变额度，但不应触发到期通知。
+/// 只对可运行数量不符的租户加写锁；事务内重新取实时档位和任务保留顺序。
+async fn reconcile_task_limits(pool: &SqlitePool, now: i64) -> Result<u64> {
+    let counts: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT k.tenant_id, COUNT(*), SUM(k.paused = 0) FROM tasks k \
+         JOIN tenants t ON t.id = k.tenant_id WHERE t.status = 'active' AND k.executor = 'cloud' \
+         GROUP BY k.tenant_id HAVING COUNT(*) > 1 OR SUM(k.paused) > 0",
     )
-    .bind(now - 86_400 * 2)
+    .fetch_all(pool)
+    .await?;
+    if counts.is_empty() {
+        return Ok(0);
+    }
+    let enabled = membership::enabled(pool).await?;
+    let tiers = crate::membership_report::tenant_tiers(pool, now).await?;
+    let mut changed = 0;
+    for (id, total, active) in counts {
+        let Some(&(tier, _)) = tiers.get(&id) else {
+            continue;
+        };
+        if active != total.min(membership::limits_for(tier, enabled).tasks) {
+            changed += reconcile_manual(pool, TenantId(id), now).await?.paused as u64;
+        }
+    }
+    Ok(changed)
+}
+
+/// 在调度器启动前核对存量任务，设备离线时也不能依赖下一次快照。
+pub async fn reconcile_legacy_tasks(pool: &SqlitePool, now: i64) -> Result<()> {
+    reconcile_task_limits(pool, now).await?;
+    Ok(())
+}
+
+/// 仅完全到期的普通账号记录保留窗口；其余档位变化单独按实际额度核对。
+pub async fn sync_downgrades(pool: &SqlitePool, now: i64) -> Result<u64> {
+    let rows: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT t.id FROM tenants t JOIN subscriptions s ON s.tenant_id = t.id \
+         WHERE t.status = 'active' AND t.is_admin = 0 AND s.status IN ('active','expired') \
+           AND s.tier IN ('starter','plus','pro','max') AND s.starts_at < s.ends_at \
+           AND s.ends_at > t.expired_at AND s.ends_at <= ? \
+           AND NOT EXISTS (SELECT 1 FROM subscriptions a WHERE a.tenant_id = t.id \
+             AND a.status = 'active' AND a.tier IN ('starter','plus','pro','max') \
+             AND a.starts_at <= ? AND a.ends_at > ?)",
+    )
     .bind(now)
     .bind(now)
     .bind(now)
     .fetch_all(pool)
     .await?;
-    let mut changed = 0_u64;
-    for (tenant_id,) in rows {
-        let tenant = TenantId(tenant_id);
-        let tier = membership::effective_tier(pool, tenant, now).await?;
-        let last: Option<(i64, String)> = sqlx::query_as(
-            "SELECT ends_at, tier FROM subscriptions WHERE tenant_id = ? AND ends_at <= ? \
-             ORDER BY ends_at DESC LIMIT 1",
-        )
-        .bind(tenant_id)
-        .bind(now)
-        .fetch_optional(pool)
-        .await?;
-        if let Some((end, last_tier)) = last {
-            sqlx::query("UPDATE tenants SET expired_at = ?, expired_tier = ? WHERE id = ?")
-                .bind(end)
-                .bind(last_tier)
-                .bind(tenant_id)
-                .execute(pool)
-                .await?;
-        }
-        changed += apply_one(pool, tenant, tier, now, true).await?;
+    let mut changed = 0;
+    for id in rows {
+        changed += apply_one(pool, TenantId(id), Tier::Free, now, true).await?;
     }
-    Ok(changed)
+    Ok(changed + reconcile_task_limits(pool, now).await?)
 }
 
 /// 用户提交保留项：`keep_ids` 为要保留的云端任务 `local_id`。

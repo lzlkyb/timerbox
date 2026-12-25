@@ -788,8 +788,9 @@ export interface RegisterGift {
   tier_subtitle: string;
   months: number;
   end_at: number;
-  /** 有效期是否尚未结束 */
+  /** 赠礼对应的订阅此刻正在生效 */
   active: boolean;
+  suspended?: boolean;
 }
 
 /** 会员有效期变化明细的一条记录（购买、兑换、赠送、补偿、调整等）。 */

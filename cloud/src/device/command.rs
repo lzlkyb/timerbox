@@ -73,33 +73,47 @@ pub async fn enqueue(
     device_id: i64,
     task_local_id: &str,
 ) -> Result<bool> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let (_, queued) = enqueue_in(&mut tx, tenant, device_id, task_local_id).await?;
+    tx.commit().await?;
+    Ok(queued)
+}
+
+/// 调用方持有写事务，避免校验任务后被新快照替换，或并发点击返回不同命令。
+pub(crate) async fn enqueue_in(
+    conn: &mut sqlx::SqliteConnection,
+    tenant: TenantId,
+    device_id: i64,
+    task_local_id: &str,
+) -> Result<(String, bool)> {
     let now = Utc::now().timestamp();
     // 60 秒内同一任务只排一次，不看上一条的状态：连点「立即执行」不该重复跑签到。
     let recent: Option<(String,)> = sqlx::query_as(
         "SELECT id FROM commands WHERE tenant_id = ? AND device_id = ? AND task_local_id = ? \
-         AND created_at > ?",
+         AND created_at > ? ORDER BY created_at DESC LIMIT 1",
     )
     .bind(tenant.0)
     .bind(device_id)
     .bind(task_local_id)
     .bind(now - 60)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
-    if recent.is_some() {
-        return Ok(false);
+    if let Some((id,)) = recent {
+        return Ok((id, false));
     }
+    let id = uuid_like();
     sqlx::query(
         "INSERT INTO commands (id, tenant_id, device_id, task_local_id, created_at) \
          VALUES (?, ?, ?, ?, ?)",
     )
-    .bind(uuid_like())
+    .bind(&id)
     .bind(tenant.0)
     .bind(device_id)
     .bind(task_local_id)
     .bind(now)
-    .execute(pool)
+    .execute(conn)
     .await?;
-    Ok(true)
+    Ok((id, true))
 }
 
 /// 看板上最近命令。
@@ -109,7 +123,7 @@ pub async fn recent_commands(
     limit: i64,
 ) -> Result<Vec<CommandRow>> {
     let rows = sqlx::query_as::<_, CommandRow>(
-        "SELECT id, task_local_id, status, detail, created_at, done_at FROM commands \
+        "SELECT id, device_id, task_local_id, status, detail, created_at, done_at FROM commands \
          WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?",
     )
     .bind(tenant.0)

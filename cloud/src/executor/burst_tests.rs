@@ -70,6 +70,14 @@ async fn mock_load(
         .bind(format!("test{n}"))
         .fetch_one(&pool)
         .await?;
+        // 压测任务量超过免费额度，显式创建限时订阅，不依赖旧库默认套餐。
+        sqlx::query(
+            "INSERT INTO subscriptions(tenant_id,tier,source,starts_at,ends_at) \
+             VALUES (?, 'max', 'grant', unixepoch()-60, unixepoch()+86400)",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await?;
         let tenant = TenantId(id);
         let code = device::new_pairing_code(&pool, tenant).await?;
         let dev = device::pair(&pool, &code, "test").await?.unwrap().auth;

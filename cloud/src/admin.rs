@@ -154,7 +154,8 @@ pub async fn tenants(pool: &SqlitePool) -> anyhow::Result<Vec<TenantSummary>> {
     let tiers = crate::membership_report::tenant_tiers(pool, now).await?;
     let suspended: std::collections::HashSet<i64> = sqlx::query_scalar(
         "SELECT DISTINCT tenant_id FROM subscriptions \
-         WHERE status = 'suspended' AND suspended_by_admin = 1 AND ends_at > ?",
+         WHERE status = 'suspended' AND suspended_by_admin = 1 AND ends_at > ? \
+             AND tier IN ('starter','plus','pro','max')",
     )
     .bind(now)
     .fetch_all(pool)

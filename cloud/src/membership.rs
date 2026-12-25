@@ -1,9 +1,9 @@
 //! 会员档位与有效权益。
 //!
 //! 方案见 `docs/云端付费会员制方案.md`：五档 Free / Starter / Plus / Pro / Max，
-//! 外加两个历史档 `legacy_invite`、`legacy_pro`（旧 `invite`/`pro` 迁移而来，永久保留）。
+//! 旧套餐编码只用于兼容。管理员永久权益沿用 LegacyInvite 的额度和协议值。
 //!
-//! 有效档位 = 租户 `plan` 对应档位与有效订阅中档位较高者；未知套餐一律按 Free，不授予高额度。
+//! 普通用户按当前有效订阅取最高档，无有效订阅按 Free。
 //! `membership_enabled` 开关（settings 表）打开前，Free 档沿用旧额度（10 任务 / 5 凭据），
 //! 避免免费档收紧在赠送活动上线前先伤到存量用户。
 
@@ -28,6 +28,20 @@ pub enum Tier {
 }
 
 impl Tier {
+    pub(crate) fn base(is_admin: bool) -> Tier {
+        if is_admin {
+            Tier::LegacyInvite
+        } else {
+            Tier::Free
+        }
+    }
+
+    // 历史套餐可能来自旧库默认值，不能作为订阅发放永久权益。
+    pub(crate) fn from_subscription(value: &str) -> Option<Tier> {
+        Self::from_plan(value)
+            .filter(|tier| matches!(tier, Tier::Starter | Tier::Plus | Tier::Pro | Tier::Max))
+    }
+
     pub fn from_plan(plan: &str) -> Option<Tier> {
         match plan {
             "free" => Some(Tier::Free),
@@ -55,7 +69,7 @@ impl Tier {
         }
     }
 
-    /// 档位排序：数值越大权益越宽。用于「租户档位 vs 有效订阅」与历史权益的归档。
+    /// 档位排序：用于比较有效订阅。
     pub fn rank(self) -> u8 {
         match self {
             Tier::Free => 0,
@@ -269,40 +283,55 @@ pub async fn enabled(pool: &SqlitePool) -> Result<bool> {
     enabled_in(&mut conn).await
 }
 
-/// 有效档位：`tenants.plan` 与有效订阅（`status='active'` 且在有效期内）中较大者。
-/// 查不到租户或套餐值未知时按 Free，不授予高额度。
+/// 只读取当前角色，避免历史套餐在降级或管理员撤权后重新生效。
+pub(crate) async fn base_tier_in(conn: &mut SqliteConnection, tenant: TenantId) -> Result<Tier> {
+    let admin: Option<bool> = sqlx::query_scalar("SELECT is_admin = 1 FROM tenants WHERE id = ?")
+        .bind(tenant.0)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(Tier::base(admin.unwrap_or(false)))
+}
+
+/// 顺延和续费看完整队列（含待生效段）；历史档和无效区间不能占用时长。
+pub(crate) async fn queue_end(
+    conn: &mut SqliteConnection,
+    tenant: TenantId,
+    now: i64,
+) -> Result<Option<i64>> {
+    let end: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' \
+         AND tier IN ('starter','plus','pro','max') AND ends_at > ? AND ends_at > starts_at",
+    )
+    .bind(tenant.0)
+    .bind(now)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(end)
+}
+
 pub async fn effective_tier_in(
     conn: &mut SqliteConnection,
     tenant: TenantId,
     now: i64,
 ) -> Result<Tier> {
-    let plan: Option<String> = sqlx::query_scalar("SELECT plan FROM tenants WHERE id = ?")
-        .bind(tenant.0)
-        .fetch_optional(&mut *conn)
-        .await?;
-    let base = plan
-        .as_deref()
-        .and_then(Tier::from_plan)
-        .unwrap_or(Tier::Free);
-    let sub: Option<String> = sqlx::query_scalar(
+    let base = base_tier_in(conn, tenant).await?;
+    if base != Tier::Free {
+        return Ok(base);
+    }
+    let subs: Vec<String> = sqlx::query_scalar(
         "SELECT tier FROM subscriptions \
-         WHERE tenant_id = ? AND status = 'active' AND starts_at <= ? AND ends_at > ? \
-         ORDER BY CASE tier \
-             WHEN 'legacy_invite' THEN 6 WHEN 'max' THEN 5 WHEN 'legacy_pro' THEN 4 \
-             WHEN 'pro' THEN 3 WHEN 'plus' THEN 2 WHEN 'starter' THEN 1 ELSE 0 END DESC, \
-             ends_at DESC LIMIT 1",
+         WHERE tenant_id = ? AND status = 'active' AND starts_at <= ? AND ends_at > ?",
     )
     .bind(tenant.0)
     .bind(now)
     .bind(now)
-    .fetch_optional(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
-    let best = sub
-        .as_deref()
-        .and_then(Tier::from_plan)
-        .map(|t| if t.rank() > base.rank() { t } else { base })
-        .unwrap_or(base);
-    Ok(best)
+    Ok(subs
+        .iter()
+        .filter_map(|tier| Tier::from_subscription(tier))
+        .max_by_key(|tier| tier.rank())
+        .unwrap_or(base))
 }
 
 pub async fn effective_tier(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<Tier> {

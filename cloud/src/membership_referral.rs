@@ -831,51 +831,42 @@ pub async fn admin_revoke(
             .fetch_optional(&mut *tx)
             .await?;
     let source_ref = format!("referral:{}", rel.id);
-    let sub: Option<(i64, i64, String)> = sqlx::query_as(
-        "SELECT id, ends_at, status FROM subscriptions WHERE tenant_id = ? AND source = 'referral' AND source_ref = ?",
+    let sub: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, starts_at, ends_at FROM subscriptions WHERE tenant_id = ? \
+         AND source = 'referral' AND source_ref = ? AND ends_at > ? \
+         AND (status = 'active' OR (status = 'suspended' AND suspended_by_admin = 1))",
     )
     .bind(rel.inviter_id)
     .bind(&source_ref)
+    .bind(now)
     .fetch_optional(&mut *tx)
     .await?;
     let mut recovered_days = 0_i64;
-    let mut old_end: Option<i64> = None;
-    let mut new_end: Option<i64> = None;
-    if let Some((sub_id, ends_at, status)) = &sub
-        && status == "active"
-    {
-        old_end = sqlx::query_scalar(
-            "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
+    let mut old_end = None;
+    let mut new_end = None;
+    if let Some((sub_id, starts_at, ends_at)) = sub {
+        let tenant = TenantId(rel.inviter_id);
+        old_end = membership::queue_end(&mut tx, tenant, now).await?;
+        // 等待前一段订阅结束的天数不属于本次奖励。
+        recovered_days = ((ends_at - starts_at.max(now)).max(0) + 86_399) / 86_400;
+        sqlx::query(
+            "UPDATE subscriptions SET status = 'suspended', cancelled_at = ?, \
+             suspended_by_admin = 0, suspended_at = 0, suspend_note = '' WHERE id = ?",
         )
-        .bind(rel.inviter_id)
         .bind(now)
-        .fetch_one(&mut *tx)
+        .bind(sub_id)
+        .execute(&mut *tx)
         .await?;
-        if *ends_at > now {
-            let remaining = (*ends_at - now + 86_399) / 86_400;
-            sqlx::query(
-                "UPDATE subscriptions SET status = 'suspended', cancelled_at = ? WHERE id = ?",
-            )
-            .bind(now)
-            .bind(sub_id)
-            .execute(&mut *tx)
-            .await?;
-            new_end = sqlx::query_scalar(
-                "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
-            )
-            .bind(rel.inviter_id)
-            .bind(now)
-            .fetch_one(&mut *tx)
-            .await?;
-            recovered_days = remaining;
-            sqlx::query(
+        billing::reflow_after_revocation(&mut tx, tenant, now).await?;
+        new_end = membership::queue_end(&mut tx, tenant, now).await?;
+        sqlx::query(
                 "INSERT INTO membership_events \
                  (tenant_id, kind, tier, days, order_no, operator, reason, old_end_at, new_end_at, created_at) \
                  VALUES (?, 'adjust', ?, ?, '', ?, ?, ?, ?, ?)",
             )
             .bind(rel.inviter_id)
             .bind(&rel.reward_tier)
-            .bind(-remaining)
+            .bind(-recovered_days)
             .bind(operator)
             .bind(format!("撤销推荐奖励（关系 #{referral_id}）：{note}"))
             .bind(old_end)
@@ -883,7 +874,6 @@ pub async fn admin_revoke(
             .bind(now)
             .execute(&mut *tx)
             .await?;
-        }
     }
     sqlx::query(
         "UPDATE membership_referrals SET reward_status = 'revoked', risk_status = 'revoked', \
@@ -942,17 +932,6 @@ pub async fn admin_revoke(
         ),
     )
     .await?;
-    if recovered_days > 0 {
-        if let Err(e) =
-            crate::membership_downgrade::resume_if_covered(pool, TenantId(rel.inviter_id), now)
-                .await
-        {
-            tracing::warn!(
-                "撤销推荐奖励后核对暂停任务失败 inviter={}: {e:#}",
-                rel.inviter_id
-            );
-        }
-    }
     Ok(json!({
         "ok": true,
         "id": referral_id,

@@ -360,6 +360,9 @@ pub async fn join_with_invite(
         bail!("邀请码刚刚被用掉了");
     }
     tx.commit().await?;
+    if let Err(e) = crate::membership_gifts::grant_register_gift(pool, TenantId(id), now).await {
+        tracing::warn!("邀请码注册赠送失败 tenant={id}: {e:#}");
+    }
     Ok(TenantId(id))
 }
 

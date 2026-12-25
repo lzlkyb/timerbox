@@ -213,6 +213,11 @@ async fn runs_retention_follows_tier_when_membership_is_on() {
         .unwrap();
     let now = 1_800_000_000i64;
     let day = 86_400i64;
+    sqlx::query(
+        "INSERT INTO subscriptions (tenant_id,tier,status,source,source_ref,starts_at,ends_at,created_at) \
+         VALUES (?, 'pro','active','purchase','order',1,2000000000,1)",
+    )
+    .bind(pro).execute(&pool).await.unwrap();
     // Free（7 天）：10 天前应删、5 天前保留；Pro（60 天）：40 天前保留
     for (id, tid, age) in [
         ("r-free-old", reg, 10 * day),

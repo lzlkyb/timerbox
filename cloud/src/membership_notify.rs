@@ -166,6 +166,7 @@ pub async fn sync_expiry(pool: &SqlitePool, now: i64) -> Result<u64> {
         "SELECT s.tenant_id, s.tier, MAX(s.ends_at) AS ends_at \
          FROM subscriptions s JOIN tenants t ON t.id = s.tenant_id \
          WHERE s.status = 'active' AND s.ends_at > ? AND s.ends_at <= ? AND t.status = 'active' \
+           AND t.is_admin = 0 AND s.tier IN ('starter','plus','pro','max') AND s.starts_at < s.ends_at \
          GROUP BY s.tenant_id, s.tier",
     )
     .bind(now)
@@ -178,13 +179,7 @@ pub async fn sync_expiry(pool: &SqlitePool, now: i64) -> Result<u64> {
             continue;
         }
         // 有更晚到期的有效订阅说明当前不是到期点（队列里还有后续权益）
-        let later: Option<i64> = sqlx::query_scalar(
-            "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
-        )
-        .bind(tenant_id)
-        .bind(now)
-        .fetch_one(pool)
-        .await?;
+        let later = current_end(pool, tenant_id, now).await?;
         if later.unwrap_or(0) > ends_at {
             continue;
         }
@@ -271,6 +266,7 @@ pub async fn sync_expiry(pool: &SqlitePool, now: i64) -> Result<u64> {
         "SELECT s.tenant_id, s.tier, MAX(s.ends_at) AS ends_at \
          FROM subscriptions s JOIN tenants t ON t.id = s.tenant_id \
          WHERE s.status = 'active' AND s.ends_at <= ? AND s.ends_at > ? AND t.status = 'active' \
+           AND t.is_admin = 0 AND s.tier IN ('starter','plus','pro','max') AND s.starts_at < s.ends_at \
          GROUP BY s.tenant_id, s.tier",
     )
     .bind(now)
@@ -282,13 +278,7 @@ pub async fn sync_expiry(pool: &SqlitePool, now: i64) -> Result<u64> {
         if tier == Tier::Free {
             continue;
         }
-        let later: Option<i64> = sqlx::query_scalar(
-            "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
-        )
-        .bind(tenant_id)
-        .bind(now)
-        .fetch_one(pool)
-        .await?;
+        let later = current_end(pool, tenant_id, now).await?;
         if later.is_some() {
             continue;
         }
@@ -322,13 +312,6 @@ pub async fn order_paid_for(pool: &SqlitePool, order_no: &str) -> Result<()> {
 
 /// 测试/运维辅助：某租户权益的当前到期时间（没有有效订阅返回 None）。
 pub async fn current_end(pool: &SqlitePool, tenant_id: i64, now: i64) -> Result<Option<i64>> {
-    let _ = billing::ORDER_TTL_SECS;
-    let end: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
-    )
-    .bind(tenant_id)
-    .bind(now)
-    .fetch_one(pool)
-    .await?;
-    Ok(end)
+    let mut conn = pool.acquire().await?;
+    crate::membership::queue_end(&mut conn, crate::models::TenantId(tenant_id), now).await
 }

@@ -72,6 +72,67 @@ pub fn is_retired_kind(kind: &str) -> bool {
     matches!(kind, "jianzhile-checkin")
 }
 
+#[derive(sqlx::FromRow)]
+struct PreviousTask {
+    local_id: String,
+    kind: String,
+    timezone: String,
+    schedule_json: String,
+    web_source_schedule: Option<String>,
+}
+
+// 顺序和重复项不改变调度，旧客户端的空星期也表示每天。
+pub(crate) fn schedule_timing(schedule: &serde_json::Value) -> (Vec<u32>, Vec<u64>) {
+    let mut times: Vec<_> = schedule["times"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|value| {
+            let (h, m) = value.as_str()?.trim().split_once(':')?;
+            let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+            (h < 24 && m < 60).then(|| h * 60 + m)
+        })
+        .collect();
+    times.sort_unstable();
+    times.dedup();
+    let mut days: Vec<_> = schedule["weekdays"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_u64())
+        .collect();
+    days.sort_unstable();
+    days.dedup();
+    if days.is_empty() {
+        days.extend(0..7);
+    }
+    (times, days)
+}
+
+fn merge_schedule(
+    t: &SnapshotTask,
+    tz: &str,
+    previous: Option<&PreviousTask>,
+) -> Result<(String, Option<String>)> {
+    let incoming = serde_json::to_string(&t.schedule)?;
+    if let Some(prev) = previous
+        && t.executor == "cloud"
+        && t.kind == prev.kind
+        && tz == prev.timezone
+        && let Some(source) = &prev.web_source_schedule
+        && (source == &incoming
+            || schedule_timing(&serde_json::from_str(source)?) == schedule_timing(&t.schedule))
+    {
+        // 网页只拥有时点和星期。恢复跟随时也要拿到最新的随机延迟等客户端字段。
+        let web: serde_json::Value = serde_json::from_str(&prev.schedule_json)?;
+        let mut effective = t.schedule.clone();
+        effective["times"] = web["times"].clone();
+        effective["weekdays"] = web["weekdays"].clone();
+        return Ok((serde_json::to_string(&effective)?, Some(incoming)));
+    }
+    Ok((incoming, None))
+}
+
 pub async fn snapshot_with_handoffs(
     pool: &SqlitePool,
     auth: &DeviceAuth,
@@ -100,8 +161,9 @@ pub async fn snapshot_with_handoffs(
     // 与执行器领取使用同一个写事务边界，先停止新领取再检查在途作业。
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     // 两台设备同时上传时，后取得写锁的一方必须看见前一份快照占用的名额。
+    let cloud_count = tasks.iter().filter(|task| task.executor == "cloud").count() as i64;
     if let Err(e) =
-        crate::quota::check_tasks(&mut tx, auth.tenant, auth.device_id, tasks.len() as i64).await
+        crate::quota::check_tasks(&mut tx, auth.tenant, auth.device_id, cloud_count).await
     {
         // 结构化配额错误：调用方（HTTP 层）按 code 返回 JSON；内部调用按文案处理。
         return Err(anyhow::Error::new(e));
@@ -125,8 +187,8 @@ pub async fn snapshot_with_handoffs(
     }
     let mut seen = std::collections::HashSet::new();
 
-    let existing: Vec<(String,)> =
-        sqlx::query_as("SELECT local_id FROM tasks WHERE tenant_id = ? AND device_id = ?")
+    let existing: Vec<PreviousTask> =
+        sqlx::query_as("SELECT local_id, kind, timezone, schedule_json, web_source_schedule FROM tasks WHERE tenant_id = ? AND device_id = ?")
             .bind(auth.tenant.0)
             .bind(auth.device_id)
             .fetch_all(&mut *tx)
@@ -159,8 +221,9 @@ pub async fn snapshot_with_handoffs(
         } else if old.is_some_and(|h| h.cloud || h.pending || t.executor == "cloud") {
             bail!("缺少执行位置版本");
         }
-        let schedule_json = serde_json::to_string(&t.schedule)?;
         let tz = parse_timezone(&t.timezone);
+        let previous = existing.iter().find(|row| row.local_id == t.local_id);
+        let (schedule_json, source) = merge_schedule(t, &tz, previous)?;
         let zepp_account_id = t.zepp_account_id.as_deref().unwrap_or("").trim();
         let executor = if t.executor.is_empty() {
             "local"
@@ -170,14 +233,15 @@ pub async fn snapshot_with_handoffs(
         sqlx::query(
             "INSERT INTO tasks (tenant_id, device_id, local_id, kind, name, schedule_json, \
              executor, enabled, template_id, connection_local_id, cloud_capable, timezone, \
-             zepp_account_id, created_at, updated_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             zepp_account_id, created_at, updated_at, web_source_schedule) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(tenant_id, device_id, local_id) DO UPDATE SET \
                kind = excluded.kind, name = excluded.name, schedule_json = excluded.schedule_json, \
                executor = excluded.executor, enabled = excluded.enabled, \
                template_id = excluded.template_id, connection_local_id = excluded.connection_local_id, \
                cloud_capable = excluded.cloud_capable, timezone = excluded.timezone, \
                zepp_account_id = excluded.zepp_account_id, \
+               web_source_schedule = excluded.web_source_schedule, \
                updated_at = excluded.updated_at \
              WHERE excluded.updated_at >= tasks.updated_at OR ?",
         )
@@ -196,6 +260,7 @@ pub async fn snapshot_with_handoffs(
         .bind(zepp_account_id)
         .bind(now)
         .bind(if t.updated_at == 0 { now } else { t.updated_at })
+        .bind(source)
         .bind(switching)
         .execute(&mut *tx)
         .await?;
@@ -209,7 +274,7 @@ pub async fn snapshot_with_handoffs(
     }
 
     let keep: std::collections::HashSet<&str> = tasks.iter().map(|t| t.local_id.as_str()).collect();
-    for (local_id,) in &existing {
+    for PreviousTask { local_id, .. } in &existing {
         if !keep.contains(local_id.as_str()) {
             sqlx::query("DELETE FROM tasks WHERE tenant_id = ? AND device_id = ? AND local_id = ?")
                 .bind(auth.tenant.0)
@@ -220,7 +285,7 @@ pub async fn snapshot_with_handoffs(
         }
     }
     // 会员到期/降级后额度不足：超出的云端任务由服务端暂停（保留项优先，不删除配置）
-    crate::membership_downgrade::reconcile_after_snapshot(&mut tx, auth.tenant, now).await?;
+    crate::membership_downgrade::reconcile_tasks_in(&mut tx, auth.tenant, now).await?;
     tx.commit().await?;
     Ok(handoffs)
 }

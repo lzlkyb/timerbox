@@ -52,6 +52,7 @@ pub struct Command {
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct CommandRow {
     pub id: String,
+    pub device_id: i64,
     pub task_local_id: String,
     pub status: String,
     pub detail: String,
@@ -107,7 +108,7 @@ pub struct TenantSummary {
     /// `tenants.plan` 原始值（兼容字段）
     #[sqlx(default)]
     pub plan: String,
-    /// 有效档位（`plan` 与有效订阅中较高者），管理员列表与会员管理用
+    /// 有效档位（当前管理员身份与有效订阅决定），管理员列表与会员管理用
     #[sqlx(default)]
     pub tier: Option<String>,
     /// 有效订阅的到期时间（Unix 秒；没有有效订阅为 null）

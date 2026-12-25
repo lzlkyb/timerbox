@@ -377,9 +377,12 @@ export default function MembershipPart({ inline, onOpenLogs, accountEmail, onCha
   const usage = status.usage;
   const source = membershipSource(status);
   const gift = status.register_gift ?? null;
+  const giftLabel = gift?.suspended ? "（已暂停）"
+    : !gift || gift.active ? ""
+    : gift.end_at > Date.now() / 1000 ? "（尚未生效）" : "（已结束）";
   const expiredWithoutSub = !active && status.current_period_end != null && status.current_period_end <= Date.now() / 1000;
   // 会员到期提示：旧服务端只靠 current_period_end；新服务端还会在降级状态里给出 expired_at / keep_until
-  // 历史档来自 tenants.plan、没有到期时间，不算「到期回落」
+  // 管理员永久档没有到期时间，不算「到期回落」
   const expiredHint = !active && !isLegacyTier(status.tier) && (expiredWithoutSub || downgrade?.expired_at != null);
   const suspended = status.suspended === true;
   // 暂停说明由管理员自由填写，过长时截断展示、悬浮看全文，避免撑破提示条
@@ -505,7 +508,7 @@ export default function MembershipPart({ inline, onOpenLogs, accountEmail, onCha
                     <p className="membership-source membership-gift-source">
                       注册赠送：已赠送 {gift.months} 个月 {gift.tier_name} 会员（{gift.tier_subtitle}），有效期至{" "}
                       {fmtDate(gift.end_at)}
-                      {gift.active ? "" : "（已结束）"}；到期后按 Free 执行，不自动扣款。
+                      {giftLabel}；赠礼不自动扣款。
                     </p>
                   )}
                   {!status.membership_enabled && (

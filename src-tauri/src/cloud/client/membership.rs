@@ -178,8 +178,9 @@ pub struct RegisterGift {
     pub tier_subtitle: String,
     pub months: i64,
     pub end_at: i64,
-    /// 有效期是否尚未结束
+    /// 赠礼对应的订阅当前是否生效
     pub active: bool,
+    pub suspended: bool,
 }
 
 /// 会员有效期变化明细的一条记录（`GET /api/app/membership/history`）。

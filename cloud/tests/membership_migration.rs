@@ -5,7 +5,7 @@
 //! - 旧 `pro`/`invite` 必须先迁成 `legacy_pro`/`legacy_invite`，新 `pro` 才能安全使用
 //! - 未知套餐按 Free，不落入宽松默认
 //! - 会员开关关闭时 Free 沿用旧额度（10 任务 / 5 凭据），打开后按新方案（1 任务 / 3 账号）
-//! - 有效档位 = 租户 plan 与有效订阅中较大者；过期订阅不生效
+//! - 永久权益仅限管理员；普通用户只认有效订阅
 
 mod common;
 
@@ -151,23 +151,100 @@ async fn legacy_plan_migration_moves_pro_and_invite() {
     assert_eq!(plan_of(old_invite).await, "legacy_invite");
     assert_eq!(plan_of(free).await, "free", "free 不受影响");
 
-    // 历史档额度按迁移前口径保留：legacy_pro 50/20/300、legacy_invite 100/50/500
-    let lp = membership::effective_tier(&pool, timerbox_cloud::models::TenantId(old_pro), 0)
-        .await
-        .unwrap();
-    assert_eq!(lp, Tier::LegacyPro);
-    assert_eq!(lp.limits().tasks, 50);
-    assert_eq!(lp.limits().credentials, 20);
-    assert_eq!(lp.limits().cloud_runs, 300);
-    let li = membership::effective_tier(&pool, timerbox_cloud::models::TenantId(old_invite), 0)
-        .await
-        .unwrap();
-    assert_eq!(li, Tier::LegacyInvite);
-    assert_eq!(li.limits().tasks, 100);
+    // 保留历史数据供审计，但普通用户不能凭旧套餐获得永久权益。
+    for id in [old_pro, old_invite, free] {
+        let tenant = timerbox_cloud::models::TenantId(id);
+        assert_eq!(
+            membership::effective_tier(&pool, tenant, 0).await.unwrap(),
+            Tier::Free
+        );
+    }
+}
 
-    // 新的 pro 档（畅享版）额度与旧 pro 不同，证明迁移避开了同名碰撞
-    assert_eq!(Tier::Pro.limits().tasks, 40);
-    assert_ne!(Tier::Pro, Tier::LegacyPro);
+#[tokio::test]
+async fn permanent_access_follows_admin_role_and_not_plan_or_subscription() {
+    use timerbox_cloud::{membership_downgrade, membership_report, models::TenantId};
+    let Ctx { _dir, pool } = setup().await;
+    let now = 1_800_000_000;
+    let tenant = TenantId(insert_tenant(&pool, "old@example.com", "invite").await);
+    settings::set(&pool, membership::ENABLED, "1")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO subscriptions (tenant_id,tier,status,source,source_ref,starts_at,ends_at,created_at) \
+         VALUES (?, 'legacy_invite','active','legacy','old',1,2000000000,1)",
+    )
+    .bind(tenant.0).execute(&pool).await.unwrap();
+    for admin in [false, true, false] {
+        sqlx::query("UPDATE tenants SET is_admin = ? WHERE id = ?")
+            .bind(admin)
+            .bind(tenant.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let expected = if admin {
+            Tier::LegacyInvite
+        } else {
+            Tier::Free
+        };
+        assert_eq!(
+            membership::effective_tier(&pool, tenant, now)
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            membership_report::tenant_tiers(&pool, now).await.unwrap()[&tenant.0],
+            (expected, None)
+        );
+        assert_eq!(
+            membership_downgrade::expiry_impact(&pool, tenant, now)
+                .await
+                .unwrap()
+                .tier,
+            expected.as_str()
+        );
+        assert_eq!(
+            membership_report::business_stats(&pool, now)
+                .await
+                .unwrap()
+                .legacy,
+            i64::from(admin)
+        );
+    }
+}
+
+#[tokio::test]
+async fn offline_legacy_tasks_are_reconciled_before_scheduling() {
+    use timerbox_cloud::membership_downgrade::reconcile_legacy_tasks;
+    let Ctx { _dir, pool } = setup().await;
+    settings::set(&pool, membership::ENABLED, "1")
+        .await
+        .unwrap();
+    let id = insert_tenant(&pool, "offline@example.com", "legacy_invite").await;
+    for name in ["a", "b"] {
+        sqlx::query(
+            "INSERT INTO tasks (tenant_id,local_id,kind,name,schedule_json,executor,created_at,updated_at) \
+             VALUES (?,?,'zepp-step',?,'{}','cloud',0,0)",
+        )
+        .bind(id).bind(name).bind(name).execute(&pool).await.unwrap();
+    }
+    for admin in [false, false, true] {
+        sqlx::query("UPDATE tenants SET is_admin=? WHERE id=?")
+            .bind(admin)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        reconcile_legacy_tasks(&pool, 1_800_000_000).await.unwrap();
+        let paused: Vec<bool> =
+            sqlx::query_scalar("SELECT paused FROM tasks WHERE tenant_id=? ORDER BY name")
+                .bind(id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(paused, [false, !admin]);
+    }
 }
 
 #[tokio::test]
@@ -188,13 +265,13 @@ async fn unknown_plan_never_gets_wide_default() {
 }
 
 #[tokio::test]
-async fn effective_tier_takes_higher_of_plan_and_active_subscription() {
+async fn ordinary_tenant_only_gets_active_subscription() {
     let Ctx { _dir, pool } = setup().await;
     let tenant =
         timerbox_cloud::models::TenantId(insert_tenant(&pool, "a@example.com", "free").await);
     let now = 1_800_000_000_i64;
 
-    // 无订阅：按 plan（free）
+    // 无订阅：免费版
     assert_eq!(
         membership::effective_tier(&pool, tenant, now)
             .await
@@ -229,7 +306,7 @@ async fn effective_tier_takes_higher_of_plan_and_active_subscription() {
         Tier::Free
     );
 
-    // plan 本身是 Pro，同时有 Starter 订阅：取较高者 Pro，不被降档
+    // 静态套餐没有到期时间，不能盖过限时订阅。
     let pro = timerbox_cloud::models::TenantId(insert_tenant(&pool, "p@example.com", "pro").await);
     sqlx::query(
         "INSERT INTO subscriptions (tenant_id,tier,status,source,source_ref,starts_at,ends_at,created_at) \
@@ -244,7 +321,7 @@ async fn effective_tier_takes_higher_of_plan_and_active_subscription() {
     .unwrap();
     assert_eq!(
         membership::effective_tier(&pool, pro, now).await.unwrap(),
-        Tier::Pro
+        Tier::Starter
     );
 }
 
@@ -288,6 +365,11 @@ async fn membership_switch_keeps_old_free_quota_until_turned_on() {
     // 付费档不受开关影响：Plus 仍是 15/20/200
     let plus =
         timerbox_cloud::models::TenantId(insert_tenant(&pool, "plus@example.com", "plus").await);
+    sqlx::query(
+        "INSERT INTO subscriptions (tenant_id,tier,status,source,source_ref,starts_at,ends_at,created_at) \
+         VALUES (?, 'plus','active','grant','plus',1,2000000000,1)",
+    )
+    .bind(plus.0).execute(&pool).await.unwrap();
     settings::set(&pool, membership::ENABLED, "0")
         .await
         .unwrap();

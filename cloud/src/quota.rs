@@ -1,6 +1,6 @@
 //! 套餐与配额：防止一个租户把整台服务器占满。
 //!
-//! 有效额度来自 `membership::effective_limits_in`（档位 + 有效订阅 + 历史权益 + 会员开关）。
+//! 有效额度来自 `membership::effective_limits_in`（管理员身份 + 有效订阅 + 会员开关）。
 //! `limits(plan)` 只是按套餐编码查表（供不拿数据库的调用点用），未知套餐按 Free，不授予高额度。
 //!
 //! 配额在写入处检查：快照里的任务数、上传的凭据数、每天新建的云端作业数。
@@ -54,7 +54,7 @@ pub async fn plan_of(pool: &SqlitePool, tenant: TenantId) -> Result<String> {
     Ok(row.map(|(p,)| p).unwrap_or_else(|| "free".into()))
 }
 
-/// 租户的有效额度：档位 + 有效订阅 + 历史权益 + 会员开关。
+/// 租户的有效额度：管理员身份 + 有效订阅 + 会员开关。
 pub async fn for_tenant(pool: &SqlitePool, tenant: TenantId) -> Result<Limits> {
     let mut conn = pool.acquire().await?;
     effective_limits_in(&mut conn, tenant, chrono::Utc::now().timestamp()).await
@@ -154,7 +154,7 @@ pub async fn check_credentials(
     Ok(())
 }
 
-/// 整份替换某台设备的快照后，租户的任务总数会不会超。
+/// 整份替换某台设备的快照后，只计算各设备的云端任务，忽略本地镜像。
 pub async fn check_tasks(
     db: &mut SqliteConnection,
     tenant: TenantId,
@@ -166,7 +166,7 @@ pub async fn check_tasks(
         .await
         .map_err(|e| quota_failure("quota_check_failed", format!("读取套餐额度失败：{e}")))?;
     let (others,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE tenant_id = ? AND device_id != ?")
+        sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE tenant_id = ? AND executor = 'cloud' AND device_id IS NOT ?")
             .bind(tenant.0)
             .bind(device_id)
             .fetch_one(&mut *db)
@@ -176,11 +176,14 @@ pub async fn check_tasks(
         // 已超限（如会员到期降级后）时允许提交「不增加现有任务数」的快照：
         // 桌面端要能继续同步启用/停用、改名、保留项等变更，超出的云端任务由
         // 降级逻辑（`membership_downgrade`）暂停；只有想让任务数继续超过上限时才拒绝。
-        let (existing,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE tenant_id = ?")
-            .bind(tenant.0)
-            .fetch_one(&mut *db)
-            .await
-            .map_err(|e| quota_failure("quota_check_failed", format!("读取任务用量失败：{e}")))?;
+        let (existing,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM tasks WHERE tenant_id = ? AND executor = 'cloud'")
+                .bind(tenant.0)
+                .fetch_one(&mut *db)
+                .await
+                .map_err(|e| {
+                    quota_failure("quota_check_failed", format!("读取任务用量失败：{e}"))
+                })?;
         if others + incoming <= existing {
             return Ok(());
         }

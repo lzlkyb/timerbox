@@ -383,7 +383,7 @@ struct SuspendMembershipRequest {
     note: String,
 }
 
-/// 管理员暂停 / 恢复单个会员权益：暂停后有效档位回落到 `tenants.plan`（通常 Free），
+/// 管理员暂停 / 恢复单个会员权益：普通用户暂停后回落 Free，
 /// 超限任务暂停并释放排队预留；恢复后按原到期时间继续生效。重复操作幂等。
 async fn suspend_membership(
     State(state): State<AppState>,

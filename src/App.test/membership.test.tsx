@@ -611,6 +611,10 @@ describe("会员中心（云端中心概览）", () => {
       suspended_tier: "plus",
       suspended_until: until,
       suspended_note: "风控核查",
+      register_gift: {
+        granted: true, tier: "starter", tier_name: "Starter", tier_subtitle: "轻享版",
+        months: 1, end_at: until, active: false, suspended: true,
+      },
     });
     loggedIn({ membership: suspended });
     backend.membershipPlans = plans();
@@ -626,6 +630,9 @@ describe("会员中心（云端中心概览）", () => {
     expect(summaryCard().textContent).toContain("已暂停");
     const member = await openMembership("会员详情");
     expect(member.textContent).toContain("会员权益已被管理员暂停：风控核查");
+    const gift = member.querySelector(".membership-gift-source");
+    expect(gift?.textContent).toContain("（已暂停）");
+    expect(gift?.textContent).not.toContain("已结束");
   });
 
   it("会员到期降级后展示受影响任务并允许选择保留项", async () => {
@@ -1102,7 +1109,7 @@ describe("管理端会员运营分区", () => {
     backend.membershipNotices = { notices: [], unread: 0 };
     backend.cloudAdmin = adminOverview(over);
     await openCloud();
-    const tab = host.querySelector<HTMLButtonElement>("#cloud-tab-admin");
+    const tab = host.querySelector<HTMLButtonElement>('.sidebar-nav [aria-label=管理]');
     await press(tab, "管理");
   }
 

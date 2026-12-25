@@ -432,7 +432,19 @@ fn membership_for_user_and_admin_paths_expose_expected_routes_and_bodies() {
     );
     assert_eq!(ach.timezone, "Asia/Shanghai");
     let gift = status.register_gift.as_ref().expect("应解析出注册赠礼");
-    assert!(gift.granted && gift.active);
+    assert!(gift.granted && gift.active && !gift.suspended);
+    let (client, _got) = fake_cloud(|_| {
+        (
+            200,
+            json!({
+                "tier": "free", "suspended": true,
+                "register_gift": {"granted": true, "active": false, "suspended": true},
+            })
+            .to_string(),
+        )
+    });
+    let paused = client.app_membership().unwrap().register_gift.unwrap();
+    assert!(paused.granted && !paused.active && paused.suspended);
     assert_eq!(
         (gift.tier.as_str(), gift.months, gift.end_at),
         ("starter", 1, 1800000000)

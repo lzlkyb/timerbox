@@ -50,6 +50,12 @@ async fn main() -> Result<()> {
         auth::ensure_admin(&pool, email, password).await?;
     }
 
+    timerbox_cloud::membership_downgrade::reconcile_legacy_tasks(
+        &pool,
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .context("核对历史会员云端任务额度失败")?;
     let addr = cfg.bind.clone();
     let state = std::sync::Arc::new(AppState::new(pool, keys, cfg));
     let app = web::router(AppState::clone(&state));

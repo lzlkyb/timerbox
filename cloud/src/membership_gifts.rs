@@ -67,9 +67,11 @@ pub async fn launch_gift_eligible(pool: &SqlitePool, cutoff: i64) -> Result<(Vec
     let rows: Vec<(i64, String)> = sqlx::query_as(
         "SELECT id, email FROM tenants \
          WHERE is_admin = 0 AND status = 'active' AND created_at < ? \
+           AND NOT EXISTS (SELECT 1 FROM membership_grants g WHERE g.tenant_id = tenants.id AND g.batch_key = ?) \
          ORDER BY id",
     )
     .bind(cutoff)
+    .bind(REGISTER_BATCH)
     .fetch_all(pool)
     .await?;
     let mut eligible = Vec::new();
@@ -89,8 +91,6 @@ pub async fn launch_gift_eligible(pool: &SqlitePool, cutoff: i64) -> Result<(Vec
             already += 1;
             continue;
         }
-        // 已在本批次拿到过赠送的跳过（上面已统计）；注册赠送批次的对象是 cutoff 之后
-        // 注册的新用户，不会进入这个列表（按创建时间判定，客户端无法伪造）。
         eligible.push(id);
     }
     Ok((eligible, already))
@@ -212,18 +212,24 @@ pub async fn grant_register_gift(pool: &SqlitePool, tenant: TenantId, _now: i64)
 /// 某租户是否拿到过注册赠礼（`register_gift_2026` 批次），以及对应档位、时长与到期时间。
 /// 没有发放记录返回 `None`。供 `/api/app/membership` 与注册响应共用。
 pub async fn register_gift_value(pool: &SqlitePool, tenant: TenantId, now: i64) -> Option<Value> {
-    let row: Option<(String, i64, i64)> = sqlx::query_as(
-        "SELECT tier, months, ends_at FROM membership_grants \
-         WHERE tenant_id = ? AND batch_key = ? AND status = 'granted' \
-         ORDER BY id DESC LIMIT 1",
+    let row: Option<(String, i64, i64, bool, bool)> = sqlx::query_as(
+        "SELECT g.tier, g.months, COALESCE(s.ends_at, g.ends_at), \
+                COALESCE(s.status = 'active' AND s.starts_at <= ? AND s.ends_at > ?, 0), \
+                COALESCE(s.status = 'suspended' AND s.suspended_by_admin = 1 AND s.ends_at > ?, 0) \
+         FROM membership_grants g LEFT JOIN subscriptions s ON s.tenant_id = g.tenant_id \
+           AND s.source = 'grant' AND s.source_ref = g.batch_key || ':' || g.tenant_id AND s.tier = g.tier \
+         WHERE g.tenant_id = ? AND g.batch_key = ? AND g.status = 'granted'",
     )
+    .bind(now)
+    .bind(now)
+    .bind(now)
     .bind(tenant.0)
     .bind(REGISTER_BATCH)
     .fetch_optional(pool)
     .await
     .ok()
     .flatten();
-    row.map(|(tier_raw, months, end_at)| {
+    row.map(|(tier_raw, months, end_at, active, suspended)| {
         let t = Tier::from_plan(&tier_raw).unwrap_or(REGISTER_TIER);
         json!({
             "granted": true,
@@ -232,7 +238,8 @@ pub async fn register_gift_value(pool: &SqlitePool, tenant: TenantId, now: i64) 
             "tier_subtitle": t.subtitle(),
             "months": months,
             "end_at": end_at,
-            "active": end_at > now,
+            "active": active,
+            "suspended": suspended,
         })
     })
 }

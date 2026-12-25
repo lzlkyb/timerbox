@@ -573,6 +573,22 @@ pub async fn taken_pay_cents(conn: &mut SqliteConnection, now: i64) -> Result<Ve
     Ok(rows)
 }
 
+/// 任意周期支付成功都会用掉首购资格；未结清的补差退款不算购买。
+/// 保留首购订单原有的占位语义，取消或过期时由关单逻辑释放。
+pub(crate) async fn first_purchase_used(
+    conn: &mut SqliteConnection,
+    tenant: TenantId,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM billing_orders WHERE tenant_id = ? AND (\
+           (price_kind = 'first' AND first_purchase = 1) OR status = 'paid' OR \
+           (status = 'refunded' AND close_reason <> 'partial_closed')))",
+    )
+    .bind(tenant.0)
+    .fetch_one(conn)
+    .await?)
+}
+
 /// 创建订单：服务端算价 + 在未关闭订单窗口里挑一个不撞车的唯一应付金额（含几分钱偏移）。
 pub async fn create_order(
     pool: &SqlitePool,
@@ -639,13 +655,8 @@ pub async fn create_order(
     .execute(&mut *tx)
     .await?;
     // 首购特价：仅首单月付；用了首购资格（含退款单）就不恢复
-    let used_first: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM billing_orders WHERE tenant_id = ? AND price_kind = 'first' AND first_purchase = 1",
-    )
-    .bind(tenant.0)
-    .fetch_one(&mut *tx)
-    .await?;
-    let price_kind = if used_first == 0 && months == 1 && first_purchase_cents(tier).is_some() {
+    let used_first = first_purchase_used(&mut tx, tenant).await?;
+    let price_kind = if !used_first && months == 1 && first_purchase_cents(tier).is_some() {
         "first"
     } else {
         "regular"
@@ -1129,7 +1140,7 @@ pub(crate) async fn revoke_order_entitlement(
 ) -> Result<i64> {
     let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
         "SELECT id, starts_at, ends_at FROM subscriptions \
-         WHERE tenant_id = ? AND status = 'active' \
+         WHERE tenant_id = ? AND status IN ('active', 'suspended') \
            AND ((source = 'purchase' AND source_ref = ?) OR (source = 'renewal' AND source_ref = ?))",
     )
     .bind(order.tenant_id)
@@ -1140,20 +1151,35 @@ pub(crate) async fn revoke_order_entitlement(
     let mut cut_secs = 0_i64;
     for (id, start, end) in &rows {
         cut_secs += (*end - *start).max(0);
-        sqlx::query("UPDATE subscriptions SET status = 'cancelled', cancelled_at = ? WHERE id = ?")
-            .bind(now)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE subscriptions SET status = 'cancelled', cancelled_at = ?, \
+             suspended_by_admin = 0, suspended_at = 0, suspend_note = '' WHERE id = ?",
+        )
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     }
     if cut_secs == 0 {
         return Ok(0);
     }
+    reflow_after_revocation(tx, TenantId(order.tenant_id), now).await?;
+    Ok(cut_secs)
+}
+
+/// 撤销不能留下空档，也不能把暂停期间撤销的时长留给恢复后的队列。
+pub(crate) async fn reflow_after_revocation(
+    tx: &mut SqliteConnection,
+    tenant: TenantId,
+    now: i64,
+) -> Result<()> {
     let others: Vec<(i64, i64, i64)> = sqlx::query_as(
         "SELECT id, starts_at, ends_at FROM subscriptions \
-         WHERE tenant_id = ? AND status = 'active' AND ends_at > ? ORDER BY starts_at ASC, id ASC",
+         WHERE tenant_id = ? AND (status = 'active' OR (status = 'suspended' AND suspended_by_admin = 1)) \
+           AND tier IN ('starter','plus','pro','max') AND ends_at > ? \
+         ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END, starts_at ASC, id ASC",
     )
-    .bind(order.tenant_id)
+    .bind(tenant.0)
     .bind(now)
     .fetch_all(&mut *tx)
     .await?;
@@ -1179,7 +1205,7 @@ pub(crate) async fn revoke_order_entitlement(
             .await?;
         cursor = new_end;
     }
-    Ok(cut_secs)
+    crate::membership_downgrade::reconcile_tasks_in(tx, tenant, now).await
 }
 
 /// 发放订阅的参数。
@@ -1253,13 +1279,10 @@ pub async fn grant_subscription(
         months,
         now,
     } = spec;
-    let existing_end: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
-    )
-    .bind(tenant_id)
-    .bind(now)
-    .fetch_one(&mut *tx)
-    .await?;
+    if Tier::from_subscription(tier.as_str()).is_none() {
+        bail!("只能发放有效的付费会员档位");
+    }
+    let existing_end = crate::membership::queue_end(tx, TenantId(tenant_id), now).await?;
     let (start, end) = extend_window(existing_end, base, days, months, now);
     let r = sqlx::query(
         "INSERT INTO subscriptions (tenant_id, tier, status, source, source_ref, starts_at, ends_at, created_at) \
@@ -1314,13 +1337,7 @@ pub async fn grant_order_purchase(
 ) -> Result<(i64, Option<i64>)> {
     let tier = Tier::from_plan(&order.tier).unwrap_or(Tier::Free);
     // 购买前是否处于「到期前 7 天内」：看已有有效订阅（不含本次）的最晚到期时间
-    let existing_end: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
-    )
-    .bind(order.tenant_id)
-    .bind(now)
-    .fetch_one(&mut *tx)
-    .await?;
+    let existing_end = crate::membership::queue_end(tx, TenantId(order.tenant_id), now).await?;
     let (_, end) = grant_subscription(
         tx,
         GrantSpec {

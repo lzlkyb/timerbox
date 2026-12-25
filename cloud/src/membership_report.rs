@@ -84,7 +84,7 @@ fn rate_pct(num: i64, den: i64) -> Option<f64> {
 pub struct BusinessStats {
     /// 有效付费会员数（普通账号里有效档位高于 Free 的，不含管理员；历史档单列）
     pub active_paid: i64,
-    /// 历史档租户数（legacy_pro / legacy_invite）
+    /// 永久会员数（管理员，沿用 legacy 兼容字段）
     pub legacy: i64,
     /// 近 30 天有新支付成功的用户数（按租户去重，含之后退款的）
     pub new_paid_30d: i64,
@@ -121,38 +121,29 @@ pub struct PlanCount {
 /// 有效档位与到期时间（`None` = 没有有效订阅）。
 pub type TenantTierMap = std::collections::HashMap<i64, (Tier, Option<i64>)>;
 
-fn best_effective(tenants: &[(i64, String)], subs: &[(i64, String, i64)]) -> TenantTierMap {
-    let mut best: std::collections::HashMap<i64, (Tier, i64)> = std::collections::HashMap::new();
-    for (tid, tier, ends) in subs {
-        let t = Tier::from_plan(tier).unwrap_or(Tier::Free);
-        best.entry(*tid)
-            .and_modify(|(cur, end)| {
-                if t.rank() > cur.rank() {
-                    *cur = t;
-                }
-                if *ends > *end {
-                    *end = *ends;
-                }
-            })
-            .or_insert((t, *ends));
-    }
-    let mut out = TenantTierMap::new();
-    for (id, plan) in tenants {
-        let base = Tier::from_plan(plan).unwrap_or(Tier::Free);
-        let (sub_tier, sub_end) = best.get(id).copied().unwrap_or((Tier::Free, 0));
-        let tier = if sub_tier.rank() > base.rank() {
-            sub_tier
-        } else {
-            base
+fn best_effective(tenants: &[(i64, bool)], subs: &[(i64, String, i64)]) -> TenantTierMap {
+    let mut out: TenantTierMap = tenants
+        .iter()
+        .map(|&(id, admin)| (id, (Tier::base(admin), None)))
+        .collect();
+    for (id, raw, ends) in subs {
+        let Some(tier) = Tier::from_subscription(raw) else {
+            continue;
         };
-        out.insert(*id, (tier, if sub_end > 0 { Some(sub_end) } else { None }));
+        let Some((current, end)) = out.get_mut(id) else {
+            continue;
+        };
+        if (tier.rank(), Some(*ends)) > (current.rank(), *end) {
+            *current = tier;
+            *end = Some(*ends);
+        }
     }
     out
 }
 
 /// 每个租户的有效档位与到期时间（管理端租户列表用）。
 pub async fn tenant_tiers(pool: &SqlitePool, now: i64) -> Result<TenantTierMap> {
-    let tenants: Vec<(i64, String)> = sqlx::query_as("SELECT id, plan FROM tenants")
+    let tenants: Vec<(i64, bool)> = sqlx::query_as("SELECT id, is_admin = 1 FROM tenants")
         .fetch_all(pool)
         .await?;
     let subs: Vec<(i64, String, i64)> = sqlx::query_as(
@@ -169,12 +160,10 @@ pub async fn tenant_tiers(pool: &SqlitePool, now: i64) -> Result<TenantTierMap> 
 /// 商业概览。`now` 为当前 Unix 秒。
 pub async fn business_stats(pool: &SqlitePool, now: i64) -> Result<BusinessStats> {
     let from = now - 30 * 86_400;
-    let tenants: Vec<(i64, String, bool)> = sqlx::query_as(
-        "SELECT id, plan, is_admin FROM tenants WHERE status = 'active' ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await?;
-    let plain: Vec<(i64, String)> = tenants.iter().map(|(id, p, _)| (*id, p.clone())).collect();
+    let tenants: Vec<(i64, bool)> =
+        sqlx::query_as("SELECT id, is_admin = 1 FROM tenants WHERE status = 'active' ORDER BY id")
+            .fetch_all(pool)
+            .await?;
     let subs: Vec<(i64, String, i64)> = sqlx::query_as(
         "SELECT tenant_id, tier, ends_at FROM subscriptions \
          WHERE status = 'active' AND starts_at <= ? AND ends_at > ?",
@@ -183,11 +172,11 @@ pub async fn business_stats(pool: &SqlitePool, now: i64) -> Result<BusinessStats
     .bind(now)
     .fetch_all(pool)
     .await?;
-    let eff = best_effective(&plain, &subs);
+    let eff = best_effective(&tenants, &subs);
     let admin_ids: std::collections::HashSet<i64> = tenants
         .iter()
-        .filter(|(_, _, a)| *a)
-        .map(|(id, _, _)| *id)
+        .filter(|(_, a)| *a)
+        .map(|(id, _)| *id)
         .collect();
     let mut counts: std::collections::BTreeMap<&'static str, i64> =
         std::collections::BTreeMap::new();
@@ -247,9 +236,9 @@ pub async fn business_stats(pool: &SqlitePool, now: i64) -> Result<BusinessStats
     let conversion = {
         let (free_base,): (i64,) = sqlx::query_as(
             "SELECT COUNT(*) FROM tenants t \
-             WHERE t.is_admin = 0 AND t.status = 'active' AND t.plan = 'free' AND t.created_at <= ? \
+             WHERE t.is_admin = 0 AND t.status = 'active' AND t.created_at <= ? \
                AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id = t.id \
-                 AND s.status = 'active' AND s.starts_at <= ? AND s.ends_at > ?)",
+                 AND s.status = 'active' AND s.tier IN ('starter','plus','pro','max') AND s.starts_at <= ? AND s.ends_at > ?)",
         )
         .bind(from)
         .bind(from)
@@ -258,9 +247,9 @@ pub async fn business_stats(pool: &SqlitePool, now: i64) -> Result<BusinessStats
         .await?;
         let (paid_users,): (i64,) = sqlx::query_as(
             "SELECT COUNT(DISTINCT o.tenant_id) FROM billing_orders o JOIN tenants t ON t.id = o.tenant_id \
-             WHERE t.is_admin = 0 AND t.status = 'active' AND t.plan = 'free' AND t.created_at <= ? \
+             WHERE t.is_admin = 0 AND t.status = 'active' AND t.created_at <= ? \
                AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id = t.id \
-                 AND s.status = 'active' AND s.starts_at <= ? AND s.ends_at > ?) \
+                 AND s.status = 'active' AND s.tier IN ('starter','plus','pro','max') AND s.starts_at <= ? AND s.ends_at > ?) \
                AND o.status IN ('paid','refunded') AND o.paid_at IS NOT NULL \
                AND o.paid_at >= ? AND o.paid_at <= ? \
                AND NOT EXISTS (SELECT 1 FROM billing_orders p WHERE p.tenant_id = o.tenant_id \
@@ -286,6 +275,7 @@ pub async fn business_stats(pool: &SqlitePool, now: i64) -> Result<BusinessStats
         let expires: Vec<(i64, i64)> = sqlx::query_as(
             "SELECT s.tenant_id, MAX(s.ends_at) FROM subscriptions s JOIN tenants t ON t.id = s.tenant_id \
              WHERE t.is_admin = 0 AND t.status = 'active' AND s.status IN ('active','expired') \
+               AND s.tier IN ('starter','plus','pro','max') \
                AND s.ends_at >= ? AND s.ends_at <= ? GROUP BY s.tenant_id ORDER BY s.tenant_id",
         )
         .bind(from)

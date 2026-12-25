@@ -4,9 +4,7 @@
 //! 置为 `suspended` 并打上 `suspended_by_admin = 1`；恢复时只把管理员暂停的订阅置回
 //! `active`（不会误恢复推荐反作弊撤销的奖励：它们同为 `suspended` 但该标记为 0）。
 //!
-//! `membership::effective_tier_in` 只认 `status='active'`，因此暂停后有效档位自然回落到
-//! `tenants.plan` 对应档位（通常为 Free），无需改档位计算；历史档来自 `tenants.plan`，
-//! 不属于订阅权益，不受暂停影响。
+//! 普通用户暂停后回落 Free，管理员永久权益不参与暂停。
 
 use anyhow::{Result, bail};
 use sqlx::{SqliteConnection, SqlitePool};
@@ -37,21 +35,6 @@ pub struct SuspendOutcome {
 /// 订阅剩余天数（向上取整，最少 1 天）。
 fn remaining_days(ends_at: i64, now: i64) -> i64 {
     ((ends_at - now).max(0) + 86_399) / 86_400
-}
-
-async fn max_active_end(
-    conn: &mut SqliteConnection,
-    tenant: TenantId,
-    now: i64,
-) -> Result<Option<i64>> {
-    let end: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
-    )
-    .bind(tenant.0)
-    .bind(now)
-    .fetch_one(&mut *conn)
-    .await?;
-    Ok(end)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -115,12 +98,13 @@ pub async fn set_suspended(
     if is_admin {
         bail!("管理员账号不参与会员暂停");
     }
-    let old_end = max_active_end(&mut tx, tenant, now).await?;
+    let old_end = crate::membership::queue_end(&mut tx, tenant, now).await?;
 
     let subs: Vec<(i64, String, i64)> = if suspend {
         sqlx::query_as(
             "SELECT id, tier, ends_at FROM subscriptions \
-             WHERE tenant_id = ? AND status = 'active' AND ends_at > ? ORDER BY id",
+             WHERE tenant_id = ? AND status = 'active' AND ends_at > ? \
+             AND tier IN ('starter','plus','pro','max') ORDER BY id",
         )
         .bind(tenant_id)
         .bind(now)
@@ -139,6 +123,7 @@ pub async fn set_suspended(
         sqlx::query_as(
             "SELECT id, tier, ends_at FROM subscriptions \
              WHERE tenant_id = ? AND status = 'suspended' AND suspended_by_admin = 1 AND ends_at > ? \
+             AND tier IN ('starter','plus','pro','max') \
              ORDER BY id",
         )
         .bind(tenant_id)
@@ -151,7 +136,8 @@ pub async fn set_suspended(
         if suspend {
             let already_live: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM subscriptions \
-                 WHERE tenant_id = ? AND status = 'suspended' AND suspended_by_admin = 1 AND ends_at > ?",
+                 WHERE tenant_id = ? AND status = 'suspended' AND suspended_by_admin = 1 AND ends_at > ? \
+             AND tier IN ('starter','plus','pro','max')",
             )
             .bind(tenant_id)
             .bind(now)
@@ -162,7 +148,7 @@ pub async fn set_suspended(
                 tx.commit().await?;
                 return current_outcome(pool, tenant, true, 0, now).await;
             }
-            bail!("该用户当前没有生效中的付费订阅，无法暂停（历史档位不受影响）");
+            bail!("该用户当前没有生效中的付费订阅，无法暂停");
         }
         // 恢复幂等：没有管理员暂停中的订阅（或已到期归入 expired）视为已完成
         tx.commit().await?;
@@ -173,7 +159,8 @@ pub async fn set_suspended(
         sqlx::query(
             "UPDATE subscriptions SET status = 'suspended', suspended_by_admin = 1, \
              suspended_at = ?, suspend_note = ? \
-             WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
+             WHERE tenant_id = ? AND status = 'active' AND ends_at > ? \
+             AND tier IN ('starter','plus','pro','max')",
         )
         .bind(now)
         .bind(&note)
@@ -185,14 +172,15 @@ pub async fn set_suspended(
         sqlx::query(
             "UPDATE subscriptions SET status = 'active', suspended_by_admin = 0, \
              suspended_at = 0, suspend_note = '' \
-             WHERE tenant_id = ? AND status = 'suspended' AND suspended_by_admin = 1 AND ends_at > ?",
+             WHERE tenant_id = ? AND status = 'suspended' AND suspended_by_admin = 1 AND ends_at > ? \
+             AND tier IN ('starter','plus','pro','max')",
         )
         .bind(tenant_id)
         .bind(now)
         .execute(&mut *tx)
         .await?;
     }
-    let new_end = max_active_end(&mut tx, tenant, now).await?;
+    let new_end = crate::membership::queue_end(&mut tx, tenant, now).await?;
     let changed = subs.len();
     let reason = if suspend {
         format!("管理员暂停会员权益：{note}")
@@ -321,7 +309,7 @@ async fn current_outcome(
 ) -> Result<SuspendOutcome> {
     let tier = membership::effective_tier(pool, tenant, now).await?;
     let mut conn = pool.acquire().await?;
-    let ends_at = max_active_end(&mut conn, tenant, now).await?;
+    let ends_at = crate::membership::queue_end(&mut conn, tenant, now).await?;
     Ok(SuspendOutcome {
         suspended: suspend,
         changed,

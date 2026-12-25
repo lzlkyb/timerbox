@@ -109,6 +109,42 @@ async fn membership_endpoints_require_login_and_expose_plan_and_status() {
 }
 
 #[tokio::test]
+async fn migrated_member_uses_real_subscription_until_expiry() {
+    let t = setup().await;
+    let (id, token) = setup_tenant(&t, "old@example.com").await;
+    settings::set(&t.pool, membership::ENABLED, "1")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE tenants SET plan='legacy_invite' WHERE id=?")
+        .bind(id)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let end = now + 86400;
+    sqlx::query("INSERT INTO subscriptions (tenant_id,tier,source,starts_at,ends_at) VALUES (?, 'plus','code',?,?)")
+        .bind(id).bind(now - 600).bind(end).execute(&t.pool).await.unwrap();
+    let status = || async {
+        body_json(send(&t.app, api("GET", "/api/app/membership", &token, None)).await).await
+    };
+    let active = status().await;
+    assert_eq!(active["tier"], "plus");
+    assert_eq!(active["current_period_end"], end);
+    assert_eq!(active["subscription_source"], "code");
+    assert_eq!(active["entitlements"]["cloud_tasks"], 15);
+    sqlx::query("UPDATE subscriptions SET ends_at=? WHERE tenant_id=?")
+        .bind(now)
+        .bind(id)
+        .execute(&t.pool)
+        .await
+        .unwrap();
+    let expired = status().await;
+    assert_eq!(expired["tier"], "free");
+    assert!(expired["current_period_end"].is_null());
+    assert_eq!(expired["entitlements"]["cloud_tasks"], 1);
+}
+
+#[tokio::test]
 async fn create_order_validates_input_prices_on_server_and_is_idempotent() {
     let t = setup().await;
     let (_id, token) = setup_tenant(&t, "u@example.com").await;

@@ -370,6 +370,7 @@ async fn queued_periods(
     let rows: Vec<(String, i64, i64, String)> = sqlx::query_as(
         "SELECT tier, starts_at, ends_at, source FROM subscriptions \
          WHERE tenant_id = ? AND status = 'active' AND ends_at > ? AND starts_at > ? \
+           AND tier IN ('starter','plus','pro','max') AND ends_at > starts_at \
          ORDER BY starts_at, id",
     )
     .bind(tenant.0)
@@ -459,21 +460,6 @@ async fn load_batch_rule(conn: &mut SqliteConnection, batch_id: i64) -> Result<O
             status,
         },
     ))
-}
-
-async fn max_active_end(
-    conn: &mut SqliteConnection,
-    tenant: TenantId,
-    now: i64,
-) -> Result<Option<i64>> {
-    let end: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(ends_at) FROM subscriptions WHERE tenant_id = ? AND status = 'active' AND ends_at > ?",
-    )
-    .bind(tenant.0)
-    .bind(now)
-    .fetch_one(&mut *conn)
-    .await?;
-    Ok(end)
 }
 
 /// 校验指定用户、批次状态、批次每人次数、批次每人累计自然日上限与通用 365 天上限（方案 §3.13）。
@@ -568,7 +554,7 @@ pub async fn preview_code(
     let Some(code) = load_code(&mut conn, &h).await? else {
         bail!("兑换码不存在，请检查大小写与连字符");
     };
-    let current_end = max_active_end(&mut conn, tenant, now).await?;
+    let current_end = crate::membership::queue_end(&mut conn, tenant, now).await?;
     if code.status == "used" {
         let mine: Option<(i64,)> = sqlx::query_as(
             "SELECT 1 FROM membership_code_redemptions WHERE code_id = ? AND tenant_id = ?",
@@ -654,7 +640,7 @@ pub async fn redeem_code(
         .await?;
         if red.is_some() {
             let tier = Tier::from_plan(&code.tier_s).unwrap_or(Tier::Free);
-            let current_end = max_active_end(&mut tx, tenant, now).await?;
+            let current_end = crate::membership::queue_end(&mut tx, tenant, now).await?;
             let own: Option<(i64, i64)> = sqlx::query_as(
                 "SELECT starts_at, ends_at FROM subscriptions WHERE tenant_id = ? AND source = 'code' AND source_ref = ?",
             )
@@ -685,7 +671,7 @@ pub async fn redeem_code(
         bail!("兑换码已过期");
     }
     let tier = Tier::from_plan(&code.tier_s).ok_or_else(|| anyhow::anyhow!("兑换码套餐无效"))?;
-    let current_end = max_active_end(&mut tx, tenant, now).await?;
+    let current_end = crate::membership::queue_end(&mut tx, tenant, now).await?;
     ensure_redeem_allowed(&mut tx, tenant, &code, now, current_end).await?;
     let (pred_start, pred_end) =
         billing::extend_window(current_end, 0, code.days, code.months, now);
@@ -798,11 +784,18 @@ pub async fn grant_batch(pool: &SqlitePool, spec: GrantBatch<'_>) -> Result<(usi
     let mut skipped = 0;
     for &tid in tenant_ids {
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-        // 幂等：同批次同租户已发过就跳过
+        // 两种迎新福利互斥，必须在写锁内复查，防止首发和注册同时发放。
+        use crate::membership_gifts::{LAUNCH_BATCH, REGISTER_BATCH};
+        let exclusive = match batch_key {
+            LAUNCH_BATCH => REGISTER_BATCH,
+            REGISTER_BATCH => LAUNCH_BATCH,
+            _ => batch_key,
+        };
         let exists: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM membership_grants WHERE batch_key = ? AND tenant_id = ?",
+            "SELECT COUNT(*) FROM membership_grants WHERE batch_key IN (?, ?) AND tenant_id = ?",
         )
         .bind(batch_key)
+        .bind(exclusive)
         .bind(tid)
         .fetch_one(&mut *tx)
         .await?;
@@ -1097,13 +1090,8 @@ pub async fn reopen_unmatched_order(
     let Some(regular) = billing::period_price_cents(tier, months) else {
         bail!("该套餐不支持这个周期");
     };
-    let first_used: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM billing_orders WHERE tenant_id = ? AND price_kind = 'first' AND first_purchase = 1",
-    )
-    .bind(tenant_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    let first = if first_used == 0 && months == 1 {
+    let first_used = billing::first_purchase_used(&mut tx, TenantId(tenant_id)).await?;
+    let first = if !first_used && months == 1 {
         billing::first_purchase_cents(tier)
     } else {
         None
