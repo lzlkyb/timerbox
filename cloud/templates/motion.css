@@ -1,0 +1,103 @@
+/* 保持布局与原生命中区域，独立 scale 不覆盖回放节点的定位 transform。 */
+:where(button, a, summary, input, textarea, select, tbody tr, .task-row, .box .line, .m-row, .pref-line) {
+  transition-property: color, background-color, border-color, box-shadow, opacity, transform, scale, filter;
+  transition-duration: var(--t-fast);
+  transition-timing-function: var(--ease-out);
+}
+:root:not([data-still]) :is(button:enabled, a.db, .pref-btn, .m-button, summary, input[type=checkbox]):active {
+  scale: .975;
+  transition-duration: var(--t-press);
+}
+:is(.m-box .m-row, .pref-line):has(:is(a, button)):hover {
+  background-color: var(--hover-bg);
+}
+@media (hover: hover) {
+  :root:not([data-still]) :is(.tv-markers, .tv-track) button:hover:not(:active) { scale: 1.06; }
+}
+.tv-track:not(:active) > div { transition: width var(--t-content) var(--ease-out); }
+@media (min-width: 1021px) {
+  .rail { transition: width var(--t-content) var(--ease-out); }
+  .rail a { white-space: nowrap; }
+  .toolbar { transition: left var(--t-content) var(--ease-out); }
+  body:has(.rail) { transition: padding-left var(--t-content) var(--ease-out); }
+}
+main, .panel, .card, .box, .pref-box, .m-box {
+  transition: background-color var(--t-content) var(--ease-out), color var(--t-content) var(--ease-out);
+}
+button[aria-busy='true'] { cursor: progress; }
+button[aria-busy='true'] .tb-icon:has(use[href$='#refresh-cw']) {
+  animation: tb-refresh .8s linear infinite;
+}
+@keyframes tb-refresh { to { rotate: 1turn; } }
+:is(.bars button, .admin-bar-track) > i, .member progress, .benefits meter {
+  transition: scale var(--t-content) var(--ease-out);
+  transform-origin: left bottom;
+}
+@starting-style {
+  :is(.bars button, .admin-bar-track) > i { scale: 1 .75; }
+  .member progress, .benefits meter { scale: .92 1; }
+}
+
+/* 关闭仍由原生 dialog 立即归还焦点。不支持离散过渡的浏览器直接显隐。 */
+@supports (transition-behavior: allow-discrete) and (overlay: auto) {
+  dialog, dialog::backdrop {
+    opacity: 0;
+    transition-property: opacity, transform, display, overlay;
+    transition-duration: var(--t-menu);
+    transition-behavior: allow-discrete;
+    transition-timing-function: var(--ease-out);
+  }
+  dialog { --from: translateY(7px) scale(.985); transform: var(--from); }
+  dialog:is(#drawer, .pref-pane) { --from: translateX(24px); }
+  dialog:not([open]), dialog:not([open])::backdrop { pointer-events: none; }
+  dialog[open], dialog[open]::backdrop {
+    opacity: 1;
+    transform: none;
+    transition-duration: var(--t-base);
+  }
+  @starting-style {
+    dialog[open], dialog[open]::backdrop { opacity: 0; }
+    dialog[open] { transform: var(--from); }
+  }
+  /* 从时间表直接进入详情时，旧弹层不参与下一次过渡。 */
+  body:has(dialog[open]) dialog:not([open]), body:has(dialog[open]) dialog:not([open])::backdrop {
+    transition: none;
+  }
+  #desk-note {
+    opacity: 1;
+    transition: opacity var(--t-menu), translate var(--t-menu) var(--ease-out), display var(--t-menu) allow-discrete;
+  }
+  #desk-note[hidden] { opacity: 0; translate: 0 5px; }
+  @starting-style { #desk-note:not([hidden]) { opacity: 0; translate: 0 5px; } }
+}
+details::details-content {
+  opacity: 0;
+  transition: opacity var(--t-menu), content-visibility var(--t-menu) allow-discrete;
+}
+details[open]::details-content { opacity: 1; }
+details:not([open])::details-content { pointer-events: none; }
+@supports (interpolate-size: allow-keywords) {
+  details:not(.admin-relations)::details-content {
+    interpolate-size: allow-keywords;
+    height: 0;
+    overflow: clip;
+    transition: height var(--t-content) var(--ease-out), opacity var(--t-menu), content-visibility var(--t-content) allow-discrete;
+  }
+  details:not(.admin-relations)[open]::details-content { height: auto; }
+}
+
+:root[data-still], :root[data-still] *, :root[data-still] *::before, :root[data-still] *::after,
+:root[data-still] dialog::backdrop {
+  transition: none !important;
+  animation: none !important;
+  scroll-behavior: auto !important;
+}
+:root[data-still] details::details-content { transition: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, dialog::backdrop {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+  details::details-content { transition: none !important; }
+}

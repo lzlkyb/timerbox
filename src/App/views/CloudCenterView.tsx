@@ -230,7 +230,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
         {accountReady && (
           <div className="cloud-center-actions">
             {state?.paired && <button className="btn btn-ghost btn-sm" title="把本机任务计划同步到云端" onClick={cloud.sync} disabled={cloud.busy || loading} aria-busy={cloud.syncing}>{cloud.syncing ? "正在同步…" : "同步本机计划"}</button>}
-            <button className="btn btn-ghost btn-sm" title="重新读取云端状态、任务和记录" onClick={() => void refresh()} disabled={loading}>
+            <button className="btn btn-ghost btn-sm" title="重新读取云端状态、任务和记录" onClick={() => void refresh()} disabled={loading} aria-busy={loading}>
               <RefreshCw size={14} aria-hidden="true" />{loading ? "刷新云端中…" : "刷新云端"}
             </button>
             <details className="cloud-session" onBlur={e => {

@@ -361,6 +361,8 @@ export default function AgentPanel({
       // 执行结果直接让角色庆祝或担忧，不先经过「播报」：结果已在时间线里
       if (turn.results?.some(danger)) enter("concern");
       else if (turn.outcome === "success" && turn.results?.some(warn)) enter("notice");
+      // 云端触发只核对了队列状态，尚未拿到任务执行结果。
+      else if (turn.outcome === "success" && updated.tool === "cloud.trigger") speak(turn.reply);
       else settle(turn.outcome === "success");
       onRefresh?.();
     } catch (error) {
@@ -511,7 +513,8 @@ export default function AgentPanel({
     });
   }
   if (!open) return null;
-  const portrait = <span className="yue-face"><Yue paused={false} portrait/></span>;
+  // 招手结束后静静倾听，不占用输入、流式回复或真实执行的状态。
+  const portrait = <span className="yue-face"><Yue paused={false} portrait idlePose="listening"/></span>;
   return <div className={'agent-overlay yue-overlay' + (docked ? ' is-docked' : '')} onClick={closeFromPanel}>
     <aside ref={panelRef} onKeyDown={trapFocus} className="agent-panel yue-panel" role="dialog" aria-modal={!docked} aria-labelledby="agent-title" onClick={e => { e.stopPropagation(); if (more) setMore(false); }}>
       <header className="yue-head">

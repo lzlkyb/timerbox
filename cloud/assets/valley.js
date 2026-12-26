@@ -115,10 +115,9 @@
 
     function preferences() {
       const hour = new Date().getHours();
-      let light, motion;
+      let light;
       try {
         light = localStorage.getItem('tb.light');
-        motion = localStorage.getItem('tb.motion');
       } catch {
         /* 禁用站点存储时沿用自动光线和系统动效偏好。 */
       }
@@ -134,7 +133,6 @@
                 : hour < 15
                   ? 'noon'
                   : 'sunset';
-      root.classList.toggle('tv-still', motion === 'off');
     }
     function plan() {
       observer.disconnect();
@@ -209,6 +207,8 @@
       const caption = upcoming ? source(upcoming) + ' · ' + when : '按计划自动运行';
       // 分钟刻度刷新时保留播放器，避免重播提醒或打断待机动作。
       const previous = content.querySelector('.tv-top:not(.tv-review) [data-act="yue"]');
+      // 换日后仍需由原生 dialog 将焦点还给原来的入口。
+      const opener = content.querySelector('[data-act="agenda"]');
       content.innerHTML = `<div class="tv-top">
         <div class="tv-next"><span>${icon('clock-3')} 下次执行</span><strong>${next ? clock(next) : '—'}</strong></div>
         <div class="tv-info"><b title="${esc(upcoming?.name)}">${esc(upcoming?.name || '暂无计划')}</b><span title="${esc(caption)}">${esc(caption)}</span></div>
@@ -220,6 +220,11 @@
           <div class="tv-ticks">${Array.from({ length: 9 }, (_, i) => '<span>' + pad(3 * i) + '</span>').join('')}</div>
         </div>`;
       observer.observe(find('.tv-axis'));
+      if (opener) {
+        const updated = content.querySelector('[data-act="agenda"]');
+        opener.replaceChildren(...updated.childNodes);
+        updated.replaceWith(opener);
+      }
       const figure = find('[data-act="yue"]');
       if (previous) figure.replaceWith(previous);
       else {
@@ -254,7 +259,10 @@
       panel.setAttribute('aria-label', title);
       panel.innerHTML = '<header><b>' + title + '</b>' + btn('close', icon('x', 16), '关闭') + '</header>' + html;
       if (!panel.open) panel.showModal();
-      else panel.querySelector('button').focus();
+      else {
+        panel.querySelector('button').focus();
+        TB.enter(panel.querySelector('.tv-dates'));
+      }
       TB.syncYue();
       panel.scrollTop = 0;
     }
@@ -370,6 +378,7 @@
             .join('')}</div>
           ${btn('prev', icon('chevron-left', 16), '上一条')}${btn('next', icon('chevron-right', 16), '下一条')}</div>`;
       move(last);
+      TB.enter(content);
     }
     const control = (action) => find('[data-act="' + action + '"]');
     function stop() {
@@ -380,8 +389,9 @@
       play.innerHTML = icon('play', 16);
       play.ariaLabel = play.title = '播放回放';
     }
-    function move(i, auto = false) {
+    function move(i, auto = false, dragging = false) {
       if (!auto || i === last) stop();
+      const changed = i !== index;
       index = i;
       const r = events[i],
         d = dateOf(r);
@@ -395,6 +405,7 @@
         <b title="${esc(title)}">${esc(title)}</b>
         <div class="tv-result" data-status="${esc(r.status)}"><strong title="${esc(verdict(r))}">${esc(gain ? info.replace(/^(获得 |本次净增 )/, '+') : verdict(r))}</strong>
         <span title="${esc(info)}">${esc(gain ? verdict(r) : info)}</span></div>`;
+      if (changed && !dragging) TB.enter(find('.tv-summary'));
       control('locate').hidden = taskFor(r) < 0;
       control('prev').disabled = !i;
       control('next').disabled = i === last;
@@ -470,6 +481,7 @@
         case 'back':
           stop();
           plan();
+          TB.enter(content);
           control('replay').focus();
           break;
         case 'play':
@@ -490,7 +502,7 @@
       if (e.target.type === 'date' && e.target.value) setDate(e.target.value);
     };
     root.oninput = (e) => {
-      if (e.target.type === 'range') move(+e.target.value);
+      if (e.target.type === 'range') move(+e.target.value, false, true);
     };
     root.onpointerdown = (e) => {
       const point = e.target.closest('[data-act^="point:"]');
@@ -505,7 +517,7 @@
       if (!track?.hasPointerCapture(e.pointerId)) return;
       const rect = track.getBoundingClientRect();
       const i = Math.max(0, Math.min(last, Math.round(((e.clientX - rect.left) / rect.width) * last)));
-      if (i !== index) move(i);
+      if (i !== index) move(i, false, true);
     };
     function refresh() {
       clearTimeout(tick);

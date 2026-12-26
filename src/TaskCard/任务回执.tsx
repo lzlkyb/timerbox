@@ -4,6 +4,7 @@ import { CircleAlert, History, X } from "lucide-react";
 import type { RunRecord } from "../api";
 import { checkinDetail, checkinTone, retryText } from "../checkin";
 import { displayTime, type cloudProgress } from "../planState";
+import { animateUI } from "../motion";
 import { balanceText, runVerdict, skippedStep, stepText, uncertainStep, zeppDeviceStatus } from "../执行明细";
 import "./receipt.css";
 
@@ -139,6 +140,10 @@ export default function Receipt({ control, title, subtitle, children, onDetails 
   }, [control.dock]);
   useLayoutEffect(() => {
     if (!wide) panel.current?.scrollIntoView?.({ block: "nearest" });
+    animateUI(panel.current, [
+      { opacity: .45, transform: wide ? "translateX(8px)" : "translateY(-4px)" },
+      { opacity: 1, transform: "none" },
+    ], 200);
   }, [wide]);
 
   const content = <aside ref={panel} className="task-receipt" aria-label={title + "的执行回执"}>

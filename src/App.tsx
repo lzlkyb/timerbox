@@ -18,7 +18,7 @@ import { VIEWS, type NewCheckin, type View } from "./App/meta";
 import { useAccountsSection } from "./App/useAccountsSection";
 import { useAppData } from "./App/useAppData";
 import { useCloud } from "./App/useCloud";
-import { useEvents } from "./App/useEvents";
+import { useCloudFeedback, useEvents } from "./App/useEvents";
 import { useSiteActions } from "./App/useSiteActions";
 import { triggerMessage, useTaskActions } from "./App/useTaskActions";
 import { useTitlebarDrag } from "./App/useTitlebarDrag";
@@ -43,8 +43,11 @@ import "./styles/workspace.css";
 import { taskSaved } from "./TaskEditor/EditorYue";
 import { PageCompanion } from "./agent/pageCompanion";
 import "./agent/yue.css";
+import "./styles/motion.css";
+import { exitMotion, followSelection } from "./motion";
 
 export default function App() {
+  useEffect(followSelection, []);
   const { toast, notify: rawNotify } = useToast();
   // 失败提示同时告诉玥玥：让她做出关心的反应，而不是只弹一条提示
   const notify = useCallback<Notify>((msg, tone) => {
@@ -55,6 +58,7 @@ export default function App() {
   const data = useAppData(notify);
   const cloud = useCloud();
   useEvents(notify, data, cloud.reload);
+  useCloudFeedback(cloud);
   const lastDashboardError = useRef("");
   useEffect(() => {
     const previous = lastDashboardError.current;
@@ -130,6 +134,14 @@ export default function App() {
   const [agentSource, setAgentSource] = useState<"model" | "local">("local");
   const [agentModel, setAgentModel] = useState<string | undefined>(undefined);
   const [showAddTask, setShowAddTask] = useState(false);
+  function closeCreate() {
+    // 保存、放弃和 Esc 都从同一个入口收尾，授权及云端交接不依赖动画完成。
+    exitMotion(document.querySelector<HTMLElement>(".create-card"), () => {
+      setNewCheckin(null);
+      setTaskPreset(null);
+      setShowAddTask(false);
+    });
+  }
   const beforeCreate = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (showAddTask && !beforeCreate.current) beforeCreate.current = new Set(data.cfg.tasks.map(t => t.id));
@@ -187,7 +199,7 @@ export default function App() {
     setTemplates: data.setTemplates,
     newCheckin,
     setNewCheckin,
-    setShowAddTask,
+    setShowAddTask: open => open ? setShowAddTask(true) : closeCreate(),
     notify,
     loadAll: data.loadAll,
     refreshStatus: data.refreshStatus,
@@ -532,12 +544,7 @@ export default function App() {
               setTaskPreset(preset ?? null);
               setShowAddTask(true);
             }}
-            onCloseAddTask={() => {
-              // 关闭弹窗时一并丢掉选到一半的签到选项
-              setNewCheckin(null);
-              setTaskPreset(null);
-              setShowAddTask(false);
-            }}
+            onCloseAddTask={closeCreate}
             taskPreset={taskPreset}
             newCheckin={newCheckin}
             onNewCheckin={setNewCheckin}

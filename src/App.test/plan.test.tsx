@@ -1,6 +1,8 @@
 import { act } from "react";
-import { expect, it } from "vitest";
-import { answer, argsOf, backend, calls, checkin, click, cloudState, config, connection, host, input, mocks, mount, press, root, settle, setupAppTest, type, zepp } from "./harness";
+import { expect, it, vi } from "vitest";
+import { answer, argsOf, backend, calls, checkin, click, cloudState, config, connection, emit, host, input, mocks, mount, press, root, settle, setupAppTest, type, zepp } from "./harness";
+import * as motion from "../motion";
+import { getPet } from "../agent/petStore";
 import { useCloud, type CloudCtl } from "../App/useCloud";
 import { cloudProgress, snapshots } from "../planState";
 
@@ -318,4 +320,125 @@ it("收起时间轴保留下次执行，切换回放不会丢失收起状态", a
   expect(host.querySelector(".timeline-toggle")?.getAttribute("aria-expanded")).toBe("false");
   await press(host.querySelector(".timeline-toggle"), "展开时间轴");
   expect(host.querySelector('[data-compact="false"] .day-plot')).not.toBeNull();
+});
+
+it("连续折叠从正在显示的高度反向展开，减少动画时直接切换", async () => {
+  await mount();
+  const board = host.querySelector<HTMLElement>(".schedule-board")!;
+  const toggle = host.querySelector<HTMLButtonElement>(".timeline-toggle")!;
+  let midway = 0;
+  board.getBoundingClientRect = () => new DOMRect(0, 0, 800, midway || (toggle.ariaExpanded === "false" ? 66 : 187));
+  const cancel = vi.fn(() => { midway = 0; });
+  const animate = vi.fn(() => ({ cancel, finished: Promise.resolve() }) as unknown as Animation);
+  board.animate = animate;
+  await press(toggle, "收起时间轴");
+  expect(animate).toHaveBeenCalledWith([expect.objectContaining({ height: "187px" }), expect.objectContaining({ height: "66px" })], expect.anything());
+  midway = 114;
+  await press(toggle, "展开时间轴");
+  expect(cancel).toHaveBeenCalled();
+  expect(animate).toHaveBeenLastCalledWith([expect.objectContaining({ height: "114px" }), expect.objectContaining({ height: "187px" })], expect.anything());
+  document.documentElement.dataset.reduceMotion = "true";
+  try {
+    await press(toggle, "收起时间轴");
+    expect(animate).toHaveBeenCalledTimes(2);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  } finally { delete document.documentElement.dataset.reduceMotion; }
+});
+
+it("筛选不触发新增高亮，配置增删只过渡目标行并保留其他任务节点", async ({ onTestFinished }) => {
+  await mount();
+  const animate = vi.spyOn(motion, "animateUI");
+  onTestFinished(() => animate.mockRestore());
+  const search = input(".task-search input");
+  await type(search, "不存在");
+  await type(search, "");
+  const list = host.querySelector(".task-list");
+  expect(animate.mock.calls.some(([el]) => el === list)).toBe(true);
+  expect(animate.mock.calls.some(([el]) => el?.matches(".task-head"))).toBe(false);
+  const first = host.querySelector(".task");
+  backend.config = config({ tasks: [zepp, { ...zepp, id: "new" }] });
+  await emit("cloud-handoff", null);
+  const added = host.querySelector('[data-task-id="new"]')!;
+  expect(animate.mock.calls.some(([el, , duration]) => el === added.querySelector(".task-head") && duration === 800)).toBe(true);
+  backend.config = config({ tasks: [zepp] });
+  await emit("cloud-handoff", null);
+  expect(animate.mock.calls.some(([el, , duration]) => el?.matches('.task-exit[aria-hidden="true"]') && duration === 140)).toBe(true);
+  expect(host.querySelector(".task-exit")).toBeNull();
+  expect(host.querySelector(".task")).toBe(first);
+  expect(added.isConnected).toBe(false);
+});
+
+it("执行结束没有回执不报成功，真实回执区分成功与失败，时间更新保留节点", async () => {
+  await mount();
+  const task = host.querySelector<HTMLElement>(".task")!;
+  const clock = host.querySelector<HTMLElement>(".next-execution strong")!;
+  const animate = vi.fn(() => ({ finished: Promise.resolve() }) as unknown as Animation);
+  clock.animate = animate;
+  backend.status.running = { task_id: zepp.id, task_name: zepp.name, kind: "zepp-step" };
+  await emit("run-start", null);
+  expect(task.dataset.feedback).toBe("busy");
+  backend.status.running = null;
+  backend.status.next_run = "09:45（30分后）";
+  await emit("cloud-runs", null);
+  expect(task.dataset.feedback).toBeUndefined();
+  expect(clock.textContent).toBe("09:45");
+  expect(animate).toHaveBeenCalledTimes(1);
+  for (const success of [true, false]) {
+    backend.logs = [{ id: String(success), task_id: zepp.id, task_name: zepp.name, trigger: "定时", time: "2026-06-20 09:45:00",
+      success: +success, failed: +!success, results: [{ user: "138***1234", success, step: 200, cloud_step: success ? 200 : null,
+        message: success ? "成功" : "写入失败", device: "设备", elapsed_ms: 10, from_cache: false }] }];
+    await emit("cloud-runs", null);
+    expect(task.dataset.feedback).toBe(success ? "ok" : "warn");
+  }
+  expect(animate).toHaveBeenCalledTimes(1);
+});
+
+it("云端作业结束不代表成功，只有对应设备的新回执触发成功高亮", async () => {
+  backend.cloud = cloudState({ logged_in: true, account_email: email, device_id: 1 });
+  const job = { id: "job", task_local_id: zepp.id, device_id: 2, kind: zepp.kind, business_day: "2026-06-20",
+    trigger: "定时", status: "running", updated_at: 2, detail: "执行中" };
+  backend.cloudDashboard = { ...dashboard, jobs: [job] };
+  await mount();
+  const row = host.querySelector<HTMLElement>(".remote-task .task-head")!;
+  const animate = vi.fn(() => ({ finished: Promise.resolve() }) as unknown as Animation);
+  row.animate = animate;
+  const refresh = async (last_sync: number) => {
+    backend.cloud = cloudState({ ...backend.cloud, last_sync });
+    await emit("cloud-handoff", null);
+  };
+  backend.cloudDashboard = { ...dashboard, jobs: [{ ...job, status: "done", updated_at: 3 }] };
+  await refresh(1);
+  expect(row.textContent).toContain("已完成");
+  expect(animate).not.toHaveBeenCalled();
+  expect(getPet().flash?.clip).not.toBe("success");
+  const run = { id: "new", task_local_id: zepp.id, device_id: 2, trigger: "定时", outcome: "success", detail: "成功", created_at: 4 };
+  backend.cloudDashboard = { ...dashboard, runs: [run] };
+  await refresh(2);
+  expect(getPet().flash?.clip).toBe("success");
+  expect(animate).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ backgroundColor: "var(--ok-soft)" })]), expect.anything());
+  await refresh(3);
+  expect(animate).toHaveBeenCalledTimes(1);
+  expect(getPet().successCount).toBe(1);
+  backend.cloudDashboard = { ...dashboard, runs: [run, { ...run, device_id: 1, outcome: "failed", id: "wrong", created_at: 5 }] };
+  await refresh(4);
+  expect(getPet().flash?.clip).toBe("success");
+  backend.cloudDashboard = { ...dashboard, runs: [{ ...run, outcome: "failed", id: "failed", created_at: 6 }] };
+  await refresh(5);
+  expect(getPet().flash?.clip).toBe("concern");
+});
+
+it("回放切换保留摘要按钮焦点，前后过渡方向跟随所选记录", async () => {
+  backend.logs = ["08:00", "10:00"].map(time => ({ id: time, task_id: zepp.id, task_name: zepp.name,
+    trigger: "定时", time: "2026-06-20 " + time + ":00", success: 0, failed: 0, results: [] }));
+  await mount();
+  const summary = host.querySelector<HTMLElement>(".replay-summary")!;
+  const detail = summary.querySelector("button")!;
+  const animate = vi.fn(() => ({ finished: Promise.resolve() }) as unknown as Animation);
+  summary.animate = animate;
+  detail.focus();
+  for (const [label, x] of [["上一条", -6], ["下一条", 6]] as const) {
+    await press(host.querySelector('button[aria-label="' + label + '"]'), label);
+    expect(document.activeElement).toBe(detail);
+    expect(animate).toHaveBeenLastCalledWith([expect.objectContaining({ transform: "translateX(" + x + "px)" }), expect.anything()], expect.anything());
+  }
 });

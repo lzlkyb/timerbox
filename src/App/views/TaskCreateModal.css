@@ -16,6 +16,9 @@
 .create-card.is-binding { width: min(656px, 100%); }
 .create-form fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
 .create-form .hint { margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.55; }
+.create-block-reason svg { flex: none; }
+.create-block-reason button { text-align: left; text-decoration: underline dotted; text-underline-offset: 3px; }
+.create-block-reason button:hover { text-decoration-style: solid; }
 .create-form .hint.site-probe-error, .create-form .hint[role="alert"] { color: var(--danger); }
 .create-form .checkin-form, .create-accounts, .create-zepp, .create-time, .create-rules { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; min-width: 0; }
 .create-form .checkin-form { padding: 13px 0; }

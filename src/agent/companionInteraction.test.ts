@@ -3,6 +3,18 @@ import { socialReaction } from "./companionInteraction";
 import { initialPet, reducePet, visualOf } from "./petState";
 
 describe("玥玥互动反馈", () => {
+  it("快速重开聊天立即收起告别，短时间反复开关不再挥别", () => {
+    let pet = reducePet(initialPet(0), { type: "greet", greeting: "bye", now: 100 });
+    expect(visualOf(pet, 101).cue).toBe("bye");
+    pet = reducePet(pet, { type: "panel", open: true, now: 200 });
+    expect(visualOf(pet, 201).cue).toBeNull();
+    pet = reducePet(pet, { type: "panel", open: false, now: 300 });
+    pet = reducePet(pet, { type: "greet", greeting: "bye", now: 300 });
+    expect(pet.flash).toBeNull();
+    pet = reducePet(pet, { type: "greet", greeting: "bye", now: 12100 });
+    expect(visualOf(pet, 12101).cue).toBe("bye");
+  });
+
   it("只把独立的感谢和晚安短句识别为社交表达", () => {
     expect(socialReaction("谢谢你！")).toBe("thanks");
     expect(socialReaction("晚安玥玥")).toBe("night");
@@ -15,6 +27,18 @@ describe("玥玥互动反馈", () => {
     expect(second.successCount).toBe(2);
     expect(second.lastCelebratedAt).toBe(100);
     expect(second.flash).toBe(first.flash);
+  });
+
+  it("下一次执行接管上一次回执，重复失败不延长关切，未回执不庆祝", () => {
+    const failed = reducePet(initialPet(0), { type: "result", ok: false, now: 100 });
+    const repeated = reducePet(failed, { type: "result", ok: false, now: 500 });
+    expect(repeated.flash).toBe(failed.flash);
+    const retry = reducePet(repeated, { type: "enter", state: "executing", now: 600 });
+    expect(visualOf(retry, 601).state).toBe("executing");
+    const finished = reducePet(retry, { type: "leave", state: "executing", now: 700 });
+    expect(visualOf(finished, 701).state).toBe("idle");
+    const success = reducePet(finished, { type: "result", ok: true, now: 710 });
+    expect(visualOf(success, 711).state).toBe("success");
   });
 
   it("确认计划时展示指引动作，同时保留等确认业务状态", () => {

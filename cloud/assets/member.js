@@ -56,12 +56,17 @@
       const message = dialog.open ? $('dialog [role=alert]') : status;
       message.textContent = '';
       button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
       try {
         await fn();
       } catch (error) {
-        if (version === generation) message.textContent = error.message;
+        if (version === generation) {
+          message.textContent = error.message;
+          TB.enter(message);
+        }
       } finally {
         button.disabled = false;
+        button.removeAttribute('aria-busy');
       }
     };
     return button;
@@ -72,6 +77,7 @@
     $('#m-detail').replaceChildren(...children);
     $('dialog [role=alert]').textContent = '';
     if (!dialog.open) dialog.showModal();
+    else TB.enter($('#m-detail'));
   }
   $('dialog button').onclick = () => dialog.close();
   function done(message, hash) {
@@ -79,6 +85,7 @@
     if (hash && location.hash !== hash) location.hash = hash;
     else load();
     status.textContent = message;
+    TB.enter(status);
   }
 
   function purchaseLimit(s) {
@@ -555,6 +562,7 @@
       else a.removeAttribute('aria-current');
     }
     status.textContent = '';
+    refresh.setAttribute('aria-busy', 'true');
     content.replaceChildren(note('加载中…'));
     try {
       let nodes;
@@ -577,6 +585,11 @@
       if (version === generation) content.replaceChildren(...nodes);
     } catch (error) {
       if (version === generation) content.replaceChildren(el('p', 'm-error', error.message));
+    } finally {
+      if (version === generation) {
+        refresh.removeAttribute('aria-busy');
+        TB.enter(content);
+      }
     }
   }
   for (const [button, name] of [

@@ -1,4 +1,4 @@
-import BaseDialog from "./BaseDialog";
+import BaseDialog, { useDialogExit } from "./BaseDialog";
 
 interface Props {
   title: string;
@@ -18,18 +18,19 @@ export default function ConfirmDialog({
   onConfirm,
   children,
 }: Props) {
+  const { content, dismiss } = useDialogExit(onCancel);
   return (
     <BaseDialog
       className="location-dialog confirm-dialog"
       aria-label={title}
-      onDismiss={onCancel}
+      onDismiss={dismiss}
       blocked={busy}
     >
-      <div className="panel cloud-login-card">
+      <div className="panel cloud-login-card" ref={content}>
         <h2>{title}</h2>
         {children}
         <div className="cloud-access-actions">
-          <button className="btn btn-ghost" type="button" onClick={onCancel} disabled={busy}>
+          <button className="btn btn-ghost" type="button" onClick={dismiss} disabled={busy}>
             取消
           </button>
           <button className="btn btn-danger" type="button" onClick={onConfirm} disabled={busy}>

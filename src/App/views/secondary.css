@@ -1,6 +1,5 @@
 .secondary {
   --r-lg: 14px;
-  --t-fast: 140ms;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }

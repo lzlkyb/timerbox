@@ -14,9 +14,7 @@
   & .task-head{transition:background-color .22s var(--ease-out)}
   @media(prefers-reduced-motion:no-preference){
     & .shell-redesign:not(:has(#view-settings[data-reduced-motion=true])){
-      & .workspace>section:not([hidden]){animation-duration:.22s}
       & :is(.replay-summary,.footprints,.workspace-detail,.task[data-feedback=ok] .task-result strong){animation:valley-reveal .22s var(--ease-out)}
-      & :is(.btn,.sidebar-nav button,.replay-controls button,.replay-links button,.valley-enter):active:enabled{scale:.96}
     }
   }
   & .shell-redesign:has(#view-settings[data-reduced-motion=true]) :is(.task-head,.replay-track>div,.replay-controls button,.replay-links button,.valley-enter){transition:none}

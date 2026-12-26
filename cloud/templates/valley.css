@@ -33,9 +33,6 @@
 .tv-valley button:is(:hover, :active) {
   transform: none;
 }
-.tv-valley.tv-still button {
-  transition: none;
-}
 .tv-valley button:enabled:hover {
   background: var(--surface-1);
   box-shadow: 0 2px 9px #86501421;
@@ -211,11 +208,6 @@ html.dark .tv-sky {
 }
 .tv-valley button[data-act='yue']:focus-visible {
   outline-offset: -2px;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .tv-valley:not(.tv-still) .tv-track > div {
-    transition: width 0.22s var(--ease-out);
-  }
 }
 .tv-axis {
   position: relative;

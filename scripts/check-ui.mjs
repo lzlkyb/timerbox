@@ -186,9 +186,57 @@ try {
       await check("empty-logs", "#view-logs .empty strong");
       await nav("cloud");
       await check("offline", '#view-cloud input[type=email]');
+      // 静态截图会跳过退场与中间帧，单独检查真实动画、连续反向操作及 portal。
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.goto(url);
+      await el(".task-name").waitFor();
+      await button("今日计划").click();
+      await agenda.waitFor();
+      await page.evaluate(() => {
+        window.transitions = [];
+        const animate = Element.prototype.animate;
+        Element.prototype.animate = function (frames, options) {
+          const effect = animate.call(this, frames, options);
+          window.transitions.push([this.classList[0], frames[0]?.translate, options.duration]);
+          return effect;
+        };
+      });
+      const toggle = el(".timeline-toggle");
+      await toggle.evaluate(async button => {
+        for (let i = 0; i < 4; i++) {
+          button.click();
+          await new Promise(requestAnimationFrame);
+        }
+      });
+      await page.waitForFunction(() => !document.querySelector(".schedule-board").getAnimations().length);
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+      assert.ok(await page.evaluate(() => window.transitions.some(([name]) => name === "schedule-board")));
+      await openAgenda();
+      await agenda.and(el(":focus")).waitFor();
+      await button("新建任务").click();
+      await el(step).click();
+      await el(".create-advanced").click();
+      await press("Escape");
+      await el(".create-advanced:focus").waitFor();
+      await press("Escape");
+      await button("新建任务").and(el(":focus")).waitFor();
+      const transitions = await page.evaluate(() => window.transitions);
+      assert.ok(transitions.some(([name,, ms]) => name === "plan-drawer" && ms === 140));
+      assert.ok(transitions.some(([name,, ms]) => name === "ed-box" && ms === 140));
+      for (const x of ["12px 0", "-12px 0"]) assert.ok(transitions.some(([name, dx]) => name === "ed-body" && dx === x));
+      await nav("settings");
+      await el("#motion").evaluate(input => input.click());
+      await el(".settings-back").click();
+      await button("新建任务").click();
+      await el(step).click();
+      assert.equal(await el(".ed-box").evaluate(box => box.getAnimations({ subtree: true }).length), 0);
+      await press("Escape");
+      await button("新建任务").and(el(":focus")).waitFor();
+      await nav("settings");
+      await el("#motion").evaluate(input => input.click());
+      assert.deepEqual(errors, []);
       if (width === 1280) {
         // 静态截图无法发现走近动作截断关切，或换页时残留上一页的画布。
-        await page.emulateMedia({ reducedMotion: "no-preference" });
         await page.goto(url);
         await el(".task-name").waitFor();
         await nav("accounts");

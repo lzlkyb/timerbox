@@ -20,7 +20,9 @@ import {
   Monitor,
   Play,
 } from "lucide-react";
-import StepTarget from "./TaskEditor/StepTarget";
+import StepTarget, { stepTarget } from "./TaskEditor/StepTarget";
+import { useEditorMotion, type EditorField } from "./TaskEditor/editorMotion";
+import { exitMotion } from "./motion";
 import Times from "./TaskEditor/Times";
 import Preview, { useSchedule } from "./TaskEditor/Preview";
 import { taskSaved } from "./TaskEditor/EditorYue";
@@ -219,6 +221,7 @@ export default function TaskCard({
   }
   const [menu, setMenu] = useState(false);
   const [see, setSee] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
   function showSchedule(event: React.MouseEvent<HTMLButtonElement>) {
     const { left, top } = event.currentTarget.getBoundingClientRect();
     setAnchor({ left: left - 122, top: top - 124 });
@@ -246,7 +249,7 @@ export default function TaskCard({
   function dismissDrawer() {
     if (saving) return;
     if (dirty) setConfirmLeave(true);
-    else setOpen(false);
+    else exitMotion(boxRef.current, () => setOpen(false));
   }
   function patchDraft(patch: TaskPatch) {
     Object.keys(patch).forEach((key) => editedFields.current.add(key));
@@ -263,7 +266,13 @@ export default function TaskCard({
   async function saveDraft(closeAfterSave = false) {
     if (saving || !dirty || blocked) return;
     setConfirmLeave(false);
-    if (draftError) { setSaveError(draftError); return; }
+    if (draftError && invalidField) {
+      setSaveError(draftError);
+      setSee(false);
+      if (invalidField === "name" || invalidField === "step") setQuick(false);
+      requestFocus(invalidField);
+      return;
+    }
     setSaving(true);
     setSaveError(null);
     try {
@@ -276,7 +285,7 @@ export default function TaskCard({
       baselineTask.current = structuredClone(savedDraft);
       editedFields.current.clear();
       setSaved(true);
-      if (closeAfterSave) setOpen(false);
+      if (closeAfterSave) exitMotion(boxRef.current, () => setOpen(false));
     } catch {
       setSaveError("保存失败，修改仍然保留，请重试。");
       return;
@@ -303,7 +312,7 @@ export default function TaskCard({
     baselineTask.current = structuredClone(task);
     editedFields.current.clear();
     setConfirmLeave(false);
-    setOpen(false);
+    exitMotion(boxRef.current, () => setOpen(false));
   }
   const [intervalHours, setIntervalHours] = useState(4);
   /** 解除授权的两段式确认：解绑会连同浏览器里的登录会话一起删掉 */
@@ -313,6 +322,7 @@ export default function TaskCard({
   /** 上一次开关没成时后端给的原因。留在卡片上，不像 toast 那样一闪而过 */
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [locationAction, setLocationAction] = useState<LocationAction | null>(null);
+  const requestFocus = useEditorMotion(boxRef, !open || locationAction ? null : quick ? "quick" : see ? "preview" : "edit");
   /** 切换云端时套餐名额不足：展示当前占用与可选处理（管理名额 / 升级会员 / 继续本地执行） */
   const [quota, setQuota] = useState<CloudQuotaError | null>(null);
   const manual = task.kind === "manual-checkin" ? task : null;
@@ -543,11 +553,12 @@ export default function TaskCard({
   const schedule = parsedTimes ? { ...draft.schedule, times: parsedTimes.times } : draft.schedule;
   const timezone = snapshot?.task?.timezone || (task.kind === "daily-checkin" ? "Asia/Shanghai" : undefined);
   const settings = open && draft.kind === "zepp-step" ? stepSettingsOf({ ...draft }) : undefined;
-  const draftError = !draft.name.trim() ? "请填写任务名称"
-    : parsedTimes?.error ? "请检查执行时间格式"
-    : !schedule.times.length ? "请至少设置一个执行时间"
-    : !schedule.weekdays.length ? "请至少选择一天"
-    : settings && stepErrors(settings)[0];
+  const stepProblem = settings && stepErrors(settings)[0];
+  const [draftError, invalidField]: [string, EditorField] | [] = !draft.name.trim() ? ["请填写任务名称", "name"]
+    : parsedTimes?.error ? ["请检查执行时间格式", "time"]
+    : !schedule.times.length ? ["请至少设置一个执行时间", "time"]
+    : !schedule.weekdays.length ? ["请至少选择一天", "week"]
+    : stepProblem ? [stepProblem, "step"] : [];
   const changes: [string, string][] = [];
   if (open && dirty) {
     function diff(label: string, from: string, to: string) {
@@ -560,12 +571,13 @@ export default function TaskCard({
     diff("状态", task.enabled ? "启用" : "暂停", draft.enabled ? "启用" : "暂停");
     if (draft.kind === "zepp-step" && task.kind === "zepp-step") {
       diff("账号", zeppLabel, zeppAccountLabel(draft, accounts));
-      if (JSON.stringify(stepSettingsOf({ ...task })) !== JSON.stringify(settings))
-        changes.push(["步数设置", stepModeLabel(draft.step_mode) + " · 已调整"]);
+      if (settings && JSON.stringify(stepSettingsOf({ ...task })) !== JSON.stringify(settings))
+        changes.push(["步数设置", stepProblem || stepModeLabel(draft.step_mode) + " · " + stepTarget(settings)]);
     }
   }
   return (
-    <div className="task" data-task-id={task.id} data-feedback={inFlight ? "busy" : fresh ? tone : undefined}>
+    <div className="task" data-task-id={task.id} data-feedback={inFlight ? "busy" : fresh ? tone : undefined}
+      data-editor-saved={saved && !open && !dirty || undefined}>
       <div className="task-head">
         <div className="task-identity">
           {brand ? <SiteLogo brand={brand} /> : <span className={"task-tile tile-" + task.kind} aria-hidden="true"><Tile size={19} /></span>}
@@ -685,6 +697,7 @@ export default function TaskCard({
           }}
         >
           <div
+            ref={boxRef}
             className={"ed-box " + (quick ? "ed-quick" : "ed-full")}
             onMouseDown={(e) => {
               if (!(e.target as HTMLElement).closest(".ed-options")) setMenu(false);
@@ -698,6 +711,7 @@ export default function TaskCard({
                 ) : (
                   <input
                     className="drawer-name"
+                    aria-invalid={!draft.name.trim()}
                     value={draft.name}
                     aria-label="任务名称"
                     maxLength={100}
@@ -1054,6 +1068,7 @@ export default function TaskCard({
                   schedule={schedule}
                   taskId={draft.id}
                   step={settings}
+                  error={stepProblem}
                   changes={changes}
                   restore={() => setOpen(true)}
                 />
@@ -1088,6 +1103,7 @@ export default function TaskCard({
               ) : (
                 !quick && (
                   <small className={saved && !dirty ? "task-save-status is-saved" : "task-save-status"} role="status">
+                    {saved && !dirty && <CircleCheck size={15} aria-hidden="true" />}
                     {saving
                       ? "正在保存…"
                       : dirty && changes.length
@@ -1109,7 +1125,8 @@ export default function TaskCard({
                   {dirty ? "取消" : "关闭"}
                 </button>
               )}
-              <button className="btn btn-primary" disabled={saving || !dirty || blocked} onClick={() => void saveDraft(quick)}>
+              <button className="btn btn-primary" aria-busy={saving} disabled={saving || !dirty || blocked} onClick={() => void saveDraft(quick)}>
+                {saving && <span className="spinner" aria-hidden="true" />}
                 {saving ? "保存中…" : "保存修改"}
               </button>
             </footer>
@@ -1198,7 +1215,7 @@ function EditorSummary({
   return quick ? (
     <small className="ed-next">{label}</small>
   ) : (
-    <button className="ed-strip" onClick={toggle}>
+    <button className="ed-strip" aria-expanded={see} onClick={toggle}>
       {label}
       <span className="push" />
       {see ? "返回编辑" : "执行预览"}

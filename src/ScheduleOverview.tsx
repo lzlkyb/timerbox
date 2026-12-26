@@ -1,5 +1,5 @@
 import { usePageScene } from "./agent/pageCompanion";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { CalendarDays, ChevronRight, Clock3 } from "lucide-react";
 import type { AppConfig, LastRun, Status, TaskConfig } from "./api";
@@ -10,6 +10,7 @@ import PlanDrawer from "./TaskCard/PlanDrawer";
 import SiteLogo from "./brand/SiteLogo";
 import { siteBrand } from "./brand/sites";
 import { useNow } from "./useNow";
+import { animateUI } from "./motion";
 
 import "./styles/valley.css";
 
@@ -42,8 +43,10 @@ export default function ScheduleOverview({ active = true, sky = "auto", replay, 
   useEffect(() => {
     const plot = plotRef.current;
     if (!showBrandMarkers || !plot || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => setPlotWidth(plot.clientWidth));
-    setPlotWidth(plot.clientWidth);
+    // 折叠后宽度为 0，保留最后一次可见尺寸，避免展开首帧把所有标记堆成多排。
+    const measure = () => { if (plot.clientWidth) setPlotWidth(plot.clientWidth); };
+    const observer = new ResizeObserver(measure);
+    measure();
     observer.observe(plot);
     return () => observer.disconnect();
   }, [showBrandMarkers, reviewing]);
@@ -69,6 +72,15 @@ export default function ScheduleOverview({ active = true, sky = "auto", replay, 
   const localLabel = upcoming ? upcoming.label : status?.next_run;
   const parsed = splitNextRun(localLabel || "");
   const clock = parsed?.clock || displayTime(upcoming?.ts, now).slice(-5);
+  const clockRef = useRef<HTMLElement>(null);
+  const previousClock = useRef(clock);
+  useLayoutEffect(() => {
+    // 不插值出调度器没给过的时刻，读屏和画面始终展示同一个真实值。
+    if (active && !reviewing && clock !== previousClock.current) {
+      animateUI(clockRef.current, [{ opacity: .45, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], 320);
+    }
+    previousClock.current = clock;
+  }, [active, reviewing, clock]);
   const title = upcoming || rows.find(t => t.enabled && t.label && t.label === localLabel);
   const nextName = title?.name || localLabel || (status ? "暂无计划" : "正在读取计划…");
   const context = parsed?.context || displayTime(upcoming?.ts, now).slice(0, -5) || "今天";
@@ -112,7 +124,7 @@ export default function ScheduleOverview({ active = true, sky = "auto", replay, 
   return <section className={"schedule-board" + (showBrandMarkers ? " schedule-board-brands" : "")} aria-label="调度概览" data-period={sky === "auto" ? period : sky}>
     <Scenery />
     {replay ?? <>
-    <div className="next-execution"><span><Clock3 size={14} /> 下次执行</span><strong>{clock || "—"}</strong></div>
+    <div className="next-execution"><span><Clock3 size={14} /> 下次执行</span><strong ref={clockRef}>{clock || "—"}</strong></div>
     <div className="next-info">
       <b title={nextName}>{nextName}</b>
       <span>{title ? [title.source, clock ? context : localLabel].filter(Boolean).join(" · ") : "按计划自动运行"}</span>

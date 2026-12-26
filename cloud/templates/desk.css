@@ -321,8 +321,7 @@ button.identity:hover {
 .mark.ok {
   background: var(--ok-soft);
 }
-.segments + .box,
-.segments + .benefits {
+.segments + #results > .box:first-child {
   margin-top: 18px;
 }
 .benefits > div:last-child {
@@ -482,6 +481,9 @@ meter::-webkit-meter-optimum-value {
   color: var(--accent-ink);
   border-color: var(--accent-line);
 }
+#preview strong { display: inline-block; }
+#drawer .confirm-note { border-radius: var(--r-sm); }
+#progress { min-width: 0; }
 #preview {
   padding: 16px;
   margin-top: 22px;

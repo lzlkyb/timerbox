@@ -22,10 +22,10 @@ function emit() {
   listeners.forEach(listener => listener());
 }
 
-const executors = new Set<"agent" | "local">();
+const executors = new Set<"agent" | "local" | "sync">();
 let walkAfter = 0;
 let yawnPending = false;
-let offStorage: (() => void) | undefined;
+let offPreferences: (() => void) | undefined;
 let awayAt: number | null = null;
 let blurred = false;
 
@@ -33,9 +33,43 @@ export function panelHidden() {
   return document.hidden || document.documentElement.hasAttribute("data-panel-paused");
 }
 
+const reducedQuery = "(prefers-reduced-motion: reduce)";
+
+export function reducedMotion() {
+  return document.documentElement.dataset.reduceMotion === "true" ||
+    document.getElementById("view-settings")?.dataset.reducedMotion === "true" || !!window.matchMedia?.(reducedQuery).matches;
+}
+
 export function quietMotion(now = Date.now(), prefs = loadLocalPreferences()) {
-  return panelHidden() || prefs.companionMode === "quiet" || isDoNotDisturb(now, prefs) ||
-    !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || !!document.querySelector('#view-settings[data-reduced-motion="true"]');
+  return panelHidden() || prefs.companionMode === "quiet" || isDoNotDisturb(now, prefs) || reducedMotion();
+}
+
+// 舞台、会话和编辑预览共用一份监听，设置页还没挂载时也能读取应用偏好。
+function watchPreferences() {
+  const refresh = () => {
+    leavePet();
+    dispatch({ type: "activity", now: Date.now() });
+  };
+  let reduced = reducedMotion();
+  const changed = () => {
+    // 切换窗口也会重写根属性，不能因此重置离开时长和唤醒动作。
+    const next = reducedMotion();
+    if (next === reduced) return;
+    reduced = next;
+    refresh();
+  };
+  const media = window.matchMedia?.(reducedQuery);
+  media?.addEventListener("change", changed);
+  const observer = new MutationObserver(changed);
+  observer.observe(document.documentElement, { attributeFilter: ["data-reduce-motion"] });
+  const settings = document.getElementById("view-settings");
+  if (settings) observer.observe(settings, { attributeFilter: ["data-reduced-motion"] });
+  const offStorage = subscribeLocalAgentStorage(key => { if (key === LOCAL_PREFERENCES_KEY) refresh(); });
+  return () => {
+    offStorage();
+    observer.disconnect();
+    media?.removeEventListener("change", changed);
+  };
 }
 
 export function busySurface() {
@@ -84,7 +118,7 @@ function idleCue(now: number, prefs: LocalPreferences): PetIdleCue | null {
 export function dispatch(event: PetEvent) {
   const { now } = event;
   const prefs = loadLocalPreferences();
-  // 本地调度和对话确认可能同时执行，一方结束不能提前释放另一方的占位。
+  // 本地调度、同步和对话确认可能同时执行，一方结束不能提前释放另一方的占位。
   if ((event.type === "enter" || event.type === "leave") && event.state === "executing") {
     const owner = event.source ?? "agent";
     if (event.type === "enter") {
@@ -97,6 +131,10 @@ export function dispatch(event: PetEvent) {
   if (["enter", "panel", "result", "greet"].includes(event.type) || event.type === "reaction" && event.kind === "pat") leavePet();
   const previous = machine;
   machine = reducePet(machine, event, prefs.sleepMinutes * 60000);
+  // 保留正在执行的业务，静默期间结束的一次性反馈不在恢复时补播。
+  if ((machine.flash || machine.reaction) && quietMotion(now, prefs)) {
+    machine = { ...machine, flash: null, reaction: null };
+  }
   if (machine === previous) return;
   if (event.type === "activity" || event.type === "panel" || event.type === "leave" || event.type === "result") {
     machine = { ...machine, nextCueAt: machine.quietSince + between(15000, 29500) };
@@ -209,12 +247,7 @@ export function subscribe(listener: () => void): () => void {
     window.addEventListener("focus", visibilityChanged);
     document.addEventListener("visibilitychange", visibilityChanged);
     document.addEventListener("timerbox:panel-activity", visibilityChanged);
-    offStorage = subscribeLocalAgentStorage(key => {
-      if (key === LOCAL_PREFERENCES_KEY) {
-        leavePet();
-        dispatch({ type: "activity", now: Date.now() });
-      }
-    });
+    offPreferences = watchPreferences();
     schedule();
   }
   return () => {
@@ -224,7 +257,8 @@ export function subscribe(listener: () => void): () => void {
       window.removeEventListener("focus", visibilityChanged);
       document.removeEventListener("visibilitychange", visibilityChanged);
       document.removeEventListener("timerbox:panel-activity", visibilityChanged);
-      offStorage?.();
+      offPreferences?.();
+      offPreferences = undefined;
       leavePet();
       window.clearTimeout(timer);
       timer = undefined;
@@ -255,8 +289,10 @@ export function trackPetActivity() {
     const now = Date.now();
     const key = "timerbox.pet.welcome-day";
     const day = new Date(now).toDateString();
+    // 回放和页面关切只占用当前舞台，没有写入全局状态机，开场招呼也必须让位。
+    const stage = document.querySelector('.pet-stage [data-still="false"]')?.closest(".pet-stage");
     if (last || machine.flash || machine.reaction || machine.panelOpen || machine.holding.length ||
-        !document.querySelector('.pet-stage [data-still="false"]') || !canPlay(now, loadLocalPreferences())) return;
+        !stage || stage.matches('[data-state]:not([data-state="idle"])') || !canPlay(now, loadLocalPreferences())) return;
     try {
       if (localStorage.getItem(key) === day) return;
       dispatch({ type: "greet", greeting: "greet", now });

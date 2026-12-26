@@ -1,4 +1,5 @@
 #view-plan .timeline-toggle { width: 28px; height: 30px; margin-left: -6px; }
+#view-plan .timeline-toggle[aria-expanded=false] svg { rotate: 180deg; }
 #view-plan > h1.workspace-title { font-size: 20px; margin: 0 0 14px; }
 #view-plan .schedule-pet-anchor[data-first-use=true] > .pet-stage.is-anchored {
   top: 18px; right: 4%; z-index: 2;
@@ -19,3 +20,22 @@
 }
 #view-plan .task-filter button[data-filter=attention]::after { display: inline; }
 #view-plan .task-filter button[data-filter=attention]:not([data-count="0"])::after { color: var(--warn); font-weight: 650; }
+
+@media (prefers-reduced-motion:no-preference) {
+  #view-plan {
+    & .timeline-toggle svg { transition:rotate 180ms var(--ease-out); }
+    & .task-head { transition:background-color 120ms var(--ease-out); }
+    & .task[data-feedback=busy] .task-result strong { animation:valley-reveal 180ms var(--ease-out); }
+    & .task[data-feedback=ok] .task-result strong svg { animation:replay-pulse 200ms var(--ease-out); }
+    & .task[data-feedback=warn] .task-result strong,
+    & :is(.receipt-reason,.task-cloud-error,.location-feedback) { animation:valley-reveal 180ms var(--ease-out); }
+    & .task[data-feedback=ok] { --result-glow:var(--ok-soft); }
+    & .task[data-feedback=warn] { --result-glow:var(--warn-soft); }
+    & .task:is([data-feedback=ok],[data-feedback=warn]) .task-head {
+      background:transparent; animation:plan-result 800ms var(--ease-out);
+    }
+    & .task:is([data-feedback=ok],[data-feedback=warn]) .task-head:is(:hover,:focus-within) { background:var(--surface-2); }
+    & .task:is([data-feedback=ok],[data-feedback=warn]) .task-head:has(.task-result[aria-expanded=true]) { background:var(--stage); }
+  }
+}
+@keyframes plan-result { 0%,25% { background-color:var(--result-glow); } }

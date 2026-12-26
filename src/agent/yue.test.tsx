@@ -4,7 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import Yue from "./Yue";
 import PetStageLive from "./PetStageLive";
 import { saveLocalPreferences } from "./localPreferences";
-import { dispatch, resetPet, trackPetActivity } from "./petStore";
+import { dispatch, getPet, resetPet, trackPetActivity } from "./petStore";
+import { PageCompanion, usePageScene } from "./pageCompanion";
+import Preview from "../TaskEditor/Preview";
+import AgentPanel from "./AgentPanel";
+import CompanionSettings from "./CompanionSettings";
+import type { RuntimeLike } from "./types";
 import { PET_STATE_CLIP, PET_EXTRA_CLIP, PET_STATE_MIN_MS } from "../api/agent";
 import { PET_FLASH_MS } from "./petState";
 import { PET_VIDEOS } from "./petClips";
@@ -36,6 +41,8 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount());
+  document.documentElement.removeAttribute("data-reduce-motion");
+  vi.unstubAllGlobals();
   host.remove();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -43,6 +50,109 @@ afterEach(() => {
 });
 
 describe("Yue 状态视频", () => {
+  it("对话中确认云端任务只播报排队回执，不把受理当作执行成功", async () => {
+    const runtime: RuntimeLike = {
+      send: async () => ({ mode: "local", outcome: "awaiting_confirm", plan: {
+        id: "queue", tool: "cloud.trigger", risk: "external", goal: "云端执行", target: "签到", location: "云端",
+        changes: [], missing: [], issues: [], impact: "提交到云端队列", args: { taskId: "t1" },
+      } }),
+      confirm: async () => ({ mode: "local", outcome: "success", reply: "已提交到云端队列。" }),
+      cancel: vi.fn(), preview: vi.fn(),
+    };
+    await act(async () => root.render(<AgentPanel open page="plan" runtime={runtime} collapsed={false} accounts={[]}
+      onClose={vi.fn()} onOpenTask={vi.fn()} onOpenResult={vi.fn()} onOpenLogs={vi.fn()} onNotify={vi.fn()} />));
+    await act(async () => host.querySelector<HTMLButtonElement>(".agent-prompts button")!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>(".agent-plan-actions .btn-primary")!.click());
+    expect(host.querySelector<HTMLElement>(".yue-art")!.dataset.sheet).toBe("talk-loop");
+    expect(getPet().successCount).toBe(0);
+  });
+
+  it("编辑时间稳定后才指引，保存时立即让位，不重播也不报成功", () => {
+    const edit = (time: string, saving = false) => act(() => root.render(<Preview taskId="t1" siteId="manual"
+      kind="manual-checkin" phase={saving ? "executing" : "waitConfirm"} enabled cloud={false}
+      schedule={{ times: [time], weekdays: [], jitter_mins: 0 }} />));
+    const sheet = () => host.querySelector<HTMLElement>(".yue-art")!.dataset.sheet;
+    edit("08:00");
+    act(() => vi.advanceTimersByTime(1100));
+    expect(sheet()).toBe("wait-confirm");
+    edit("08:10");
+    act(() => vi.advanceTimersByTime(100));
+    edit("08:15");
+    act(() => vi.advanceTimersByTime(100));
+    expect(sheet()).toBe("wait-confirm");
+    act(() => vi.advanceTimersByTime(200));
+    act(() => vi.advanceTimersByTime(650));
+    expect(sheet()).toBe("point-guide");
+    edit("08:15", true);
+    expect(sheet()).toBe("working-loop");
+    edit("08:20");
+    act(() => vi.advanceTimersByTime(300));
+    act(() => vi.advanceTimersByTime(650));
+    expect(sheet()).toBe("wait-confirm");
+    expect(getPet().successCount).toBe(0);
+  });
+
+  it("同步抢占闲置，切页不丢失，结束不释放并发本机执行", () => {
+    function Scene({ syncing, view }: { syncing: boolean; view: string }) {
+      usePageScene(view === "cloud", "cloud", syncing ? "syncing" : "cloud");
+      return <PetStageLive view={view} onGreet={() => {}} onOpen={() => {}} />;
+    }
+    const render = (syncing: boolean, view: string) => act(() => root.render(<PageCompanion>
+      <Scene syncing={syncing} view={view} />
+    </PageCompanion>));
+    const sheet = () => host.querySelector<HTMLElement>(".yue-art")!.dataset.sheet;
+    dispatch({ type: "cue", cue: "sitDown", now: Date.now() });
+    render(true, "cloud");
+    expect(sheet()).toBe("working-loop");
+    const canvas = host.querySelector("canvas")!;
+    render(true, "logs");
+    expect(canvas.isConnected).toBe(false);
+    expect(host.querySelectorAll("canvas")).toHaveLength(1);
+    expect(sheet()).toBe("working-loop");
+    act(() => dispatch({ type: "enter", source: "local", state: "executing", now: Date.now() }));
+    render(false, "logs");
+    expect(sheet()).toBe("working-loop");
+    act(() => dispatch({ type: "leave", source: "local", state: "executing", now: Date.now() }));
+    expect(sheet()).toBe("idle-loop");
+    expect(getPet().successCount).toBe(0);
+  });
+
+  it("应用和系统减动效实时停播，恢复只展示仍在执行的业务", async () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    vi.stubGlobal("matchMedia", () => media);
+    const art = mountYue();
+    act(() => dispatch({ type: "cue", cue: "tilt", now: Date.now() }));
+    await act(async () => { document.documentElement.dataset.reduceMotion = "true"; });
+    expect(art.querySelector("video")).toBeNull();
+    expect(getPet().flash).toBeNull();
+    act(() => dispatch({ type: "enter", state: "executing", now: Date.now() }));
+    act(() => { media.matches = true; media.dispatchEvent(new Event("change")); });
+    await act(async () => { document.documentElement.dataset.reduceMotion = "false"; });
+    expect(art.querySelector("canvas")).toBeNull();
+    act(() => { media.matches = false; media.dispatchEvent(new Event("change")); });
+    expect(art.dataset.sheet).toBe("working-loop");
+  });
+
+  it("旧设置属性仍可停播，手动预览时仅保留一个画布，关闭后不补播", async () => {
+    HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+    HTMLDialogElement.prototype.close ??= function () { this.open = false; };
+    act(() => root.render(<div id="view-settings">
+      <Yue paused={false} /><CompanionSettings active />
+    </div>));
+    const settings = host.querySelector<HTMLElement>("#view-settings")!;
+    act(() => host.querySelector<HTMLButtonElement>(".companion-head button")!.click());
+    expect(host.querySelectorAll("canvas")).toHaveLength(1);
+    expect(host.querySelector(".motion-preview video")).toBeTruthy();
+    await act(async () => { settings.dataset.reducedMotion = "true"; });
+    expect(host.querySelector("video")).toBeNull();
+    act(() => host.querySelector<HTMLButtonElement>(".motion-screen button")!.click());
+    expect(host.querySelectorAll("canvas")).toHaveLength(1);
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="关闭预览"]')!.click());
+    expect(host.querySelector("video")).toBeNull();
+    await act(async () => { settings.dataset.reducedMotion = "false"; });
+    expect(host.querySelector(".yue-art video")).toBeTruthy();
+  });
+
   it.each([true, false])("待办在空闲八秒后播放提醒卡，仅在未打断时接续指引，打断=%s", interrupted => {
     saveLocalPreferences({ proactiveReminders: true });
     act(() => root.render(<PetStageLive view="plan" pending={["「签到」需要重新授权"]} onGreet={() => {}} onOpen={() => {}} />));
@@ -66,6 +176,46 @@ describe("Yue 状态视频", () => {
       off();
       expect(art.dataset.sheet).toBe(expected);
     }
+  });
+
+  it("启动问候不打断回放关切，也不消耗当天的欢迎机会", () => {
+    function Replay() {
+      usePageScene(true, "plan", "replayFailed");
+      return <PetStageLive view="plan" onGreet={() => {}} onOpen={() => {}} />;
+    }
+    act(() => root.render(<PageCompanion><Replay /></PageCompanion>));
+    const stop = trackPetActivity();
+    try {
+      act(() => vi.advanceTimersByTime(200));
+      act(() => vi.advanceTimersByTime(1800));
+      expect(host.querySelector<HTMLElement>(".yue-art")!.dataset.sheet).toBe("concerned");
+      expect(localStorage.getItem("timerbox.pet.welcome-day")).toBeNull();
+    } finally { stop(); }
+  });
+
+  it("聊天招手后倾听，思考和回复优先，关闭后舞台保持空闲", () => {
+    act(() => {
+      dispatch({ type: "greet", greeting: "greet", now: Date.now() });
+      dispatch({ type: "panel", open: true, now: Date.now() });
+      root.render(<Yue paused={false} portrait idlePose="listening" />);
+    });
+    const art = host.querySelector<HTMLElement>(".yue-art")!;
+    expect(art.dataset.sheet).toBe("greet-wave");
+    act(() => vi.advanceTimersByTime(PET_FLASH_MS.greet));
+    expect(art.dataset.sheet).toBe("listen");
+    expect(getPet().holding).toEqual([]);
+    act(() => dispatch({ type: "enter", state: "thinking", now: Date.now() }));
+    expect(art.dataset.sheet).toBe("think-read");
+    act(() => {
+      dispatch({ type: "leave", state: "thinking", now: Date.now() });
+      dispatch({ type: "enter", state: "speaking", now: Date.now() });
+    });
+    expect(art.dataset.sheet).toBe("talk-loop");
+    act(() => {
+      dispatch({ type: "leave", state: "speaking", now: Date.now() });
+      dispatch({ type: "panel", open: false, now: Date.now() });
+    });
+    expect(mountYue().dataset.sheet).toBe("idle-loop");
   });
 
   it("自主散步遇到输入框和键盘操作，等重新空闲后转身原路回家", () => {

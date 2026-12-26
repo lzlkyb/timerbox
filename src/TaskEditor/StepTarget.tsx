@@ -3,7 +3,7 @@ import NumberField from "../NumberField";
 import { formatRange, MAX_STEP_LIMIT, STEP_MODES, stepModeLabel, type StepMode, type StepSettings } from "../zeppPlan";
 import { stepModePatch } from "../TaskCard/ZeppFields";
 
-function stepTarget(s: StepSettings) {
+export function stepTarget(s: StepSettings) {
   switch (s.step_mode) {
     case "range":
       return formatRange(s.min_step, s.max_step);
@@ -25,8 +25,9 @@ export default function StepTarget({
   updateStep: (patch: Partial<StepSettings>) => void;
   custom: () => void;
 }) {
+  const inverted = currentStep.step_mode === "range" && currentStep.min_step > currentStep.max_step;
   return (
-    <div className="create-targets">
+    <div className={inverted ? "create-targets is-error" : "create-targets"}>
       <select
         aria-label="目标方式"
         value={currentStep.step_mode}

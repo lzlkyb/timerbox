@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { PET_VIDEO_SECONDS, type PetState } from "../api/agent";
 import type { PetCue } from "./petClipLogic";
-import { busySurface } from "./petStore";
+import { busySurface, dispatch } from "./petStore";
 
 // 回放只改变当前舞台。历史成功不能写进实时任务的情绪、连胜或提醒记录。
 const actions = {
@@ -29,6 +29,13 @@ export function PageCompanion({ children }: { children: ReactNode }) {
 /** 只由当前可见页面提供场景。键仅用于区分回执，不保存账号、表单或日志内容。 */
 export function usePageScene(active: boolean, page: Page, scene: Scene, key = "", reminder?: string) {
   const publish = useContext(Publish);
+  // 云端中心常驻，和设置页共用同一份同步状态。只由它持有执行占位，切页不提前结束。
+  const syncing = page === "cloud" && scene === "syncing";
+  useEffect(() => {
+    if (!syncing) return;
+    dispatch({ type: "enter", state: "executing", source: "sync", now: Date.now() });
+    return () => dispatch({ type: "leave", state: "executing", source: "sync", now: Date.now() });
+  }, [syncing]);
   useEffect(() => {
     if (!active) return;
     publish({ page, scene, key, reminder });
@@ -68,5 +75,5 @@ export function usePageAction(view: string, idle: boolean) {
   const active = idle && signal && (syncing || playing === signal);
   const action = active ? actions[signal.scene] : undefined;
   const onConcernEnded = action === "concern" ? () => play(current => current === signal ? null : current) : undefined;
-  return { action, issue, reviewing, reminder: signal?.reminder, key: signal?.key, onConcernEnded };
+  return { action, issue, reviewing, syncing, reminder: signal?.reminder, key: signal?.key, onConcernEnded };
 }

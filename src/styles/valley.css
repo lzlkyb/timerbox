@@ -28,12 +28,14 @@
   .plan-modes button, .replay-new { padding-inline:8px; }
 }
 @media (prefers-reduced-motion:no-preference) {
-  .shell-redesign:not(:has(#view-settings[data-reduced-motion=true])) {
-    & :is(.replay-empty,.replay-new,.day-plot,.next-execution,.next-info,.replay-controls) { animation:valley-reveal .22s var(--ease-out); }
-    & .replay-point[aria-pressed=true]>span { animation:replay-pulse .32s var(--ease-out); }
+  #view-plan {
+    & :is(.replay-empty,.day-plot,.next-execution,.next-info,.replay-controls,.replay-links) { animation:valley-reveal 180ms var(--ease-out); }
+    & .replay-new { animation:valley-reveal 180ms var(--ease-out), plan-notice 800ms var(--ease-out); }
+    & .replay-point[aria-pressed=true]>span { animation:replay-pulse 200ms var(--ease-out); }
   }
 }
 @keyframes replay-pulse { 0% { scale:.88; } 55% { scale:1.12; } }
+@keyframes plan-notice { from { box-shadow:0 0 0 4px var(--accent-soft); } }
 
 /* 同一座山谷：时段只影响光线与远山，回放沿用计划页的主题。 */
 #view-plan .schedule-board {
@@ -104,7 +106,9 @@
 .replay-controls button:disabled { opacity:.5; cursor:default; }
 .replay-controls button.replay-play { color:#4d2c0d; background:linear-gradient(#ffdb92,#ffb74e); border-color:#e4993c; }
 .replay-track { flex:1; margin:0 26px; height:3px; position:relative; background:color-mix(in srgb,var(--stage-track) 38%,transparent); }
-.replay-track>div { height:100%; background:var(--stage-elapsed); transition:width .22s var(--ease-out); }
+.replay-track>div { height:100%; background:var(--stage-elapsed); transition:width 180ms var(--ease-out); }
+.replay-track:active>div { transition:none; }
+#view-plan .day-plot-brands .day-slot-logos { transition-duration:120ms; }
 .replay-track input[type=range] { position:absolute; inset:-12px 0 auto; margin:0; width:100%; height:28px; opacity:0; cursor:ew-resize; }
 .replay-track:has(input:focus-visible) { outline:2px solid var(--valley-ink); outline-offset:6px; }
 .replay-controls .replay-point { position:absolute; top:50%; transform:translate(-50%,-50%); background:var(--surface-1); border-radius:11px; box-shadow:var(--workspace-shade); }

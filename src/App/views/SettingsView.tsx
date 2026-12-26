@@ -1,5 +1,6 @@
 import { usePageScene } from "../../agent/pageCompanion";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { observeMotion } from "../../motion";
 import { invoke } from "@tauri-apps/api/core";
 import { MODE_LABEL, THEME_MODES, type ThemeMode } from "../../theme";
 import "./secondary.css";
@@ -63,6 +64,7 @@ export default function SettingsView({
     try { return localStorage.getItem("timerbox.reducedMotion") === "true"; }
     catch { return false; }
   });
+  useLayoutEffect(() => observeMotion(reduced), [reduced]);
   const [notice, setNotice] = useState("");
   const [noticeText, setNoticeText] = useState("");
   usePageScene(active, "settings", cloud.syncing ? "syncing" : noticeText ? "changed" : "settings", category);

@@ -119,11 +119,14 @@ body:has(.rail) {
   margin: 12px 10px 8px;
 }
 .rail-nav {
+  position: relative;
   display: grid;
-  gap: 3px;
+  --gap: 3px;
+  --item-height: 41px;
+  gap: var(--gap);
 }
 .rail-nav a {
-  min-height: 41px;
+  min-height: var(--item-height);
   padding: 0 11px;
   font-weight: 500;
 }
@@ -133,7 +136,25 @@ body:has(.rail) {
 .dock a:hover {
   background: color-mix(in srgb, var(--surface-1) 55%, transparent);
 }
-.rail a[aria-current],
+.rail-nav:has([aria-current])::before,
+.dock:has([aria-current])::before {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  border-radius: 10px;
+  transition: transform var(--t-content) var(--ease-out);
+}
+.rail-nav::before {
+  inset: 0 0 auto;
+  height: var(--item-height);
+  transform: translateY(calc(var(--selected) * (100% + var(--gap))));
+}
+.rail a[aria-current] {
+  background: transparent;
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+.rail-nav::before,
 .rail-account,
 .admin-tabs a[aria-current] {
   color: var(--accent-ink);
@@ -383,8 +404,14 @@ html.fold {
     font-size: 12px;
     justify-content: center;
   }
-  .dock a[aria-current] {
+  .dock::before {
+    inset: 5px auto calc(5px + env(safe-area-inset-bottom)) 6px;
+    width: calc((100% - 12px) / 4);
+    transform: translateX(calc(var(--selected) * 100%));
     background: var(--accent-soft);
+  }
+  .dock a[aria-current] {
+    background: transparent;
     color: var(--accent-ink);
     font-weight: 600;
   }

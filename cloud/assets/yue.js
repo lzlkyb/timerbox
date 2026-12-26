@@ -1,7 +1,6 @@
 (() => {
   'use strict';
   // 与客户端 A 方案 (PR #2) 共用叠加 MP4。只解码前景角色，切换时保留上一帧直到新画布就绪。
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const size = 240;
   const scratch = document.createElement('canvas');
   scratch.width = size;
@@ -102,13 +101,7 @@
       visible = false;
       if (host) observer.observe(host);
     }
-    let still = reduced.matches || document.hidden || !visible;
-    try {
-      still ||= localStorage.getItem('tb.motion') === 'off';
-    } catch {
-      /* 沿用系统偏好 */
-    }
-    if (!host || still || !ctx) return stop(true);
+    if (!host || document.documentElement.hasAttribute('data-still') || !visible || !ctx) return stop(true);
     const clip = host.dataset.yue;
     if (video?.getAttribute('src') === clipUrl(clip)) return;
     stop(false);
@@ -121,8 +114,4 @@
     '" aria-hidden="true"><img src="/assets/yue.png" alt=""></span>';
   TB.syncYue = sync;
   document.addEventListener('close', sync, true);
-  document.addEventListener('visibilitychange', sync);
-  reduced.addEventListener('change', sync);
-  window.addEventListener('storage', sync);
-  window.addEventListener('tb:settings', sync);
 })();

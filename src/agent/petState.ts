@@ -31,9 +31,9 @@ export const PET_SLEEP_AFTER_MS = 300000;
 export type PetEvent =
   | { type: "reaction"; kind: PetReaction; now: number }
   /** 一个业务状态开始，例如开始解析用户的话 */
-  | { type: "enter"; state: PetState; source?: "local"; now: number }
+  | { type: "enter"; state: PetState; source?: "local" | "sync"; now: number }
   /** 对应的业务状态收到结束事件，例如模型返回了 */
-  | { type: "leave"; state: PetState; source?: "local"; now: number }
+  | { type: "leave"; state: PetState; source?: "local" | "sync"; now: number }
   /** 已核对的业务结果。成功动作只会由它触发，不会比结果更早出现 */
   | { type: "result"; ok: boolean; now: number }
   | { type: "greet"; greeting: PetGreeting; now: number }
@@ -59,6 +59,7 @@ export interface PetMachine {
   mood: "success" | "concern" | null;
   moodUntil: number;
   lastGreetAt: number | null;
+  lastByeAt: number | null;
   /** 正在播放的一次性动作 */
   flash: Flash | null;
   sleeping: boolean;
@@ -106,7 +107,7 @@ function atRest(m: PetMachine, now: number) {
 }
 
 export function initialPet(now: number): PetMachine {
-  return { reaction: null, lastReactionAt: null, lastCelebratedAt: null, successCount: 0, restPhase: "awake", mood: null, moodUntil: 0, lastGreetAt: null, holding: [], flash: null, sleeping: false, panelOpen: false, quietSince: now, nextCueAt: now + PET_CUE_GAP_MS[1], cuePending: false };
+  return { reaction: null, lastReactionAt: null, lastCelebratedAt: null, successCount: 0, restPhase: "awake", mood: null, moodUntil: 0, lastGreetAt: null, lastByeAt: null, holding: [], flash: null, sleeping: false, panelOpen: false, quietSince: now, nextCueAt: now + PET_CUE_GAP_MS[1], cuePending: false };
 }
 
 export function reducePet(m: PetMachine, event: PetEvent, sleepAfter = PET_SLEEP_AFTER_MS): PetMachine {
@@ -131,7 +132,9 @@ export function reducePet(m: PetMachine, event: PetEvent, sleepAfter = PET_SLEEP
       // 成功只能由已核对的结果触发，不能由点击或模型回复直接进入
       if (event.state === "success") return m;
       // 睡着时来了任何事都先醒来
-      const base = { ...m, nextCueAt: now + cueGapAt(now), flash: m.flash && rank(m.flash.clip) === CUE_RANK ? null : m.flash, reaction: null, restPhase: "awake" as const, sleeping: false, quietSince: now };
+      // 新一轮执行不能沿用上一轮的失败姿势或在结束后补播旧庆祝。持续的待处理事项仍由 holding 保留。
+      const interrupt = event.state === "executing" || (m.flash && rank(m.flash.clip) === CUE_RANK);
+      const base = { ...m, nextCueAt: now + cueGapAt(now), flash: interrupt ? null : m.flash, reaction: null, restPhase: "awake" as const, sleeping: false, quietSince: now };
       // 「需处理」由界面在出现待处理事项时进入，等用户决定才离开；结果带来的担心则是一次性的
       const min = event.state === "concern" ? undefined : PET_STATE_MIN_MS[event.state];
       if (min === undefined) return m.holding.includes(event.state) ? base : { ...base, holding: [...m.holding, event.state] };
@@ -162,8 +165,9 @@ export function reducePet(m: PetMachine, event: PetEvent, sleepAfter = PET_SLEEP
       const interruptible = playing === null || (rank(playing) === CUE_RANK
         && (event.greeting === "bye" ? playing !== "bye" : !isGreeting(playing)));
       if (!free || !interruptible || m.panelOpen) return m;
-      if (event.greeting === "greet" && m.lastGreetAt !== null && now - m.lastGreetAt < 12000) return m;
-      return { ...m, lastGreetAt: event.greeting === "greet" ? now : m.lastGreetAt, flash: { clip: event.greeting, until: now + PET_FLASH_MS[event.greeting] } };
+      const last = event.greeting === "greet" ? "lastGreetAt" : "lastByeAt";
+      if (m[last] !== null && now - m[last] < 12000) return m;
+      return { ...m, [last]: now, flash: { clip: event.greeting, until: now + PET_FLASH_MS[event.greeting] } };
     }
     case "cue": {
       if (event.cue === "guide") m = reducePet(m, { type: "interrupt", now });
@@ -178,8 +182,12 @@ export function reducePet(m: PetMachine, event: PetEvent, sleepAfter = PET_SLEEP
         // 睡着被打扰：伸个懒腰再回到刚才的事情上
         flash: m.sleeping ? { clip: "wake", until: now + PET_STATE_MIN_MS.wake! } : reducePet(m, { type: "interrupt", now }).flash,
       };
-    case "panel":
-      return { ...m, flash: event.open ? reducePet(m, { type: "interrupt", now }).flash : m.flash, reaction: null, restPhase: "awake", panelOpen: event.open, sleeping: false, quietSince: now, nextCueAt: now + cueGapAt(now), cuePending: false };
+    case "panel": {
+      // 再次打开会话时，上一轮告别不能跟进聊天头像。
+      const flash = event.open && m.flash?.clip === "bye" ? null
+        : event.open ? reducePet(m, { type: "interrupt", now }).flash : m.flash;
+      return { ...m, flash, reaction: null, restPhase: "awake", panelOpen: event.open, sleeping: false, quietSince: now, nextCueAt: now + cueGapAt(now), cuePending: false };
+    }
     case "tick": {
       const next = { ...m };
       if (next.reaction && now >= next.reaction.until) next.reaction = null;

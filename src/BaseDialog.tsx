@@ -1,4 +1,12 @@
 import { useLayoutEffect, useRef } from "react";
+import { exitMotion } from "./motion";
+
+// 仅用于确定会卸载的关闭动作。含未保存草稿、返回上一步的弹窗先自行判断。
+export function useDialogExit(close: () => void) {
+  const content = useRef<HTMLDivElement>(null);
+  const dismiss = () => exitMotion(content.current?.closest("dialog") ?? null, close);
+  return { content, dismiss };
+}
 
 interface Props extends Omit<React.DialogHTMLAttributes<HTMLDialogElement>, "onCancel"> {
   /** 按下 Escape / 点遮罩：`blocked` 为真时忽略 */

@@ -132,7 +132,7 @@
 .rn-fold-body { padding-top: 6px; }
 .update-progress { padding: 16px var(--pad); background: var(--surface-2); overflow: hidden; }
 .update-track { background: var(--surface-3); overflow: hidden; border-radius: var(--r-pill); }
-.update-bar { height: 7px; background: var(--accent); border-radius: var(--r-pill); transition: width .2s ease; }
+.update-bar { height: 7px; background: var(--accent); border-radius: var(--r-pill); transform-origin: left; transition: transform var(--t-content) var(--ease-out); }
 .update-bar.indeterminate { width: 40%; animation: update-slide 1.2s ease-in-out infinite; }
 @keyframes update-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) {

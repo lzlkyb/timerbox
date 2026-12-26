@@ -59,7 +59,7 @@ export default function UpdateProgress({ state, percent, speed, sourceIndex }: P
       <div className="update-track">
         <div
           className={`update-bar ${percent === null ? "indeterminate" : ""}`}
-          style={percent === null ? undefined : { width: `${percent}%` }}
+          style={percent === null ? undefined : { transform: `scaleX(${percent / 100})` }}
           role="progressbar"
           aria-label={verifying ? "正在校验安装包" : "下载进度"}
           aria-valuemin={0}

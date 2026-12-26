@@ -102,9 +102,9 @@
 .ed-scenery>span {display:block;max-width:56%;line-height:1.4;overflow-wrap:anywhere}
 .ed-pet .yue-art{position:absolute;inset:0;width:100%;height:100%}
 .ed-scenery small,.ed-scenery>span {color:inherit;font-size:13px}
-.ed-scenery strong {display:block;letter-spacing:-1.3px;line-height:1.35;font-size:36px;animation:ed-open .22s var(--ease-out)}
+.ed-scenery strong {display:block;letter-spacing:-1.3px;line-height:1.35;font-size:36px;animation:ed-value .32s var(--ease-out)}
 .ed-axis {position:absolute;left:22px;right:22px;bottom:34px;height:1px;background:currentColor}
-.ed-axis i,.ed-axis>div{position:absolute;transform:translateX(-50%);transition:left .28s var(--ease-out)}
+.ed-axis i,.ed-axis>div{position:absolute;transform:translateX(-50%);transition:left var(--t-content) var(--ease-out)}
 .ed-axis i{font-size:11px;top:7px;font-style:normal}
 .ed-axis i:before,.ed-axis>div:after {content:'';position:absolute;left:50%;height:5px;width:1px;background:currentColor;top:-7px}
 .ed-axis>div{bottom:9px;display:flex;filter:drop-shadow(0 2px 3px #67330018)}
@@ -209,3 +209,26 @@
 .ed-dialog .ed-menu{width:164px}
 .ed-dialog .ed-menu button{font-size:14px}
 .ed-dialog .ed-body{font-size:14px}
+
+@keyframes ed-value {from{opacity:.55;translate:0 3px}}
+@keyframes ed-confirm {from{background-color:var(--ok-soft)}}
+.ed-box :is(.ed-link,.ed-add,.time-chip-x,.ed-strip,.create-link,.week-pill,.week-preset,.step-preset,.ed-location button,.ed-tabs button,.account-pick){
+  transition:color var(--t-fast),background-color var(--t-fast),border-color var(--t-fast),scale var(--t-press) var(--ease-out);
+}
+.ed-box :is(.ed-link,.ed-add,.time-chip-x,.ed-strip,.create-link,.week-pill,.week-preset,.step-preset,.ed-location button,.ed-tabs button):enabled:active{scale:.97}
+.ed-box :is(.ed-strip svg:last-child,.step-group-head svg),.ed-dialog summary:after{transition:transform var(--t-content) var(--ease-out)}
+.ed-box .ed-strip[aria-expanded=true] svg:last-child{transform:rotate(180deg)}
+.ed-box :is(.ed-times,.create-time textarea,.step-group-body,.step-errors,.ed-warn,.create-block-reason,.create-targets>.number-field,.create-targets>.create-link){animation:ed-value var(--t-content) var(--ease-out)}
+.ed-box :is(.create-targets.is-error input,.drawer-name[aria-invalid=true],:user-invalid){border-color:var(--danger)}
+.ed-box footer .spinner{flex:none}
+.ed-box footer .task-save-status.is-saved {color:var(--ok);animation:ed-value var(--t-content) var(--ease-out)}
+.ed-box footer:has(.task-save-status.is-saved),.task[data-editor-saved]>.task-head{animation:ed-confirm .7s var(--ease-out)}
+@supports (interpolate-size:allow-keywords) {
+  .ed-dialog .ed-body details::details-content {
+    interpolate-size:allow-keywords;
+    block-size:0;
+    overflow:clip;
+    transition:block-size var(--t-content) var(--ease-out),content-visibility var(--t-content) allow-discrete;
+  }
+  .ed-dialog .ed-body details[open]::details-content{block-size:auto}
+}

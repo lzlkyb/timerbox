@@ -9,6 +9,7 @@
 
   function navigate() {
     const active = pages.find((el) => '#' + el.dataset.page === location.hash) || pages[0];
+    if (active.hidden) TB.enter(active);
     pages.forEach((el) => {
       el.hidden = el !== active;
     });
@@ -43,6 +44,7 @@
     function selectChannel() {
       pane.querySelectorAll('[data-editor]').forEach((el) => {
         el.hidden = el.dataset.editor !== kind.value;
+        if (pane.open && !el.hidden) TB.enter(el);
       });
       pane.querySelectorAll('[data-actions]').forEach((el) => {
         el.hidden = el.dataset.actions !== kind.value;

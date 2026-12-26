@@ -6,7 +6,7 @@ import { planToday, formatRange, parseHhmm24 } from "../zeppPlan";
 import { Logo } from "./Catalog";
 
 import type { Schedule, TaskKind, StepSettings } from "../api";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { previewSchedule } from "../timeEditor";
 export function useSchedule(schedule: Schedule, enabled: boolean, cloud: boolean, timezone?: string) {
   const [time, setTime] = useState(() => new Date());
@@ -50,6 +50,22 @@ interface Props {
   error?: string;
   children?: React.ReactNode;
 }
+
+// 编辑已有任务时只响应实际时间变化。复用新建页的思考、一次指引和业务抢占规则。
+function PreviewYue({ taskId, schedule, enabled, phase }: Pick<Props, "taskId" | "schedule" | "enabled" | "phase">) {
+  const times = schedule.times.join(",");
+  const previous = useRef({ taskId, times });
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    const changed = previous.current.taskId === taskId && previous.current.times !== times;
+    previous.current = { taskId, times };
+    if (!taskId || !changed || !times || !enabled || phase !== "waitConfirm") return;
+    const timer = window.setTimeout(() => setSettled(true), 180);
+    return () => { window.clearTimeout(timer); setSettled(false); };
+  }, [taskId, times, enabled, phase]);
+  return <EditorYue phase={settled && phase === "waitConfirm" ? "ready" : phase} />;
+}
+
 export default function Preview(d: Props) {
   const { changes = [], restore, plans = [], error } = d;
   const { next, now } = useSchedule(d.schedule, d.enabled, d.cloud, d.timezone);
@@ -95,7 +111,7 @@ export default function Preview(d: Props) {
       <div className="ed-scenery" data-period={period}>
         <Scenery />
         <div className="ed-pet">
-          <EditorYue phase={d.phase} />
+          <PreviewYue taskId={d.taskId} schedule={d.schedule} enabled={d.enabled} phase={d.phase} />
         </div>
         <small>
           <CalendarClock size={15} />

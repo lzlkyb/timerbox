@@ -1,6 +1,6 @@
 import { usePageScene } from "../../agent/pageCompanion";
 import { X } from "lucide-react";
-import BaseDialog from "../../BaseDialog";
+import BaseDialog, { useDialogExit } from "../../BaseDialog";
 import type { CloudCtl } from "../useCloud";
 import MembershipPart from "./MembershipPart";
 import type { MembershipTab, RenewalQuote } from "./membershipModel";
@@ -37,6 +37,7 @@ export default function MembershipUpgradeDialog({
   onOpenLogs,
 }: Props) {
   usePageScene(active && inline, "membership", "membership");
+  const { content: header, dismiss } = useDialogExit(onClose);
   const accountEmail = cloud.dashboard?.email ?? cloud.cloud?.account_email ?? "";
   const content = (
     <MembershipPart
@@ -61,9 +62,9 @@ export default function MembershipUpgradeDialog({
     <BaseDialog
       className="location-dialog membership-upgrade-dialog"
       aria-label="会员中心"
-      onDismiss={onClose}
+      onDismiss={dismiss}
     >
-      <div className="membership-upgrade-head">
+      <div className="membership-upgrade-head" ref={header}>
         <div>
           <h2>会员中心</h2>
           <p>
@@ -72,7 +73,7 @@ export default function MembershipUpgradeDialog({
               : "预付到期不自动扣款，权益由服务端判定。"}
           </p>
         </div>
-        <button className="icon-btn" type="button" aria-label="关闭会员中心" onClick={onClose}>
+        <button className="icon-btn" type="button" aria-label="关闭会员中心" onClick={dismiss}>
           <X size={18} aria-hidden="true" />
         </button>
       </div>

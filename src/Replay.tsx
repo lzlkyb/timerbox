@@ -8,6 +8,7 @@ import { runState } from "./activity";
 import { checkinDetail } from "./checkin";
 import { runVerdict } from "./执行明细";
 import { whileVisible } from "./panelActivity";
+import { animateUI, motionAllowed } from "./motion";
 
 interface Props {
   events: RunRecord[];
@@ -28,13 +29,13 @@ export function replayName(run: RunRecord) {
   return account && !name.includes(account) ? name + " · " + account : name;
 }
 
-function Gain({ text }: { text: string }) {
+function Gain({ text, active }: { text: string; active: boolean }) {
   const ref = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;
     const match = /^[+]([0-9,]+)( .+)$/.exec(text);
-    if (!el || !match || !window.matchMedia?.("(prefers-reduced-motion: no-preference)").matches ||
-      document.querySelector('#view-settings[data-reduced-motion="true"]')) return;
+    if (!el) return;
+    if (!active || !match || !motionAllowed()) { el.textContent = text; return; }
     const amount = Number(match[1].replace(/,/g, ""));
     if (!Number.isSafeInteger(amount) || amount < 2) return;
     // 动画只改变视觉数字，读屏始终读最终回执，避免播报中间值。
@@ -42,13 +43,14 @@ function Gain({ text }: { text: string }) {
     const start = performance.now();
     let frame: number;
     const tick = (now: number) => {
+      if (!motionAllowed()) { el.textContent = text; return; }
       const progress = Math.min(1, Math.max(0, (now - start) / 360));
-      el.textContent = "+" + format.format(Math.round(amount * (1 - (1 - progress) ** 3))) + match[2];
+      el.textContent = progress === 1 ? text : "+" + format.format(Math.round(amount * (1 - (1 - progress) ** 3))) + match[2];
       if (progress < 1) frame = requestAnimationFrame(tick);
     };
     tick(start);
     return () => cancelAnimationFrame(frame);
-  }, [text]);
+  }, [text, active]);
   return <strong ref={ref} aria-label={text}>{text}</strong>;
 }
 
@@ -73,6 +75,15 @@ function Playback({ events: recent, receipts, taskFor, active, back, onLocate, o
   const events = pinned ? [pinned, ...recent.slice(1)] : recent;
   const i = pinned ? 0 : index < 0 ? last : index;
   const run = events[i];
+  const summaryRef = useRef<HTMLDivElement>(null);
+  const previous = useRef(run);
+  useLayoutEffect(() => {
+    if (active && previous.current.id !== run.id) {
+      const x = run.time < previous.current.time ? -6 : 6;
+      animateUI(summaryRef.current, [{ transform: "translateX(" + x + "px)", opacity: .55 }, { transform: "none", opacity: 1 }]);
+    }
+    previous.current = run;
+  }, [active, run]);
   const task = taskFor(run.task_id);
   const next = events[i + 1]?.id;
   useEffect(() => {
@@ -101,7 +112,7 @@ function Playback({ events: recent, receipts, taskFor, active, back, onLocate, o
     : parts.filter(part => part !== gain && part !== status).join(" · ");
   const position = (n: number) => (last ? n / last * 100 : 50) + "%";
   return <>
-    <div className="replay-summary" key={run.id} aria-live="polite">
+    <div className="replay-summary" ref={summaryRef} aria-live="polite">
       <div className="replay-caption"><History size={14} />执行回放 {i + 1} / {events.length}
         <span>{run.trigger === "云端" ? "云端" : "本地"} · {run.time.slice(5, 16)}</span>
         <button onClick={() => { play(false); onViewLog(run.id); }}>本次明细<ChevronRight size={13} /></button>
@@ -109,7 +120,7 @@ function Playback({ events: recent, receipts, taskFor, active, back, onLocate, o
       </div>
       <b title={replayName(run)}>{replayName(run)}</b>
       <div className="replay-value" title={summary}>
-        {gain ? <Gain text={gain.replace(/^(获得 |本次净增 )/, "+")} /> : <strong className={failed || pending ? "warn" : ""}>{status}</strong>}
+        {gain ? <Gain key={run.id} active={active} text={gain.replace(/^(获得 |本次净增 )/, "+")} /> : <strong className={failed || pending ? "warn" : ""}>{status}</strong>}
         {detail && <span title={detail}>{detail}</span>}
       </div>
     </div>

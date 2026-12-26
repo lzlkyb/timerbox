@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { type PetState } from "../api/agent";
+import { animateUI } from "../motion";
 import { clipFor, PET_VIDEOS, type PetCue } from "./petClips";
 import PetVideo from "./PetVideo";
 import { StrideContext, usePetRoam } from "./petRoam";
@@ -52,7 +53,7 @@ export type PetStageProps = {
 };
 
 /**
- * 首页角色舞台。舞台和人物容器的位置固定，状态视频在 `.pet-body-frame` 内双缓冲交叉淡化；
+ * 首页角色舞台。舞台和人物容器的位置固定，状态视频在 `.pet-body-frame` 内单画布换帧；
  * 呼吸已在素材帧内，外层不再整身浮动；换动作不会移动舞台。
  *
  * 位置两种来源：计划页默认走 `.schedule-pet-anchor` 的卡内插槽（is-anchored），
@@ -90,7 +91,7 @@ export default function PetStage({
     // 切页只淡入，不沿两页落点连线穿过表单，也不改变漫步用的 transform。
     const stage = stageRef.current;
     if (!stage || view === "plan" || stage.querySelector('[data-still="true"]')) return;
-    const fade = stage.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" });
+    const fade = animateUI(stage, [{ opacity: 0 }, { opacity: 1 }]);
     return () => fade?.cancel();
   }, [view]);
 

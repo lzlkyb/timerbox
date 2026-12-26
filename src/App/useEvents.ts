@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type BindComplete } from "../api";
 import { taskSaved } from "../TaskEditor/EditorYue";
@@ -9,6 +9,33 @@ import { dispatch as petEvent } from "../agent/petStore";
 import type { LiveResult } from "./meta";
 import type { AppData } from "./useAppData";
 import type { Notify } from "./useToast";
+import { cloudProgress, cloudVerdict, snapshots } from "../planState";
+import type { CloudCtl } from "./useCloud";
+
+/** cloud-runs 也会由开机补拉触发，且没有结果载荷。只比较同一会话中相邻的已校验快照。 */
+export function useCloudFeedback({ dashboard, dashboardError }: CloudCtl) {
+  const previous = useRef<typeof dashboard>(null);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = dashboardError ? null : dashboard;
+    if (!dashboard || dashboardError || !before || before.email !== dashboard.email) return;
+    const prior = snapshots(before);
+    let result: boolean | null = null;
+    for (const [key, item] of snapshots(dashboard)) {
+      const old = prior.get(key);
+      const { run, task } = item;
+      if (!run || task?.executor !== "cloud" || old?.task?.executor !== "cloud" || run.acked_at) continue;
+      if (old.run && (run.created_at < old.run.created_at || (old.run.id === run.id && old.run.outcome === run.outcome))) continue;
+      const progress = cloudProgress(item);
+      if (progress.busy || progress.at !== run.created_at) continue;
+      const ok = cloudVerdict(run);
+      if (ok === null) continue;
+      result = ok;
+      if (!ok) break;
+    }
+    if (result !== null) petEvent({ type: "result", ok: result, now: Date.now() });
+  }, [dashboard, dashboardError]);
+}
 
 /**
  * 后端事件的订阅：运行开始/结束、绑定完成、云端代跑结果、设备被吊销。

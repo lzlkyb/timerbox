@@ -1,11 +1,9 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { PET_EXTRA_CLIP, PET_STATE_CLIP, type PetState } from '../api/agent';
-import { usePetVisual } from './petStore';
+import { quietMotion, usePetVisual } from './petStore';
 import { StrideContext } from './petRoam';
 import { PET_VIDEOS } from './petClips';
 import PetVideo from './PetVideo';
-import { loadLocalPreferences, subscribeLocalAgentStorage } from './localPreferences';
-import { isDoNotDisturb } from './companionReminders';
 
 let introduced = false;
 
@@ -26,25 +24,13 @@ function sheetFor(act: string): { sheet: string; loop: boolean } {
 
 // 只让前景角色排下一次动作。时间轴只更新这个小组件，文字回答不驱动口型。
 // 眨眼已烘焙进视频，旧的眼睛叠层（blink/look）在视频模式下停用。
-export default function Yue({ paused, portrait = false, social, onConcernEnded }: {
-  paused: boolean; portrait?: boolean; social?: string; onConcernEnded?: () => void;
+export default function Yue({ paused, portrait = false, social, idlePose = 'idle', onConcernEnded }: {
+  paused: boolean; portrait?: boolean; social?: string; idlePose?: 'idle' | 'listening'; onConcernEnded?: () => void;
 }) {
   const { state, cue, reaction } = usePetVisual();
   const root = useRef<HTMLSpanElement>(null);
-  const [prefs, setPrefs] = useState(loadLocalPreferences);
   const [hidden, setHidden] = useState(isHidden);
-  const [reduced, setReduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
   const [hint, setHint] = useState(false);
-  const [limited, setLimited] = useState(false);
-  useEffect(() => {
-    const settings = document.querySelector('#view-settings');
-    if (!settings) return;
-    const update = () => setLimited(settings.getAttribute('data-reduced-motion') === 'true');
-    update();
-    const observer = new MutationObserver(update);
-    observer.observe(settings, { attributes: true, attributeFilter: ['data-reduced-motion'] });
-    return () => observer.disconnect();
-  }, []);
   // 小窗口会折叠任务预览或隐藏停靠区，页面本身仍可见。
   const [offscreen, setOffscreen] = useState(false);
   useEffect(() => {
@@ -53,16 +39,13 @@ export default function Yue({ paused, portrait = false, social, onConcernEnded }
     observer.observe(root.current);
     return () => observer.disconnect();
   }, []);
-  const still = offscreen || limited || paused || hidden || reduced || prefs.companionMode === 'quiet' || isDoNotDisturb(Date.now(), prefs);
+  const still = offscreen || paused || hidden || quietMotion();
   useEffect(() => {
-    const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    const refresh = () => { setHidden(isHidden()); setReduced(media?.matches ?? false); };
+    const refresh = () => setHidden(isHidden());
     document.addEventListener('visibilitychange', refresh);
     document.addEventListener('timerbox:motion-preview', refresh);
     document.addEventListener('timerbox:panel-activity', refresh);
-    media?.addEventListener('change', refresh);
-    const unsubscribe = subscribeLocalAgentStorage(() => setPrefs(loadLocalPreferences()));
-    return () => { document.removeEventListener('timerbox:motion-preview', refresh); document.removeEventListener('timerbox:panel-activity', refresh); document.removeEventListener('visibilitychange', refresh); media?.removeEventListener('change', refresh); unsubscribe(); };
+    return () => { document.removeEventListener('timerbox:motion-preview', refresh); document.removeEventListener('timerbox:panel-activity', refresh); document.removeEventListener('visibilitychange', refresh); };
   }, []);
 
   const stride = useContext(StrideContext);
@@ -71,7 +54,7 @@ export default function Yue({ paused, portrait = false, social, onConcernEnded }
   useEffect(() => { if (!fallingAsleep) setRest(false); }, [fallingAsleep]);
   const action = cue === 'walk' ? (portrait ? null : stride ?? cue) : cue;
   const response = reaction === 'pat' || reaction === 'tilt' || (portrait && (reaction === 'night' || reaction === 'thanks')) ? reaction : null;
-  const act = (!portrait && stride) || social || response || action || (fallingAsleep && rest ? 'rest' : state);
+  const act = (!portrait && stride) || social || response || action || (fallingAsleep && rest ? 'rest' : state === 'idle' ? idlePose : state);
   const hoverable = !still && !portrait && act === 'idle';
 
   useEffect(() => {

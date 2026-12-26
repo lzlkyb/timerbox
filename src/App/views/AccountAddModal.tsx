@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, CalendarCheck, KeyRound, X } from "lucide-react";
 import { useModalFocus } from "../../useModalFocus";
+import { exitMotion } from "../../motion";
 import type { DailySite } from "../../api";
 import { ackZeppSteps, ZeppSteps, type ZeppChecks } from "../../ZeppSteps";
 import SiteLogo from "../../brand/SiteLogo";
@@ -53,7 +54,8 @@ export default function AccountAddModal({
   }, []);
 
   // ESC 关闭（保存中不可关）、Tab 圈在弹窗内、关闭后焦点还给触发按钮
-  useModalFocus(cardRef, onClose, busy, true);
+  const dismiss = () => exitMotion(cardRef.current, onClose);
+  useModalFocus(cardRef, dismiss, busy, true);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -69,7 +71,7 @@ export default function AccountAddModal({
   }
 
   return (
-    <div className="modal-overlay" onClick={() => !busy && onClose()}>
+    <div className="modal-overlay" onClick={() => !busy && dismiss()}>
       <div
         className="modal-card modal-card-sm account-add-dialog"
         ref={cardRef}
@@ -82,7 +84,7 @@ export default function AccountAddModal({
         <div className="modal-head">
           <h2 id="account-add-title">{step === "choose" ? "添加账号" : "添加 Zepp Life 账号"}</h2>
           {!busy && (
-            <button type="button" className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
+            <button type="button" className="icon-btn" onClick={dismiss} title="关闭" aria-label="关闭">
               <X size={18} aria-hidden="true" />
             </button>
           )}
@@ -138,7 +140,7 @@ export default function AccountAddModal({
             <p className="account-add-hint">同步到支付宝也需在「我的 → 第三方接入」中绑定。</p>
           </div>
           <div className="modal-actions">
-            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
+            <button type="button" className="btn btn-ghost" onClick={dismiss} disabled={busy}>
               取消
             </button>
             <button type="submit" className="btn btn-primary" disabled={busy}>

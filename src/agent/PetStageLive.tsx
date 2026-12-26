@@ -75,17 +75,17 @@ export default function PetStageLive({ view, paused = false, floating = false, p
   const spots = usePetSpots();
   const spot = savedPetSpot(spots, view);
   let status = petStatus(visual, view);
-  if (visual.state === "idle" && !visual.cue) {
+  if (page.syncing && state === "executing") status = "正在同步本机计划";
+  else if (visual.state === "idle" && !visual.cue) {
     if (machine.restPhase === "drowsy") status = "有点困了，准备休息";
     else if (machine.mood && Date.now() < machine.moodUntil) status = machine.mood === "success" ? "刚才的事情处理好啦，继续陪你" : "我陪你一起处理";
     else if (page.reviewing) status = "我在看这次执行的回放";
-    else if (page.action === "executing") status = "正在同步本机计划";
   }
   return <PetStage
     stageRef={stageRef}
     view={view}
     scale={preferences.petScale}
-    paused={paused}
+    paused={quiet}
     approach={page.issue && action === "concern"}
     state={state}
     cue={cue ?? visual.cue}

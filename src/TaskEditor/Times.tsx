@@ -1,5 +1,6 @@
 import { Plus, X, Clock3 } from "lucide-react";
 import { parseTimes } from "../timeEditor";
+import { animateUI, motionAllowed } from "../motion";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 const pad = (n: number) => String(n).padStart(2, "0");
 // 单格编辑允许暂时清空小时或分钟，批量草稿中的其他分隔符不能拆成输入框。
@@ -16,15 +17,47 @@ export default function Times({
   const [batch, setBatch] = useState(() => !chipText.test(value));
   const [notice, setNotice] = useState("");
   const toggle = useRef<HTMLButtonElement>(null);
+  const row = useRef<HTMLDivElement>(null);
+  const positions = useRef<Map<string, DOMRect> | null>(null);
   const restoreFocus = useRef<HTMLElement | null>(null);
   const messageId = useId();
   const times = !batch && chipText.test(value) ? value.split(" ") : [];
   const parsed = parseTimes(value);
   const problem = parsed.error || (!parsed.times.length ? "请至少设置一个执行时间。" : "");
 
+  // 保持输入框按位置复用，不在逐字编辑时重挂。只在增删前按时点记录位置，包含末尾的添加按钮。
+  function remember(removed?: number) {
+    if (!row.current || !motionAllowed()) return;
+    const before = new Map<string, DOMRect>();
+    Array.from(row.current.children).forEach((child, i) => {
+      if (i === removed) return;
+      const time = times[i]?.padStart(5, "0") ?? "add";
+      if (!before.has(time)) before.set(time, child.getBoundingClientRect());
+    });
+    positions.current = before;
+  }
+
   useLayoutEffect(() => {
     restoreFocus.current?.focus();
     restoreFocus.current = null;
+    const before = positions.current;
+    positions.current = null;
+    if (!before || !row.current) return;
+    const bounds = row.current.getBoundingClientRect();
+    const moves = Array.from(row.current.children, (el, i) => ({
+      el, from: before.get(times[i]?.padStart(5, "0") ?? "add"), to: el.getBoundingClientRect(),
+    }));
+    for (const { el, from, to } of moves) {
+      if (to.bottom < bounds.top || to.top > bounds.bottom) continue;
+      if (!from) {
+        animateUI(el, [{ opacity: .3, scale: .94, backgroundColor: "var(--accent-soft)" }, {}]);
+      } else if (from.top !== to.top || from.left !== to.left) {
+        // 限制在时点间隙内，跨午夜插入或换行时不扫过相邻输入框。
+        const dx = from.top === to.top ? Math.sign(from.left - to.left) * 4 : 0;
+        const dy = Math.sign(from.top - to.top) * 4;
+        animateUI(el, [{ translate: dx + "px " + dy + "px", opacity: .65 }, { translate: "0 0", opacity: 1 }]);
+      }
+    }
   }, [batch, value]);
 
   function finish() {
@@ -35,6 +68,7 @@ export default function Times({
   }
 
   function remove(index: number, button: HTMLButtonElement) {
+    remember(index);
     setNotice("");
     const next = times.filter((_, i) => i !== index);
     if (!next.length) {
@@ -92,6 +126,7 @@ export default function Times({
       const value = pad(Math.floor(at / 60)) + ":" + pad(at % 60);
       if (!parsed.times.includes(value)) {
         // 添加会直接写入排期，沿用预览已标准化、去重的时点。
+        remember();
         onChange([...parsed.times, value].sort());
         return;
       }
@@ -140,7 +175,7 @@ export default function Times({
           onChange={(e) => onInput(e.target.value)}
         />
       ) : times.length > 0 && (
-        <div className="ed-times">
+        <div className="ed-times" ref={row}>
           {times.map((t, i) => (
             <div className="ed-time time-chip" key={i}>
               {t.split(":").map((bit, j) => {

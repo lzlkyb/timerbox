@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Bell, BellOff, ChevronRight, Footprints, MapPin, Moon, PanelsTopLeft, Pin, Play, RotateCcw, X } from "lucide-react";
 import BaseDialog from "../BaseDialog";
 import SettingRow from "../App/views/SettingRow";
@@ -7,6 +7,7 @@ import { resetPetSpots, usePetSpots } from "./petSpots";
 import { customPetPages } from "./petLayout";
 import { PET_VIDEOS, petAvatar } from "./petClips";
 import PetVideo from "./PetVideo";
+import { panelHidden, reducedMotion, subscribe } from "./petStore";
 import standing from "../assets/pet/body-base.png";
 import "./companionSettings.css";
 
@@ -22,9 +23,12 @@ const names = Object.fromEntries(groups.flatMap(group => group.clips));
 function MotionPreview({ close }: { close: () => void }) {
   const [selected, select] = useState("idle-loop");
   const [replay, setReplay] = useState(0);
-  const [hidden, setHidden] = useState(document.hidden);
+  const [hidden, setHidden] = useState(panelHidden);
+  const reduced = useSyncExternalStore(subscribe, reducedMotion);
+  // 偏好切换或窗口隐藏后，收回本次手动播放，不在恢复时自动重播。
+  useEffect(() => { if (reduced || hidden) setReplay(0); }, [reduced, hidden]);
   useEffect(() => {
-    const sync = () => setHidden(document.hidden || document.documentElement.hasAttribute("data-panel-paused"));
+    const sync = () => setHidden(panelHidden());
     document.dispatchEvent(new Event("timerbox:motion-preview"));
     document.addEventListener("visibilitychange", sync);
     document.addEventListener("timerbox:panel-activity", sync);
@@ -34,7 +38,6 @@ function MotionPreview({ close }: { close: () => void }) {
       document.removeEventListener("timerbox:panel-activity", sync);
     };
   }, []);
-  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || !!document.querySelector('[data-reduced-motion="true"], html[data-reduce-motion="true"]');
   // 预览直接选择素材，不向真实任务或陪伴状态机发送事件。
   return <BaseDialog className="motion-preview" aria-label="动作预览" onDismiss={close}>
     <div>

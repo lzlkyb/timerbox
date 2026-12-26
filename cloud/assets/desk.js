@@ -98,6 +98,10 @@
   function show(title, html) {
     drawer.innerHTML = `<header><h2 id="drawer-heading">${esc(title)}</h2><button class="db plain" data-do="close" aria-label="关闭">${icon('x', 18)}</button></header>${html}<p class="error" role="alert" hidden></p>`;
     if (!drawer.open) drawer.showModal();
+    else {
+      drawer.querySelector('header button').focus({ preventScroll: true });
+      TB.enter(drawer.querySelector('header + *'));
+    }
     TB.syncYue();
     drawer.scrollTop = 0;
   }
@@ -166,7 +170,6 @@
       tabs(categories.map(([label, fn]) => label + ' <small>' + data.tasks.filter(fn).length + '</small>')) +
       search() +
       '</div>' +
-      (filter === 3 ? issueBanner() : '') +
       '<div id="results"></div>'
     );
   }
@@ -472,7 +475,12 @@
     show(
       job ? '作业详情' : '执行回执',
       line(r.name, r.account || deviceName(r.device), '', logo(r)) +
-        line(job ? r.status_label : r.outcome, stamp(r.created_at || r.updated_at) + ' · ' + trigger(r)) +
+        line(
+          job ? r.status_label : r.outcome,
+          stamp(r.created_at || r.updated_at) + ' · ' + trigger(r),
+          '',
+          TB.yue('idle-loop'),
+        ) +
         line(
           '执行详情',
           [r.detail, reading(r), r.elapsed_ms != null ? r.elapsed_ms + ' ms' : '', r.acked_at ? '已忽略' : '']
@@ -482,6 +490,20 @@
         (t ? button('task:' + byTask(t), '查看任务') : '') +
         (issues.includes(r) ? button('ack:' + issues.indexOf(r), '忽略此次异常') : ''),
     );
+    feedback(drawer.querySelector('[data-yue]').closest('.line'), r.status);
+  }
+  // 只对明确的完成状态庆祝。排队、已送达和结果待核实都不能当作成功回执。
+  function feedback(target, status) {
+    const success = ['done', 'ok'].includes(status);
+    const failed = ['error', 'failed', 'expired', 'needs_auth'].includes(status);
+    const waiting = ['pending', 'delivered', 'queued', 'running'].includes(status);
+    const pet = drawer.querySelector('[data-yue]');
+    pet.dataset.yue = success ? 'celebrate' : failed ? 'concerned' : waiting ? 'wait-confirm' : 'notice-card';
+    TB.syncYue();
+    if (success || failed) {
+      const color = success ? 'var(--ok-soft)' : 'var(--danger-soft)';
+      TB.animate(target, [{ backgroundColor: color }, { backgroundColor: 'transparent' }], 800);
+    } else TB.enter(target);
   }
   function editor(t) {
     let times = [...t.times],
@@ -508,6 +530,7 @@
     }
     function update() {
       const values = parse();
+      const previous = $('#preview').textContent;
       $('#preview').innerHTML =
         icon('calendar-clock') +
         ' 下次计划<strong>' +
@@ -522,6 +545,7 @@
         values.length +
         ' 个时点';
       form.querySelector('[type=submit]').disabled = !valid() || !days.length;
+      if (previous && previous !== $('#preview').textContent) TB.enter($('#preview strong'));
     }
     function render() {
       $('#slots').innerHTML =
@@ -573,7 +597,20 @@
       if (preset != null) days = presets[preset];
       if (week != null) days = days.includes(+week) ? days.filter((d) => d !== +week) : [...days, +week];
       render();
-      if (b.id === 'add-time') form.querySelectorAll('input[type=time]')[times.length - 1].focus();
+      if (b.id === 'add-time') {
+        const input = form.querySelectorAll('input[type=time]')[times.length - 1];
+        TB.enter(input.parentElement);
+        input.focus();
+      } else if (b.id === 'batch' || remove != null) {
+        TB.enter(batch ? $('#bulk') : $('#slots'));
+        if (remove != null) ($('#slots [data-remove="' + remove + '"]') || $('#add-time')).focus();
+      } else if (week != null || preset != null) {
+        const active = form.querySelector(
+          week != null ? '[data-week="' + week + '"]' : '[data-preset="' + preset + '"]',
+        );
+        active.focus({ preventScroll: true });
+        TB.animate(active, [{ scale: '.95' }, { scale: '1' }], 120);
+      }
     };
     form.onsubmit = (e) => {
       e.preventDefault();
@@ -614,17 +651,28 @@
       '</section><button class="db" form="sign-out">退出账号</button>'
     );
   }
-  function results() {
+  function results(changed = true) {
     const target = $('#results');
     if (!target) return;
-    target.innerHTML =
-      page === 'accounts'
-        ? accountRows()
-        : page === 'logs'
-          ? '<section class="box">' +
-            (logRows().map(logLine).join('') || blank('还没有匹配的执行记录。')) +
-            '</section>'
-          : rows(data.tasks.filter((t) => match(t) && categories[filter][1](t)));
+    if (page === 'cloud') target.innerHTML = cloudBody();
+    else if (page === 'accounts') target.innerHTML = accountRows();
+    else if (page === 'logs')
+      target.innerHTML =
+        '<section class="box">' +
+        (logRows().map(logLine).join('') || blank('还没有匹配的执行记录。')) +
+        '</section>';
+    else
+      target.innerHTML =
+        (filter === 3 ? issueBanner() : '') + rows(data.tasks.filter((t) => match(t) && categories[filter][1](t)));
+    if (changed) TB.enter(target);
+  }
+  function selectFilter(i) {
+    filter = i;
+    main.querySelectorAll('[data-do^="tab:"]').forEach((button) => {
+      button.setAttribute('aria-pressed', button.dataset.do === 'tab:' + i);
+    });
+    // 筛选不重建时间轴，保留回放位置、玥玥播放器和搜索框焦点。
+    results();
   }
   function issueBanner() {
     return issues.length
@@ -664,7 +712,7 @@
         ) +
         tabs(['概览', '同步任务', '设备', '调度诊断']) +
         issueBanner() +
-        cloudBody();
+        '<div id="results"></div>';
     else if (page === 'mine') main.innerHTML = mine();
     else {
       main.innerHTML = plan();
@@ -676,9 +724,10 @@
         onRun: receipt,
       });
     }
-    results();
+    results(false);
     TB.syncYue();
     main.scrollTop = scroll;
+    TB.enter(main);
     document.title = main.querySelector('h1').textContent + ' · TimerBox Web';
   }
   function navigate() {
@@ -717,7 +766,10 @@
     if (loading) return;
     loading = true;
     const refreshButton = $('[data-do="refresh"]');
-    if (refreshButton) refreshButton.disabled = true;
+    if (refreshButton) {
+      refreshButton.disabled = true;
+      refreshButton.setAttribute('aria-busy', 'true');
+    }
     try {
       const first = !data;
       data = await request('workspace');
@@ -779,11 +831,15 @@
       say(err.message);
     } finally {
       loading = false;
-      if (refreshButton) refreshButton.disabled = false;
+      if (refreshButton) {
+        refreshButton.disabled = false;
+        refreshButton.removeAttribute('aria-busy');
+      }
     }
   }
   async function perform(b, fn) {
     b.disabled = true;
+    b.setAttribute('aria-busy', 'true');
     try {
       await fn();
     } catch (e) {
@@ -791,18 +847,24 @@
         const alert = drawer.querySelector('[role=alert]');
         alert.textContent = e.message;
         alert.hidden = false;
+        TB.enter(alert);
       } else say(e.message);
     } finally {
+      b.removeAttribute('aria-busy');
       if (b.isConnected) b.disabled = false;
     }
   }
   async function submit(t) {
+    const confirmation = drawer.querySelector('.confirm-note');
     const answer = await request('trigger', { device: t.device, task: t.task });
+    if (!drawer.open || !confirmation.isConnected) return;
     const status = { queued: '已排队', already_queued: '已在队列中', already_done: '今天已完成' }[answer.status];
     show(
       '执行进度',
       line(t.name, status, '', logo(t)) +
-        '<div id="progress" role="status"></div>' +
+        '<div class="confirm-note">' +
+        TB.yue(answer.status === 'already_done' ? 'notice-card' : 'wait-confirm') +
+        '<div id="progress" role="status"></div></div>' +
         button('refresh', '刷新记录', 'refresh-cw') +
         link('/#logs', '执行日志'),
     );
@@ -814,7 +876,13 @@
     }
     for (let i = 0; i < 30 && target.isConnected && drawer.open; i++) {
       const c = await request('commands/' + encodeURIComponent(answer.command_id));
-      target.textContent = [c.status_label, c.detail].filter(Boolean).join(' · ');
+      if (!target.isConnected || !drawer.open) return;
+      const text = [c.status_label, c.detail].filter(Boolean).join(' · ');
+      if (target.textContent !== text || target.dataset.status !== c.status) {
+        target.textContent = text;
+        target.dataset.status = c.status;
+        feedback(target.parentElement, c.status);
+      }
       if (c.done_at || ['expired', 'done', 'failed'].includes(c.status)) {
         await reload();
         return;
@@ -825,8 +893,7 @@
   function go(hash, index) {
     history.pushState(null, '', '/#' + hash);
     dispatchEvent(new Event('hashchange'));
-    filter = index;
-    render();
+    selectFilter(index);
   }
   async function action(raw) {
     const [op, id] = raw.split(':'),
@@ -841,17 +908,18 @@
         drawer.close();
         break;
       case 'tab':
-        filter = i;
-        render();
+        if (filter !== i) selectFilter(i);
         break;
       case 'range':
         range = i ? 30 : 7;
-        render();
+        $('.footprint').outerHTML = footprint();
+        $('#desk [data-do="range:' + i + '"]').focus({ preventScroll: true });
+        TB.enter($('#chart'));
         break;
       case 'clear':
         query = device = '';
-        filter = 0;
-        render();
+        main.querySelectorAll('.searchbar input,.searchbar select').forEach((el) => (el.value = ''));
+        selectFilter(0);
         break;
       case 'task':
         detail(t);

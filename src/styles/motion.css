@@ -1,0 +1,103 @@
+/* 页面根节点只淡入。transform 会把内部 fixed 菜单的定位基准从窗口改成页面。 */
+@keyframes ui-fade { from { opacity: .58; } }
+@keyframes ui-rise { from { opacity: .45; translate: 0 4px; } }
+@keyframes ui-select { from { transform: var(--selection-from, none); } }
+@keyframes ui-menu { from { opacity: .25; translate: 0 -4px; scale: .98; } }
+@keyframes ui-dialog { from { opacity: .3; translate: 0 6px; scale: .985; } }
+@keyframes ui-scrim { from { opacity: 0; } }
+@keyframes ui-mark { from { clip-path: inset(0 100% 0 0); } }
+@keyframes ui-busy { 50% { opacity: .6; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion=true]) {
+    & .workspace > section:not([hidden]) { animation: page-arrive 150ms var(--ease-out); }
+    & .shell-redesign { transition-duration: var(--t-base); }
+    & .sidebar-expanded .sidebar-brand-name, & .sidebar-expanded .sidebar-nav button > span { animation: ui-fade var(--t-content) var(--ease-out); }
+    & :is(.shell-theme-toggle,.sidebar-collapse) svg { animation: ui-rise var(--t-fast) var(--ease-out); }
+
+    /* 底色独立于文字，切换时按钮本身和焦点框都不移动。 */
+    & .app :is(.sidebar-nav,.settings-directory,.plan-modes,.task-filter,.cloud-admin-nav,.cloud-section-nav) > button {
+      position: relative;
+      isolation: isolate;
+      transition: color var(--t-fast), scale var(--t-press) var(--ease-out);
+      &:is([aria-current=page],[aria-selected=true],[aria-pressed=true]) {
+        background: transparent;
+        box-shadow: none;
+        &::before {
+          content: "";
+          position: absolute;
+          inset: 0;
+          z-index: -1;
+          border-radius: inherit;
+          background: var(--selection-color, var(--workspace-paper));
+          box-shadow: var(--selection-shadow, var(--workspace-shade));
+          transform-origin: left center;
+          pointer-events: none;
+          animation: ui-select var(--t-content) var(--ease-out);
+        }
+      }
+    }
+    & :is(.cloud-admin-nav,.settings-directory,.cloud-section-nav) { --selection-color: var(--warn-soft); --selection-shadow: none; }
+    & .task-filter { --selection-shadow: 0 0 0 1px var(--border-subtle),var(--workspace-shade); }
+    & .plan-modes { --selection-shadow: 0 1px 4px #76521a24; }
+    & :is(.btn,.icon-btn,.agenda-open,.ed-tile,.ed-icon,.shell-theme-toggle,.sidebar-collapse,.account-add-choice,.task-row-menu button) {
+      transition: color var(--t-fast), background-color var(--t-fast), border-color var(--t-fast), box-shadow var(--t-fast), scale var(--t-press) var(--ease-out), transform var(--t-fast);
+    }
+    & :is(.btn,.icon-btn,.agenda-open,.ed-tile,.ed-icon,.shell-theme-toggle,.sidebar-collapse,.account-add-choice,.task-row-menu button,.sidebar-nav button,.plan-modes button,.task-filter button,.settings-directory-item,.replay-controls button,.replay-links button,.valley-enter):active:enabled {
+      scale: .98;
+      transform: none;
+    }
+    & :is(.agenda-open svg:last-child,.log-arrow,.workspace-export summary svg:last-child,#view-settings details > summary svg,.switch .track::before) {
+      transition: transform var(--t-content) var(--ease-out), translate var(--t-fast) var(--ease-out);
+    }
+    & .agenda-open:hover svg:last-child { translate: 2px 0; }
+    & :where(input:not([type=checkbox],[type=radio],[type=range]),textarea,select,.task-search,.ed-find) {
+      transition: border-color var(--t-fast), background-color var(--t-fast), box-shadow var(--t-fast);
+    }
+    & :is(.task-search,.ed-find):focus-within { border-color: var(--focus); box-shadow: 0 0 0 3px var(--accent-soft); }
+    & :is(.lucide-check,.lucide-circle-check) path { animation: ui-mark var(--t-content) var(--ease-out); }
+    & input[type=checkbox]:not([role=switch]):checked { animation: ui-fade var(--t-fast) var(--ease-out); }
+
+    & :is(.task-row-menu,.ed-menu,.account-more[open] > :not(summary),.cloud-session[open] > button) {
+      transform-origin: top right;
+      animation: ui-menu var(--t-menu) var(--ease-out);
+    }
+    & :is(.modal-card,.update-card,dialog[open]:not(.plan-drawer)) { animation: ui-dialog var(--t-base) var(--ease-out); }
+    & dialog[open]::backdrop { animation: ui-scrim var(--t-content) var(--ease-out); }
+    & :is(.modal-overlay,.update-overlay) { animation: ui-scrim var(--t-fast) var(--ease-out); }
+    & :is(dialog[data-exiting],dialog:has(> [data-exiting]))::backdrop,
+    & .modal-overlay:has(> [data-exiting]) { opacity: 0; transition: opacity var(--t-menu) ease-in; }
+
+    & :is(.toast,.settings-save-status:not(:empty),.filter-chips,.log-filter-panel,.account-password-editor,.account-add-form,.account-add-choices,.workspace-export[open] > div,.cloud-msg,.secondary-alert,.yue-head,.yue-row,.update-cached,.update-error) {
+      animation: ui-rise var(--t-content) var(--ease-out);
+    }
+    & :is(#view-settings > div:not([hidden]),.cloud-admin [role=tabpanel],.ma-page,.update-body,.update-progress) { animation: ui-fade var(--t-content) var(--ease-out); }
+    & .ma nav button[aria-pressed=true]::after { animation: ui-mark var(--t-content) var(--ease-out); }
+    & .ma-four em { transition: width .32s var(--ease-out); }
+    & :is(.cloud-center-actions button,.account-password-editor)[aria-busy=true] { animation: ui-busy 1.2s ease-in-out infinite; }
+    & .cloud-center-actions [aria-busy=true] .lucide-refresh-cw { animation: spin .9s linear infinite; }
+    & :is(.cloud-list-row,.cloud-admin tbody tr,.cloud-status-dot,.tag,.account-expiry,.shell-main,.panel,.app-sidebar) { transition: background-color var(--t-content), color var(--t-fast), border-color var(--t-fast); }
+    & .cloud-admin tbody tr:hover { background-color: var(--surface-2); }
+    & :is(.log-item,.account-row) details[open] > :is(.log-row,.log-detail-title,.account-trend) { animation: ui-rise var(--t-content) var(--ease-out); }
+    @supports (interpolate-size: allow-keywords) {
+      & :is(.log-item,.account-row) > details:not(.account-more)::details-content {
+        interpolate-size: allow-keywords;
+        block-size: 0;
+        overflow: clip;
+        transition: block-size var(--t-content) var(--ease-out), content-visibility var(--t-content) allow-discrete;
+      }
+      & :is(.log-item,.account-row) > details[open]:not(.account-more)::details-content { block-size: auto; }
+    }
+  }
+}
+
+/* 系统及应用偏好也必须覆盖 portal、伪元素、隐藏窗口和原生 dialog 遮罩。 */
+:root:is([data-reduce-motion=true],[data-motion-hidden],[data-panel-paused]) {
+  &, & *, & *::before, & *::after, & dialog::backdrop {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+  & details::details-content { transition: none !important; }
+  & .update-bar.indeterminate { width: 100%; opacity: .6; }
+}

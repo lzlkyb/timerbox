@@ -7,6 +7,14 @@ export { cloudLabel };
 
 export type CloudTask = AppCloudDashboard["tasks"][number];
 export type CloudRun = AppCloudDashboard["runs"][number];
+
+// 只有执行回执包含业务结论。已排队、作业已送达、待核实都不能代替真实结果。
+export function cloudVerdict(run: CloudRun) {
+  const status = run.outcome.replace(/_/g, "-");
+  if (["success", "checked", "checked-in", "already-checked-in"].includes(status)) return true;
+  if (["failed", "needs-auth", "site-rejected", "refused", "quota-full"].includes(status)) return false;
+  return null;
+}
 export type CloudJob = AppCloudDashboard["jobs"][number];
 export type CloudSnapshot = { task?: CloudTask; run?: CloudRun; job?: CloudJob };
 export const taskKey = (device: number | null, id: string) => device + ":" + id;

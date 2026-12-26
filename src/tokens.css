@@ -21,7 +21,10 @@
   --control-height: 38px;
   --footer-height: 38px;
   --gutter: 20px;
-  --t-fast: 140ms;
+  --t-press: 90ms;
+  --t-fast: 120ms;
+  --t-menu: 140ms;
+  --t-content: 180ms;
   --t-base: 200ms;
   --ease-out: cubic-bezier(.2, .75, .25, 1);
 

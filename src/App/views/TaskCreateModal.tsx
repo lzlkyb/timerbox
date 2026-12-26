@@ -57,7 +57,8 @@ import RandomDelay from "../../RandomDelay";
 import { defaultStepSettings, stepSettingsOf, type StepSettings } from "../../zeppPlan";
 import { STEP_PRESETS, matchPreset, staggerTimes, stepErrors, stepWarnings } from "../../zeppPresets";
 import NumberField from "../../NumberField";
-import StepTarget from "../../TaskEditor/StepTarget";
+import StepTarget, { stepTarget } from "../../TaskEditor/StepTarget";
+import { focusEditorField, useEditorMotion, type EditorField } from "../../TaskEditor/editorMotion";
 import ZeppFields from "../../TaskCard/ZeppFields";
 import WeekdayPicker from "../../WeekdayPicker";
 import "./TaskCreateModal.css";
@@ -327,9 +328,10 @@ export default function TaskCreateModal({
     );
     (field ?? bodyRef.current?.querySelector<HTMLElement>("button:enabled, input:enabled, select:enabled") ?? card).focus();
   }, [catalog, page, kind]);
+  const requestFocus = useEditorMotion(cardRef, catalog ? "catalog" : preview ? "preview" : page ? "settings" : "edit");
   useLayoutEffect(() => {
     // 核对云端名额时提交按钮已禁用，失败后让键盘用户直接读到原因。
-    if (issue && !busy) issueRef.current?.focus();
+    if (issue && !busy) focusEditorField(issueRef.current);
   }, [issue, busy]);
   useModalFocus(
     cardRef,
@@ -393,28 +395,36 @@ export default function TaskCreateModal({
     zepp ? t.kind === "zepp-step" && picked.includes(t.account_id) : reminder && t.kind === "manual-checkin" && t.site === manualSite,
   );
   const stepProblem = zepp ? stepErrors(currentStep)[0] : undefined;
-  const blockedReason =
+  const [blockedReason, invalidField]: [string | null, EditorField?] =
     busy || wbBusy
-      ? null
+      ? [null]
       : zepp && !enabledZepp.length
-        ? "请先添加并启用 Zepp Life 账号"
+        ? ["请先添加并启用 Zepp Life 账号"]
         : zepp && !picked.length
-          ? "请至少选择一个执行账号"
+          ? ["请至少选择一个执行账号", "account"]
           : stepProblem
-            ? stepProblem
+            ? [stepProblem, "step"]
             : zepp && picked.length > 1 && currentStep.stagger_mins > 15
-              ? "错峰不能超过 15 分钟"
+              ? ["错峰不能超过 15 分钟", "stagger"]
               : kind === "site-checkin" && !template?.methods.length
-                ? "当前没有可用的签到模板"
+                ? ["当前没有可用的签到模板"]
                 : current?.cloud
-                  ? "请先切回本机再更新授权"
+                  ? ["请先切回本机再更新授权"]
                   : automatic && current?.kind !== "daily-checkin" && !compactLogin && !alias.trim()
-                    ? "请填写账号昵称"
+                    ? ["请填写账号昵称", "alias"]
                     : creating && !times.length
-                      ? "请填写有效的执行时间"
+                      ? ["请填写有效的执行时间", "time"]
                       : zepp && cloudSelected && tasks.some((t) => t.cloud && t.kind === "zepp-step" && picked.includes(t.account_id))
-                        ? "该账号已有云端刷步任务，请更换账号"
-                        : null;
+                        ? ["该账号已有云端刷步任务，请更换账号", "account"]
+                        : [null];
+  function locateProblem() {
+    if (!invalidField) return;
+    setPreview(false);
+    if (invalidField === "step" && !bodyRef.current?.querySelector(".create-targets.is-error, .create-targets [aria-invalid=true]")) {
+      navigate("custom");
+    }
+    requestFocus(invalidField);
+  }
   const blocked = busy || wbBusy || !!blockedReason;
   const [draftPhase, setDraftPhase] = useState<"new" | "thinking" | "ready">("new");
   function updateDraftPhase() {
@@ -519,7 +529,7 @@ export default function TaskCreateModal({
       return;
     }
     setPreview(false);
-    if (blocked) return;
+    if (blocked) return locateProblem();
     if (cloudSelected) {
       if (!cloud.cloud?.paired) {
         setConnect(true);
@@ -748,10 +758,11 @@ export default function TaskCreateModal({
                 className={binding ? "create-form checkin-form" : "create-form"}
                 onSubmit={submit}
                 onInvalidCapture={(event) => {
-                  // 窄窗下原生校验无法聚焦隐藏的必填项，先切回编辑页。
-                  if (!preview) return;
-                  event.preventDefault();
                   const field = event.target as HTMLInputElement;
+                  // 多个必填项同时无效时只定位第一项，窄窗先切回编辑页。
+                  if (preview) event.preventDefault();
+                  if (field !== event.currentTarget.querySelector("input:invalid, select:invalid, textarea:invalid")) return;
+                  if (!preview) return focusEditorField(field);
                   setPreview(false);
                   requestAnimationFrame(() => field.form?.reportValidity());
                 }}
@@ -1283,6 +1294,7 @@ export default function TaskCreateModal({
                       plans={plans}
                       error={stepProblem}
                     >
+                      {zepp && plans.length > 1 && !stepProblem && <p>步数目标 · {stepTarget(currentStep)}</p>}
                       {existing && <p>已有「{existing.name}」，将另建一条计划。</p>}
                       {current && <p>更新授权会保留原任务的时间和启用状态。</p>}
                       {template && statusHint(template) && <p>{statusHint(template)}</p>}
@@ -1310,7 +1322,9 @@ export default function TaskCreateModal({
                   ) : blockedReason ? (
                     <span className="hint create-block-reason" role="status">
                       <CircleAlert size={16} aria-hidden="true" />
-                      {blockedReason}
+                      {invalidField ? (
+                        <button type="button" title="定位到需要修改的字段" onClick={locateProblem}>{blockedReason}</button>
+                      ) : blockedReason}
                     </span>
                   ) : !creating ? (
                     <span className="hint">保留原任务的时间和启用状态</span>
@@ -1337,7 +1351,8 @@ export default function TaskCreateModal({
                       返回任务
                     </button>
                   ) : (
-                    <button key="submit" type="submit" className="btn btn-primary" disabled={blocked} title={blockedReason ?? undefined}>
+                    <button key="submit" type="submit" className="btn btn-primary" aria-busy={busy || wbBusy} disabled={blocked} title={blockedReason ?? undefined}>
+                      {(busy || wbBusy) && <span className="spinner" aria-hidden="true" />}
                       {busy ? (kind === "daily-checkin" ? "正在验证…" : kind === "site-checkin" ? "正在开始绑定…" : "正在创建…") : action}
                     </button>
                   )}

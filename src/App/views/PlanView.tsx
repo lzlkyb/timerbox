@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import "./compactPlan.css";
-import { ChevronUp, ChevronDown, CalendarClock, History, Search, KeyRound, Play, Plus, Trash2 } from "lucide-react";
+import { ChevronUp, CalendarClock, History, Search, KeyRound, Play, Plus, Trash2 } from "lucide-react";
+import PlanFrame, { highlightTask } from "./PlanFrame";
 import {
   type Account,
   type AppConfig,
@@ -204,8 +205,9 @@ export default function PlanView({
   const anyRunnable = localRows.some(row => row.runnable);
   const remoteRows = remote.map(task => {
     const snapshot = cloudData.get(taskKey(task.device_id, task.local_id));
-    const problem = cloudProgress(snapshot).attention;
-    return { task, snapshot, cloud: true, enabled: task.enabled, problem,
+    const info = cloudProgress(snapshot);
+    const problem = info.attention;
+    return { task, snapshot, info, cloud: true, enabled: task.enabled, problem,
       attention: problem ? "云端任务需要处理" : null,
       matches: match([task.name, task.device_name, snapshot?.run?.account].join(" ")) };
   });
@@ -253,12 +255,23 @@ export default function PlanView({
       const row = [...document.querySelectorAll<HTMLElement>("[data-task-id]")].find(e => e.dataset.taskId === focusTask.id);
       row?.scrollIntoView?.({ block: "center" });
       row?.querySelector<HTMLButtonElement>(".task-name")?.focus({ preventScroll: true });
+      if (row) highlightTask(row);
     });
     return () => cancelAnimationFrame(frame);
   }, [focusTask]);
 
   return (
-    <section id="view-plan" hidden={!active} aria-labelledby="plan-heading">
+    <PlanFrame active={active} mode={replay.reviewing ? "replay" : compact ? "compact" : "plan"}
+      tasks={tasks} filter={filter} search={search} rows={[
+        ...localVisible.map(({ task, result, snapshot }) => ({
+          key: taskKey(null, task.id), enabled: task.enabled,
+          next: task.cloud ? snapshot?.task?.next_run_at : statusOf.get(task.id)?.next_run.split("（")[0],
+          cloud: result.useCloudResult && result.summary === result.info.label ? result.info : undefined,
+          run: snapshot?.run,
+        })),
+        ...remoteVisible.map(({ task, info, snapshot }) => ({ key: "remote:" + taskKey(task.device_id, task.local_id),
+          enabled: task.enabled, next: task.next_run_at, cloud: info, run: snapshot?.run })),
+      ]}>
       {firstUse && <h1 id="plan-heading" className="workspace-title">计划</h1>}
       {!firstUse && <div className="page-head">
         <div className="plan-title"><h1 id="plan-heading">任务概览</h1>
@@ -271,7 +284,7 @@ export default function PlanView({
           {!replay.reviewing && <button className="timeline-toggle icon-btn" aria-expanded={!compact}
             aria-label={compact ? "展开时间轴" : "收起时间轴"} title={compact ? "展开时间轴" : "收起时间轴"}
             onClick={() => setCollapsed(!collapsed)}>
-            {compact ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+            <ChevronUp size={16} />
           </button>}
           {notice ? <button className="replay-new" onClick={replay.openLatest}
             title={replayName(notice) + " · " + runSummary(notice)}>
@@ -482,6 +495,6 @@ export default function PlanView({
           upgrading={upgrading}
         />
       )}
-    </section>
+    </PlanFrame>
   );
 }
