@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CalendarClock, Search, KeyRound, Play, Plus, Trash2 } from "lucide-react";
+import { CalendarClock, History, Search, KeyRound, Play, Plus, Trash2 } from "lucide-react";
 import {
   type Account,
   type AppConfig,
@@ -16,7 +16,9 @@ import {
 } from "../../api";
 import { taskCanRun, checkinAuth, siteVerification, zeppAccountLabel, zeppAccountState, zeppResultAccount } from "../../checkin";
 import ScheduleOverview from "../../ScheduleOverview";
-import { latestRuns } from "../../执行明细";
+import Replay, { replayName } from "../../Replay";
+import { usePlanReplay } from "../usePlanReplay";
+import { latestRuns, runSummary } from "../../执行明细";
 import TaskCard from "../../TaskCard";
 import type { CloudCtl } from "../useCloud";
 import type { NewCheckin } from "../meta";
@@ -43,6 +45,7 @@ interface Props {
   last: LastRun | null;
   sky?: string;
   logs: RunRecord[];
+  onOpenLogs: () => void;
   onViewLog: (id: string) => void;
   running: boolean;
   runningTaskId?: string | null;
@@ -99,6 +102,7 @@ export default function PlanView({
   status,
   last,
   sky, logs,
+  onOpenLogs,
   onViewLog,
   running,
   runningTaskId = null,
@@ -144,6 +148,8 @@ export default function PlanView({
   const [selected, setSelected] = useState<string | null>(null);
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const day = useLocalDay();
+  const replay = usePlanReplay(logs);
+  const notice = replay.notice;
   const dailyDay = useLocalDay("Asia/Shanghai");
   const { byTask } = useMemo(() => latestRuns(logs), [logs]);
   const statusOf = useMemo(() => new Map(status?.tasks.map(t => [t.task_id, t])), [status?.tasks]);
@@ -248,8 +254,17 @@ export default function PlanView({
   return (
     <section id="view-plan" hidden={!active} aria-labelledby="plan-heading">
       <div className="page-head">
-        <div className="plan-title"><h1 id="plan-heading" className="workspace-title">今日计划</h1>
-          <time dateTime={day}>{new Date(day + "T12:00:00").toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" })}</time>
+        <div className="plan-title"><h1 id="plan-heading">任务概览</h1>
+          <div className="plan-modes" role="group" aria-label="概览视图">
+            <button aria-pressed={!replay.reviewing} onClick={() => replay.choose(false)}><CalendarClock size={16} />今日计划</button>
+            <button aria-pressed={replay.reviewing} onClick={() => replay.choose(true)}>
+              <History size={16} />执行回放<small title="最近可回放的记录数">{replay.events.length}</small>
+            </button>
+          </div>
+          {notice ? <button className="replay-new" onClick={replay.openLatest}
+            title={replayName(notice) + " · " + runSummary(notice)}>
+            <Play size={13} />新结果<span> · {replayName(notice)}</span>
+          </button> : <time dateTime={day}>{new Date(day + "T12:00:00").toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" })}</time>}
         </div>
         <div className="page-actions">
           <button className="btn btn-primary" aria-haspopup="dialog" onClick={() => onOpenAddTask()}>
@@ -269,7 +284,11 @@ export default function PlanView({
       </div>
 
       <div className="schedule-pet-anchor">
-        <ScheduleOverview sky={sky} logs={logs} active={active} onViewLog={onViewLog} status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} showBrandMarkers onLocate={locate} />
+        <ScheduleOverview sky={sky} status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} showBrandMarkers onLocate={locate}
+          replay={replay.reviewing ? <Replay key={replay.focusId} events={replay.events} receipts={replay.receipts} active={active}
+            taskFor={id => localRows.find(row => row.task.id === id)}
+            back={() => replay.choose(false)} onLocate={id => locate(taskKey(null, id))} onViewLog={onViewLog}
+            onOpenLogs={replay.more ? onOpenLogs : undefined} onLatest={notice ? replay.markSeen : undefined} /> : null} />
         {pet}
       </div>
       {cloud.dashboardError && <div className="secondary-alert" role="status">

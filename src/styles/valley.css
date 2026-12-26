@@ -1,3 +1,40 @@
+#view-plan .plan-title { align-items:center; }
+.plan-modes {
+  display:flex; align-items:center; gap:3px; padding:3px; border:1px solid var(--stage-rule);
+  border-radius:13px; background:color-mix(in srgb,var(--workspace-gold) 8%,transparent);
+}
+.plan-modes button, .replay-new {
+  display:inline-flex; align-items:center; gap:6px; padding:0 12px; min-height:31px;
+  border:0; border-radius:9px; background:none; cursor:pointer;
+  color:var(--text-2); font:inherit; font-size:14px; font-weight:560; white-space:nowrap;
+}
+.plan-modes button:hover { color:var(--text-strong); }
+.plan-modes button[aria-pressed=true] {
+  background:var(--workspace-paper); box-shadow:0 1px 4px #76521a24; color:var(--workspace-gold); font-weight:680;
+}
+.plan-modes small { background:#ffdea3; color:#814b13; border-radius:7px; font:600 11px/18px system-ui; min-width:19px; }
+.replay-new { background:var(--accent-soft); color:var(--workspace-gold); font-size:12px; max-width:clamp(90px,100cqi - 560px,280px); }
+.replay-new svg { flex:none; }
+.replay-new span { overflow:hidden; text-overflow:ellipsis; }
+.replay-new:hover { text-decoration:underline; }
+.replay-empty {
+  grid-area:1/1/3/3; min-height:190px; display:flex; flex-direction:column; gap:10px;
+  align-items:flex-start; justify-content:center; font-size:13px; color:var(--stage-text); margin-right:var(--figure);
+}
+.replay-empty b { font-size:18px; }
+.replay-empty button { padding:0 12px; }
+@container workspace (max-width:690px) {
+  #view-plan .plan-title time, .replay-new span { display:none; }
+  .plan-modes button, .replay-new { padding-inline:8px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .shell-redesign:not(:has(#view-settings[data-reduced-motion=true])) {
+    & :is(.replay-empty,.replay-new,.day-plot,.next-execution,.next-info,.replay-controls) { animation:valley-reveal .22s var(--ease-out); }
+    & .replay-point[aria-pressed=true]>span { animation:replay-pulse .32s var(--ease-out); }
+  }
+}
+@keyframes replay-pulse { 0% { scale:.88; } 55% { scale:1.12; } }
+
 /* 同一座山谷：时段只影响光线与远山，回放沿用计划页的主题。 */
 #view-plan .schedule-board {
   --valley-light: #ffe2bd;
@@ -31,6 +68,12 @@
 .replay-summary { grid-area:1/1/2/3; min-width:0; margin:14px calc(var(--figure) + 6px) 0 0; color:var(--stage-text); }
 .replay-caption, .replay-value { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--valley-ink); flex-wrap:wrap; }
 .replay-caption span { margin-left:6px; color:var(--stage-muted); }
+@container workspace (max-width:640px) {
+  .replay-caption { column-gap:3px; }
+  .replay-caption span { margin-left:0; }
+  .replay-caption button { padding-inline:2px; }
+  .replay-caption button svg { display:none; }
+}
 .replay-summary b { display:block; margin:6px 0 2px; font-size:17px; }
 .replay-value { column-gap:12px; font-size:13px; color:var(--stage-text); }
 .replay-value strong { font-size:28px; line-height:1.3; letter-spacing:-.6px; color:var(--valley-ink); }

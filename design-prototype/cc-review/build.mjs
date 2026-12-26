@@ -51,7 +51,6 @@ const output = await build({configFile:false,root,publicDir:false,logLevel:'warn
       if(member && !memberCurrent && name==='App/views/MembershipPart.tsx') return member.inject(source);
       if((day || (current && !member)) && name==='App.tsx') return source.replace('}{service}', '}演示数据 · {service}');
       if(day && name==='App/views/Footprints.tsx') return source.replace('TimerBox  /  我的足迹','TimerBox  /  我的足迹（演示数据）');
-      if(day && name==='ScheduleOverview.tsx') return source.replace('[replay, setReplay] = useState(false)', '[replay, setReplay] = useState(true)');
       return current ? source : propose(name, source);
     }},react()],
   define:{'process.env.NODE_ENV':'"production"'},

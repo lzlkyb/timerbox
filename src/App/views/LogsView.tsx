@@ -13,7 +13,8 @@ import Footprints from "./Footprints";
 import { localDay } from "./AccountAssets";
 
 export interface LogTarget {
-  id: string;
+  /** 从回放打开全部日志时清除旧筛选，但不展开某条明细。 */
+  id: string | null;
   cloudRun?: AppCloudDashboard["runs"][number];
 }
 
@@ -96,6 +97,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
     if (!focusRun) return;
     setFilter(empty);
     setShowReport(false);
+    if (focusRun.id === null) return;
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById("run-" + focusRun.id);
       if (target) {

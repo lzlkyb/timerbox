@@ -508,6 +508,7 @@ export default function App() {
             status={data.status}
             last={data.last}
             logs={data.logs}
+            onOpenLogs={() => { setFocusRun({ id: null }); navigate("logs"); }}
             onViewLog={(id) => {
               navigate("logs");
               setFocusRun({ id });

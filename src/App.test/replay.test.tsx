@@ -15,7 +15,6 @@ function receipt(id: string, account: string, remaining: number, date = day): Ru
 it("回放按回执区分同名账号；移除任务后仍能直接定位原日志", async () => {
   backend.logs = [receipt("a", "工作号", 3260), receipt("b", "个人号", 1820, "2025-12-31")];
   await mount();
-  await click("执行回放");
   const summary = () => host.querySelector(".replay-summary")?.textContent;
   expect(summary()).toContain("工作号");
   expect(summary()).toContain("3,260");
@@ -33,21 +32,89 @@ it("回放里同一回执只出现一次，系统消息不占用回放位置", a
   const a = receipt("a", "工作号", 3260);
   backend.logs = [a, { ...a }, { ...a, id: "system", system_event: { level: "info", category: "同步", detail: "" } }];
   await mount();
-  await click("执行回放");
   expect(host.querySelectorAll(".replay-point")).toHaveLength(1);
   expect(host.querySelector<HTMLButtonElement>('.replay-play')?.disabled).toBe(true);
 });
 
-it("清空日志后收到新回执，不会自动重开回放", async () => {
-  backend.logs = [receipt("a", "工作号", 3260)];
+it("没有记录时仍能进入回放，第一条回执到达后可以从计划直达该条", async () => {
   await mount();
-  await click("执行回放");
+  expect(host.querySelector(".day-plot")).toBeTruthy();
+  await press(host.querySelector(".plan-modes button:last-child"), "执行回放");
+  expect(host.querySelector(".replay-empty")?.textContent).toContain("还没有执行记录");
+  await click("返回计划");
+  expect(localStorage.getItem("timerbox.planMode")).toBe("plan");
+  backend.logs = [receipt("a", "工作号", 3260)];
+  await emit("run-complete", backend.logs[0]);
+  expect(host.querySelector(".day-plot")).toBeTruthy();
+  await press(host.querySelector(".replay-new"), "查看新结果");
+  expect(host.querySelector(".replay-summary")?.textContent).toContain("工作号");
+  expect(host.querySelector(".replay-new")).toBeNull();
+});
+
+it("保留计划偏好；云端补拉旧记录不打扰，新增记录不切走正在看的账号", async () => {
+  localStorage.setItem("timerbox.planMode", "plan");
+  const a = receipt("a", "工作号", 3260);
+  backend.logs = [a];
+  await mount();
+  expect(host.querySelector(".day-plot")).toBeTruthy();
+  await press(host.querySelector(".plan-modes button:last-child"), "执行回放");
+  expect(localStorage.getItem("timerbox.planMode")).toBe("replay");
+  backend.logs = [receipt("old", "旧账号", 30, "2025-12-31"), a];
+  await emit("cloud-runs", null);
+  expect(host.querySelector(".replay-new")).toBeNull();
+  backend.logs = [receipt("b", "个人号", 1820, "2026-01-02"), a];
+  await emit("cloud-runs", null);
+  expect(host.querySelector(".replay-summary")?.textContent).toContain("工作号");
+  await press(host.querySelector(".replay-new"), "定位新回执");
+  expect(host.querySelector(".replay-summary")?.textContent).toContain("个人号");
+});
+
+it("第七条回执到达时保留正在查看的第一条，主动打开新结果才切换账号", async () => {
+  const first = receipt("first", "工作号", 3260);
+  backend.logs = [first];
+  await mount();
+  backend.logs = [first, ...Array.from({ length: 6 }, (_, i) => receipt(String(i), "个人号", 100, "2026-01-0" + (i + 2)))];
+  await emit("cloud-runs", null);
+  expect(host.querySelectorAll(".replay-point")).toHaveLength(6);
+  expect(host.querySelector(".replay-summary")?.textContent).toContain("工作号");
+  await press(host.querySelector(".replay-new"), "查看最新结果");
+  expect(host.querySelector(".replay-summary")?.textContent).toContain("个人号");
+  await click("本次明细");
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  expect(host.querySelector("#run-5 details[open]")).toBeTruthy();
+});
+
+it("同一任务已经恢复时，旧回执仍展示失败原因，但不再提示去处理", async () => {
+  const failed = receipt("old", "工作号", 0, "2025-12-31");
+  failed.task_id = "a";
+  failed.checkin!.outcome = { code: "needs-auth", reason: "登录已过期" };
+  backend.config = config({ tasks: [{ ...zepp, id: "a", name: "WorkBuddy", kind: "daily-checkin", site: "workbuddy", cloud: true }] });
+  backend.logs = [receipt("a", "工作号", 3260), failed];
+  await mount();
+  await press(host.querySelector('button[aria-label="上一条"]'), "上一条");
+  expect(host.querySelector(".replay-summary")?.textContent).toContain("登录已过期");
+  expect(host.querySelector(".replay-links")?.textContent).toContain("查看任务");
+});
+
+it("超过六条可跳转日志；清空日志后收到新回执，不会自动重开回放", async () => {
+  backend.logs = Array.from({ length: 7 }, (_, i) => receipt(String(i), "工作号", 100, "2026-01-0" + (i + 1)));
+  await mount();
+  expect(host.querySelectorAll(".replay-point")).toHaveLength(6);
+  await click("执行日志");
+  await type(input('[aria-label="搜索日志任务或账号"]'), "不存在的任务");
+  expect(host.querySelector("#run-0")).toBeNull();
+  await click("计划");
+  await click("全部日志");
+  expect(host.querySelector("#view-logs:not([hidden])")).toBeTruthy();
+  expect(host.querySelector("#run-0")).toBeTruthy();
+  await click("计划");
   backend.logs = [];
   await emit("cloud-runs", null);
   expect(host.querySelector(".replay-summary")).toBeNull();
   backend.logs = [receipt("b", "个人号", 1820)];
   await emit("cloud-runs", null);
-  expect(host.querySelector(".valley-enter")).toBeTruthy();
+  expect(host.querySelector(".day-plot")).toBeTruthy();
+  expect(host.querySelector(".replay-new")).toBeTruthy();
 });
 
 it("搜索光线选项可直接跳到山谷光线", async () => {

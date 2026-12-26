@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
-import { ChevronRight, Clock3, History } from "lucide-react";
-import type { AppConfig, LastRun, RunRecord, Status, TaskConfig } from "./api";
+import { useEffect, useRef, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import { ChevronRight, Clock3 } from "lucide-react";
+import type { AppConfig, LastRun, Status, TaskConfig } from "./api";
 import { runSummary } from "./执行明细";
 import { MINUTES_PER_DAY, splitNextRun } from "./scheduleTimeline";
 import { displayTime, taskKey, type CloudSnapshot, type CloudTask } from "./planState";
@@ -10,14 +10,11 @@ import SiteLogo from "./brand/SiteLogo";
 import { siteBrand } from "./brand/sites";
 import { useNow } from "./useNow";
 
-import Replay from "./Replay";
 import "./styles/valley.css";
 
 interface Props {
   sky?: string;
-  logs?: RunRecord[];
-  active?: boolean;
-  onViewLog?: (id: string) => void;
+  replay?: ReactNode;
   onLocate: (key: string) => void;
   status: Status | null;
   last: LastRun | null;
@@ -32,24 +29,12 @@ interface Props {
 
 const position = (minute: number) => (minute / MINUTES_PER_DAY) * 100 + "%";
 
-export default function ScheduleOverview({ sky = "auto", logs, active, onViewLog, status, last, tasks, remote, device, cloudData, handoffs, onLocate, showBrandMarkers = false }: Props) {
+export default function ScheduleOverview({ sky = "auto", replay, status, last, tasks, remote, device, cloudData, handoffs, onLocate, showBrandMarkers = false }: Props) {
   const [open, setOpen] = useState(false);
   const plotRef = useRef<HTMLDivElement>(null);
   const [plotWidth, setPlotWidth] = useState(720);
   const now = useNow();
-  const [replay, setReplay] = useState(false);
-  // 云端回执已经同步进本机日志，不能再拼接含其他设备同名任务的仪表盘记录。
-  const recent = useMemo(() => {
-    const receipts = new Map<string, RunRecord>();
-    for (const run of logs ?? []) {
-      if (!run.system_event && !receipts.has(run.id)) receipts.set(run.id, run);
-    }
-    return [...receipts.values()].sort((a, b) => b.time.localeCompare(a.time)).slice(0, 6).reverse();
-  }, [logs]);
-  const reviewing = replay && recent.length > 0 && !!onViewLog;
-  useEffect(() => {
-    if (!recent.length) setReplay(false);
-  }, [recent.length]);
+  const reviewing = !!replay;
   const hour = now.getHours();
   const period = hour < 5 || hour >= 19 ? "night" : hour < 11 ? "morning" : hour < 15 ? "noon" : "sunset";
   useEffect(() => {
@@ -118,8 +103,7 @@ export default function ScheduleOverview({ sky = "auto", logs, active, onViewLog
   const maxBrandLane = brandMarkers.reduce((max, marker) => Math.max(max, marker.lane), 0);
   return <section className={"schedule-board" + (showBrandMarkers ? " schedule-board-brands" : "")} aria-label="调度概览" data-period={sky === "auto" ? period : sky}>
     <Scenery />
-    {reviewing ? <Replay events={recent} active={active !== false} back={() => setReplay(false)}
-      onViewLog={onViewLog} onLocate={id => onLocate(taskKey(null, id))} tasks={tasks} /> : <>
+    {replay ?? <>
     <div className="next-execution"><span><Clock3 size={14} /> 下次执行</span><strong>{clock || "—"}</strong></div>
     <div className="next-info">
       <b>{title?.name || localLabel || (status ? "暂无计划" : "正在读取计划…")}</b>
@@ -127,7 +111,6 @@ export default function ScheduleOverview({ sky = "auto", logs, active, onViewLog
     </div>
     <div className="valley-actions">
       <button className="agenda-open" onClick={() => { setSubset(null); setOpen(true); }}>今日时间表<ChevronRight size={16} /></button>
-      {recent.length > 0 && onViewLog && <button className="valley-enter" onClick={() => setReplay(true)}><History size={14} />执行回放</button>}
     </div>
     <div ref={plotRef} className={"day-plot" + (showBrandMarkers ? " day-plot-brands" : "")} style={showBrandMarkers ? { "--slot-margin": 42 + maxBrandLane * 23 + "px" } as CSSProperties : undefined} role="group" aria-label="今日计划时点，不含随机延迟和重试">
       <div className="day-elapsed" style={{ width: current }} />
