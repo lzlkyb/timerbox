@@ -63,8 +63,24 @@ try {
       await el(".replay-value strong.warn").waitFor();
       await button("今日计划").click();
       await check("plan", ".task-name");
+      const agenda = el(".schedule-board .agenda-open");
+      async function openAgenda() {
+        assert.equal(await agenda.innerText(), "今日时间表");
+        assert.ok(await agenda.evaluate(node => parseFloat(getComputedStyle(node).fontSize) >= 12 && node.scrollWidth <= node.clientWidth));
+        await agenda.click();
+        await el('.plan-drawer[aria-label="今日时间表"]').waitFor();
+        assert.deepEqual(await el(".agenda-row b").allTextContents(), ["08:30", "12:30", "20:00"]);
+        await press("Escape");
+        await el(".plan-drawer").waitFor({ state: "hidden" });
+      }
+      const board = await el(".schedule-board").boundingBox();
+      const plot = await el(".day-plot").boundingBox();
+      const figure = await el(".pet-stage.is-anchored").boundingBox();
+      assert.ok(board.height <= 205 && plot.x + plot.width <= figure.x, "时间轴与玥玥应并排显示");
+      await openAgenda();
       await el(".timeline-toggle").click();
       await check("compact", ".agenda-open");
+      await openAgenda();
       await el(".timeline-toggle").click();
       await el(".pet-stage").click();
       await check("chat", ".yue-compose textarea");
@@ -170,6 +186,33 @@ try {
       await check("empty-logs", "#view-logs .empty strong");
       await nav("cloud");
       await check("offline", '#view-cloud input[type=email]');
+      if (width === 1280) {
+        // 静态截图无法发现走近动作截断关切，或换页时残留上一页的画布。
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        await page.goto(url);
+        await el(".task-name").waitFor();
+        await nav("accounts");
+        const dock = el(".pet-dock");
+        await dock.locator('canvas[data-clip="tilt"]').waitFor();
+        const previous = await dock.locator("canvas").elementHandle();
+        await nav("logs");
+        assert.equal(await previous.evaluate(node => node.isConnected), false);
+        await dock.locator('canvas[data-clip="concern"]').waitFor();
+        assert.equal(await dock.locator("canvas").count(), 1);
+        await page.screenshot({ path: output + "/1280-concern.png" });
+        await dock.locator("video").evaluate(video => new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error("关切未完整播放")), 6000);
+          video.addEventListener("ended", () => { clearTimeout(timeout); resolve(); }, { once: true });
+        }));
+        await dock.locator('canvas[data-clip="idle"]').waitFor();
+        await nav("settings");
+        await el(".settings-back").click();
+        await nav("accounts");
+        await nav("logs");
+        await dock.locator("canvas[data-front]").waitFor();
+        assert.equal(await dock.locator("canvas").count(), 1);
+        assert.deepEqual(errors, []);
+      }
       console.log(width + "×" + height + " 通过");
     } catch (error) {
       await page.screenshot({ path: failure });

@@ -93,13 +93,13 @@ test('pet stage keeps the character in fixed layers and only the frame layer ani
     assert.ok(stage(t).querySelector('.pet-body-frame video').src.startsWith('data:video/mp4;base64,'));
     assert.match(stage(t).querySelector('.pet-status').textContent, /我在看今天的安排/);
     assert.deepEqual(petState(t), ['idle', 'idle']);
-    // 人物容器和舞台不参与动画，画布只交叉淡化
+    // 人物容器和舞台不参与动画，只保留一张可见画布，避免姿势重叠。
     const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
     const rule = sel => css.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\{[^}]*\\}'))?.[0] ?? '';
     for (const sel of ['.pet-stage{', '.pet-character{']) assert.equal(/animation|transition|transform/.test(rule(sel.replace(/\{$/, ''))), false, sel + ' stays still');
     assert.doesNotMatch(rule('.pet-body-frame'), /animation|transform/);
-    assert.match(rule('.pet-video-slot'), /transition:opacity (?:280ms|\.28s)/);
-    assert.equal(stage(t).querySelectorAll('.pet-video-canvas:is(canvas)').length, 2);
+    assert.doesNotMatch(rule('.pet-video-canvas'), /transition|animation/);
+    assert.equal(stage(t).querySelectorAll('.pet-video-canvas:is(canvas)').length, 1);
     // 呼吸由素材负责，外层和影子都不叠加位移
     const breathe = css.match(/@keyframes pet-breathe\{[^}]*\}[^}]*\}/)?.[0] ?? '';
     assert.equal(breathe, "", "body breathing is in the source frames; no floating feet");

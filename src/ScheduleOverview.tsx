@@ -1,7 +1,7 @@
 import { usePageScene } from "./agent/pageCompanion";
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
-import { ChevronRight, Clock3 } from "lucide-react";
+import { CalendarDays, ChevronRight, Clock3 } from "lucide-react";
 import type { AppConfig, LastRun, Status, TaskConfig } from "./api";
 import { runSummary } from "./执行明细";
 import { MINUTES_PER_DAY, splitNextRun } from "./scheduleTimeline";
@@ -100,11 +100,12 @@ export default function ScheduleOverview({ active = true, sky = "auto", replay, 
     // A marker represents a short time window, so nearby logos no longer collide on the axis.
     const badgeWidth = group.length === 1 ? 34 : 58;
     const center = group[0].minute / MINUTES_PER_DAY * plotWidth;
-    const left = center - badgeWidth / 2;
+    // 首尾标记会向轴内对齐，排布时也用实际边界，避免短轴上相邻入口重叠。
+    const edge = center < badgeWidth / 2 ? "start" : center > plotWidth - badgeWidth / 2 ? "end" : "center";
+    const left = edge === "start" ? center : edge === "end" ? center - badgeWidth : center - badgeWidth / 2;
     let lane = 0;
     while (laneEnds[lane] !== undefined && left < laneEnds[lane]! + 7) lane++;
     laneEnds[lane] = left + badgeWidth;
-    const edge = center < badgeWidth / 2 ? "start" : center > plotWidth - badgeWidth / 2 ? "end" : "center";
     return { group, lane, badgeWidth, edge };
   });
   const maxBrandLane = brandMarkers.reduce((max, marker) => Math.max(max, marker.lane), 0);
@@ -117,7 +118,9 @@ export default function ScheduleOverview({ active = true, sky = "auto", replay, 
       <span>{title ? [title.source, clock ? context : localLabel].filter(Boolean).join(" · ") : "按计划自动运行"}</span>
     </div>
     <div className="valley-actions">
-      <button className="agenda-open" onClick={() => { setSubset(null); setOpen(true); }}>今日时间表<ChevronRight size={16} /></button>
+      <button type="button" className="agenda-open" aria-haspopup="dialog" onClick={() => { setSubset(null); setOpen(true); }}>
+        <CalendarDays size={16} aria-hidden="true" />今日时间表<ChevronRight size={16} aria-hidden="true" />
+      </button>
     </div>
     <div ref={plotRef} className={"day-plot" + (showBrandMarkers ? " day-plot-brands" : "")} style={showBrandMarkers ? { "--slot-margin": 42 + maxBrandLane * 23 + "px" } as CSSProperties : undefined} role="group" aria-label="今日计划时点，不含随机延迟和重试">
       <div className="day-elapsed" style={{ width: current }} />

@@ -60,7 +60,12 @@
   font-size:12px; border:1px solid var(--stage-rule); border-radius:20px; min-height:32px;
   transition:background var(--t-fast), box-shadow var(--t-fast), scale var(--t-fast);
 }
-#view-plan .valley-actions .agenda-open { margin:0; width:100%; justify-content:center; }
+#view-plan .valley-actions .agenda-open {
+  display:flex; align-items:center; justify-content:center; gap:6px; width:100%; min-height:36px;
+  margin:0; padding:6px 9px; font-size:13px; font-weight:650; white-space:nowrap; cursor:pointer;
+  background:var(--workspace-paper); border:1px solid #da9c49; border-radius:10px; box-shadow:0 2px 5px #9c560b10;
+}
+#view-plan .valley-actions .agenda-open:hover { background:var(--accent-soft); transform:none; }
 #view-plan .valley-enter:hover, .replay-links button:hover, .replay-controls button:enabled:hover { background:var(--surface-1); box-shadow:0 2px 9px #86501421; }
 .replay-caption button { display:flex; align-items:center; border:0; padding:4px; background:none; color:inherit; font:inherit; cursor:pointer; }
 .replay-caption button:hover { text-decoration:underline; }
@@ -91,6 +96,7 @@
 }
 .replay-value span { flex:1 1 100px; }
 .valley-actions, .replay-links { grid-area:1/3; display:flex; flex-direction:column; gap:7px; margin-top:15px; align-self:start; justify-self:end; width:98px; }
+#view-plan .valley-actions { width:var(--agenda); margin-top:10px; }
 .chatting .replay-summary { margin-right:0; }
 .replay-links button:not(:first-child) { font-weight:500; }
 .replay-controls { grid-area:2/1/3/-1; display:flex; align-items:center; gap:6px; padding:30px 0 38px; }

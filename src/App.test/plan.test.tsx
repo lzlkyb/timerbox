@@ -290,6 +290,24 @@ it('复制刷步计划保留排期，重新选账号，不立即写入',async()=
   expect(calls('add_zepp_tasks')).toHaveLength(0);
 });
 
+it("时间轴展开和收起时都能从概览直接打开完整时间表", async () => {
+  const schedule = { ...zepp.schedule, weekdays: [], times: ["08:30", "08:45", "21:10"] };
+  backend.config = config({ tasks: [{ ...zepp, schedule }] });
+  await mount();
+  await press(host.querySelector(".day-slot-branded"), "查看相近时点");
+  expect(host.querySelectorAll(".agenda-row")).toHaveLength(2);
+  await press(host.querySelector('.plan-drawer [aria-label="关闭"]'), "关闭");
+  for (const collapsed of [false, true]) {
+    if (collapsed) await press(host.querySelector(".timeline-toggle"), "收起时间轴");
+    const agenda = host.querySelector<HTMLButtonElement>(".schedule-board .agenda-open");
+    expect(agenda?.getAttribute("aria-haspopup")).toBe("dialog");
+    await press(agenda, "今日时间表");
+    expect(Array.from(host.querySelectorAll(".agenda-row b"), time => time.textContent)).toEqual(schedule.times);
+    await press(host.querySelector('.plan-drawer [aria-label="关闭"]'), "关闭");
+    expect(host.querySelector(".timeline-toggle")?.getAttribute("aria-expanded")).toBe(String(!collapsed));
+  }
+});
+
 it("收起时间轴保留下次执行，切换回放不会丢失收起状态", async () => {
   await mount();
   await press(host.querySelector(".timeline-toggle"), "收起时间轴");

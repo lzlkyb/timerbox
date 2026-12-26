@@ -1,10 +1,11 @@
-/* 右边两列留给人物和时间表，宽度跟随实际工作区，开聊后由任务标题收回。 */
+/* 时间表始终在卡片内，回放保留独立的操作区宽度。 */
 #view-plan .schedule-pet-anchor {
   --inset:clamp(14px,3cqw,22px); --agenda:110px;
   /* 拖离时保留卡片高度，避免任务列表跟着指针跳动。 */
   --standard-figure:clamp(112px,min(8cqw + 72px,19vh),160px);
   --figure:clamp(88px,calc(var(--standard-figure) * var(--pet-scale,1)),22vh);
 }
+#view-plan .schedule-pet-anchor:has(.agenda-open) { --agenda:124px; }
 #view-plan .schedule-pet-anchor[data-first-use=true] .is-anchored :is(.pet-speech.is-on,.yue-hint) { left:auto; right:0; top:100%; }
 #view-plan .schedule-pet-anchor:has(.replay-links) .is-anchored :is(.pet-speech,.yue-hint) { display:none; }
 #view-plan .schedule-board:has(.replay-summary,.replay-empty) { grid-template-rows:minmax(var(--figure),auto) auto; }
@@ -18,7 +19,6 @@
   display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
   overflow:hidden; overflow-wrap:anywhere; text-overflow:ellipsis;
 }
-#view-plan .agenda-open { grid-area:1/3; justify-self:end; align-self:start; margin-top:15px; white-space:nowrap; }
 #view-plan .pet-stage.is-anchored { --pet-size:var(--figure); right:calc(var(--inset) + var(--agenda) + 6px); top:3px; bottom:auto; }
 /* 提醒放在时间表按钮下方，不挤占标题和时间轴。完整内容保留在舞台的可访问名称里。 */
 #view-plan .is-anchored .pet-speech.is-on {
@@ -28,11 +28,10 @@
 .pet-speech.is-on > span {
   display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere;
 }
-@container workspace (width > 475px) {
+@container workspace (475px < width < 610px) {
   .shell-redesign:not(.chatting) #view-plan .schedule-pet-anchor:has(.is-anchored) .next-info { margin-right:var(--figure); }
 }
 .chatting #view-plan .next-execution { min-height:82px; }
-.chatting #view-plan .agenda-open { margin-top:0; align-self:center; }
 /* 正式组件每加一排增加 23px。标记高 26px，留出 5px 间隔，整排放到时间线之上。 */
 #view-plan .day-plot { grid-area:2/1/3/-1; margin:calc(40px + (var(--slot-margin) - 42px) * 31 / 23) 10px 0; height:56px; }
 #view-plan .day-slot-branded { transform:translate(var(--slot-shift),calc(-100% - 9px - var(--slot-rise) * 31 / 23)); }
@@ -45,12 +44,41 @@
 #view-plan .task-list-toolbar { margin-top:12px; }
 #view-plan .task-result { grid-area:auto; }
 #view-plan .workspace-scenery { width:clamp(380px,60%,530px); }
+/* 只有展开的今日计划使用左右分区。人物独占最后一列，时间轴不再为人物额外留一整行。 */
+@container workspace (min-width:610px) {
+  #view-plan .schedule-pet-anchor[data-compact=false]:has(.agenda-open) {
+    --standard-figure:clamp(125px,20vh,162px);
+    --figure:calc(var(--standard-figure) * var(--pet-scale,1));
+    & .schedule-board-brands {
+      grid-template-columns:auto minmax(0,1fr) var(--agenda) calc(var(--figure) + 12px);
+      padding:11px 20px 4px; min-height:calc(var(--figure) + 22px);
+    }
+    & .next-execution { min-height:60px; }
+    & .next-execution strong { font-size:31px; }
+    & .valley-actions { align-self:center; margin:0; }
+    & .day-plot { grid-column:1/4; margin:calc(34px + (var(--slot-margin) - 42px) * 30 / 23) 14px 0 10px; height:48px; }
+    & .day-slot-branded { transform:translate(var(--slot-shift),calc(-100% - 8px - var(--slot-rise) * 29 / 23)); }
+    & .day-now span { top:26px; }
+    & .axis-labels { margin-top:0; }
+    & .workspace-scenery { width:min(36%,322px); }
+    & .valley-birds { translate:28px 0; }
+    & .pet-stage.is-anchored { right:22px; top:0; bottom:0; margin-block:auto; }
+    /* 提醒放在头顶，避免覆盖时间表或晚间时点。保持卡片高度不变。 */
+    & .pet-stage.is-anchored:has(.pet-speech.is-on,.yue-hint) {
+      top:40px; --pet-size:calc(var(--figure) - 18px); right:31px;
+      & :is(.pet-speech.is-on,.yue-hint) {
+        top:auto; bottom:100%; left:50%; right:auto; transform:translateX(-50%);
+        width:min(144px,var(--figure) + 22px); text-align:center; border-radius:10px;
+      }
+    }
+  }
+  #view-plan .schedule-pet-anchor:has(.agenda-open) + .list-section { margin-top:8px; }
+}
 @container workspace (max-width:590px) {
   #view-plan .schedule-board-brands { column-gap:9px; }
   #view-plan .next-info { padding-left:9px; }
   #view-plan .next-info b { font-size:14px; }
   #view-plan .next-execution strong { font-size:30px; }
-  #view-plan .agenda-open { margin-top:9px; }
   #view-plan .task-search { flex:1 1 124px; }
   #view-plan .task-search input { width:0; flex:1; }
   #view-plan .task-filter button { padding-inline:6px; }

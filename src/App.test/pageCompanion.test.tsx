@@ -29,7 +29,10 @@ it("切页取消前一页反馈，快速返回不重复播放，执行状态跨�
   await goto("accounts");
   advance(450);
   expect(sheet()).toBe("tilt");
+  const previous = host.querySelector(".pet-dock canvas")!;
   await goto("logs");
+  expect(previous.isConnected).toBe(false);
+  expect(host.querySelectorAll(".pet-dock canvas")).toHaveLength(1);
   advance(450);
   expect(sheet()).toBe("think-read");
   await goto("accounts");
@@ -54,7 +57,11 @@ it("授权异常先关切，空闲再提醒，离开后不在日志页指引授�
   expect(sheet()).toBe("walk-left");
   advance(650);
   expect(sheet()).toBe("concerned");
-  advance(6850);
+  advance(3800);
+  expect(sheet()).toBe("concerned");
+  act(() => { host.querySelector(".pet-dock video")!.dispatchEvent(new Event("ended")); });
+  expect(sheet()).toBe("idle-loop");
+  advance(3050);
   bounds.mockRestore();
   expect(sheet()).toBe("notice-card");
   expect(host.querySelector(".pet-dock .pet-speech")?.textContent).toContain("授权需检查");

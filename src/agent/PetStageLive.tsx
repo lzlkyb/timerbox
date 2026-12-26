@@ -98,7 +98,7 @@ export default function PetStageLive({ view, paused = false, floating = false, p
     onGreet={onGreet}
     onAway={leavePet}
     onOpen={onOpen}
-  ><Yue paused={paused} social={action}/></PetStage>;
+  ><Yue key={view} paused={paused} social={action} onConcernEnded={page.onConcernEnded}/></PetStage>;
 }
 
 // 提醒只在所属页面播放。切页或开始操作立即取消，不把上个页面的指引带到新页面。

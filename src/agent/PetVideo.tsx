@@ -1,15 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import body from "../assets/pet/body-base.png";
 
 /**
- * 玥玥状态视频的双缓冲播放器。
+ * 玥玥状态视频播放器。
  *
  * 素材是「叠加版」MP4：512×1024，上半是颜色、下半是 alpha 灰度。
  * WebM 透明通道在 macOS WKWebView 会被丢弃，所以不用它；普通 H.264
  * 双平台都能解，运行时用 canvas 把下半灰度转成 alpha 合成透明。
  *
- * 换动作时保留旧画布的最后一帧，等新画布画好再交叉淡化。只需一个视频解码器，
- * 快速切回同一动作时也不会被旧片段的延迟暂停打断。
+ * 同页换动作时，在离屏画布合成新帧后一次覆盖可见画布，避免两个姿势同时出现。
  */
 function compositeSize({ width, height }: DOMRectReadOnly) {
   const side = Math.max(width, height);
@@ -33,7 +32,7 @@ function drawStacked(video: HTMLVideoElement, canvas: HTMLCanvasElement, scratch
   const data = pixels.data;
   const offset = size * size * 4;
   for (let i = 0; i < offset; i += 4) data[i + 3] = data[i + offset];
-  // 改写尺寸会清空画布，只在新帧就绪后调整本次写入的缓冲区。
+  // 改写尺寸会清空画布，只在新帧就绪后调整。
   if (canvas.width !== size || canvas.height !== size) {
     canvas.width = canvas.height = size;
   }
@@ -54,18 +53,17 @@ function Poster() {
 
 function Player({ src, loop, clipKey, onEnded }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const canvases = useRef<(HTMLCanvasElement | null)[]>([]);
-  const current = useRef(-1);
-  const [front, setFront] = useState(-1);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [ready, setReady] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const video = videoRef.current!;
-    const next = current.current === 0 ? 1 : 0;
-    const canvas = canvases.current[next]!;
+    const canvas = canvasRef.current!;
     const scratch = document.createElement("canvas");
     let size: number | undefined;
     let frame: number | undefined;
     let stopped = false;
+    let firstFrame = true;
     const nativeFrames = typeof video.requestVideoFrameCallback === "function";
     function resize(rect: DOMRectReadOnly) {
       const target = compositeSize(rect);
@@ -105,8 +103,7 @@ function Player({ src, loop, clipKey, onEnded }: Props) {
     const fail = () => {
       if (stopped) return;
       stop();
-      current.current = -1;
-      setFront(-1);
+      setReady(false);
     };
     function paint() {
       if (stopped || video.readyState < 2) return;
@@ -116,11 +113,11 @@ function Player({ src, loop, clipKey, onEnded }: Props) {
       } catch {
         return fail();
       }
-      if (current.current !== next) {
-        // 交叉淡化时旧帧仍然可见，两层各自保留对应动作的窄栏缩放。
+      if (firstFrame) {
+        firstFrame = false;
+        // 窄栏缩放和画面在同一帧切换。
         canvas.dataset.clip = clipKey;
-        current.current = next;
-        setFront(next);
+        setReady(true);
       }
     }
     // 视频只有 24fps，高刷新率屏幕无需每个显示帧都读回透明通道。
@@ -148,10 +145,8 @@ function Player({ src, loop, clipKey, onEnded }: Props) {
   }, [src, clipKey]);
 
   return <>
-    {front < 0 && <Poster />}
+    {!ready && <Poster />}
     <video key={clipKey} ref={videoRef} src={src} muted playsInline loop={loop} onEnded={onEnded} preload="auto" hidden />
-    {[0, 1].map(i => <canvas key={i} ref={el => { canvases.current[i] = el; }}
-      className="pet-video-slot pet-video-canvas"
-      data-front={i === front || undefined} style={{ opacity: i === front ? 1 : 0 }} />)}
+    <canvas key="frame" ref={canvasRef} className="pet-video-canvas" data-front={ready || undefined} />
   </>;
 }

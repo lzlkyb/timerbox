@@ -59,11 +59,14 @@ export function usePageAction(view: string, idle: boolean) {
       if (previous !== undefined && now - previous < (reviewing ? 4500 : 20000)) return;
       history.set(signal.scene, now);
       play(signal);
-      end = window.setTimeout(() => play(null), PET_VIDEO_SECONDS * 1000);
+      // 走近、解码不占用关切的播放时间。正常由 ended 收尾，静态回退或解码中断才需要超时。
+      const fallback = actions[signal.scene] === "concern" ? 2000 : 0;
+      end = window.setTimeout(() => play(null), PET_VIDEO_SECONDS * 1000 + fallback);
     }, delay);
     return () => { window.clearTimeout(start); window.clearTimeout(end); play(null); };
   }, [signal, scene, history, reviewing, syncing, idle]);
   const active = idle && signal && (syncing || playing === signal);
   const action = active ? actions[signal.scene] : undefined;
-  return { action, issue, reviewing, reminder: signal?.reminder, key: signal?.key };
+  const onConcernEnded = action === "concern" ? () => play(current => current === signal ? null : current) : undefined;
+  return { action, issue, reviewing, reminder: signal?.reminder, key: signal?.key, onConcernEnded };
 }

@@ -196,16 +196,6 @@ html.dark .tv-sky {
 .tv-yue.playing img {
   visibility: hidden;
 }
-.tv-yue canvas.fading {
-  opacity: 0;
-  transition: opacity 280ms;
-}
-.tv-yue canvas.fading + canvas {
-  animation: yue-in 280ms;
-}
-@keyframes yue-in {
-  from { opacity: 0; }
-}
 #drawer .tv-yue {
   width: 64px;
 }

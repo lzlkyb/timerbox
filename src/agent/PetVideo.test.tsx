@@ -84,11 +84,14 @@ it.each([[65, 1, 256], [226, 1.25, 283], [226, 2, 452], [226, 3, 512]])(
   },
 );
 
-it("窄栏换动作时两张画布各自保留动作标记，淡出期间不会被新动作裁切", async () => {
+it("窄栏复用唯一画布，新帧就绪时同步切换动作尺寸", async () => {
   await start(render("rest"));
   const previous = front();
-  await start(render("idle"));
+  const idle = render("idle");
   expect(previous.dataset.clip).toBe("rest");
+  await start(idle);
+  expect(host.querySelectorAll("canvas")).toHaveLength(1);
+  expect(front()).toBe(previous);
   expect(front().dataset.clip).toBe("idle");
 });
 
@@ -150,9 +153,9 @@ it("换动作时保留旧画布直到新帧就绪，解码失败回退静态图"
   expect(previous.width).toBe(452);
   await start(video);
   act(staleFrame);
-  expect(front()).not.toBe(previous);
+  expect(front()).toBe(previous);
+  expect(front().dataset.clip).toBe("wave");
   expect(front().width).toBe(256);
-  expect(previous.width).toBe(452);
   act(() => { video.dispatchEvent(new Event("error")); });
   expect(front()).toBeNull();
   expect(host.querySelector("img")).toBeTruthy();

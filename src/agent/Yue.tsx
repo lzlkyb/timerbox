@@ -26,7 +26,9 @@ function sheetFor(act: string): { sheet: string; loop: boolean } {
 
 // 只让前景角色排下一次动作。时间轴只更新这个小组件，文字回答不驱动口型。
 // 眨眼已烘焙进视频，旧的眼睛叠层（blink/look）在视频模式下停用。
-export default function Yue({ paused, portrait = false, social }: { paused: boolean; portrait?: boolean; social?: string }) {
+export default function Yue({ paused, portrait = false, social, onConcernEnded }: {
+  paused: boolean; portrait?: boolean; social?: string; onConcernEnded?: () => void;
+}) {
   const { state, cue, reaction } = usePetVisual();
   const root = useRef<HTMLSpanElement>(null);
   const [prefs, setPrefs] = useState(loadLocalPreferences);
@@ -98,7 +100,7 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
 
   return <span ref={root} className={'pet-body-frame yue-art' + (portrait ? ' agent-mark-sprite' : '')} data-still={still} data-act={act} data-sheet={clip.sheet}>
     <PetVideo src={PET_VIDEOS[clip.sheet]} loop={clip.loop && !(fallingAsleep && !rest)} clipKey={still ? 'still' : act} still={still}
-      onEnded={fallingAsleep && !rest ? () => setRest(true) : undefined} />
+      onEnded={act === 'concern' ? onConcernEnded : fallingAsleep && !rest ? () => setRest(true) : undefined} />
     {hint && hoverable && !reaction && <span className="yue-hint">点我聊聊</span>}
   </span>;
 }

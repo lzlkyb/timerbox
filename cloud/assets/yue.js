@@ -11,7 +11,6 @@
     video,
     visible = false,
     frame,
-    fade,
     pending;
   const observer = new IntersectionObserver((entries) => {
     for (const entry of entries) {
@@ -30,7 +29,6 @@
       video = null;
     }
     if (clear && host) {
-      clearTimeout(fade);
       host.querySelectorAll('canvas').forEach((c) => c.remove());
       host.classList.remove('playing');
     }
@@ -63,15 +61,11 @@
         return;
       }
       if (!canvas.isConnected) {
-        clearTimeout(fade);
-        const old = host.querySelector('canvas:last-child');
-        host.querySelector('canvas.fading')?.remove();
-        host.append(canvas);
+        // 只在新帧就绪时替换，避免两种姿势交叠。
+        const old = host.querySelector('canvas');
+        if (old) old.replaceWith(canvas);
+        else host.append(canvas);
         host.classList.add('playing');
-        if (old) {
-          old.classList.add('fading');
-          fade = setTimeout(() => old.remove(), 280);
-        }
       }
     }
     function tick() {
@@ -91,8 +85,12 @@
         sync();
       }
     };
-    player.src = '/assets/yue/' + clip + '.mp4';
+    player.src = clipUrl(clip);
     player.play().then(tick, fail);
+  }
+  // 旧视频缓存一天，修复后的文件需要独立的缓存键。
+  function clipUrl(clip) {
+    return '/assets/yue/' + clip + '.mp4?v=2';
   }
   function sync() {
     const scope = document.querySelector('dialog[open]') || document.getElementById('desk');
@@ -112,7 +110,7 @@
     }
     if (!host || still || !ctx) return stop(true);
     const clip = host.dataset.yue;
-    if (video?.getAttribute('src') === '/assets/yue/' + clip + '.mp4') return;
+    if (video?.getAttribute('src') === clipUrl(clip)) return;
     stop(false);
     // 拖动回放时不为每个途经的时点下载一段视频。
     pending = setTimeout(() => start(clip), 100);
