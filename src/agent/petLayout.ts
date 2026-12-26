@@ -30,11 +30,10 @@ export function chromeHeight(): PetChrome {
   };
 }
 
-/** 舞台尺寸按 pet.css 的三个断点：默认 / 窄窗（≤900）/ 更窄（≤580） */
-export function petStageSize(viewportWidth: number): { w: number; h: number } {
-  if (viewportWidth <= 580) return { w: 150, h: 122 };
-  if (viewportWidth <= 900) return { w: 190, h: 150 };
-  return { w: 240, h: 186 };
+/** 人物占右侧正方形，左侧的提醒栏随舞台一起避开窗口边缘。 */
+export function petStageSize(viewportWidth: number, scale = 1) {
+  const figure = Math.round((viewportWidth <= 580 ? 112 : viewportWidth <= 900 ? 144 : 188) * scale);
+  return { w: figure + 96, h: figure };
 }
 
 /** 可用区域：顶栏下沿、页脚上沿各留 8px，左右各留 8px；都按舞台整块算 */
@@ -74,8 +73,7 @@ export function snapPetSpot(spot: { x: number; y: number }, bounds: PetBounds): 
 }
 
 /** 非计划页的默认落点：右下角（页脚上方留 8px，右缘留 8px） */
-export function defaultPetSpot(viewport: { w: number; h: number }, chrome: { top: number; footer: number }): { x: number; y: number } {
-  const size = petStageSize(viewport.w);
+export function defaultPetSpot(viewport: { w: number; h: number }, chrome: PetChrome, size = petStageSize(viewport.w)): { x: number; y: number } {
   const bounds = petBounds(viewport, chrome, size);
   return { x: bounds.right, y: bounds.bottom };
 }

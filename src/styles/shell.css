@@ -112,11 +112,10 @@
 .shell-main:has(> .pet-dock) { display:flex; flex-direction:column; }
 .shell-main:has(> .pet-dock) > .workspace { flex:none; }
 .pet-dock { position:relative; flex:1; container:pet-space / size; }
-.pet-dock .pet-stage[data-docked] { position:absolute; inset:auto 8px 8px auto !important; }
+.pet-dock .pet-stage[data-docked] { position:absolute; inset:auto 8px 8px auto !important; --pet-size:min(var(--floating-pet-size),calc(100cqh - 8px)); }
 .pet-stage.is-floating .pet-speech { right:auto; left:0; max-width:100%; white-space:normal; }
 .pet-stage.is-floating:is(:hover,:focus-visible,:has(.pet-speech.is-on)) .pet-status { opacity:0; }
 @container pet-space (height < 194px) {
-  .pet-dock .pet-stage[data-docked] { --pet-size:min(122px,calc(100cqh - 8px)); }
   .pet-dock [data-docked] :is(.pet-status,.pet-speech) { top:auto; bottom:16px; }
 }
 @container pet-space (height < 86px) {

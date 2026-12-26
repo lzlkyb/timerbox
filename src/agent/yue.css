@@ -1,5 +1,13 @@
 /* 右边两列留给人物和时间表，宽度跟随实际工作区，开聊后由任务标题收回。 */
-#view-plan .schedule-pet-anchor { --figure:clamp(88px,14cqw,108px); --inset:clamp(14px,3cqw,22px); --agenda:110px; }
+#view-plan .schedule-pet-anchor {
+  --inset:clamp(14px,3cqw,22px); --agenda:110px;
+  /* 拖离时保留卡片高度，避免任务列表跟着指针跳动。 */
+  --standard-figure:clamp(112px,min(8cqw + 72px,19vh),160px);
+  --figure:clamp(88px,calc(var(--standard-figure) * var(--pet-scale,1)),22vh);
+}
+#view-plan .schedule-pet-anchor[data-first-use=true] .is-anchored :is(.pet-speech.is-on,.yue-hint) { left:auto; right:0; top:100%; }
+#view-plan .schedule-pet-anchor:has(.replay-links) .is-anchored :is(.pet-speech,.yue-hint) { display:none; }
+#view-plan .schedule-board:has(.replay-summary,.replay-empty) { grid-template-rows:minmax(var(--figure),auto) auto; }
 #view-plan .schedule-board-brands {
   grid-template-columns:auto minmax(0,1fr) var(--agenda); grid-template-rows:auto auto;
   align-items:center; gap:0 14px; padding:0 var(--inset) 10px; min-height:0;
@@ -8,10 +16,10 @@
 #view-plan .next-info { border-top:0; grid-area:1/2; grid-template-columns:minmax(0,1fr); margin:0; padding-left:14px; }
 #view-plan .next-info b { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #view-plan .agenda-open { grid-area:1/3; justify-self:end; align-self:start; margin-top:15px; white-space:nowrap; }
-#view-plan .pet-stage.is-anchored { --pet-size:var(--figure); right:calc(var(--inset) + var(--agenda) + 6px); top:0; bottom:auto; }
+#view-plan .pet-stage.is-anchored { --pet-size:var(--figure); right:calc(var(--inset) + var(--agenda) + 6px); top:3px; bottom:auto; }
 /* 提醒放在时间表按钮下方，不挤占标题和时间轴。完整内容保留在舞台的可访问名称里。 */
 #view-plan .is-anchored .pet-speech.is-on {
-  left:100%; right:auto; top:54px; bottom:auto; width:var(--agenda); padding:4px 6px;
+  left:100%; right:auto; top:51px; bottom:auto; width:var(--agenda); padding:4px 6px;
   white-space:normal; display:block; font-size:11px; line-height:14px; border-radius:4px 10px 10px;
 }
 .pet-speech.is-on > span {
@@ -57,10 +65,11 @@
 .pet-stage[data-reaction=tilt]:has(.yue-art) .pet-breathe { animation:none; }
 .pet-stage:has(.yue-art) .pet-status, .pet-stage:has(.yue-art) .pet-speech:not(.is-on),
 .pet-stage:has(.yue-art):is([data-clip="look"],[data-clip="greet"],[data-clip="bye"]) .pet-speech { display:none; }
-.pet-stage.is-floating:has(.yue-art) .pet-speech { max-width:calc(100% - var(--pet-size) * .78); }
+.pet-stage.is-floating:has(.yue-art) .pet-speech { max-width:calc(100% - var(--pet-size)); overflow-wrap:anywhere; }
 .pet-stage.is-floating:has(.pet-speech.is-on) .yue-hint { display:none; }
 .yue-hint { position:absolute; right:86%; top:22%; padding:6px 10px; white-space:nowrap; background:var(--surface-elevated); color:var(--accent-ink); border:1px solid var(--accent-line); border-radius:12px 12px 3px; box-shadow:var(--shadow-panel); font-size:12px; }
-.is-anchored .yue-hint { left:calc(100% + 13px); right:auto; top:56%; border-radius:12px 12px 12px 3px; }
+#view-plan .pet-stage.is-anchored .yue-hint { left:calc(100% + 8px); right:auto; top:51px; transform:none; border-radius:12px 12px 12px 3px; }
+.is-anchored:has(.pet-speech.is-on) .yue-hint { display:none; }
 .chatting .pet-stage:has(.yue-art) { visibility:hidden; }
 .chatting .pet-stage:has(.yue-art) * { pointer-events:none; }
 .yue-choices { flex-wrap:wrap; }
@@ -73,7 +82,7 @@
 .yue-panel .agent-plan-fields { gap:12px; }
 .yue-face { display:block; position:relative; overflow:hidden; flex:none; width:38px; height:38px; border-radius:50%; background:var(--accent-soft); }
 .yue-face .yue-art { inset:-6% auto auto -35%; width:170%; height:170%; }
-.yue-intro .yue-face { width:136px; height:136px; margin:auto; background:transparent; border-radius:0; }
+.yue-intro .yue-face { width:min(26vh,calc(168px * var(--pet-scale,1))); height:auto; aspect-ratio:1; margin:auto; background:transparent; border-radius:0; }
 .yue-intro .yue-art { inset:0; width:100%; height:100%; }
 
 /* 至少为工作区保留 520px，抽屉和并排共用同一条对话。 */
@@ -141,7 +150,7 @@
 .yue-compose > .agent-text-button { margin-bottom:8px; }
 @media (max-height:620px) {
   .yue-head { min-height:52px; padding-block:6px; }
-  .yue-intro .yue-face { width:98px; height:98px; }
+  .yue-intro .yue-face { width:calc(112px * var(--pet-scale,1)); }
   .yue-intro .agent-prompts { margin-top:8px; }
   .yue-panel .agent-body { padding:12px 16px; }
   .yue-compose { padding-block:6px 10px; }

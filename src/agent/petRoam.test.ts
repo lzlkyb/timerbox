@@ -51,6 +51,14 @@ describe("陪伴节奏", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  it("旧偏好和异常缩放回到标准，切换陪伴方式保留合法尺寸", () => {
+    expect(loadLocalPreferences().petScale).toBe(1);
+    localStorage.setItem(LOCAL_PREFERENCES_KEY, JSON.stringify({ petScale: -1 }));
+    expect(loadLocalPreferences().petScale).toBe(1);
+    saveLocalPreferences({ petScale: 0.75 });
+    saveLocalPreferences({ companionMode: "quiet" });
+    expect(loadLocalPreferences().petScale).toBe(0.75);
+  });
   it("兼容旧设置，手动拖动仅保护当前页三分钟", () => {
     localStorage.setItem(LOCAL_PREFERENCES_KEY, JSON.stringify({ companionMode: "lively", sleepMinutes: -1 }));
     expect(loadLocalPreferences()).toMatchObject({ companionMode: "lively", autoWalk: true, sleepMinutes: 5 });

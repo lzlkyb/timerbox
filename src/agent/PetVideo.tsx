@@ -11,20 +11,33 @@ import body from "../assets/pet/body-base.png";
  * 换动作时保留旧画布的最后一帧，等新画布画好再交叉淡化。只需一个视频解码器，
  * 快速切回同一动作时也不会被旧片段的延迟暂停打断。
  */
-const SIZE = 320; // 舞台最大显示约 158px，按两倍屏合成。
+function compositeSize({ width, height }: DOMRectReadOnly) {
+  const side = Math.max(width, height);
+  if (!side) return 320; // 布局尚未就绪时沿用原分辨率。
+  // 小图至少保留素材一半的边长，超过原片分辨率只会增加逐帧读回开销。
+  return Math.min(512, Math.max(256, Math.ceil(side * (window.devicePixelRatio || 1))));
+}
 
-function drawStacked(video: HTMLVideoElement, canvas: HTMLCanvasElement, scratch: HTMLCanvasElement) {
+function drawStacked(video: HTMLVideoElement, canvas: HTMLCanvasElement, scratch: HTMLCanvasElement, size: number) {
   const ctx = canvas.getContext("2d");
   const sctx = scratch.getContext("2d", { willReadFrequently: true });
   if (!ctx || !sctx || video.readyState < 2 || !video.videoWidth) return false;
+  if (scratch.width !== size || scratch.height !== size * 2) {
+    scratch.width = size;
+    scratch.height = size * 2;
+  }
   // WebView 在两次 drawImage 之间可能推进视频帧。一次读回整张叠加图，
   // 确保快速挥手时颜色和透明蒙版始终来自同一帧。
-  sctx.drawImage(video, 0, 0, SIZE, SIZE * 2);
-  const pixels = sctx.getImageData(0, 0, SIZE, SIZE * 2);
+  sctx.drawImage(video, 0, 0, size, size * 2);
+  const pixels = sctx.getImageData(0, 0, size, size * 2);
   const data = pixels.data;
-  const offset = SIZE * SIZE * 4;
+  const offset = size * size * 4;
   for (let i = 0; i < offset; i += 4) data[i + 3] = data[i + offset];
-  ctx.putImageData(pixels, 0, 0, 0, 0, SIZE, SIZE);
+  // 改写尺寸会清空画布，只在新帧就绪后调整本次写入的缓冲区。
+  if (canvas.width !== size || canvas.height !== size) {
+    canvas.width = canvas.height = size;
+  }
+  ctx.putImageData(pixels, 0, 0, 0, 0, size, size);
   return true;
 }
 
@@ -50,13 +63,39 @@ function Player({ src, loop, clipKey, onEnded }: Props) {
     const next = current.current === 0 ? 1 : 0;
     const canvas = canvases.current[next]!;
     const scratch = document.createElement("canvas");
-    scratch.width = SIZE;
-    scratch.height = SIZE * 2;
+    let size: number | undefined;
     let frame: number | undefined;
     let stopped = false;
     const nativeFrames = typeof video.requestVideoFrameCallback === "function";
+    function resize(rect: DOMRectReadOnly) {
+      const target = compositeSize(rect);
+      if (target === size) return;
+      size = target;
+      // 播放中复用下一帧；播完的预览没有下一帧，需重绘末帧。
+      if (video.ended) paint();
+    }
+    const measure = () => resize(canvas.getBoundingClientRect());
+    const observer = typeof ResizeObserver === "undefined" ? null
+      : new ResizeObserver(([entry]) => resize(entry.contentRect));
+    observer?.observe(canvas);
+    // 跨屏时 CSS 尺寸可能不变，每次倍率变化后重新监听当前倍率。
+    let resolution: MediaQueryList | undefined;
+    function watchResolution() {
+      resolution = window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`);
+      resolution?.addEventListener("change", onResolutionChange, { once: true });
+    }
+    function onResolutionChange() {
+      watchResolution();
+      measure();
+    }
+    watchResolution();
+    if (!observer || !resolution) window.addEventListener("resize", measure);
     const stop = () => {
+      if (stopped) return;
       stopped = true;
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+      resolution?.removeEventListener("change", onResolutionChange);
       if (frame !== undefined) {
         if (nativeFrames) video.cancelVideoFrameCallback(frame);
         else cancelAnimationFrame(frame);
@@ -72,7 +111,8 @@ function Player({ src, loop, clipKey, onEnded }: Props) {
     function paint() {
       if (stopped || video.readyState < 2) return;
       try {
-        if (!drawStacked(video, canvas, scratch)) return fail();
+        size ??= compositeSize(canvas.getBoundingClientRect());
+        if (!drawStacked(video, canvas, scratch, size)) return fail();
       } catch {
         return fail();
       }
@@ -109,7 +149,7 @@ function Player({ src, loop, clipKey, onEnded }: Props) {
     {front < 0 && <Poster />}
     <video key={clipKey} ref={videoRef} src={src} muted playsInline loop={loop} onEnded={onEnded} preload="auto" hidden />
     {[0, 1].map(i => <canvas key={i} ref={el => { canvases.current[i] = el; }}
-      width={SIZE} height={SIZE} className="pet-video-slot pet-video-canvas"
+      className="pet-video-slot pet-video-canvas"
       data-front={i === front || undefined} style={{ opacity: i === front ? 1 : 0 }} />)}
   </>;
 }

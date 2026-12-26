@@ -6,6 +6,7 @@ export const SAFE_HISTORY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type LocalPreferences = {
   floatingPet?: boolean;
+  petScale: 0.75 | 1 | 1.2;
   allowSend: boolean;
   proactiveReminders: boolean;
   companionMode: "quiet" | "natural" | "lively";
@@ -16,7 +17,7 @@ export type LocalPreferences = {
   doNotDisturb: { enabled: boolean; startHour: number; endHour: number };
 };
 export const DEFAULT_LOCAL_PREFERENCES: Readonly<LocalPreferences> = Object.freeze({
-  allowSend: false, proactiveReminders: false, companionMode: "natural",
+  allowSend: false, proactiveReminders: false, companionMode: "natural", petScale: 1,
   autoWalk: true, fixedPosition: false, walkArea: "window", sleepMinutes: 5,
   doNotDisturb: Object.freeze({ enabled: false, startHour: 22, endHour: 8 }),
 });
@@ -41,6 +42,7 @@ function parsePrefs(raw: string | null): LocalPreferences {
     const dnd = value.doNotDisturb;
     return {
       ...(value.floatingPet === true && { floatingPet: true }),
+      petScale: value.petScale === 0.75 || value.petScale === 1.2 ? value.petScale : 1,
       companionMode: value.companionMode === "quiet" || value.companionMode === "lively" ? value.companionMode : "natural",
       autoWalk: value.autoWalk !== false,
       fixedPosition: value.fixedPosition === true,
@@ -60,6 +62,7 @@ export function saveLocalPreferences(patch: Partial<LocalPreferences>, storage?:
   const dnd = patch.doNotDisturb;
   const next: LocalPreferences = {
     ...((patch.floatingPet ?? current.floatingPet) && { floatingPet: true }),
+    petScale: patch.petScale ?? current.petScale,
     allowSend: patch.allowSend ?? current.allowSend,
     proactiveReminders: patch.proactiveReminders ?? current.proactiveReminders,
     autoWalk: patch.autoWalk ?? current.autoWalk,

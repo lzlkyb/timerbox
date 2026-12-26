@@ -522,6 +522,25 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
     await settle();
   }
 
+  it("切换人物大小同步预览、计划与悬浮尺寸，保留其他本地偏好", async () => {
+    saveLocalPreferences({ floatingPet: true });
+    await mount();
+    await click("设置");
+    await click("盒仔玥玥");
+    const preview = host.querySelector<HTMLImageElement>(".companion-size-preview img")!;
+    expect(preview.width).toBe(96);
+    await click("小巧");
+    expect(preview.width).toBe(72);
+    await click("大号");
+    expect(preview.width).toBe(115);
+    expect(loadLocalPreferences()).toMatchObject({ petScale: 1.2, floatingPet: true });
+    expect(host.querySelector<HTMLElement>(".app")!.style.getPropertyValue("--pet-scale")).toBe("1.2");
+    await click("返回工作区");
+    await click("账号");
+    expect(host.querySelector<HTMLElement>(".pet-stage.is-floating")!.style.height).toBe("226px");
+    expect(calls("run_now")).toHaveLength(0);
+  });
+
   it("切换陪伴模式和预览只影响本地偏好，不触发真实业务动作", async () => {
     await mount();
     await click("设置");
@@ -552,8 +571,8 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
     // jsdom 里视口 1024×768、顶栏/页脚高度为 0：默认点在右下角留 8px
     const left = parseFloat(stage!.style.left);
     const top = parseFloat(stage!.style.top);
-    expect(left).toBe(1024 - 8 - 240);
-    expect(top).toBe(768 - 8 - 186);
+    expect(left).toBe(1024 - 8 - 284);
+    expect(top).toBe(768 - 8 - 188);
     // 悬浮舞台带拖动提示，说明可以按页换位置
     expect(stage!.getAttribute("title")).toContain("拖动");
   });
@@ -608,6 +627,23 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
     });
   });
 
+  it("放大后落点压住任务时临时回山谷，空间恢复后复用原坐标", async () => {
+    await mount();
+    const stage = host.querySelector<HTMLElement>("#view-plan .pet-stage")!;
+    const list = host.querySelector<HTMLElement>("#view-plan .list-section")!;
+    const area = vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 960, 450));
+    await dragStage(stage, { x: 100, y: 100 }, { x: 540, y: 650 });
+    const saved = localStorage.getItem("timerbox.pet.spot.v1");
+    expect(stage.classList.contains("is-floating")).toBe(true);
+    area.mockReturnValue(new DOMRect(0, 0, 960, 640));
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(stage.classList.contains("is-anchored")).toBe(true);
+    area.mockReturnValue(new DOMRect(0, 0, 960, 450));
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(stage.classList.contains("is-floating")).toBe(true);
+    expect(localStorage.getItem("timerbox.pet.spot.v1")).toBe(saved);
+  });
+
   it("计划页默认仍锚在概览卡插槽里；拖过之后才改成按坐标悬浮", async () => {
     saveLocalPreferences({ floatingPet: true });
     await mount();
@@ -642,7 +678,7 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
 
     await click("返回工作区");
     const restored = host.querySelector<HTMLElement>(".pet-stage.is-floating")!;
-    expect(parseFloat(restored.style.left)).toBe(1024 - 8 - 240);
-    expect(parseFloat(restored.style.top)).toBe(768 - 8 - 186);
+    expect(parseFloat(restored.style.left)).toBe(1024 - 8 - 284);
+    expect(parseFloat(restored.style.top)).toBe(768 - 8 - 188);
   });
 });

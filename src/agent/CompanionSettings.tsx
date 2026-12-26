@@ -6,6 +6,7 @@ import { resetPetSpots, usePetSpots } from "./petSpots";
 import { customPetPages } from "./petLayout";
 import { PET_VIDEOS, petAvatar } from "./petClips";
 import PetVideo from "./PetVideo";
+import standing from "../assets/pet/body-base.png";
 import "./companionSettings.css";
 
 export const motionGroups = {
@@ -51,6 +52,7 @@ function MotionPreview({ close }: { close: () => void }) {
   </BaseDialog>;
 }
 
+const sizes = [[0.75, "小巧"], [1, "标准"], [1.2, "大号"]] as const;
 const modes = { quiet: "安静陪伴", natural: "自然陪伴", lively: "活泼陪伴" } as const;
 export default function CompanionSettings({ prefs, active, onChange }: { prefs: LocalPreferences; active: boolean; onChange: (prefs: LocalPreferences) => void }) {
   const [preview, setPreview] = useState(false);
@@ -67,6 +69,17 @@ export default function CompanionSettings({ prefs, active, onChange }: { prefs: 
       <div className="companion-head"><img src={petAvatar} alt="" width="36" height="36"/><div><strong>陪伴模式</strong><p>{quiet ? "保持静止，随时可以点她聊天。" : prefs.companionMode === "natural" ? "空闲时散步、玩耍，工作时安静陪你。" : "空闲时更常走动，也更喜欢玩耍。"}</p></div>
         <button className="btn btn-sm" onClick={() => setPreview(true)}><Play size={14}/>动作预览</button></div>
       <div className="companion-modes" role="group" aria-label="陪伴模式">{(Object.keys(modes) as (keyof typeof modes)[]).map(key => <button key={key} aria-pressed={prefs.companionMode === key} onClick={() => change({ companionMode: key })}>{modes[key]}</button>)}</div>
+      <div className="companion-size" data-setting="petSize">
+        <div>
+          <strong>人物大小</strong>
+          <p>随窗口和可用空间自动调整。</p>
+          <div className="companion-modes" role="group" aria-label="人物大小">
+            {sizes.map(([scale, label]) => <button key={scale} aria-pressed={prefs.petScale === scale}
+              onClick={() => change({ petScale: scale })}>{label}</button>)}
+          </div>
+        </div>
+        <div className="companion-size-preview"><img src={standing} alt="玥玥大小预览" width={Math.round(96 * prefs.petScale)} /></div>
+      </div>
       <div className="companion-prefs">
         {toggle("autoWalk", "自主走动", quiet || prefs.fixedPosition)}
         <label>活动范围<select aria-label="活动范围" value={prefs.walkArea} disabled={quiet || prefs.fixedPosition || !prefs.autoWalk} onChange={e => change({ walkArea: e.target.value === "valley" ? "valley" : "window" })}><option value="window">软件窗口内</option><option value="valley">仅山谷</option></select></label>

@@ -307,6 +307,7 @@ export default function App() {
   // 这次启动读配置时出的状况：读不出来时界面上的账号和任务只是个替身，必须说清楚
   const configNotes = data.status?.config_notes ?? [];
   const floatingPet = useSyncExternalStore(subscribeLocalAgentStorage, () => !!loadLocalPreferences().floatingPet);
+  const petScale = useSyncExternalStore(subscribeLocalAgentStorage, () => loadLocalPreferences().petScale);
   const petPending = view === "plan" ? planPending : [];
   // 侧栏云端入口的档位徽章：只看 dashboard 内嵌的会员状态（旧服务端缺字段 / 未登录 → null，不额外请求）
   const tierBadge = membershipBadge(cloud.dashboard?.membership);
@@ -374,7 +375,8 @@ export default function App() {
   }, [admin]);
 
   return (
-    <div data-screen={managing ? "admin" : view} className={`app shell-redesign ${agentOpen ? "chatting" : ""} ${collapsed ? "sidebar-collapsed" : "sidebar-expanded"}`} data-platform={isMacRuntime() ? "mac" : "desktop"}>
+    <div data-screen={managing ? "admin" : view} className={`app shell-redesign ${agentOpen ? "chatting" : ""} ${collapsed ? "sidebar-collapsed" : "sidebar-expanded"}`} data-platform={isMacRuntime() ? "mac" : "desktop"}
+      style={{ "--pet-scale": petScale } as React.CSSProperties}>
       <aside className="app-sidebar" aria-label="应用侧边栏" id="app-sidebar">
         <div className="sidebar-brand" onMouseDown={onTitlebarDrag} data-tauri-drag-region="false">
           <img className="brand-mark" src={`${import.meta.env.BASE_URL}timerbox.svg`} alt="" draggable={false} />

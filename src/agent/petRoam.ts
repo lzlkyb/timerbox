@@ -54,7 +54,7 @@ function measure(stage: HTMLElement, zone: HTMLElement) {
       left: Math.max(8, bounds.left), right: Math.min(window.innerWidth - 8, bounds.right) },
       body, [workspace.getBoundingClientRect()]);
   }
-  if (zone.matches(".schedule-pet-anchor") && !zone.querySelector(".next-info")) return null;
+  if (zone.matches(".schedule-pet-anchor") && (!zone.querySelector(".next-info") || zone.dataset.compact === "true")) return null;
   const area = zone.getBoundingClientRect();
   const obstacles: Rect[] = [];
   zone.querySelectorAll("button:not(.pet-stage), .next-execution, .day-plot, .day-slot-logos").forEach(el => obstacles.push(el.getBoundingClientRect()));
@@ -92,6 +92,8 @@ export function usePetRoam(ref: RefObject<HTMLButtonElement | null>, view: strin
     };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(check);
     observer?.observe(zone);
+    const character = stage.querySelector(".pet-character");
+    if (character) observer?.observe(character);
     const workspace = stage.closest(".shell-main")?.querySelector(":scope > .workspace");
     if (workspace) observer?.observe(workspace);
     const changes = new MutationObserver(check);

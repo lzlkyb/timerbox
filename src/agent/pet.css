@@ -1,16 +1,14 @@
 /* 视频与静态回退共用同一块舞台，动作切换只改变画布透明度。 */
 .pet-stage {
-  /* 一格 256 缩到 158：人物可见高度约 141px */
-  --floating-pet-size: 158px;
-  --pet-size: var(--floating-pet-size);
+  --pet-size: var(--floating-pet-size, 188px);
   /* 脚底线在格子里的高度：241 / 256 */
   --pet-foot: 94.14%;
   position: absolute;
   right: 0;
   bottom: 0;
   display: block;
-  width: 240px;
-  height: 186px;
+  width: var(--pet-size);
+  height: var(--pet-size);
   padding: 0;
   border: 0;
   color: var(--text);
@@ -50,7 +48,7 @@
 .pet-character * , .pet-status * { pointer-events: none; }
 .pet-speech { pointer-events: none; }
 /* 固定脚底阴影，呼吸使用素材内的身体变化，不让脚底浮动。 */
-.pet-shadow { position: absolute; right: 0; bottom: calc(100% - var(--pet-foot) - 4px); left: 0; display: block; width: 46%; height: 7%; margin: auto; border-radius: 50%; background: color-mix(in srgb, var(--text) 17%, transparent); opacity: .5; }
+.pet-shadow { position: absolute; right: 0; bottom: calc(100% - var(--pet-foot) - 3.5%); left: 0; display: block; width: 46%; height: 7%; margin: auto; border-radius: 50%; background: color-mix(in srgb, var(--text) 17%, transparent); opacity: .5; }
 .pet-breathe { position: absolute; inset: 0; display: block; }
 .pet-body-frame { position: absolute; inset: 0; display: block; }
 
@@ -66,14 +64,12 @@
 /* 呼吸已包含在素材内，不再叠加整体位移，脚底与影子保持稳定。 */
 
 @media (max-width: 900px) {
-  .pet-stage { --floating-pet-size: 122px; width: 190px; height: 150px; }
   .schedule-pet-anchor > .pet-stage.is-anchored { bottom: 48px; }
   /* 窄窗口：舞台矮，状态语放到头顶上方左侧 */
   .pet-status { top: 0; }
   .pet-speech { top: 32px; font-size: 11px; }
 }
 @media (max-width: 580px) {
-  .pet-stage { --floating-pet-size: 94px; width: 150px; height: 122px; }
 
   .schedule-pet-anchor > .pet-stage.is-anchored { right: 14px; bottom: 48px; }
   .pet-speech { display: none; }

@@ -38,3 +38,8 @@
   .motion-list button { min-height: 28px; }
   .motion-list section div { gap: 4px; }
 }
+.companion-size { display:grid; grid-template-columns:minmax(0,1fr) 126px; align-items:center; gap:16px; padding:10px 21px; border-block:1px solid var(--border-subtle); }
+.companion-size p { color:var(--text-3); font-size:12px; margin:3px 0 10px; }
+.companion-size-preview { height:116px; display:grid; place-items:end center; border-radius:12px; background:linear-gradient(var(--surface-2),var(--accent-soft)); }
+.companion-size-preview img { aspect-ratio:1; object-fit:contain; }
+.companion-size[data-located] { background:var(--accent-soft); }

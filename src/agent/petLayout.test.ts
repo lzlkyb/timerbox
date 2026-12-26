@@ -9,10 +9,12 @@ afterEach(() => {
 });
 
 describe("petStageSize", () => {
-  it("按窗口宽度跟 pet.css 的三个断点一致", () => {
-    expect(petStageSize(1280)).toEqual({ w: 240, h: 186 });
-    expect(petStageSize(900)).toEqual({ w: 190, h: 150 });
-    expect(petStageSize(580)).toEqual({ w: 150, h: 122 });
+  it("按窗口宽度为人物和提示栏留位", () => {
+    expect(petStageSize(1280)).toEqual({ w: 284, h: 188 });
+    expect(petStageSize(900)).toEqual({ w: 240, h: 144 });
+    expect(petStageSize(580)).toEqual({ w: 208, h: 112 });
+    expect(petStageSize(720, 0.75)).toEqual({ w: 204, h: 108 });
+    expect(petStageSize(1280, 1.2)).toEqual({ w: 322, h: 226 });
   });
 });
 
@@ -21,10 +23,9 @@ describe("defaultPetSpot", () => {
     const viewport = { w: 1280, h: 900 };
     const chrome = { top: 56, footer: 38 };
     const spot = defaultPetSpot(viewport, chrome);
-    // 右缘：1280 - 8 - 240 = 1032；底缘：900 - 38 - 8 - 186 = 668
-    expect(spot).toEqual({ x: 1032, y: 668 });
+    expect(spot).toEqual({ x: 988, y: 666 });
     // 落点整个矩形都在可用区域内
-    const bounds = petBounds(viewport, chrome, { w: 240, h: 186 });
+    const bounds = petBounds(viewport, chrome, { w: 284, h: 188 });
     expect(spot.x).toBe(bounds.right);
     expect(spot.y).toBe(bounds.bottom);
   });

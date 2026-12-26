@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { type PetState } from "../api/agent";
 import { clipFor, PET_VIDEOS, type PetCue } from "./petClips";
 import PetVideo from "./PetVideo";
@@ -25,6 +25,7 @@ type DragState = {
 export type PetStageProps = {
   children?: React.ReactNode;
   view?: string;
+  scale?: number;
   paused?: boolean;
   state: PetState;
   /** 叠在待机上的彩蛋或招呼 */
@@ -46,13 +47,6 @@ export type PetStageProps = {
   onAway?: () => void;
 };
 
-/** 舞台尺寸取实际渲染的矩形（CSS 断点决定），拿不到时按窗口宽度推算 */
-function stageSize(el: HTMLElement | null): { w: number; h: number } {
-  const r = el?.getBoundingClientRect();
-  if (r && r.width > 0 && r.height > 0) return { w: r.width, h: r.height };
-  return petStageSize(typeof window === "undefined" ? 1280 : window.innerWidth);
-}
-
 /**
  * 首页角色舞台。舞台和人物容器的位置固定，状态视频在 `.pet-body-frame` 内双缓冲交叉淡化；
  * 呼吸已在素材帧内，外层不再整身浮动；换动作不会移动舞台。
@@ -63,7 +57,7 @@ function stageSize(el: HTMLElement | null): { w: number; h: number } {
  * 按下的点如果没动过 4px，仍按点击处理（开面板）。
  */
 export default function PetStage({
-  children, view = "plan", paused = false, state, cue = null, reaction = null, status, speech = null, floating = false, spot = null, onMove, onOpen, onGreet, onAway,
+  children, scale = 1, view = "plan", paused = false, state, cue = null, reaction = null, status, speech = null, floating = false, spot = null, onMove, onOpen, onGreet, onAway,
 }: PetStageProps) {
   const clip = clipFor(state, cue);
   const stageRef = useRef<HTMLButtonElement>(null);
@@ -76,36 +70,54 @@ export default function PetStage({
   /** 拖动中的实时位置；松手后交给外层写进记忆（null = 没在拖） */
   const [live, setLive] = useState<Spot | null>(null);
   const [dragging, setDragging] = useState(false);
-  /** 窗口尺寸变化时重算默认落点 / 夹紧已记位置（只影响本组件） */
   const [, setTick] = useState(0);
-
-
+  const [blocked, setBlocked] = useState(false);
+  const size = petStageSize(viewportSize().w, scale);
+  const custom = blocked ? null : spot;
+  const isFloating = live !== null || (floating && !(blocked && view === "plan"));
   const stride = usePetRoam(stageRef, view, cue, paused, dragging, state === "idle" && !cue && !reaction);
-  const isFloating = floating || live !== null;
-  const pos: Spot | null = live ?? (isFloating ? resolveSpot(spot, stageSize(stageRef.current)) : null);
-  const style = pos ? ({ left: pos.x + "px", top: pos.y + "px" } as CSSProperties) : undefined;
+  const pos = live ?? (isFloating ? resolveSpot(custom, size) : null);
+  const style = pos ? ({ left: pos.x, top: pos.y, width: size.w, height: size.h,
+    "--floating-pet-size": size.h + "px" } as CSSProperties) : undefined;
 
-  useEffect(() => {
-    if (!floating) return;
+  useLayoutEffect(() => {
+    if (!floating) { setBlocked(false); return; }
+    const shell = stageRef.current?.closest(".shell-main");
+    const workspace = shell?.querySelector(":scope > .workspace");
+    const content = view === "plan" ? workspace?.querySelector("#view-plan .list-section") : workspace;
+    // 用记忆坐标判断遮挡，临时回到山谷或停靠区时不改写用户的位置。
+    const check = () => {
+      if (!spot || !content) { setBlocked(false); return; }
+      const area = content.getBoundingClientRect();
+      const target = petStageSize(viewportSize().w, scale);
+      const { x, y } = resolveSpot(spot, target);
+      setBlocked(area.width > 0 && y < area.bottom + 8 && x < area.right + 8 && x + target.w > area.left - 8);
+    };
     const onResize = () => {
       if (!dragRef.current) setTick((value) => value + 1);
+      check();
     };
+    check();
     window.addEventListener("resize", onResize);
-    const sidebar = document.querySelector(".app-sidebar");
+    if (spot) shell?.addEventListener("scroll", check);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
+    const sidebar = document.querySelector(".app-sidebar");
     if (sidebar) observer?.observe(sidebar);
+    if (spot && content) observer?.observe(content);
+    if (spot && workspace && content !== workspace) observer?.observe(workspace);
     return () => {
       window.removeEventListener("resize", onResize);
+      shell?.removeEventListener("scroll", check);
       observer?.disconnect();
     };
-  }, [floating]);
+  }, [floating, spot, view, scale]);
 
   // 组件卸载时把还挂着的拖动监听摘掉（正常松手时已经摘过，这里是兜底）
   useEffect(() => () => { cleanupDragRef.current?.(); window.clearTimeout(patTimerRef.current); }, []);
 
   function boundsFor() {
     const viewport = viewportSize();
-    return petBounds(viewport, chromeHeight(), petStageSize(viewport.w));
+    return petBounds(viewport, chromeHeight(), petStageSize(viewport.w, scale));
   }
 
   function onPointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
@@ -117,13 +129,13 @@ export default function PetStage({
     const rect = el.getBoundingClientRect();
     // 卡内角色切到更大的悬浮舞台时，让人物中心仍在原处，不让它从指针下跳走。
     const character = el.querySelector(".pet-character")?.getBoundingClientRect();
-    const size = petStageSize(window.innerWidth);
-    const floatingSize = parseFloat(getComputedStyle(el).getPropertyValue("--floating-pet-size"));
+    const dragSize = petStageSize(window.innerWidth, scale);
+    const floatingSize = dragSize.h;
     let origin = !rect.width && pos ? pos : { x: rect.left, y: rect.top };
-    if (character?.width && floatingSize) {
+    if (character?.width) {
       origin = {
-        x: character.left + character.width / 2 - size.w + floatingSize / 2,
-        y: character.top + character.height / 2 - size.h + floatingSize / 2,
+        x: character.left + character.width / 2 - dragSize.w + floatingSize / 2,
+        y: character.top + character.height / 2 - dragSize.h + floatingSize / 2,
       };
     }
     const drag: DragState = {
@@ -202,7 +214,7 @@ export default function PetStage({
     type="button"
     className={"pet-stage " + (isFloating ? "is-floating" : "is-anchored") + (dragging ? " is-dragging" : "")}
     data-state={state}
-    data-docked={floating && !spot && !live || undefined}
+    data-docked={isFloating && !custom && !live || undefined}
     data-clip={clip.key}
     data-reaction={reaction ?? undefined}
     style={style}
@@ -241,5 +253,5 @@ export default function PetStage({
 function resolveSpot(spot: Spot | null, size: { w: number; h: number }): Spot {
   const chrome = chromeHeight();
   if (spot) return clampPetSpot(spot, petBounds(viewportSize(), chrome, size));
-  return defaultPetSpot(viewportSize(), chrome);
+  return defaultPetSpot(viewportSize(), chrome, size);
 }

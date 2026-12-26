@@ -104,6 +104,7 @@ export default function PetStageLive({ children, view, paused = false, floating 
     <PetStage
       children={children}
       view={view}
+      scale={preferences.petScale}
       paused={paused}
       state={visual.state}
       cue={visual.cue}
