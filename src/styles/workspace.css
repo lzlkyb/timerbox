@@ -23,7 +23,7 @@
   & :is(.app-sidebar,.shell-topbar,.app-frame,.shell-main){background:transparent;border-color:transparent}
   & .app-sidebar{padding-inline:10px;scrollbar-width:none}
   & .sidebar-collapsed .app-sidebar{padding-inline:7px}
-  & .shell-main{background:color-mix(in srgb,var(--surface-2) 78%,transparent);border:1px solid var(--border-subtle);border-radius:18px 0 0;margin:0;scrollbar-width:none}
+  & .shell-main{background:color-mix(in srgb,var(--surface-2) 78%,transparent);border:1px solid var(--border-subtle);border-radius:18px 0 0;margin:0;scrollbar-width:thin;scrollbar-gutter:stable}
   & .shell-main>.workspace{padding:16px 20px 24px;max-width:1420px}
   & .sidebar-nav button{color:var(--text-2);border-radius:10px;min-height:41px}
   & .sidebar-nav button[aria-current=page]{background:var(--workspace-paper);box-shadow:var(--workspace-shade);color:var(--workspace-gold)}
@@ -35,7 +35,7 @@
   & .btn{min-height:34px;padding:6px 12px;border-radius:9px}
   & .btn-sm{min-height:30px;padding:5px 9px}
   & .btn-primary{background:linear-gradient(#ffce80,#ffb954);color:#452700;border:1px solid #e9983366;box-shadow:inset 0 1px #fff7,0 2px 5px #a2601410}
-  & .btn-primary:hover{filter:brightness(1.05)}
+  & .btn-primary:enabled:hover{filter:brightness(1.05)}
   & .btn-ghost{background:var(--workspace-paper)}
   & .panel{border:1px solid var(--border-subtle);border-radius:14px;box-shadow:var(--workspace-shade);background:var(--workspace-paper)}
   & .schedule-board-brands .day-now{pointer-events:none;z-index:1}
@@ -53,7 +53,7 @@
   & .shell-main .schedule-board-brands .day-plot{margin-top:calc(var(--slot-margin) - 9px);height:50px}
   & .list-section{margin-top:15px}
   & .task-list-toolbar{margin-bottom:10px}
-  & .task-filter button{padding:7px 9px;border-radius:8px;font-size:13px}
+  & .task-filter button{white-space:nowrap;min-height:32px;padding:7px 9px;border-radius:8px;font-size:13px}
   & .task-filter button[aria-pressed=true]{background:var(--workspace-paper);color:var(--workspace-gold);box-shadow:0 0 0 1px var(--border-subtle),var(--workspace-shade)}
   & .task-filter button[data-filter=attention]:after,& .task-filter button:not([data-count]):after{display:none}
   & .task-search{min-height:34px;background:var(--workspace-paper);border-radius:10px}
@@ -61,12 +61,15 @@
   & .task-head{min-height:68px}
   & .task-column-head{background:color-mix(in srgb,var(--surface-2) 56%,transparent);min-height:34px}
   & .task-name{font-size:14px}
+  & .task-head .task-actions{flex-wrap:nowrap}
+  & .task-actions .icon-btn{flex:none}
+  & .task-search input{min-height:32px}
   & .task-identity{gap:10px}
   & .task-meta strong{font-size:15px;font-variant-numeric:tabular-nums}
   & .task-result strong{font-size:14px;line-height:1.4}
   & :is(.task-meta,.task-result) span{font-size:12px}
-  & .task-tags{gap:7px;flex-wrap:wrap}
-  & .task-location button{font-size:11px;padding:2px 6px;border:0;background:var(--surface-2)}
+  & .task-tags{gap:7px;flex-wrap:nowrap}
+  & .task-location button{font-size:12px;min-height:24px;padding:2px 6px;border:0;background:var(--surface-2)}
   & .task-location button[aria-pressed=true]{color:var(--cloud-text);background:var(--cloud-bg)}
   & .task-actions .btn{padding-inline:5px;min-height:32px;white-space:nowrap}
   & .plan-workspace:has(.receipt-dock:not(:empty)){grid-template-columns:minmax(0,1fr) 320px;gap:16px}
@@ -153,7 +156,7 @@
   @container workspace (max-width:575px){
     & .shell-main .schedule-board-brands .next-info{grid-area:1/2;margin:0 80px 0 0;padding:0}
     & .shell-main .schedule-board-brands .agenda-open{grid-area:1/3}
-    & .shell-main .task-head,& .shell-main .task-column-head{display:grid;grid-template-columns:1.45fr 1fr 1fr 100px}
+    & .shell-main .task-head,& .shell-main .task-column-head{display:grid;grid-template-columns:minmax(0,1.45fr) repeat(2,minmax(0,1fr)) 100px}
     & .shell-main .task-name{font-size:13px}
     & .shell-main :is(.task-meta,.task-result) strong{font-size:13px}
     & .shell-main .task-tags>span{font-size:11px}

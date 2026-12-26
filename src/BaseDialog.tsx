@@ -4,6 +4,8 @@ interface Props extends Omit<React.DialogHTMLAttributes<HTMLDialogElement>, "onC
   /** 按下 Escape / 点遮罩：`blocked` 为真时忽略 */
   onDismiss?: () => void;
   blocked?: boolean;
+  /** 确认框可优先聚焦安全操作，避免回车直接触发破坏性操作。 */
+  initialFocus?: string;
 }
 
 /**
@@ -14,6 +16,7 @@ export default function BaseDialog({
   className = "location-dialog",
   onDismiss,
   blocked = false,
+  initialFocus,
   children,
   onClick,
   ...rest
@@ -21,8 +24,17 @@ export default function BaseDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
+    const previous = document.activeElement;
     if (!element.open) element.showModal();
-    return () => element.close();
+    if (initialFocus) element.querySelector<HTMLElement>(initialFocus)?.focus();
+    return () => {
+      element.close();
+      // 原生回焦未生效时补足，避免抢走另一层弹窗已接管的焦点。
+      if (previous instanceof HTMLElement && previous.isConnected &&
+          (document.activeElement === document.body || element.contains(document.activeElement))) {
+        previous.focus({ preventScroll: true });
+      }
+    };
   }, []);
 
   return (

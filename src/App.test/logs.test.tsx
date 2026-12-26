@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { act } from "react";
+import { describe, expect, it, vi } from "vitest";
 import { balanceText, latestRuns, runSummary, stepText } from "../执行明细";
 import type { AccountResult, CheckinResult, RunRecord } from "../api";
-import { backend, click, host, mount, press, setupAppTest, signed } from "./harness";
+import { backend, calls, click, host, input, mount, press, setupAppTest, signed, type } from "./harness";
+import * as download from "../download";
 
 setupAppTest();
 
@@ -157,4 +159,62 @@ it("执行日志页提供 CSV 与 JSON 导出按钮", async () => {
   const csv = section.querySelector<HTMLButtonElement>('.page-head button[title*="CSV"]')!;
   expect(csv.disabled).toBe(false);
   expect(csv.getAttribute("title")).toContain("不含凭据");
+});
+
+it("导出失败保留筛选并可重试，成功后焦点回到导出入口", async () => {
+  const save = vi.spyOn(download, "downloadBlob").mockImplementationOnce(() => { throw new Error("下载不可用"); }).mockImplementation(() => {});
+  try {
+    backend.logs = [log, { ...log, id: "other", task_name: "另一任务", task_id: "other" }];
+    await mount();
+    await click("执行日志");
+    await click("筛选");
+    const search = input('#view-logs input[type="search"]');
+    await type(search, "刷步");
+    const summary = host.querySelector<HTMLElement>(".workspace-export summary")!;
+    vi.useFakeTimers();
+    for (const format of ["CSV", "JSON"]) {
+      await act(async () => summary.click());
+      await click("导出 " + format);
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(document.activeElement).toBe(summary);
+      expect(search.value).toBe("刷步");
+      expect(host.querySelector("#log-filter-panel")).not.toBeNull();
+      if (format === "CSV") expect(host.querySelector('#view-logs [role="alert"]')?.textContent).toContain("下载不可用");
+      else expect(host.querySelector('#view-logs [role="status"]')?.textContent).toContain("已导出 1 条记录");
+    }
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('#view-logs [role="alert"]')).toBeNull();
+  } finally { save.mockRestore(); }
+});
+
+it("日志清空确认可用 Esc 立即取消，关闭后不沿用上次确认", async () => {
+  backend.logs = [log];
+  await mount();
+  await click("执行日志");
+  const summary = host.querySelector<HTMLElement>(".workspace-export summary")!;
+  await act(async () => summary.click());
+  await click("清空日志");
+  expect(host.querySelector('.workspace-export [role="alert"]')?.textContent).toContain("筛选外");
+  await act(async () => { summary.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(host.querySelector('.workspace-export[open], #view-logs [role="alert"]')).toBeNull();
+  expect(document.activeElement).toBe(summary);
+  await act(async () => summary.click());
+  await click("清空日志");
+  await click("筛选");
+  expect(host.querySelector("#log-filter-panel")).not.toBeNull();
+  expect(host.querySelector('.workspace-export[open], #view-logs [role="alert"]')).toBeNull();
+  expect(calls("clear_logs")).toHaveLength(0);
+});
+
+it("日志无匹配时播报空态，清除筛选后焦点回到搜索框且明细不显示孤立单位", async () => {
+  backend.logs = [{ ...log, results: [{ ...row, elapsed_ms: NaN }] }];
+  await mount();
+  await click("执行日志");
+  const search = input('#view-logs input[type="search"]');
+  await type(search, "找不到的任务");
+  expect(host.querySelector('.log-list [role="status"]')?.textContent).toContain("没有匹配的记录");
+  expect(host.querySelector<HTMLButtonElement>('.workspace-export button[title*="CSV"]')?.disabled).toBe(true);
+  await click("清除筛选");
+  expect(document.activeElement).toBe(search);
+  expect(host.querySelector(".log-msg")?.textContent).not.toContain("ms");
 });

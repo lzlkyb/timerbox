@@ -126,11 +126,19 @@ it("回放只跟随选中的回执，历史成功、待核实、失败不影响�
   expect(sheet()).toBe("concerned");
 });
 
-it.each([true, false])("云端同步真实返回前保持工作，完成后按结果反馈 %s", async ok => {
-  backend.cloud = cloudState({ logged_in: true, paired: true, device_id: 1 });
+it.each(["成功", "请求失败", "返回错误状态"])("云端同步真实返回前保持工作，完成后按结果反馈 %s", async result => {
+  const ok = result === "成功";
+  const initial = cloudState({ logged_in: true, paired: true, device_id: 1 });
+  backend.cloud = initial;
   let finish!: () => void;
   mocks.invoke.mockImplementation((name, args) => name === "sync_now"
-    ? new Promise((resolve, reject) => { finish = () => ok ? resolve(backend.cloud) : reject("同步失败"); }) : answer(name, args));
+    ? new Promise((resolve, reject) => {
+        finish = () => {
+          backend.cloud = { ...initial, last_error: ok ? "" : "设备无法连接" };
+          if (result === "请求失败") reject(backend.cloud.last_error);
+          else resolve(backend.cloud);
+        };
+      }) : answer(name, args));
   await mount();
   await goto("cloud");
   await press(host.querySelector('#view-cloud button[title="把本机任务计划同步到云端"]'), "同步");
@@ -138,6 +146,13 @@ it.each([true, false])("云端同步真实返回前保持工作，完成后按�
   expect(getPet().successCount).toBe(0);
   await act(async () => finish());
   expect(sheet()).toBe(ok ? "celebrate" : "concerned");
+  const panel = host.querySelector("#view-cloud")!;
+  if (ok) expect(panel.querySelector("[role=status].cloud-msg-success")?.textContent).toBe("同步完成");
+  else {
+    expect(panel.textContent).not.toContain("同步完成");
+    expect(panel.textContent?.split("设备无法连接")).toHaveLength(2);
+    expect(panel.querySelector("[role=alert]")?.textContent).toContain("设备无法连接");
+  }
 });
 
 it("新建提醒只在保存确认后庆祝一次", async () => {

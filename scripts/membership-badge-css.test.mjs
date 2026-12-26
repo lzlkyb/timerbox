@@ -3,6 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { JSDOM } from "jsdom";
 
 // 窄窗降级、720px 一档收紧与折叠区只存在于 CSS：jsdom 不计算媒体查询，
 // 这里直接读真实源码断言，避免样式被改回或只存在于设计稿里。
@@ -10,6 +11,23 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const badgeCss = readFileSync(path.join(root, "src/App/views/tier-badge.css"), "utf8");
 const membershipCss = readFileSync(path.join(root, "src/App/views/membership.css"), "utf8");
 const membershipCenterCss = readFileSync(path.join(root, "src/App/views/membership-center.css"), "utf8");
+
+test("会员与邀请横幅仅在悬浮玥玥有安全落点时用表针代替人物", () => {
+  const { window } = new JSDOM(
+    '<style>' + membershipCenterCss + '</style><main class="shell-main">' +
+    '<section id="view-membership"><div class="ma-art"><svg><g class="ma-hands" /></svg><img></div></section>' +
+    '<div class="pet-dock"><button class="pet-stage"></button></div></main>',
+  );
+  const visible = selector => window.getComputedStyle(window.document.querySelector(selector)).display !== "none";
+  const stage = window.document.querySelector(".pet-stage");
+  assert.deepEqual([visible("img"), visible(".ma-hands")], [false, true]);
+  stage.dataset.noSpace = "true";
+  assert.deepEqual([visible("img"), visible(".ma-hands")], [true, false]);
+  delete stage.dataset.noSpace;
+  stage.parentElement.remove();
+  assert.deepEqual([visible("img"), visible(".ma-hands")], [true, false]);
+  window.close();
+});
 
 function mediaBlock(css, width) {
   const start = css.indexOf(`@media (max-width: ${width}px) {`);

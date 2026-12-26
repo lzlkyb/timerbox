@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { SearchX } from "lucide-react";
 import type { RunRecord } from "../../api";
 import { type AccountUsageItem, summarizeUsage } from "../../accountUsage";
 import { balanceText, creditText, dollarText } from "../../执行明细";
@@ -57,7 +58,11 @@ export default function AccountAssets({ accounts, query = "", accountKey = "", o
       <div><h2>我的账号资产</h2><p>按平台与登录账号分别查看，不跨账号合并余额与积分</p></div>
       <small>来自执行回执</small>
     </div>
-    {!matching.length && <p className="muted">没有匹配的账号资产</p>}
+    {!matching.length && <div className="empty panel account-no-results" role="status">
+      <SearchX size={24} aria-hidden="true" />
+      <strong>没有匹配的账号资产</strong>
+      <span>请更换账号或任务名称，或清除搜索以查看全部历史。</span>
+    </div>}
     {matching.length > 0 && <div className="asset-summary" role="status" aria-label="账号用量汇总">
       <span>账号 <b>{summary.accounts}</b> 个</span>
       <span>今日执行合计 <b>{summary.todayRuns}</b> 次</span>
@@ -123,6 +128,6 @@ export default function AccountAssets({ accounts, query = "", accountKey = "", o
     {matching.length > PAGE && !accountKey && !term && <button type="button" className="btn btn-ghost btn-sm asset-more" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       {collapsible ? "展开其余 " + (matching.length - PAGE) + " 个账号" : "收起"}
     </button>}
-    <p className="asset-note">奖励统计仅覆盖本机保留的执行记录；延迟到账、待核实和已签到回执不重复计奖。不同平台积分单位不合并。</p>
+    {matching.length > 0 && <p className="asset-note">奖励统计仅覆盖本机保留的执行记录；延迟到账、待核实和已签到回执不重复计奖。不同平台积分单位不合并。</p>}
   </section>;
 }

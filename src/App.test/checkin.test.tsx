@@ -141,7 +141,7 @@ describe("新建签到任务", () => {
     await mount();
     await click("新建任务");
 
-    expect(host.querySelector(".task-list > .empty")).toBeNull();
+    expect(host.querySelector<HTMLElement>(".task-list > .empty")?.hidden).toBe(true);
     expect(host.querySelectorAll('.ed-tabs button')).toHaveLength(5);
     await selectSoftware('site-checkin');
     expect(host.querySelector('.create-form')?.textContent).toContain('登录方式');

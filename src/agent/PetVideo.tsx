@@ -117,6 +117,8 @@ function Player({ src, loop, clipKey, onEnded }: Props) {
         return fail();
       }
       if (current.current !== next) {
+        // 交叉淡化时旧帧仍然可见，两层各自保留对应动作的窄栏缩放。
+        canvas.dataset.clip = clipKey;
         current.current = next;
         setFront(next);
       }

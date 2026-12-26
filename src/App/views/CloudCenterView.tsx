@@ -229,7 +229,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
         </div>
         {accountReady && (
           <div className="cloud-center-actions">
-            {state?.paired && <button className="btn btn-ghost btn-sm" title="把本机任务计划同步到云端" onClick={cloud.sync} disabled={cloud.busy || loading}>同步本机计划</button>}
+            {state?.paired && <button className="btn btn-ghost btn-sm" title="把本机任务计划同步到云端" onClick={cloud.sync} disabled={cloud.busy || loading} aria-busy={cloud.syncing}>{cloud.syncing ? "正在同步…" : "同步本机计划"}</button>}
             <button className="btn btn-ghost btn-sm" title="重新读取云端状态、任务和记录" onClick={() => void refresh()} disabled={loading}>
               <RefreshCw size={14} aria-hidden="true" />{loading ? "刷新云端中…" : "刷新云端"}
             </button>
@@ -276,7 +276,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
           {state.cred_error && <div className="secondary-alert" role="alert"><span>云端登录信息没有更新，{state.cred_error}</span>
             <button className="btn btn-ghost btn-sm" disabled={cloud.busy} onClick={cloud.retryCreds}>重新上传</button>
           </div>}
-          {cloud.msg && <p className={"cloud-msg cloud-msg-" + cloud.msg.kind} role="status">{cloud.msg.text}</p>}
+          {cloud.msg && <p className={"cloud-msg cloud-msg-" + cloud.msg.kind} role={cloud.msg.kind === "error" ? "alert" : "status"}>{cloud.msg.text}</p>}
           {cloud.cloud?.insecure && <CloudInsecureNotice />}
           <nav className="cloud-section-nav" role="tablist" aria-label="云端中心分区" onKeyDown={onNavKey}>
             {sections.map((item) => (

@@ -1,7 +1,67 @@
+#view-logs {
+  --log-pad: 16px;
+
+  & .page-head { align-items: flex-start; }
+  & .page-head > .secondary-line { min-height: 34px; }
+  & .workspace-export { flex: 1 1 150px; min-width: 0; }
+  & .workspace-export summary { display: flex; width: fit-content; margin-inline-start: auto; list-style: none; cursor: pointer; }
+  & .workspace-export[open] summary svg:last-child { transform: rotate(180deg); }
+  & .workspace-export[open] summary, & .filter-toggle[aria-expanded="true"],
+  & .page-head [aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-ink); }
+  & .workspace-export > div {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
+    margin-top: 8px;
+    padding: 0;
+    background: none;
+    border: 0;
+    box-shadow: none;
+  }
+  & .workspace-export .secondary-alert { flex-basis: 100%; justify-content: flex-end; margin: 0; line-height: 1.5; font-size: var(--fs-sm); }
+  & .workspace-export .log-clear.btn-ghost { color: var(--danger); }
+  & summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  & .log-export-note {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin: 0 0 10px;
+    padding: 6px 10px;
+    border-radius: var(--r-sm);
+    font-size: var(--fs-sm);
+    color: var(--ok);
+    background: var(--ok-soft);
+  }
+  & p.log-export-note { color: var(--text-2); background: var(--surface-3); }
+  & .log-export-note > svg { flex: none; }
+  & .log-export-note .icon-btn { margin-inline-start: auto; color: inherit; }
+  & :is(.log-export-note, .footprints p)[role="alert"] { color: var(--danger); background: var(--danger-soft); }
+  & .log-filters, & .log-filter-panel { grid-template-columns: minmax(0, 1fr); }
+  & .filter-chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
+  & .filter-chip svg { flex: none; }
+  & .log-filter-fields select { text-overflow: ellipsis; }
+  & .task-search:focus-within { border-color: var(--accent-line); }
+  & .log-list:empty { display: none; }
+  & .log-list > .empty { padding-block: clamp(32px, 9vh, 80px); }
+  & .log-list > .empty svg { box-sizing: content-box; padding: 12px; background: var(--accent-soft); border-radius: 16px; }
+  & .log-item:first-child, & .log-item:first-child summary { border-start-start-radius: var(--r-lg); border-start-end-radius: var(--r-lg); }
+  & .log-item:last-child details:not([open]) summary { border-end-start-radius: var(--r-lg); border-end-end-radius: var(--r-lg); }
+  & .log-detail-title { padding: 9px var(--log-pad); font-weight: 600; font-size: var(--fs-sm); }
+  & .log-row { padding: 9px var(--log-pad); line-height: 1.55; }
+  & .log-row .log-user { color: var(--text-2); }
+  & .log-row .log-msg { white-space: pre-wrap; }
+}
+
+@container workspace (min-width: 550px) {
+  #view-logs .log-filter-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 150px; }
+  #view-logs .log-filter-fields input[type="date"] { grid-column: auto; }
+}
 #view-logs .log-item { position: relative; padding: 0; }
 #view-logs .log-item summary {
   display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) auto;
-  width: 100%; padding: 11px 16px; align-items: center; gap: 3px 10px; list-style: none;
+  width: 100%; padding: 11px var(--log-pad); align-items: center; gap: 3px 10px; list-style: none;
   color: var(--text); overflow-wrap: anywhere; margin: 0; font-size: 14px;
 }
 #view-logs .log-item:has(.log-jump) summary { padding-right: 108px; }
@@ -10,7 +70,6 @@
 #view-logs .log-result { font-size: 13px; }
 #view-logs .log-arrow { grid-area: 1 / 4 / 3 / 5; color: var(--text-3); }
 #view-logs details[open] .log-arrow { transform: rotate(180deg); }
-.log-detail-title { padding: 9px 16px; font-weight: 600; font-size: 13px; }
 .log-jump {
   display: inline-flex; align-items: center; justify-content: center; min-height: 32px; min-width: 32px;
   position: absolute; top: 16px; right: 14px; cursor: pointer; font: inherit; font-size: 13px;
@@ -18,7 +77,14 @@
 }
 .log-jump:hover, .log-jump.needs-action { background: var(--surface-1); color: var(--accent-ink); border-color: var(--border); }
 @container workspace (max-width: 760px) {
-  #view-logs .log-item summary { padding-inline: 10px; gap: 4px 7px; }
+  #view-logs { --log-pad: 12px; }
+  #view-logs .log-item summary { gap: 4px 7px; }
   #view-logs .log-item:has(.log-jump) summary { padding-right: 92px; }
+  #view-logs .log-filter-panel { padding: 8px; }
+  #view-logs .workspace-export button { padding-inline: 9px; }
+  #view-logs .log-row { grid-template-columns: 16px minmax(0, 1fr) auto; gap: 4px 7px; }
+  #view-logs .log-row .log-msg { grid-column: 2 / -1; grid-row: 2; }
+  #view-logs .log-row .tag { grid-area: 1 / 3; }
+  #view-logs .footprints { padding: 12px; }
   .log-jump { right: 8px; }
 }

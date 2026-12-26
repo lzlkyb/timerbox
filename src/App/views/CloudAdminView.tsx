@@ -41,6 +41,11 @@ const ADMIN_SECTIONS: { id: AdminSection; label: string; icon: typeof Users }[] 
   { id: "audit", label: "安全审计", icon: Activity },
 ];
 
+function countBadge(label: string, count: number) {
+  const full = label + " " + count;
+  return <span title={full} aria-label={full}>{count > 999 ? "999+" : count}</span>;
+}
+
 /** 云端管理员分区：租户与邀请、注册方式、站点配额、密钥轮换、最近审计。 */
 export default function CloudAdminView({ onSessionExpired, onRefresh, openReport }: {
   onSessionExpired?: () => void;
@@ -105,6 +110,31 @@ export default function CloudAdminView({ onSessionExpired, onRefresh, openReport
     setSection(next);
     const scroller = nav.current?.closest<HTMLElement>(".app-main");
     if (scroller) scroller.scrollTop = 0;
+  }
+
+  function browseSections(event: React.KeyboardEvent<HTMLElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const tabs = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+    const index = tabs.findIndex(tab => tab === event.target);
+    if (index < 0) return;
+    let next: HTMLButtonElement;
+    if (event.key === "Home") next = tabs[0];
+    else if (event.key === "End") next = tabs[tabs.length - 1];
+    else if (event.key === "ArrowRight") next = tabs[(index + 1) % tabs.length];
+    else if (event.key === "ArrowLeft") next = tabs[(index + tabs.length - 1) % tabs.length];
+    else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      // 按实际行位置导航，兼容侧栏、两行与三行，避免复制 CSS 断点。
+      const current = tabs[index];
+      const rows = [...new Set(tabs.map(tab => tab.offsetTop))];
+      const delta = event.key === "ArrowDown" ? 1 : -1;
+      const top = rows[(rows.indexOf(current.offsetTop) + delta + rows.length) % rows.length];
+      const center = (tab: HTMLElement) => tab.offsetLeft + tab.offsetWidth / 2;
+      const distance = (tab: HTMLElement) => Math.abs(center(tab) - center(current));
+      next = tabs.filter(tab => tab.offsetTop === top).sort((a, b) => distance(a) - distance(b))[0];
+    } else return;
+    event.preventDefault();
+    // 部分分区会请求数据并重建表单，仅在回车、空格或点击时切换。
+    next.focus();
   }
 
   function refresh() {
@@ -291,14 +321,15 @@ export default function CloudAdminView({ onSessionExpired, onRefresh, openReport
 
   return (
     <div className="cloud-admin" id="cloud-panel-admin">
-      <nav ref={nav} className="cloud-admin-nav" aria-label="管理页面" role="tablist">
+      <nav ref={nav} className="cloud-admin-nav" aria-label="管理页面" role="tablist" onKeyDown={browseSections}>
         {ADMIN_SECTIONS.map(({ id, label, icon: Icon }) => <button key={id} type="button" role="tab"
+          tabIndex={section === id ? 0 : -1}
           aria-selected={section === id} aria-controls={"cloud-admin-" + id} onClick={() => open(id)} title={label}>
           <Icon size={15} aria-hidden="true" />{label}
-          {id === "users" && overview && <span title="普通用户">{overview.tenants.filter(t => !t.is_admin).length}</span>}
-          {id === "membership" && overview?.business && <span title="有效付费会员">{overview.business.active_paid}</span>}
-          {id === "orders" && overview?.business && overview.business.unmatched_pending > 0 && <span title="待认领流水">{overview.business.unmatched_pending}</span>}
-          {id === "audit" && overview && <span>{overview.audit.length}</span>}
+          {id === "users" && overview && countBadge("普通用户", overview.tenants.filter(t => !t.is_admin).length)}
+          {id === "membership" && overview?.business && countBadge("有效付费会员", overview.business.active_paid)}
+          {id === "orders" && overview?.business && overview.business.unmatched_pending > 0 && countBadge("待认领流水", overview.business.unmatched_pending)}
+          {id === "audit" && overview && countBadge("审计记录", overview.audit.length)}
         </button>)}
       </nav>
       {notice && (

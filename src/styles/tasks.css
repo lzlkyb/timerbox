@@ -108,17 +108,20 @@
 .section-heading h2 { margin: 0; font-size: var(--fs-lg); font-weight: 650; }
 .section-heading > span { color: var(--text-3); font-size: var(--fs-xs); }
 .panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--r-lg); }
+.empty[hidden] { display: none; }
 .empty {
   display: grid;
   justify-items: center;
   gap: 6px;
-  padding: 31px 14px;
+  align-content: center;
+  padding: clamp(20px, 4vh, 32px) 16px;
+  overflow-wrap: anywhere;
   text-align: center;
   color: var(--text-3);
 }
-.empty svg { color: var(--accent-ink); }
+.empty > svg { color: var(--accent-ink); }
 .empty strong { margin-top: 3px; color: var(--text); font-weight: 650; }
-.empty > span { font-size: var(--fs-sm); }
+.empty > span { max-width: 44ch; font-size: var(--fs-sm); line-height: 1.6; }
 .empty > .btn { margin-top: 6px; }
 
 .task-list { --task-columns: minmax(0,1.6fr) minmax(0,.91fr) minmax(0,1fr) 116px; overflow: hidden; box-shadow: var(--shadow-panel); }
@@ -145,7 +148,21 @@
 .task-tile { display: grid; place-items: center; width: 35px; height: 35px; flex: none; background: var(--ok-soft); color: var(--ok); border-radius: 11px; }
 .tile-site-checkin { color: var(--danger); background: var(--danger-soft); }
 .tile-manual-checkin { color: var(--warn); background: var(--warn-soft); }
-.task-name { font-weight: 650; font-size: var(--fs-base); text-wrap: pretty; }
+.task-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-width: 100%;
+  overflow: hidden;
+  line-height: 1.45;
+  font-weight: 650;
+  font-size: var(--fs-base);
+}
+.task-tags > span[title] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 反向 Tab 回到列表时为吸顶筛选栏留出空间。 */
+.task-head button { scroll-margin-block: 68px 8px; }
+.task-search:focus-within { outline: 2px solid var(--focus); outline-offset: 1px; }
+.task-search input:focus-visible { outline: none; }
 .task-name:hover, .task-result:hover, .task-meta:hover, .agenda-open:hover { text-decoration: underline; text-underline-offset: 3px; }
 .task-tags { margin-top: 3px; gap: 6px; font-size: var(--fs-xs); color: var(--text-3); overflow-wrap: anywhere; }
 .task-location button { padding: 4px 5px; gap: 4px; background: var(--surface-2); color: var(--text-2); border-radius: 5px; white-space: nowrap; }
@@ -218,7 +235,7 @@
 .task-save-status.is-saved { color: var(--ok); }
 .task-save-error { color: var(--danger); }
 .task-unsaved-dialog { width: min(400px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface-1); color: var(--text); box-shadow: var(--shadow-float); }
-.task-unsaved-dialog::backdrop { background: rgba(24, 32, 30, .32); }
+.task-unsaved-dialog::backdrop { background: var(--overlay); }
 .task-unsaved-dialog h2 { margin: 0 0 12px; font-size: 18px; }
 .task-unsaved-dialog p { color: var(--text-2); line-height: 1.6; }
 .task-unsaved-dialog .modal-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 20px; }

@@ -66,6 +66,10 @@ export function Panorama() {
           <ellipse rx="207" ry="62" transform="rotate(-15)" opacity=".4" />
         </g>
         <circle cx="578" cy="111" r="75" fill="#fff9da" opacity=".5" />
+        <g className="ma-hands" stroke="var(--gold)" strokeLinecap="round" strokeWidth="4">
+          <path d="M547 92L578 111L624 84" fill="none" />
+          <circle cx="578" cy="111" r="4" fill="var(--mist)" />
+        </g>
         <path
           fill="url(#ridge)"
           opacity=".55"

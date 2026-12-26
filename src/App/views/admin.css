@@ -13,10 +13,10 @@
 .cloud-admin :is(button, input, select, summary):focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
 .cloud-admin :is(.panel, .cloud-msg, .secondary-alert) { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .cloud-admin :is(.panel, .cloud-msg) { user-select: text; }
-.cloud-admin .cloud-msg { position: sticky; top: 76px; z-index: 3; }
+.cloud-admin .cloud-msg { position: sticky; top: 90px; z-index: 3; }
 .shell-redesign .shell-main .cloud-admin-nav {
   display: grid;
-  grid-template-columns: repeat(9, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   position: sticky;
   top: 0;
   gap: 2px;
@@ -26,20 +26,18 @@
   background: var(--surface-1);
 }
 .shell-redesign .shell-main .cloud-admin-nav button {
-  position: relative;
-  flex-direction: column;
   justify-content: center;
-  padding: 8px 0 6px;
+  min-height: 36px;
+  padding: 5px 2px;
   gap: 5px;
   font-size: 12px;
   color: var(--text-2);
   font-weight: 550;
   line-height: 1.4;
 }
+.shell-redesign .shell-main .cloud-admin-nav button:focus-visible { outline-offset: -2px; }
 .shell-redesign .cloud-admin-nav button span {
-  position: absolute;
-  top: 3px;
-  right: 3px;
+  flex: none;
   font-size: 10px;
   height: 15px;
   min-width: 15px;
@@ -158,8 +156,7 @@
 .admin-order-line > div:first-child { flex: 1 1 160px; }
 .admin-order-line > div:nth-child(2) { flex: 1 1 95px; }
 @container workspace (max-width: 710px) {
-  .shell-redesign .shell-main .cloud-admin-nav button { font-size: 11px; }
-  .shell-redesign .cloud-admin-nav button span { display: none; }
+  .shell-redesign .shell-main .cloud-admin-nav button { gap: 4px; }
   .admin-summary .admin-metrics > :is(div,button) { padding: 9px; }
   .admin-metrics small { line-height: 1.5; }
   .admin-summary .panel { padding: 12px; }
@@ -167,17 +164,24 @@
   .cloud-admin .admin-user > div:first-child { flex-basis: 70%; }
   .admin-switch button { padding-inline: 7px; }
 }
+@container workspace (max-width: 610px) {
+  .shell-redesign .shell-main .cloud-admin-nav button { min-height: 34px; }
+  .cloud-admin .cloud-msg { top: 122px; }
+}
+@container workspace (610px < width < 975px) {
+  /* 首行四项给运营计数留空间，第二行五项保留完整名称。 */
+  .shell-redesign .shell-main .cloud-admin-nav { grid-template-columns: repeat(20, minmax(0, 1fr)); }
+  .shell-redesign .shell-main .cloud-admin-nav button { grid-column: span 4; }
+  .shell-redesign .shell-main .cloud-admin-nav button:nth-child(-n+4) { grid-column: span 5; }
+}
 @container workspace (max-width: 580px) {
-  .shell-redesign .shell-main .cloud-admin-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .shell-redesign .shell-main .cloud-admin-nav button { flex-direction: row; padding: 3px; min-height: 27px; }
   .admin-metrics, .admin-rates { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .admin-pair { grid-template-columns: minmax(0,1fr); }
-  .cloud-admin .cloud-msg { top: 98px; }
 }
 @container workspace (min-width: 975px) {
   .shell-redesign .shell-main .cloud-admin { grid-template-columns: 164px minmax(0,1fr); gap: 16px; }
   .shell-redesign .shell-main .cloud-admin-nav { top: 8px; grid-template-columns: 1fr; }
-  .shell-redesign .shell-main .cloud-admin-nav button { flex-direction: row; justify-content: flex-start; gap: 8px; padding: 11px 8px; font-size: 13px; }
-  .shell-redesign .cloud-admin-nav button span { position: static; margin-left: auto; }
+  .shell-redesign .shell-main .cloud-admin-nav button { justify-content: flex-start; gap: 8px; padding: 11px 8px; font-size: 13px; }
+  .shell-redesign .cloud-admin-nav button span { margin-left: auto; }
   .cloud-admin .cloud-msg { top: 8px; }
 }

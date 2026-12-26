@@ -230,7 +230,8 @@ export default function PetStage({
     data-state={state}
     data-docked={isFloating && !live && (place ? !place.manual : !custom) || undefined}
     data-no-space={!live && place === null || undefined}
-    data-compact={!live && place && place.w === place.figure ? (place.h > place.figure ? "above" : "alone") : undefined}
+    data-compact={!live && place && place.w <= place.figure ? (place.h > place.figure ? "above" : "alone") : undefined}
+    data-rail={!live && place && place.w < place.figure || undefined}
     data-clip={clip.key}
     data-reaction={reaction ?? undefined}
     style={style}

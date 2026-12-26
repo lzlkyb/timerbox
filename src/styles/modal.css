@@ -30,7 +30,7 @@
   flex: none;
   padding: 18px 22px 10px;
 }
-.modal-head h2 { flex: 1; margin: 0; font-size: var(--fs-lg); font-weight: 650; }
+.modal-head h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: var(--fs-lg); font-weight: 650; }
 .modal-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -75,8 +75,13 @@
 .account-add-hint { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--text-3); font-size: var(--fs-xs); }
 .account-add-hint svg { flex: none; color: var(--accent-ink); }
 .account-add-back { display: inline-flex; align-items: center; justify-self: start; gap: 5px; padding: 0; border: 0; background: none; color: var(--text-2); font-size: var(--fs-sm); }
-.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
+@media (max-height: 620px) {
+  .modal-overlay { padding-block: 12px; }
+  .modal-card { max-height: calc(100dvh - 24px); }
+  .modal-head { padding-block: 12px 8px; }
+}
 @media (max-width: 640px) {
   .modal-overlay { padding: 12px; }
   .modal-card { max-height: calc(100vh - 24px); }

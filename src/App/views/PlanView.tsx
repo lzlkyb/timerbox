@@ -344,8 +344,9 @@ export default function PlanView({
               <span>任务 / 账号</span><span>下次执行 / 计划</span><span>状态 / 最近结果</span><span>操作</span>
             </div>
           )}
-          {localVisible.length + remoteVisible.length === 0 && !showAddTask && (
-            <div className="empty">
+          {localVisible.length + remoteVisible.length === 0 && (
+            // 保留入口节点，以便关闭新建弹窗后恢复焦点。
+            <div className="empty" hidden={showAddTask}>
               <CalendarClock size={24} aria-hidden="true" />
               <strong>{hasTasks ? filter === "attention" && !query ? "已全部处理" : "没有符合筛选条件的任务" : "还没有任务"}</strong>
               <span>{hasTasks ? "清除筛选后查看全部任务。" : "创建第一个任务，按计划自动执行。"}</span>

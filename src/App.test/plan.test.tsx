@@ -6,6 +6,19 @@ import { cloudProgress, snapshots } from "../planState";
 
 setupAppTest();
 
+it("长任务名在列表和下次执行中保留完整文本", async () => {
+  const name = "工作日运动计划".repeat(12);
+  backend.config = config({ tasks: [{ ...zepp, name }] });
+  backend.status.tasks = [{ task_id: zepp.id, next_run: "明天 08:30", next_run_at: Date.now() / 1000 + 86400, has_retry: false }];
+  await mount();
+  await click("今日计划");
+  for (const selector of [".task-name", ".next-info b"]) {
+    const el = host.querySelector(selector);
+    expect(el?.textContent).toBe(name);
+    expect(el?.getAttribute("title")).toBe(name);
+  }
+});
+
 it("编辑任务时只解码预览里的玥玥，关闭后恢复山谷舞台", async () => {
   backend.config = config({ tasks: [zepp] });
   await mount();

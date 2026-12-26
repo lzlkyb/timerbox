@@ -27,8 +27,8 @@ export default function RemoteTask({ task, snapshot, onRun, receipt }: {
       <div className="task-identity">
         <span className="task-tile cloud-color"><Cloud size={19} /></span>
         <div className="task-main">
-          <button className="task-name" onClick={() => setOpen(true)}>{task.name}</button>
-          <div className="task-tags"><span className="tag tag-cloud"><Cloud size={12} />云端</span><span>{device}</span></div>
+          <button className="task-name" title={task.name} aria-haspopup="dialog" onClick={() => setOpen(true)}>{task.name}</button>
+          <div className="task-tags"><span className="tag tag-cloud"><Cloud size={12} />云端</span><span title={device}>{device}</span></div>
         </div>
       </div>
       <button className="task-meta" onClick={() => setOpen(true)}>

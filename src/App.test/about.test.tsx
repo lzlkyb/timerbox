@@ -1,3 +1,4 @@
+import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { click, host, mount, setupAppTest } from "./harness";
 
@@ -31,9 +32,18 @@ describe("关于与更新历史", () => {
 
     await click("关于与更新");
     await click("更新历史");
-    expect(host.querySelector("#changelog-history")).not.toBeNull();
+    const history = host.querySelector<HTMLElement>('#changelog-history[role="region"]')!;
+    expect(history.tabIndex).toBe(0);
     expect(host.textContent).toContain("三号功能");
+    expect(host.textContent).not.toContain("二号修复");
+    await click("查看更早的 1 个版本");
     expect(host.textContent).toContain("二号修复");
+    expect(document.activeElement).toBe(history);
+    await act(async () => {
+      history.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(host.querySelector("#changelog-history")).toBeNull();
+    expect(document.activeElement).toBe(host.querySelector(".about-toggle"));
   });
 
   it("首次安装不挂红点：新用户一进来看到「有更新」会以为是故障", async () => {

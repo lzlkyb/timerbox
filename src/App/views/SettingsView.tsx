@@ -269,7 +269,7 @@ export default function SettingsView({
             </p>
           ) : null}
           {state?.last_error ? (
-            <p className="cloud-error">同步失败：{state.last_error}</p>
+            <p className="cloud-error" role="alert">同步失败：{state.last_error}</p>
           ) : null}
           {state?.cred_error ? (
             <div className="cloud-error cloud-error-row" role="alert">

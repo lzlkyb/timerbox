@@ -1,5 +1,5 @@
 import { act } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   answer,
   argsOf,
@@ -171,10 +171,12 @@ describe("新建任务弹窗", () => {
     expect(input('input[name="alias"]').value).toBe("主号");
   });
 
-  it("点「新建任务」打开模态弹窗，焦点落在弹窗上", async () => {
+  it.each([true, false])("打开目录可直接搜索，返回命中原卡片，关闭回到新建入口（空列表 %s）", async (empty) => {
+    if (empty) backend.config = config({ tasks: [] });
     await mount();
     expect(dialog()).toBeNull();
-
+    const opener = button("新建任务")!;
+    opener.focus();
     await click("新建任务");
 
     const card = dialog();
@@ -182,7 +184,102 @@ describe("新建任务弹窗", () => {
     expect(card!.getAttribute("aria-modal")).toBe("true");
     expect(card!.getAttribute("aria-labelledby")).toBe("task-create-title");
     expect(host.querySelector("#task-create-title")?.textContent).toBe("新建任务");
-    expect(document.activeElement).toBe(card);
+    expect(document.activeElement).toBe(input(".ed-find input"));
+    const tile = card!.querySelector<HTMLButtonElement>('.ed-grid:not(.recent) [value="zepp"]')!;
+    tile.focus();
+    await press(tile, "刷步");
+    expect(document.activeElement).toBe(input(".account-pick input"));
+    await press(card!.querySelector('button[aria-label="返回"]'), "返回目录");
+    expect(document.activeElement).toBe(card!.querySelector('.ed-grid:not(.recent) [value="zepp"]'));
+    await escapeKey();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("预览、子页逐层退出，按 Esc 或点击返回后聚焦原入口", async () => {
+    await mount();
+    await click("新建任务");
+    await selectSoftware("zepp-step");
+    const custom = button("自定义")!;
+    custom.focus();
+    await click("自定义");
+    expect(document.activeElement).toBe(host.querySelector(".create-back"));
+    const preview = host.querySelector<HTMLButtonElement>(".ed-strip")!;
+    await press(preview, "执行预览");
+    expect(document.activeElement).toBe(preview);
+    expect(preview.getAttribute("aria-expanded")).toBe("true");
+    await escapeKey();
+    expect(preview.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(preview);
+    await escapeKey();
+    expect(document.activeElement).toBe(custom);
+    button("更多设置")!.focus();
+    await click("更多设置");
+    await click("返回任务");
+    expect(document.activeElement).toBe(button("更多设置"));
+  });
+
+  it("取消未保存确认回到原控件，放弃创建回到最初入口", async () => {
+    await mount();
+    const opener = button("新建任务")!;
+    opener.focus();
+    await click("新建任务");
+    await selectSoftware("zepp-step");
+    await click("更多设置");
+    const name = input(".create-name input");
+    name.focus();
+    await type(name, "暂存");
+    const cancel = dialog()!.querySelector<HTMLButtonElement>(".create-cancel")!;
+    cancel.focus();
+    await press(cancel, "取消");
+    expect(document.activeElement).toBe(button("继续编辑"));
+    await act(async () => {
+      host.querySelector("dialog[open]")!.dispatchEvent(new Event("cancel", { cancelable: true }));
+    });
+    expect(document.activeElement).toBe(cancel);
+    await click("取消");
+    await click("放弃创建");
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("输入法和子控件已消费的 Esc 不会关闭新建任务", async () => {
+    await mount();
+    await click("新建任务");
+    const search = input(".ed-find input");
+    await act(async () => {
+      search.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape", isComposing: true }));
+    });
+    expect(dialog()).not.toBeNull();
+    search.addEventListener("keydown", (event) => event.preventDefault(), { once: true });
+    await act(async () => {
+      search.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" }));
+    });
+    expect(dialog()).not.toBeNull();
+  });
+
+  it("Tab 在新建弹窗内循环，云端确认接管键盘，取消回到提交按钮", async () => {
+    backend.cloud = cloudState({ paired: true, logged_in: true });
+    await mount();
+    await click("新建任务");
+    await selectSoftware("zepp-step");
+    await press(host.querySelector(".ed-location button:last-child"), "云端");
+    const first = dialog()!.querySelector<HTMLButtonElement>('button[aria-label="返回"]')!;
+    const submit = button("创建任务")!;
+    for (const el of [first, submit]) vi.spyOn(el, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    first.focus();
+    first.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, shiftKey: true }));
+    expect(document.activeElement).toBe(submit);
+    submit.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(document.activeElement).toBe(first);
+    submit.focus();
+    await click("创建任务");
+    const cancel = host.querySelector<HTMLButtonElement>("dialog[open] .btn-ghost")!;
+    expect(document.activeElement).toBe(cancel);
+    cancel.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    expect(document.activeElement).toBe(cancel);
+    await press(cancel, "取消创建云端任务");
+    expect(document.activeElement).toBe(submit);
+    expect(calls("check_cloud_quota")).toHaveLength(0);
   });
 
   it("Esc 关闭，点遮罩关闭，点弹窗内容不关闭", async () => {
@@ -396,10 +493,14 @@ describe('按软件创建并选择位置',()=>{
     await selectSoftware('zepp-step');
     await press(host.querySelector('.ed-location button:last-child'),'云端');
     expect(host.querySelector('[aria-label="登录云端"]')).toBeNull();
+    const submit = button('创建任务')!;
+    submit.focus();
     await click('创建任务');
     expect(host.querySelector('[aria-label="登录云端"]')).not.toBeNull();
+    expect(document.activeElement).toBe(input('dialog[open] input[type="email"]'));
     expect(calls('add_zepp_tasks')).toHaveLength(0);
     await press(host.querySelector('[aria-label="登录云端"] .btn-ghost'),'取消登录');
+    expect(document.activeElement).toBe(submit);
     await press(host.querySelector('.ed-location button:first-child'),'本地');
     await click('创建任务');
     expect(calls('check_cloud_quota')).toHaveLength(0);
@@ -430,6 +531,7 @@ describe('按软件创建并选择位置',()=>{
     await click("创建任务");
     await click("确认并继续");
     expect(dialog()?.textContent).toContain("云端名额已满");
+    expect(document.activeElement).toBe(dialog()!.querySelector('footer [role="alert"]'));
     expect(calls("add_zepp_tasks")).toHaveLength(0);
     expect(input(".account-pick input").checked).toBe(true);
   });

@@ -189,6 +189,10 @@ export default function TaskCreateModal({
   const [preview, setPreview] = useState(false);
 
   const bodyRef = useRef<HTMLDivElement>(null);
+  const catalogTrigger = useRef<{ value: string; kind?: string; recent: boolean } | null>(null);
+  const pageTrigger = useRef<HTMLElement | null>(null);
+  const previewTrigger = useRef<HTMLButtonElement>(null);
+  const issueRef = useRef<HTMLElement>(null);
   const [manualSite, setManualSite] = useState(copy?.kind === "manual-checkin" ? copy.site : candidates[0].id);
   const [dailySite, setDailySite] = useState<DailySite>(preset?.dailySite ?? "workbuddy");
   const [platformName, method] = dailyPlatforms[dailySite];
@@ -282,23 +286,62 @@ export default function TaskCreateModal({
     else onClose();
   }
   function navigate(next: Page | null) {
+    if (next && !page && !catalog) {
+      const origin = document.activeElement;
+      pageTrigger.current = origin instanceof HTMLElement && cardRef.current?.contains(origin) ? origin : null;
+    }
     setPage(next);
     setPreview(false);
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }
+  function togglePreview() {
+    setPreview(!preview);
+    previewTrigger.current?.focus();
+  }
   useLayoutEffect(() => {
-    if (page) bodyRef.current?.querySelector<HTMLButtonElement>(".create-back")?.focus();
-  }, [page]);
+    const card = cardRef.current!;
+    if (catalog) {
+      // 目录会重建，同一软件可同时在最近使用和完整列表中出现。
+      const trigger = catalogTrigger.current;
+      const tile = trigger && Array.from(card.querySelectorAll<HTMLButtonElement>(".ed-tile")).find(
+        (item) => item.value === trigger.value && item.dataset.kind === trigger.kind && !!item.closest(".recent") === trigger.recent,
+      );
+      (tile ?? card.querySelector<HTMLInputElement>(".ed-find input"))?.focus();
+      catalogTrigger.current = null;
+      return;
+    }
+    if (page) {
+      bodyRef.current?.querySelector<HTMLButtonElement>(".create-back")?.focus();
+      return;
+    }
+    const origin = pageTrigger.current;
+    pageTrigger.current = null;
+    // 页脚的更多设置在子页被替换，返回后需找到新挂载的按钮。
+    const trigger = origin?.matches(".create-advanced") ? card.querySelector<HTMLElement>(".create-advanced") : origin;
+    if (trigger?.isConnected && !trigger.matches(":disabled")) {
+      trigger.focus();
+      return;
+    }
+    const field = bodyRef.current?.querySelector<HTMLElement>(
+      ".account-pick input, .create-daily input:enabled, .create-daily select:enabled, .create-selection, .create-web input:enabled",
+    );
+    (field ?? bodyRef.current?.querySelector<HTMLElement>("button:enabled, input:enabled, select:enabled") ?? card).focus();
+  }, [catalog, page, kind]);
+  useLayoutEffect(() => {
+    // 核对云端名额时提交按钮已禁用，失败后让键盘用户直接读到原因。
+    if (issue && !busy) issueRef.current?.focus();
+  }, [issue, busy]);
   useModalFocus(
     cardRef,
     () => {
       if (catalog) requestClose();
-      else if (preview) setPreview(false);
+      else if (preview) togglePreview();
       else if (page) navigate(null);
       else requestClose();
     },
     busy,
-    !confirmLeave && !upgrading && !connect && !confirmCloud,
+    true,
+    confirmLeave || upgrading || connect || confirmCloud,
   );
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => {
@@ -568,6 +611,10 @@ export default function TaskCreateModal({
 
   const title = zepp ? "Zepp Life" : automatic ? platformName : reminder ? selected.label : (template?.label ?? "站点签到");
   function goBack() {
+    if (preview) {
+      togglePreview();
+      return;
+    }
     if (page) {
       navigate(null);
       return;
@@ -610,7 +657,14 @@ export default function TaskCreateModal({
   // 计划页入场动画的 transform 会让 fixed 遮罩跟着列表滚动并被裁掉。
   return createPortal(
     <>
-      <div className="modal-overlay create-overlay ed-layer" onClick={requestClose}>
+      <div
+        className="modal-overlay create-overlay ed-layer"
+        onClick={requestClose}
+        onMouseDown={(event) => {
+          // 不让遮罩在打开离开确认前抢走当前输入框的焦点。
+          if (event.target === event.currentTarget) event.preventDefault();
+        }}
+      >
         <div
           className={"ed-box create-card " + (catalog ? "ed-choose" : binding ? "is-binding" : "ed-full")}
           ref={cardRef}
@@ -618,6 +672,11 @@ export default function TaskCreateModal({
           aria-modal="true"
           aria-labelledby="task-create-title"
           tabIndex={-1}
+          onClickCapture={(event) => {
+            if (!catalog || !(event.target instanceof Element)) return;
+            const tile = event.target.closest<HTMLButtonElement>(".ed-tile");
+            if (tile) catalogTrigger.current = { value: tile.value, kind: tile.dataset.kind, recent: !!tile.closest(".recent") };
+          }}
           onClick={(event) => event.stopPropagation()}
         >
           {catalog ? (
@@ -698,7 +757,7 @@ export default function TaskCreateModal({
                 }}
               >
                 {!binding && (
-                  <button type="button" className="ed-strip" onClick={() => setPreview(!preview)}>
+                  <button type="button" className="ed-strip" ref={previewTrigger} aria-expanded={preview} onClick={togglePreview}>
                     <CalendarDays size={15} />
                     {next ? next.day + " " + next.time : current && !current.enabled ? "已暂停" : "请设置时间"}
                     <span className="push" />
@@ -1243,7 +1302,7 @@ export default function TaskCreateModal({
                     </button>
                   )}
                   {issue && !page ? (
-                    <small className="ed-warn" role="alert">
+                    <small className="ed-warn" role="alert" ref={issueRef} tabIndex={-1}>
                       {issue}
                     </small>
                   ) : page ? (
@@ -1289,7 +1348,7 @@ export default function TaskCreateModal({
         </div>
       </div>
       {connect && (
-        <BaseDialog aria-label="登录云端" blocked={cloud.busy} onDismiss={() => setConnect(false)}>
+        <BaseDialog aria-label="登录云端" initialFocus='input[type="email"]' blocked={cloud.busy} onDismiss={() => setConnect(false)}>
           <CloudAccess
             cloud={cloud}
             purpose="创建云端任务"
@@ -1303,7 +1362,7 @@ export default function TaskCreateModal({
         </BaseDialog>
       )}
       {confirmCloud && (
-        <BaseDialog className="task-unsaved-dialog" aria-label="确认创建云端任务" onDismiss={() => setConfirmCloud(false)}>
+        <BaseDialog className="task-unsaved-dialog" aria-label="确认创建云端任务" initialFocus=".btn-ghost" onDismiss={() => setConfirmCloud(false)}>
           <h2>确认创建云端任务</h2>
           <p>
             将加密上传
@@ -1323,7 +1382,7 @@ export default function TaskCreateModal({
         </BaseDialog>
       )}
       {confirmLeave && (
-        <BaseDialog className="task-unsaved-dialog" aria-label="尚有未保存的新任务" onDismiss={() => setConfirmLeave(false)}>
+        <BaseDialog className="task-unsaved-dialog" aria-label="尚有未保存的新任务" initialFocus=".btn-primary" onDismiss={() => setConfirmLeave(false)}>
           <h2>尚有未保存的新任务</h2>
           <p>关闭后，已填写的内容将被清除。</p>
           <div className="modal-actions">

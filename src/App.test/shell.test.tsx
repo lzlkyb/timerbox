@@ -22,8 +22,14 @@ it("折叠偏好和窄窗自动收起互不覆盖，搜索可临时展开目录"
     expect(localStorage.getItem("timerbox.sidebarCollapsed")).toBe("false");
     await resize(720);
     await click("设置");
+    const categories = [...host.querySelectorAll(".settings-directory-item")];
+    expect(categories.map(el => el.textContent)).toEqual(["通用", "陪伴", "AI", "云端", "关于"]);
+    await click("AI 与隐私");
+    expect(categories[2].getAttribute("aria-current")).toBe("page");
+    expect(categories[2].getAttribute("aria-label")).toBe("AI 与隐私");
     await hit(".settings-search-collapsed");
     expect(input(".settings-search input")).toBeTruthy();
+    expect(categories[2].textContent).toBe("AI 与隐私");
     await hit(".sidebar-collapse");
     await resize(initial);
     expect(host.querySelector(".sidebar-collapse")?.getAttribute("aria-expanded")).toBe("true");

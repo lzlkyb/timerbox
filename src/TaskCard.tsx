@@ -570,7 +570,7 @@ export default function TaskCard({
         <div className="task-identity">
           {brand ? <SiteLogo brand={brand} /> : <span className={"task-tile tile-" + task.kind} aria-hidden="true"><Tile size={19} /></span>}
           <div className="task-main">
-            <button className="task-name expand-task" aria-haspopup="dialog" onClick={() => setOpen(true)}>{task.name || KIND_LABEL[task.kind]}</button>
+            <button className="task-name expand-task" title={task.name || KIND_LABEL[task.kind]} aria-haspopup="dialog" onClick={() => setOpen(true)}>{task.name || KIND_LABEL[task.kind]}</button>
             <div className="task-tags">
               {hideCloud ? <span>本地</span> : <div className="task-location">
                 <button type="button" aria-pressed={cloudOn} disabled={locked || blocked || !cloudOffered}
@@ -580,7 +580,7 @@ export default function TaskCard({
                   {cloudOffered && <ChevronDown size={11} aria-hidden="true" />}
                 </button>
               </div>}
-              {account !== "后台自动签到" && <span>{account}</span>}
+              {account !== "后台自动签到" && <span title={account}>{account}</span>}
             </div>
           </div>
         </div>

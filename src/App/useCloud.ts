@@ -53,6 +53,7 @@ export interface CloudCtl {
 export interface CloudFeedback {
   kind: "success" | "error";
   text: string;
+  syncFailure?: boolean;
 }
 
 /**
@@ -237,10 +238,11 @@ export function useCloud(): CloudCtl {
     try {
       const s = await api.syncNow();
       setCloud(s);
-      setMsg({ kind: "success", text: "同步完成" });
-      petEvent({ type: "result", ok: !s.last_error, now: Date.now() });
+      const ok = !s.last_error;
+      setMsg(ok ? { kind: "success", text: "同步完成" } : null);
+      petEvent({ type: "result", ok, now: Date.now() });
     } catch (e) {
-      setMsg({ kind: "error", text: String(e) });
+      setMsg({ kind: "error", text: String(e), syncFailure: true });
       reload();
       petEvent({ type: "result", ok: false, now: Date.now() });
     } finally {
@@ -398,7 +400,8 @@ export function useCloud(): CloudCtl {
     code,
     setCode,
     busy,
-    msg,
+    // 同步失败后重读到同一原因时，由面板中的持久告警接管提示。
+    msg: msg?.syncFailure && msg.text === cloud?.last_error ? null : msg,
     time,
     saveOrigin,
     test,

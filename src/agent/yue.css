@@ -14,7 +14,10 @@
 }
 #view-plan .next-execution { grid-area:1/1; min-width:0; min-height:var(--figure); align-content:center; }
 #view-plan .next-info { border-top:0; grid-area:1/2; grid-template-columns:minmax(0,1fr); margin:0; padding-left:14px; }
-#view-plan .next-info b { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#view-plan .next-info b {
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2;
+  overflow:hidden; overflow-wrap:anywhere; text-overflow:ellipsis;
+}
 #view-plan .agenda-open { grid-area:1/3; justify-self:end; align-self:start; margin-top:15px; white-space:nowrap; }
 #view-plan .pet-stage.is-anchored { --pet-size:var(--figure); right:calc(var(--inset) + var(--agenda) + 6px); top:3px; bottom:auto; }
 /* 提醒放在时间表按钮下方，不挤占标题和时间轴。完整内容保留在舞台的可访问名称里。 */
@@ -89,12 +92,15 @@
 .shell-redesign:has(.yue-overlay.is-docked) { grid-template-columns:var(--sidebar-width) minmax(0,1fr) clamp(360px,calc(100vw - var(--sidebar-width) - 520px),420px); }
 .yue-overlay.is-docked { position:relative; z-index:auto; min-width:0; background:transparent; }
 /* 首帧就贴齐右边并遮住底层任务，避免输入框聚焦时抽屉仍在平移。 */
-.yue-panel { position:relative; width:min(408px,100%); animation:none; }
+.yue-panel { position:relative; width:min(100%,clamp(440px,62vw,520px)); animation:none; }
 .is-docked .yue-panel { width:100%; box-shadow:none; }
 .yue-head, .yue-context, .yue-label, .yue-actions, .yue-row, .yue-choices { display:flex; align-items:center; gap:8px; }
 .yue-head { min-height:62px; padding:10px 14px 10px 18px; border-bottom:1px solid var(--border-subtle); }
 .yue-head h2 { margin:0; font-size:16px; white-space:nowrap; color:var(--text-strong); }
+.yue-head .icon-btn { flex:none; }
 .yue-head [aria-expanded] { margin-left:auto; }
+.yue-options button:is(:hover,:focus-visible) { background:var(--surface-3); color:var(--text-strong); }
+.yue-options button:focus-visible { outline-offset:-2px; }
 .yue-context { min-width:0; padding:4px 8px; background:var(--surface-2); border:1px solid var(--border-subtle); color:var(--text-2); font-size:12px; border-radius:8px; }
 .yue-context span, .yue-row strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .yue-context svg { flex:none; }
@@ -104,7 +110,7 @@
 .yue-options button:hover { background:var(--surface-2); }
 .yue-options :is(b,small) { margin-inline:8px; }
 .yue-options small { color:var(--text-3); margin-bottom:6px; }
-.yue-panel .agent-body { padding:18px; overflow-anchor:none; }
+.yue-panel .agent-body { padding:18px; overflow-anchor:none; scrollbar-width:thin; scroll-padding-block:12px; }
 .yue-intro { text-align:center; gap:9px; max-width:308px; }
 .yue-panel:has(.yue-intro) .agent-body { background:radial-gradient(ellipse 75% 38% at 50% 36%,var(--accent-soft),transparent); }
 .yue-intro h3 { font-size:19px; margin:0; color:var(--text-strong); }
@@ -118,7 +124,7 @@
 .yue-panel .agent-message { align-items:center; margin-bottom:12px; }
 .yue-panel .agent-bubble p { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; line-height:1.65; }
 .yue-panel .agent-message-assistant .agent-bubble { padding:0; border:none; background:none; }
-.yue-panel .agent-message .icon-btn { opacity:0; }
+.yue-panel .agent-message .icon-btn { opacity:.78; }
 .yue-panel .agent-message:is(:hover,:focus-within) .icon-btn { opacity:1; }
 .yue-panel :is(.agent-plan-card,.agent-result-card,.agent-state-bar) { margin:0; }
 .yue-panel .agent-state-bar { animation:yue-progress .01s .35s backwards; }
@@ -150,6 +156,9 @@
 .yue-compose > .agent-text-button { margin-bottom:8px; }
 @media (max-height:620px) {
   .yue-head { min-height:52px; padding-block:6px; }
+  .yue-options { top:50px; max-height:calc(100% - 60px); }
+  .yue-intro { gap:6px; }
+  .yue-intro .agent-prompts button { padding:10px 14px; }
   .yue-intro .yue-face { width:calc(112px * var(--pet-scale,1)); }
   .yue-intro .agent-prompts { margin-top:8px; }
   .yue-panel .agent-body { padding:12px 16px; }
@@ -161,7 +170,7 @@
 .yue-panel .agent-plan-fields[hidden] { display:none; }
 .yue-panel .yue-diff { display:grid; gap:10px; margin-block:10px; overflow-wrap:anywhere; }
 .yue-diff .agent-text-button { justify-self:start; }
-.yue-panel .agent-compose-meta { flex-wrap:wrap; gap:4px 10px; justify-content:space-between; }
+.yue-panel .agent-compose-meta { font-size:12px; flex-wrap:wrap; gap:4px 10px; justify-content:space-between; }
 .yue-panel .agent-mode { max-width:54%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .yue-panel .agent-message .icon-btn { flex:none; }
 .yue-panel .agent-bubble, .yue-row .agent-task-row > span { min-width:0; }

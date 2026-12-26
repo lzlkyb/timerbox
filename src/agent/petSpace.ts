@@ -19,13 +19,13 @@ function contains(a: Box, b: Box) {
 }
 
 /** 保留障碍四周连续的空矩形。左右通道可跨过多行，下面的空白也可横向漫步。 */
-function spaces(area: Box, blocks: Box[]) {
+function spaces(area: Box, blocks: Box[], minimum = MIN_FIGURE + GAP * 2) {
   let free = [area];
   for (const b of blocks) {
     if (b.right <= b.left || b.bottom <= b.top) continue;
     const next: Box[] = [];
     const add = (r: Box) => {
-      if (Math.min(r.right - r.left, r.bottom - r.top) >= MIN_FIGURE + GAP * 2 && !next.some(a => contains(a, r))) next.push(r);
+      if (Math.min(r.right - r.left, r.bottom - r.top) >= minimum && !next.some(a => contains(a, r))) next.push(r);
     };
     for (const r of free) {
       if (b.right <= r.left || b.left >= r.right || b.bottom <= r.top || b.top >= r.bottom) { add(r); continue; }
@@ -39,7 +39,7 @@ function spaces(area: Box, blocks: Box[]) {
   return free;
 }
 
-export function findPetPlace(area: Box, blocks: Box[], size: { w: number; h: number }, spot: Spot | null, sidebar?: Box, collapsed = false): PetPlace | null {
+export function findPetPlace(area: Box, blocks: Box[], size: { w: number; h: number }, spot: Spot | null, sidebar?: Box, collapsed = false, scale = 1): PetPlace | null {
   const saved = spot && clampPetSpot(spot, { left: area.left + GAP, top: area.top + GAP,
     right: area.right - GAP - size.w, bottom: area.bottom - GAP - size.h });
   const free = spaces(area, blocks);
@@ -65,12 +65,16 @@ export function findPetPlace(area: Box, blocks: Box[], size: { w: number; h: num
     const place = { x, y: bottom - h, w, h, figure, manual: false, towardRight, left: x - left, right: right - x - w };
     if (!best || figure > best.figure || (figure === best.figure && w > best.w)) best = place;
   }
-  // 折叠栏已有水平内边距，只在图标之间留足上下间距时使用，不在这里漫步。
+  // 折叠栏已有水平内边距。用纵向余量放大人物，热区仍限于图标宽度，不在这里漫步。
   if (best || !collapsed || !sidebar || sidebar.right - sidebar.left < MINI || sidebar.bottom - sidebar.top < MINI + GAP * 2) return best;
-  const x = (sidebar.left + sidebar.right - MINI) / 2;
-  const y = (sidebar.top + sidebar.bottom - MINI) / 2;
-  if (blocks.some(b => b.left < x + MINI && b.right > x && b.top < y + MINI && b.bottom > y)) return null;
-  return { x, y, w: MINI, h: MINI, figure: MINI, left: 0, right: 0, manual: false, towardRight: true };
+  for (const r of spaces(sidebar, blocks, MINI)) {
+    const h = Math.floor(Math.min(64 * scale, r.bottom - r.top - GAP * 2));
+    if (h < MINI || (best && h <= best.h)) continue;
+    const x = (r.left + r.right - MINI) / 2;
+    const y = (r.top + r.bottom - h) / 2;
+    best = { x, y, w: MINI, h, figure: h, left: 0, right: 0, manual: false, towardRight: true };
+  }
+  return best;
 }
 
 /** 只测页面的一级内容块，不读人物、视频或正在移动的舞台。 */
@@ -95,7 +99,7 @@ export function usePetSpace(ref: RefObject<HTMLElement | null>, view: string, en
       const sidebar = slot && { left: Math.max(0, slot.left), right: Math.min(area.left, slot.right),
         top: Math.max(area.top, directory?.getBoundingClientRect().bottom ?? slot.top), bottom: Math.min(area.bottom, slot.bottom) };
       const next = findPetPlace(area, blocks.map(el => el.getBoundingClientRect()), petStageSize(viewport.w, scale), spot,
-        sidebar, app?.classList.contains("sidebar-collapsed"));
+        sidebar, app?.classList.contains("sidebar-collapsed"), scale);
       setPlace(old => old && next && (Object.keys(next) as (keyof PetPlace)[]).every(k => old[k] === next[k]) ? old : next);
     };
     const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);

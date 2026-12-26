@@ -16,7 +16,8 @@
   & .secondary-heading { margin: 16px 0 7px; }
   & .account-toolbar + .secondary-heading, & #account-history[hidden] + .secondary-heading { margin-top: 6px; }
   & .account-empty { margin-top: 16px; padding-block: clamp(40px, 12vh, 112px); }
-  & .account-empty > svg { box-sizing: content-box; padding: 14px; background: var(--accent-soft); border-radius: 18px; }
+  & .account-no-results { padding-block: clamp(24px, 6vh, 56px); }
+  & .empty > svg { box-sizing: content-box; padding: 12px; background: var(--accent-soft); border-radius: 16px; }
 
   & .account-row { scroll-margin-top: 65px; }
   & .account-row + .account-row { border-top: 1px solid var(--border-subtle); }
@@ -35,7 +36,22 @@
   & .related-task { margin-top: 2px; }
   & .account-controls { gap: var(--account-gap); }
   & .password-mask { font-size: 12px; letter-spacing: 0; }
-  & .account-password-editor { grid-column: 1 / -1; }
+  & .account-password-editor {
+    grid-column: 1 / -1;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  & .account-password-editor .password-field { max-width: 480px; }
+  & .account-password-error {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-basis: 100%;
+    justify-content: flex-end;
+    font-size: var(--fs-sm);
+    color: var(--danger);
+  }
+  & .account-password-editor:has(.account-password-error) input { border-color: var(--danger-line); }
   & .account-impact {
     display: flex;
     align-items: center;
@@ -71,6 +87,7 @@
     font-size: 13px;
   }
   & .account-more button:hover { background: var(--danger-soft); }
+  & .account-more button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
   & .workspace-assets { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; overflow: hidden; }
   & .workspace-assets > .btn { margin: 18px var(--account-pad) 0 0; }

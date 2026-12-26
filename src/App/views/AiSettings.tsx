@@ -16,7 +16,7 @@ const historyTools: Record<SafeHistoryEntry["tool"], string> = {
 };
 const historyResults = { success: "成功", failure: "失败", cancelled: "已取消", blocked: "已阻止" };
 
-type Message = { kind: "success" | "error"; text: string };
+type Message = { kind: "success" | "error"; text: string; area?: "endpoint" | "key" };
 
 /**
  * 状态徽标。能用上模型不等于连得上：保存设置后先说「未测试」，测试通过才说
@@ -50,6 +50,8 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
   const [connected, setConnected] = useState(false);
   const [audit, setAudit] = useState<Array<{ time: string; event: string; tool: string; risk: string; summary: string }>>([]);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [auditBusy, setAuditBusy] = useState(false);
+  const [auditError, setAuditError] = useState("");
   const [confirmClear, setConfirmClear] = useState<"history" | "key" | null>(null);
   const [safeHistory, setSafeHistory] = useState<SafeHistoryEntry[]>(loadSafeHistory);
   useEffect(() => subscribeLocalAgentStorage(() => setSafeHistory(loadSafeHistory())), []);
@@ -89,7 +91,7 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
   }, [key, endpointChanged]);
 
   /** 做一项会改设置的操作，带回最新的设置。失败时把原因显示出来，返回 false。 */
-  async function save(work: () => Promise<AgentSettingsView>): Promise<boolean> {
+  async function save(work: () => Promise<AgentSettingsView>, area?: Message["area"]): Promise<boolean> {
     setBusy("save");
     setMessage(null);
     try {
@@ -98,7 +100,7 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
       setConnected(false);
       return true;
     } catch (error) {
-      setMessage({ kind: "error", text: errorText(error) });
+      setMessage({ kind: "error", text: errorText(error), area });
       return false;
     } finally {
       setBusy("");
@@ -110,22 +112,26 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
   }
 
   async function loadAudit() {
+    setAuditBusy(true);
+    setAuditError("");
     try {
       setAudit(await api.agentAuditList(20));
       setAuditOpen(true);
     } catch (error) {
-      setMessage({ kind: "error", text: `读取 AI 操作记录失败：${errorText(error)}` });
+      setAuditError("读取 AI 操作记录失败，请重试。" + errorText(error));
+    } finally {
+      setAuditBusy(false);
     }
   }
 
   function saveKey() {
     if (!key.trim()) return;
     const written = key;
-    void save(() => api.agentSetApiKey(written)).then((ok) => {
+    void save(() => api.agentSetApiKey(written), "key").then((ok) => {
       if (!ok) return;
       // 保存成功才清空：失败时用户粘贴的内容还在，改一改就能重试
       setKey("");
-      setMessage({ kind: "success", text: "密钥已保存到系统凭据。" });
+      setMessage({ kind: "success", text: "密钥已保存到系统凭据。", area: "key" });
     });
   }
 
@@ -158,6 +164,9 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
   }
 
   const status = view ? statusOf(view, connected) : null;
+  const feedback = message && <p className={"cloud-msg cloud-msg-" + message.kind} role={message.kind === "error" ? "alert" : "status"}>
+    {message.text}
+  </p>;
 
   const limit = aiDailyLimit || view?.cloud?.dailyLimit || 0;
   const official = view?.mode === "model" && view.source === "cloud" && view.cloud;
@@ -175,9 +184,7 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
           </button>}
           {!view && message && <button className="btn btn-ghost btn-sm" onClick={() => { setMessage(null); setLoaded(false); }}>重新读取</button>}
         </SettingRow>
-        {message && <p className={"cloud-msg cloud-msg-" + message.kind} role={message.kind === "error" ? "alert" : "status"}>
-          {message.text}
-        </p>}
+        {!message?.area && feedback}
         {view && <>
           <SettingRow name="send" icon={ShieldCheck} title="允许发送任务描述" htmlFor="ai-allow-send"
             hint="向模型发送对话、脱敏的账号别名和时间表。关闭后仅用本地规则。">
@@ -210,15 +217,13 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
               </select>
             </SettingRow>
             {view.preset === "custom" && (
-              <div className="setting-row">
-                <div>
-                  <label htmlFor="ai-base-url">服务地址与模型</label>
-                  <p id="ai-endpoint-hint">地址须为 https（本机地址可用 http），通常以 /v1 结尾。</p>
-                </div>
+              <div className="setting-row ai-endpoint-row" onChange={() => {
+                if (message?.area === "endpoint") setMessage(null);
+              }}>
                 <div className="cloud-input ai-endpoint">
+                  <label htmlFor="ai-base-url">模型服务地址</label>
                   <input
                     id="ai-base-url"
-                    aria-label="模型服务地址"
                     aria-describedby="ai-endpoint-hint"
                     value={baseUrl}
                     placeholder="https://api.example.com/v1"
@@ -226,9 +231,9 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
                     disabled={!!busy}
                     onChange={(event) => setBaseUrl(event.target.value)}
                   />
+                  <label htmlFor="ai-model">模型名称</label>
                   <input
                     id="ai-model"
-                    aria-label="模型名称"
                     value={model}
                     placeholder="模型名称"
                     disabled={!!busy}
@@ -237,13 +242,18 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
                   <button
                     className="btn btn-ghost btn-sm"
                     disabled={!!busy || !endpointChanged}
-                    onClick={() => update({ baseUrl, model })}
+                    aria-label="保存服务地址与模型"
+                    onClick={() => void save(() => api.agentUpdateSettings({ baseUrl, model }), "endpoint").then(ok => {
+                      if (ok) setMessage({ kind: "success", text: "服务地址和模型名称已保存。", area: "endpoint" });
+                    })}
                   >
-                    保存
+                    保存配置
                   </button>
+                  <p id="ai-endpoint-hint">服务地址通常以 /v1 结尾。请使用 HTTPS，本机地址也可用 HTTP。</p>
                 </div>
               </div>
             )}
+            {message?.area === "endpoint" && feedback}
 
             <SettingRow name="key" icon={KeyRound} title="API Key" htmlFor="ai-key"
               hint={<>{view.hasApiKey ? "已配置，输入新密钥可更换。" : "自备密钥优先。"}仅存于{isMacRuntime() ? " macOS 钥匙串" : " Windows 系统凭据"}。</>}>
@@ -257,7 +267,10 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
                   value={key}
                   placeholder={view.hasApiKey ? "••••••••" : "粘贴 API Key"}
                   disabled={!!busy}
-                  onChange={(event) => setKey(event.target.value)}
+                  onChange={(event) => {
+                    setKey(event.target.value);
+                    if (message?.area === "key") setMessage(null);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && key.trim()) {
                       event.preventDefault();
@@ -265,7 +278,7 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
                     }
                   }}
                 />
-                <button className="btn" disabled={!!busy || !key.trim()} onClick={saveKey}>
+                <button className="btn" aria-label={view.hasApiKey ? "更换密钥" : "保存密钥"} disabled={!!busy || !key.trim()} onClick={saveKey}>
                   {view.hasApiKey ? "更换" : "保存"}
                 </button>
                 {view.hasApiKey && (
@@ -279,6 +292,7 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
                 )}
               </div>
             </SettingRow>
+            {message?.area === "key" && feedback}
           </details>
           <details>
             <summary><ChevronRight size={16} />等待时间与数据说明</summary>
@@ -314,11 +328,13 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
           </div>)}
         </div>}
         <SettingRow name="history" icon={ListChecks} title="AI 操作记录" hint="仅显示操作摘要和结果。">
-          <button className="btn btn-ghost btn-sm" onClick={() => auditOpen ? setAuditOpen(false) : void loadAudit()}>
-            {auditOpen ? "收起记录" : "查看最近记录"}
+          <button className="btn btn-ghost btn-sm" disabled={auditBusy} aria-expanded={auditOpen}
+            aria-controls={auditOpen ? "ai-recent-records" : undefined} onClick={() => auditOpen ? setAuditOpen(false) : void loadAudit()}>
+            {auditBusy ? "读取中…" : auditOpen ? "收起记录" : "查看最近记录"}
           </button>
         </SettingRow>
-        {auditOpen && <div className="ai-audit-list" aria-label="AI 操作记录">
+        {auditError && <p className="cloud-msg cloud-msg-error" role="alert">{auditError}</p>}
+        {auditOpen && <div className="ai-audit-list" id="ai-recent-records" role="region" aria-label="AI 操作记录">
           {audit.length === 0 ? <p>还没有 AI 发起的写操作。</p> : audit.map((entry, index) => <div className="ai-audit-row" key={`${entry.time}-${index}`}>
             <span>{entry.time}</span><strong>{entry.tool}</strong><span>{entry.event}</span><span>{entry.summary}</span>
           </div>)}
@@ -327,7 +343,7 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
       {confirmClear === "key" && <ConfirmDialog title="清除已保存的密钥？" confirmLabel="确认清除" busy={busy === "save"}
         onCancel={() => setConfirmClear(null)} onConfirm={() => {
           setConfirmClear(null);
-          void save(() => api.agentClearApiKey());
+          void save(() => api.agentClearApiKey(), "key");
         }}>
         将从系统凭据中删除密钥。若官方服务可用，将优先使用官方服务。
       </ConfirmDialog>}

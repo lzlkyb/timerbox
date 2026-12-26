@@ -36,6 +36,7 @@ type Category = typeof SETTINGS_CATEGORIES[number];
 export type SettingsCategory = Category["id"];
 export interface SettingsLocation { target: Category["items"][number][0] }
 const icons = { general: SlidersHorizontal, ai: BrainCircuit, pet: Sparkles, cloud: Cloud, about: Info };
+const shortLabels = { general: "通用", ai: "AI", pet: "陪伴", cloud: "云端", about: "关于" };
 
 interface Props {
   category: SettingsCategory;
@@ -57,10 +58,10 @@ export default function SettingsDirectory({ category, collapsed, onExpand, onBac
   const results = matches[0]?.rank < 2 ? matches.filter(item => item.rank < 2) : matches;
 
   return <div className="settings-sidebar-mode">
-    <button className="settings-back" onClick={onBack} aria-label="返回工作区" title="返回工作区">
+    <button className="settings-back" onClick={onBack} aria-label="返回工作区">
       <ArrowLeft size={17} /><span>返回工作区</span>
     </button>
-    {collapsed ? <button className="settings-search-collapsed" aria-label="搜索设置" title="搜索设置" onClick={() => {
+    {collapsed ? <button className="settings-search-collapsed" aria-label="搜索设置" onClick={() => {
       onExpand();
       requestAnimationFrame(() => input.current?.focus());
     }}><Search size={17} /></button> : <div className="settings-search">
@@ -81,8 +82,8 @@ export default function SettingsDirectory({ category, collapsed, onExpand, onBac
       {!filter ? SETTINGS_CATEGORIES.map(({ id, label }) => {
         const Icon = icons[id];
         return <button key={id} className="settings-directory-item" aria-current={category === id ? "page" : undefined}
-          aria-label={label} title={label} onClick={() => { setQuery(""); onSelect(id); }}>
-          <Icon size={17} /><span>{label}</span>
+          aria-label={label} onClick={() => { setQuery(""); onSelect(id); }}>
+          <Icon size={17} /><span>{collapsed ? shortLabels[id] : label}</span>
         </button>;
       }) : results.map(({ id, target, label, name }) => (
         <button key={target} className="settings-directory-item settings-search-result" aria-label={"搜索结果：" + name}

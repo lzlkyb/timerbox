@@ -84,11 +84,48 @@
 #view-settings .companion-head { margin-bottom: 10px; }
 #view-settings .ai-local-schedule { color: var(--text-2); }
 #view-settings .ai-local-schedule select { width: 85px; min-width: 78px; background: var(--surface-1); color: var(--text); border-color: var(--border); }
-#view-settings .cloud-input.ai-key { width: 300px; }
 #view-settings .cloud-input { flex-wrap: wrap; }
-#view-settings .ai-audit-list { padding-inline: 21px; }
-#view-settings .ai-audit-row { color: var(--text-2); overflow-wrap: anywhere; }
+#view-settings .ai-panel .setting-label p, #view-settings .ai-panel .cloud-note {
+  font-size: 13px; line-height: 1.6; color: var(--text-2); overflow-wrap: anywhere;
+}
+#view-settings .ai-panel .cloud-note { padding-block: 0 12px; }
+#view-settings .ai-panel .cloud-msg { overflow-wrap: anywhere; }
+#view-settings .cloud-input.ai-key { width: 340px; grid-template-columns: minmax(0, 1fr) auto; }
+#view-settings .cloud-input.ai-key:has(button + button) { grid-template-columns: minmax(0, 1fr) auto auto; }
+#view-settings .cloud-input.ai-endpoint {
+  width: 100%; gap: 8px 12px; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) auto;
+  grid-template-areas: "address-label model-label ." "address model save" "hint hint hint";
+}
+#view-settings .ai-endpoint [for=ai-base-url] { grid-area: address-label; }
+#view-settings .ai-endpoint [for=ai-model] { grid-area: model-label; }
+#ai-base-url { grid-area: address; }
+#ai-model { grid-area: model; }
+#view-settings .ai-endpoint button { grid-area: save; }
+#view-settings #ai-endpoint-hint { grid-area: hint; margin: 0; line-height: 1.55; }
+#view-settings .ai-audit-list { margin: 0; padding-inline: 21px; border-color: var(--border-subtle); }
+#view-settings .ai-audit-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, .65fr);
+  gap: 4px 14px; padding-block: 12px; color: var(--text-2); overflow-wrap: anywhere;
+  font-size: 13px; line-height: 1.55; font-variant-numeric: tabular-nums; border-color: var(--border-subtle);
+}
+#view-settings .ai-audit-row:last-child { border-bottom: 0; }
+#view-settings .ai-audit-row > :nth-child(4) { grid-column: 1 / -1; }
 #view-settings .ai-audit-row strong { color: var(--text); }
+
+#view-settings .cl-wrap {
+  max-height: clamp(260px, 54vh, 540px); padding: 0 16px 14px; overflow-wrap: anywhere;
+  scrollbar-width: thin; scroll-padding-top: 48px; user-select: text;
+}
+#view-settings .cl-wrap:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+#view-settings .cl-entry { padding: 0 16px 16px; font-size: 14px; line-height: 1.7; color: var(--text-2); }
+#view-settings .cl-head {
+  position: sticky; top: 0; padding: 12px 0 9px; margin-bottom: 10px;
+  background: var(--surface-2); border-bottom: 1px solid var(--border-subtle);
+}
+#view-settings :is(.cl-version, .cl-date, .cl-latest) { font-size: 12px; }
+#view-settings .cl-group-title { font-size: 13px; margin: 16px 0 6px; }
+#view-settings .cl-group li + li { margin-top: 10px; }
+#view-settings .cl-group strong { color: var(--text-strong); font-weight: 600; }
 #view-settings [data-setting=companion][data-located] { background: var(--accent-soft); }
 @container workspace (max-width: 740px) {
   #view-settings { padding-top: 0; }
@@ -97,11 +134,20 @@
   #view-settings .setting-row { padding: 12px 16px; min-height: 54px; }
   .settings-theme-options { grid-template-columns: repeat(3, 90px); }
   .settings-mini { height: 42px; }
-  #view-settings .ai-audit-row { grid-template-columns: 1fr 1fr; }
+  #view-settings .ai-panel :is(summary, .ai-audit-list, .cloud-note) { padding-inline: 16px; }
+  #view-settings .ai-panel .setting-controls .cloud-input.ai-key { width: 100%; }
+  #view-settings .ai-panel [data-setting=key] { gap: 10px; }
+  #view-settings .cl-wrap { padding-inline: 10px; }
   .settings-mini i { margin-top: 3px; }
   .setting-label { flex-basis: 150px; }
   .setting-label :is(strong, label) { font-size: 13px; }
   #view-settings .ai-local-schedule { gap: 5px; }
   #view-settings .cloud-input:has(input) { width: 100%; }
   #view-settings .setting-controls:has(.cloud-input) { flex-basis: 100%; }
+}
+@container workspace (max-width: 650px) {
+  #view-settings .cloud-input.ai-endpoint {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "address-label address-label" "address address" "hint hint" "model-label ." "model save";
+  }
 }

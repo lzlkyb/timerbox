@@ -251,6 +251,10 @@ node scripts/sync-version.mjs --check
 
 六项全绿才提交。CI（`.github/workflows/build.yml`）跑同一套，并显式打开下面这项浏览器端到端；`v*` tag 触发构建并发布到 GitHub Release，再镜像到 Gitee。
 
+桌面端界面回归可单独运行 `npm run test:ui`。命令先构建生产前端，再用无头浏览器检查 720×560、1024×680、1280×800 三档窗口。Windows 默认使用 Edge，其他系统默认使用 Chrome，也可将环境变量 `UI_BROWSER_PATH` 指向本机 Chromium 系浏览器的可执行文件。
+
+脚本只使用本地演示数据，模拟 Tauri 接口并拦截外部请求。它检查关键操作、焦点恢复、时间粘贴、人物去重和页面溢出，并将截图写入 `test-results/ui/`。失败时命令返回非零退出码。截图用于人工对照，原生窗口和真实账号操作仍需另行验证。
+
 站点签到的端到端测试要启动本机的 Edge / Chrome（无头运行，不需要桌面会话）。本机的常规 `cargo test` 不跑它，显式开启才跑；每个用例各起一个本机模拟站点，不访问公网：
 
 ```bash

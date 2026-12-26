@@ -84,6 +84,14 @@ it.each([[65, 1, 256], [226, 1.25, 283], [226, 2, 452], [226, 3, 512]])(
   },
 );
 
+it("窄栏换动作时两张画布各自保留动作标记，淡出期间不会被新动作裁切", async () => {
+  await start(render("rest"));
+  const previous = front();
+  await start(render("idle"));
+  expect(previous.dataset.clip).toBe("rest");
+  expect(front().dataset.clip).toBe("idle");
+});
+
 it("尺寸和屏幕倍率变化沿用播放进度，稳定帧不测布局或重置画布", async () => {
   side = 158;
   const video = render();

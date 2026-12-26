@@ -235,6 +235,16 @@
 .ma-hero:hover img {
   transform: translate(50%, -3px);
 }
+/* 概览和邀请共用表盘。悬浮关闭、没有安全落点或单独打开会员弹窗时保留原插画。 */
+.ma-art .ma-hands {
+  display: none;
+}
+.shell-main:has(> .pet-dock > .pet-stage:not([data-no-space])) #view-membership .ma-art img {
+  display: none;
+}
+.shell-main:has(> .pet-dock > .pet-stage:not([data-no-space])) #view-membership .ma-hands {
+  display: inline;
+}
 .ma-identity {
   gap: 13px;
 }

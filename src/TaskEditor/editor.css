@@ -51,6 +51,24 @@
 .ed-identity h2,.ed-account b,.ed-quick h3{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .ed-layout {display:grid;grid-template-columns:minmax(0,1fr) 32%;gap:28px;height:min(486px,calc(100dvh - 196px));padding:22px var(--pad)}
 .ed-box .ed-body{display:flex;flex-direction:column;gap:19px;min-width:0;overflow:auto;scrollbar-width:thin;padding:3px;margin:-3px}
+/* 底色随内容滚动，抵达末尾时盖住阴影。旧版 WebView 也能看到这条滚动提示。 */
+.ed-layout .ed-body:has(>.zepp-fields,details[open]>.zepp-fields){
+  container: step-editor / scroll-state;
+  background:
+    linear-gradient(var(--surface-1),var(--surface-1)) bottom / 100% 16px no-repeat local,
+    linear-gradient(transparent,color-mix(in srgb,var(--text) 12%,transparent)) bottom / 100% 12px no-repeat scroll;
+}
+.ed-body>.create-subhead:has(+.zepp-fields){padding-block:4px 9px;margin-bottom:0}
+@container step-editor scroll-state(scrollable: bottom){
+  .create-subhead:has(+.zepp-fields)::after,.zepp-fields .step-preset-label::after{
+    content:"向下滚动查看更多设置";
+    margin-left:auto;
+    color:var(--text-2);
+    font-size:12px;
+    font-weight:400;
+  }
+  .zepp-fields .step-preset-label{display:flex;flex-wrap:wrap;gap:4px}
+}
 .ed-box .ed-account.ed-account{border-radius:11px;padding:10px 13px;border:1px solid var(--border);width:100%;min-height:46px;transition:background .16s,border-color .16s;gap:10px;opacity:1}
 .ed-modes{display:flex;gap:20px;border-bottom:1px solid var(--border-subtle)}
 .ed-box .ed-modes button{color:var(--text-3);font-weight:500;padding-bottom:9px;border-bottom:2px solid transparent}
@@ -159,6 +177,11 @@
 .ed-box .ed-schedule{display:grid;gap:16px;min-width:0}
 .ed-box .ed-time.time-chip{gap:0;color:var(--text);background:var(--surface-2)}
 .ed-box .create-time{gap:0}
+.ed-box .create-time small{margin-top:5px;color:var(--text-2)}
+.ed-box .create-time small.ed-warn{color:var(--danger)}
+.ed-box .create-time .ed-link:disabled{color:var(--text-3);text-decoration:none}
+.ed-box .create-time .ed-time:has(input[aria-invalid=true]),
+.ed-box .create-time textarea[aria-invalid=true]{border-color:var(--danger)}
 
 .ed-box.is-binding .ed-layout{display:block;height:auto;max-height:calc(100dvh - 185px);overflow:auto}
 .ed-box .ed-body>fieldset:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0}

@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { mkdir, rm } from "node:fs/promises";
+import { preview } from "vite";
+import { chromium } from "playwright-core";
+import { installDemo } from "./ui-fixture.mjs";
+
+const output = "test-results/ui";
+await mkdir(output, { recursive: true });
+const server = await preview({ preview: { host: "127.0.0.1", port: 0, strictPort: false } });
+let browser;
+try {
+  browser = await chromium.launch(process.env.UI_BROWSER_PATH
+    ? { executablePath: process.env.UI_BROWSER_PATH }
+    : { channel: process.platform === "win32" ? "msedge" : "chrome" });
+  for (const [width, height] of [[720, 560], [1024, 680], [1280, 800]]) {
+    const failure = output + "/" + width + "-failure.png";
+    await rm(failure, { force: true });
+    const page = await browser.newPage({ viewport: { width, height }, timezoneId: "Asia/Shanghai", reducedMotion: "reduce" });
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    page.setDefaultTimeout(6000);
+    const url = server.resolvedUrls.local[0];
+    await page.route("**/*", route => route.request().url().startsWith(url) ? route.continue() : route.abort());
+    await page.clock.setFixedTime(new Date("2026-12-26T10:15:00+08:00"));
+    await page.addInitScript(installDemo);
+    const el = selector => page.locator(selector);
+    const nav = id => el('[aria-controls="view-' + id + '"]').click();
+    const press = key => page.keyboard.press(key);
+    const button = name => page.getByRole("button", { name, exact: true });
+    const check = async (name, selector) => {
+      const target = el(selector).first();
+      await target.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({ path: output + "/" + width + "-" + name + ".png", animations: "disabled" });
+      const problems = await target.evaluate(node => {
+        const failures = [];
+        for (const box of [document.documentElement, document.querySelector(".shell-main"), node.closest('dialog,[role="dialog"]')]) {
+          if (box && box.scrollWidth > box.clientWidth + 1) failures.push("横向溢出 " + box.className);
+        }
+        const rect = node.getBoundingClientRect();
+        const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+        if (!node.contains(document.elementFromPoint(x, y))) failures.push("操作目标被遮挡或越界");
+        return failures;
+      });
+      assert.deepEqual([...errors, ...problems], [], width + " / " + name + " / " + selector);
+    };
+    async function checkMember(name, selector) {
+      await check(name, selector);
+      const figures = el(".pet-dock .pet-stage:visible:not([data-no-space]), #view-membership .ma-art img:visible");
+      assert.equal(await figures.count(), 1, name + " 应只有一个玥玥");
+      const rail = el(".pet-stage[data-rail]:visible");
+      if (await rail.count()) {
+        const box = await rail.boundingBox();
+        assert.ok(box.width <= 40 && box.height > 40 && box.height <= 64);
+        await rail.click({ trial: true });
+      }
+    }
+    try {
+      await page.goto(url);
+      await el(".replay-summary").waitFor();
+      await check("replay", '[aria-label="上一条"]');
+      await button("上一条").click();
+      await el(".replay-value strong.warn").waitFor();
+      await button("今日计划").click();
+      await check("plan", ".task-name");
+      await el(".timeline-toggle").click();
+      await check("compact", ".agenda-open");
+      await el(".timeline-toggle").click();
+      await el(".pet-stage").click();
+      await check("chat", ".yue-compose textarea");
+      await press("Escape");
+      await el(".task-menu-trigger").click();
+      await check("menu", ".task-row-menu button");
+      await page.getByText("编辑任务", { exact: true }).click();
+      await check("edit", ".drawer-title button");
+      await press("Escape");
+      await button("新建任务").click();
+      const step = '.ed-grid:not(.recent) .ed-tile[data-kind="zepp-step"]';
+      await check("create", step);
+      await el(step).click();
+      await check("step", ".create-advanced");
+      await el(".create-advanced").click();
+      await check("advanced", ".create-back");
+      await press("Escape");
+      await el(".create-advanced:focus").waitFor();
+      await press("Escape");
+      await button("新建任务").and(el(":focus")).waitFor();
+      await button("新建任务").click();
+      await el(step).click();
+      const times = () => el(".time-chip input").evaluateAll(inputs => inputs.map(input => input.value));
+      const before = await times();
+      assert.ok(before.length >= 6);
+      await el(".time-chip input").first().evaluate(input => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", "09:15");
+        input.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+      });
+      assert.deepEqual(await times(), ["09", "15", ...before.slice(2)]);
+      await button("批量编辑").click();
+      await press("Escape");
+      await el(".create-time button:focus").waitFor();
+      await el('[aria-label="步数预设"]').selectOption("segments");
+      await el(".create-line").getByText("自定义", { exact: true }).click();
+      await el('.zepp-fields input[value="segments"]:checked').waitFor({ state: "attached" });
+      await check("segments", ".create-back");
+      const scroller = el(".ed-body:has(.zepp-fields)");
+      await scroller.evaluate(node => { node.scrollTop = node.scrollHeight; });
+      if (width === 720) assert.ok(await scroller.evaluate(node => node.scrollTop > 0));
+      await check("segments-end", ".ed-box footer .btn-primary");
+      await page.reload();
+      await nav("accounts");
+      await button("修改密码").click();
+      assert.equal(await el('.account summary[title="更多操作"]:visible').count(), 0);
+      await check("password", ".account-password-editor input");
+      await press("Escape");
+      await button("修改密码").and(el(":focus")).waitFor();
+      await nav("logs");
+      await el(".filter-toggle").click();
+      await page.getByText("导出与管理", { exact: true }).click();
+      await el(".workspace-export[open] button").first().click({ trial: true });
+      await check("logs", ".filter-toggle");
+      await press("Escape");
+      await el(".workspace-export:not([open]) summary:focus").waitFor();
+      await el(".log-overview").first().click();
+      await check("log-detail", ".log-overview");
+      await nav("cloud");
+      await button("同步本机计划").click();
+      await check("cloud-error", "#view-cloud [role=alert]");
+      assert.doesNotMatch(await el("#view-cloud").innerText(), /同步完成/);
+      await page.getByRole("button", { name: /会员中心/ }).first().click();
+      await checkMember("membership", ".ma-hero .ma-main");
+      await button("邀请有礼").click();
+      await checkMember("invite", ".membership-referral .ma-main");
+      await button("管理").click();
+      await check("admin", ".cloud-admin-nav button");
+      await el(".cloud-admin-nav button").first().focus();
+      await press("End");
+      await el(".cloud-admin-nav button:last-child:focus").waitFor();
+      await press("Enter");
+      await el('.cloud-admin-nav button:last-child[aria-selected=true]:focus').waitFor();
+      await nav("settings");
+      await el('.settings-directory-item[aria-label="AI 与隐私"]').click();
+      await check("ai", ".ai-panel summary");
+      await el('.settings-directory-item[aria-label="关于与更新"]').click();
+      await el(".about-toggle").click();
+      await check("about", ".about-toggle");
+      await el("#changelog-history").focus();
+      await press("Escape");
+      await el('.about-toggle[aria-expanded=false]:focus').waitFor();
+      await el(".settings-back").click();
+      await nav("plan");
+      await el(".shell-theme-toggle").click();
+      await check("dark-plan", '[data-theme=dark] .task-name');
+      await button("新建任务").click();
+      await el(step).click();
+      await check("dark-step", ".create-advanced");
+      await press("Escape");
+      await nav("logs");
+      await check("dark-logs", ".log-overview");
+      await page.goto(url + "?empty");
+      await check("empty", ".task-list .empty .btn");
+      await button("新建任务").click();
+      await el(".ed-find input:focus").waitFor();
+      assert.equal(await el(".task-list .empty").isVisible(), false);
+      await press("Escape");
+      await button("新建任务").and(el(":focus")).waitFor();
+      await nav("accounts");
+      await check("empty-accounts", "#view-accounts .account-empty .btn-primary");
+      await nav("logs");
+      await check("empty-logs", "#view-logs .empty strong");
+      await nav("cloud");
+      await check("offline", '#view-cloud input[type=email]');
+      console.log(width + "×" + height + " 通过");
+    } catch (error) {
+      await page.screenshot({ path: failure });
+      throw error;
+    } finally {
+      await page.close();
+    }
+  }
+  console.log("演示数据截图已保存至 " + output);
+} finally {
+  await browser?.close();
+  await server.close();
+}

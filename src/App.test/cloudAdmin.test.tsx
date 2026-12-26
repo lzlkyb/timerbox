@@ -75,6 +75,47 @@ async function choose(selector: string, value: string) {
 }
 
 describe("云端中心管理员分区", () => {
+  it("管理导航只保留一个 Tab 落点，方向键浏览时不卸载当前表单", async () => {
+    backend.cloud = cloudState({ logged_in: true, paired: true, account_email: "admin@example.com", device_id: 1 });
+    backend.cloudDashboard = { email: "admin@example.com", is_admin: true, admin_api: true, tasks: [], devices: [], runs: [], jobs: [] };
+    backend.cloudAdmin = adminOverview();
+    await openCloudCenter();
+    await press(host.querySelector<HTMLButtonElement>('.sidebar-nav [aria-label=管理]'), "管理");
+    const tabs = [...host.querySelectorAll<HTMLButtonElement>('.cloud-admin-nav [role=tab]')];
+    const move = (key: string) => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    });
+    expect(tabs).toHaveLength(9);
+    expect(tabs.filter(tab => tab.tabIndex === 0)).toEqual([tabs[0]]);
+    tabs[0].focus();
+    await move("ArrowLeft");
+    expect(document.activeElement).toBe(tabs[8]);
+    await move("ArrowRight");
+    expect(document.activeElement).toBe(tabs[0]);
+    await move("End");
+    expect(document.activeElement).toBe(tabs[8]);
+    await move("Home");
+    await move("ArrowRight");
+    expect(document.activeElement).toBe(tabs[1]);
+    // jsdom 不计算网格布局，模拟窄窗第一行四项、第二行五项。
+    tabs.forEach((tab, index) => {
+      const width = index < 4 ? 150 : 120;
+      Object.defineProperties(tab, {
+        offsetTop: { value: index < 4 ? 0 : 38 },
+        offsetWidth: { value: width },
+        offsetLeft: { value: (index < 4 ? index : index - 4) * width },
+      });
+    });
+    await move("ArrowDown");
+    expect(document.activeElement).toBe(tabs[5]);
+    await move("ArrowUp");
+    expect(document.activeElement).toBe(tabs[1]);
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    await press(tabs[1], "用户与邀请");
+    expect(tabs.filter(tab => tab.tabIndex === 0)).toEqual([tabs[1]]);
+    expect(host.querySelector("#cloud-admin-users")).not.toBeNull();
+  });
+
   it("侧栏选中项跟随管理分区和云端概览切换", async () => {
     backend.cloud = cloudState({ logged_in: true, paired: true, account_email: "admin@example.com", device_id: 1 });
     backend.cloudDashboard = { email: "admin@example.com", is_admin: true, admin_api: true, tasks: [], devices: [], runs: [], jobs: [] };

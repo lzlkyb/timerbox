@@ -70,6 +70,7 @@ export default function ScheduleOverview({ active = true, sky = "auto", replay, 
   const parsed = splitNextRun(localLabel || "");
   const clock = parsed?.clock || displayTime(upcoming?.ts, now).slice(-5);
   const title = upcoming || rows.find(t => t.enabled && t.label && t.label === localLabel);
+  const nextName = title?.name || localLabel || (status ? "暂无计划" : "正在读取计划…");
   const context = parsed?.context || displayTime(upcoming?.ts, now).slice(0, -5) || "今天";
   const current = position(now.getHours() * 60 + now.getMinutes());
   const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -112,7 +113,7 @@ export default function ScheduleOverview({ active = true, sky = "auto", replay, 
     {replay ?? <>
     <div className="next-execution"><span><Clock3 size={14} /> 下次执行</span><strong>{clock || "—"}</strong></div>
     <div className="next-info">
-      <b>{title?.name || localLabel || (status ? "暂无计划" : "正在读取计划…")}</b>
+      <b title={nextName}>{nextName}</b>
       <span>{title ? [title.source, clock ? context : localLabel].filter(Boolean).join(" · ") : "按计划自动运行"}</span>
     </div>
     <div className="valley-actions">

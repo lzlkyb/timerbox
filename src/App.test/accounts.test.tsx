@@ -1,7 +1,7 @@
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import {
-  account, argsOf, backend, calls, checkin, click, config, connection, host, input, mount,
+  account, answer, argsOf, backend, calls, checkin, click, config, connection, host, input, mocks, mount,
   press, setupAppTest, signed, type, zepp,
 } from "./harness";
 import { api } from "../api";
@@ -99,8 +99,54 @@ it("统计与历史从页头展开，保留已移除账号的执行记录", asyn
   expect(history.getAttribute("aria-expanded")).toBe("false");
   await press(history, "统计与历史");
   expect(page().querySelector("#account-history:not([hidden])")?.textContent).toContain("旧计划");
+  await type(search(), "找不到的账号");
+  expect(page().querySelector('#account-history [role="status"]')?.textContent).toContain("没有匹配的账号资产");
+  await press(page().querySelector('[aria-label="清除搜索"]'), "清除搜索");
+  expect(search().value).toBe("");
   await press(history, "收起统计");
   expect(history.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("编辑密码时收起移除操作，输入法确认不会提交，编辑区内 Esc 取消并回焦", async () => {
+  await mount();
+  await click("账号");
+  const row = page().querySelector(".account")!;
+  await act(async () => row.querySelector("summary")!.click());
+  await click("修改密码");
+  expect(row.querySelector(".account-more")).toBeNull();
+  const field = input(".inline-pwd");
+  await type(field, "draft");
+  await act(async () => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true })); });
+  expect(calls("set_password")).toHaveLength(0);
+  const toggle = row.querySelector<HTMLButtonElement>(".password-toggle")!;
+  await act(async () => {
+    toggle.focus();
+    toggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(row.querySelector(".account-password-editor, details[open]")).toBeNull();
+  expect(document.activeElement).toBe(row.querySelector(".account-password button"));
+  await click("修改密码");
+  expect(input(".inline-pwd").value).toBe("");
+});
+
+it("密码保存失败在原地保留草稿并提供重试，成功后恢复操作", async () => {
+  let fail = true;
+  mocks.invoke.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+    if (fail && name === "set_password") throw "磁盘只读";
+    return answer(name, args);
+  });
+  await mount();
+  await click("账号");
+  await click("修改密码");
+  await type(input(".inline-pwd"), "draft");
+  await click("保存密码");
+  expect(page().querySelector('.account-password-editor [role="alert"]')?.textContent).toContain("重试");
+  expect(input(".inline-pwd").value).toBe("draft");
+  fail = false;
+  await click("保存密码");
+  expect(page().querySelector(".account-password-editor")).toBeNull();
+  expect(page().querySelector(".account-more")).not.toBeNull();
+  expect(calls("set_password")).toHaveLength(2);
 });
 
 it("更多操作可按 Esc 关闭，移除前显示关联任务影响并拦截连点", async () => {
@@ -118,6 +164,7 @@ it("更多操作可按 Esc 关闭，移除前显示关联任务影响并拦截�
   vi.useFakeTimers();
   await press(more.querySelector("button"), "移除账号");
   expect(page().querySelector('[role="alert"]')?.textContent).toContain("影响 1 项刷步任务");
+  expect(page().querySelector(".account-password button")).toBeNull();
   expect(page().textContent).not.toContain(account.user);
   await click("确认移除");
   expect(calls("remove_account")).toHaveLength(0);

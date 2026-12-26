@@ -70,6 +70,21 @@
 }
 .pet-dock .pet-stage[data-compact="alone"] :is(.pet-status,.pet-speech,.yue-hint) { display:none; }
 
+/* 折叠栏只裁透明边缘。各动作按素材最宽帧限幅，底部对齐，点击区域始终在栏内。 */
+.pet-stage[data-rail] .pet-character { width:100%; }
+.pet-stage[data-rail] .pet-shadow { width:calc(var(--pet-size) * .46); }
+.pet-stage[data-rail] .pet-video-canvas {
+  --frame-size:min(var(--pet-size), var(--frame-limit, 54px));
+  inset:auto auto 0 50%; translate:-50% 0;
+  width:var(--frame-size); height:var(--frame-size);
+}
+.pet-stage[data-rail] :is(img.pet-video-canvas, canvas:is([data-clip="idle"], [data-clip="listening"],
+  [data-clip="thinking"], [data-clip="executing"], [data-clip="notice"], [data-clip="waitConfirm"],
+  [data-clip="concern"], [data-clip="look"], [data-clip="handSuck"], [data-clip="sitToy"], [data-clip="yawn"])) {
+  --frame-limit:76px;
+}
+.pet-stage[data-rail] canvas[data-clip="rest"] { --frame-limit:40px; }
+
 /* 呼吸已包含在素材内，不再叠加整体位移，脚底与影子保持稳定。 */
 
 @media (max-width: 900px) {

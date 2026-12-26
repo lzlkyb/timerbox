@@ -1,7 +1,9 @@
 import { Plus, X, Clock3 } from "lucide-react";
 import { parseTimes } from "../timeEditor";
-import { useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 const pad = (n: number) => String(n).padStart(2, "0");
+// 单格编辑允许暂时清空小时或分钟，批量草稿中的其他分隔符不能拆成输入框。
+const chipText = /^\d{0,2}:\d{0,2}( \d{0,2}:\d{0,2})*$/;
 export default function Times({
   value,
   onChange,
@@ -11,63 +13,133 @@ export default function Times({
   onChange: (times: string[]) => void;
   onInput: (text: string) => void;
 }) {
-  const [batch, setBatch] = useState(false);
-  const times = value.trim() ? value.split(" ") : [];
+  const [batch, setBatch] = useState(() => !chipText.test(value));
+  const [notice, setNotice] = useState("");
+  const toggle = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef<HTMLElement | null>(null);
+  const messageId = useId();
+  const times = !batch && chipText.test(value) ? value.split(" ") : [];
   const parsed = parseTimes(value);
+  const problem = parsed.error || (!parsed.times.length ? "请至少设置一个执行时间。" : "");
 
-  function update(index: number, part: number, value: string) {
-    const next = [...times];
-    const bits = next[index].split(":");
-    bits[part] = value;
-    next[index] = bits.join(":");
+  useLayoutEffect(() => {
+    restoreFocus.current?.focus();
+    restoreFocus.current = null;
+  }, [batch, value]);
+
+  function finish() {
+    // Esc 只收起这一层。非法或未写完的文本仍由父表单持有，不能用空数组覆盖。
+    if (!problem) onChange(parsed.times);
+    restoreFocus.current = toggle.current;
+    setBatch(false);
+  }
+
+  function remove(index: number, button: HTMLButtonElement) {
+    setNotice("");
+    const next = times.filter((_, i) => i !== index);
+    if (!next.length) {
+      setBatch(true);
+    } else {
+      // 时点按索引复用节点，优先落到原位，删除末项则回到前一项。
+      const chip = button.closest(".ed-time");
+      const target = index < next.length ? chip : chip?.previousElementSibling;
+      restoreFocus.current = target?.querySelector("input") ?? null;
+    }
     onInput(next.join(" "));
   }
+
+  function replaceTime(index: number, time: string) {
+    setNotice("");
+    const next = [...times];
+    next[index] = time;
+    onInput(next.join(" "));
+  }
+
+  function update(index: number, part: number, value: string) {
+    const bits = times[index].split(":");
+    bits[part] = value;
+    replaceTime(index, bits.join(":"));
+  }
+  function paste(index: number, part: number, text: string) {
+    let time: string;
+    if (/^\d{1,2}$/.test(text) && Number(text) < (part ? 60 : 24)) {
+      const bits = times[index].split(":");
+      bits[part] = pad(Number(text));
+      time = bits.join(":");
+    } else {
+      const incoming = parseTimes(text);
+      if (incoming.times.length > 1 || incoming.duplicates) {
+        setNotice("要粘贴多个时点，请使用批量编辑。原时点已保留。");
+        return;
+      }
+      if (!incoming.times.length) {
+        setNotice("时间无效，请用 24 小时制，如 08:30。原时点已保留。");
+        return;
+      }
+      time = incoming.times[0];
+    }
+    if (times.some((other, i) => i !== index && other === time)) {
+      setNotice(time + " 已存在，原时点已保留。");
+      return;
+    }
+    replaceTime(index, time);
+  }
   function add() {
+    setNotice("");
     const [hour, minute] = (times[times.length - 1] || "06:00").split(":").map(Number);
     for (let i = 0; i < 1440; i++) {
       const at = (hour * 60 + minute + 180 + i) % 1440;
       const value = pad(Math.floor(at / 60)) + ":" + pad(at % 60);
-      if (!times.includes(value)) {
-        onChange([...times, value].sort());
+      if (!parsed.times.includes(value)) {
+        // 添加会直接写入排期，沿用预览已标准化、去重的时点。
+        onChange([...parsed.times, value].sort());
         return;
       }
     }
   }
 
   return (
-    <section className="create-time">
+    <section
+      className="create-time"
+      data-time-batch={batch || undefined}
+      onKeyDown={(e) => {
+        if (!batch || e.key !== "Escape") return;
+        e.stopPropagation();
+        if (e.defaultPrevented || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+        e.preventDefault();
+        finish();
+      }}
+    >
       <h4>
         <Clock3 />
         执行时间
         <button
           type="button"
+          ref={toggle}
           className="ed-link push"
-          disabled={batch && (!parsed.times.length || !!parsed.error)}
+          aria-expanded={batch}
+          disabled={batch && !!problem}
           onClick={() => {
-            if (batch) onChange(parsed.times);
-            setBatch(!batch);
+            setNotice("");
+            if (batch) finish();
+            else setBatch(true);
           }}
         >
           {batch ? "完成编辑" : "批量编辑"}
         </button>
       </h4>
-      {batch || !times.length || value.includes(",") || value.includes("\n") ? (
-        <>
-          <textarea
-            className="ed-input"
-            autoFocus
-            aria-label="执行时间"
-            placeholder="如 08:30 12:00 21:30"
-            value={value}
-            onChange={(e) => {
-              setBatch(true);
-              onInput(e.target.value);
-            }}
-          />
-          {parsed.error && <small className="ed-warn">{parsed.error}</small>}
-          {!!parsed.duplicates && <small>已合并 {parsed.duplicates} 个重复时点</small>}
-        </>
-      ) : (
+      {batch ? (
+        <textarea
+          className="ed-input"
+          autoFocus
+          aria-label="执行时间"
+          aria-invalid={!!problem}
+          aria-describedby={messageId}
+          placeholder="如 08:30 12:00 21:30"
+          value={value}
+          onChange={(e) => onInput(e.target.value)}
+        />
+      ) : times.length > 0 && (
         <div className="ed-times">
           {times.map((t, i) => (
             <div className="ed-time time-chip" key={i}>
@@ -80,15 +152,13 @@ export default function Times({
                     <input
                       aria-label={"时点 " + (i + 1) + (j ? " 分钟" : " 小时")}
                       inputMode="numeric"
+                      aria-describedby={messageId}
+                      aria-invalid={!bit || Number(bit) >= max || (j === 1 && bit.length < 2)}
                       maxLength={2}
                       value={bit}
                       onPaste={(e) => {
-                        const text = e.clipboardData.getData("text");
-                        if (text.includes(":") || text.includes("：")) {
-                          e.preventDefault();
-                          setBatch(true);
-                          onInput(text);
-                        }
+                        e.preventDefault();
+                        paste(i, j, e.clipboardData.getData("text").trim());
                       }}
                       onFocus={(e) => e.currentTarget.select()}
                       onClick={(e) => e.currentTarget.select()}
@@ -103,6 +173,8 @@ export default function Times({
                         if (/^\d{0,2}$/.test(n) && Number(n) < max) {
                           update(i, j, n);
                           if (!j && n.length === 2) e.target.parentElement?.nextElementSibling?.querySelector("input")?.focus();
+                        } else {
+                          setNotice(j ? "分钟请输入 00 到 59。" : "小时请输入 00 到 23。");
                         }
                       }}
                       onBlur={(e) => {
@@ -116,20 +188,24 @@ export default function Times({
                 type="button"
                 className="time-chip-x"
                 aria-label={"删除 " + t}
-                onClick={() => onChange(times.filter((_, n) => n !== i))}
+                onClick={(e) => remove(i, e.currentTarget)}
               >
                 <X size={13} />
               </button>
             </div>
           ))}
-          <button type="button" className="ed-add" disabled={!!parsed.error} onClick={add}>
+          <button type="button" className="ed-add" disabled={!!parsed.error || parsed.times.length === 1440} onClick={add}>
             <Plus size={14} />
             添加
           </button>
         </div>
       )}
-      {!batch && parsed.error && <small className="ed-warn">请补全时点，或移除不需要的时间。</small>}
-      {!batch && !!parsed.duplicates && <small>保存时会合并重复时点</small>}
+      <div id={messageId}>
+        {(notice || problem) && <small className="ed-warn" role="alert">
+          {notice || problem}{!batch && !times.length && " 请打开批量编辑继续填写。"}
+        </small>}
+        {!notice && !!parsed.duplicates && <small role="status">将合并 {parsed.duplicates} 个重复时点</small>}
+      </div>
     </section>
   );
 }

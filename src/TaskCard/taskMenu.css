@@ -5,6 +5,8 @@
   width: min(164px, 100vw - 16px);
   max-height: calc(100dvh - 16px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   padding: 5px;
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
@@ -26,5 +28,6 @@
 }
 .task-row-menu svg { width: 16px; height: 16px; }
 .task-row-menu button:enabled:is(:hover, :focus-visible) { background: var(--surface-3); }
+.task-row-menu button:focus-visible { outline-offset: -2px; }
 .task-row-menu .task-menu-delete { color: var(--danger); }
 .task-row-menu .task-menu-delete:enabled:is(:hover, :focus-visible) { background: var(--danger-soft); }

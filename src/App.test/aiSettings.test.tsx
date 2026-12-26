@@ -1,5 +1,5 @@
 import { act } from "react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { AgentCloudAi, AgentSettingsView } from "../api";
 // harness 必须先于 `../api` 求值：它负责把 Tauri 的 invoke 换成假的
 import {
@@ -215,22 +215,28 @@ it("自定义服务才显示地址与模型输入；后端拒绝的原因会显�
   await choose("#ai-preset", "custom");
   expect(argsOf("agent_update_settings")).toEqual({ patch: { preset: "custom" } });
   expect(input("#ai-base-url").value).toBe(aiDefaults().baseUrl);
-  expect(panelButton("保存")?.disabled).toBe(true);
+  expect(input("#ai-base-url").labels?.[0].textContent).toBe("模型服务地址");
+  expect(input("#ai-model").labels?.[0].textContent).toBe("模型名称");
+  expect(panelButton("保存配置")?.getAttribute("aria-label")).toBe("保存服务地址与模型");
+  expect(panelButton("保存配置")?.disabled).toBe(true);
 
   backend.aiPatchError = "模型服务地址必须使用 https（本机地址可以用 http）";
   await type(input("#ai-base-url"), "http://api.example.com/v1");
-  await pressIn("保存");
-  expect(host.querySelector('.ai-panel [role="alert"]')?.textContent).toContain("必须使用 https");
+  await pressIn("保存配置");
+  expect(host.querySelector('.ai-endpoint-row + [role="alert"]')?.textContent).toContain("必须使用 https");
   // 被拒绝的地址留在输入框里，方便改
   expect(input("#ai-base-url").value).toBe("http://api.example.com/v1");
 
   backend.aiPatchError = undefined;
   await type(input("#ai-base-url"), "http://127.0.0.1:11434/v1");
   await type(input("#ai-model"), "local-model");
-  await pressIn("保存");
+  await pressIn("保存配置");
+  expect(host.querySelector('.ai-endpoint-row + [role="status"]')?.textContent).toContain("已保存");
   // 被拒绝的那次保存也算一次调用
   expect(argsOf("agent_update_settings", 2)).toEqual({ patch: { baseUrl: "http://127.0.0.1:11434/v1", model: "local-model" } });
   expect(host.querySelector('.ai-panel [role="alert"]')).toBeNull();
+  await type(input("#ai-model"), "new-draft");
+  expect(host.querySelector('.ai-endpoint-row + [role="status"]')).toBeNull();
 
   await choose("#ai-preset", "agnes");
   expect(argsOf("agent_update_settings", 3)).toEqual({ patch: { preset: "agnes" } });
@@ -286,6 +292,23 @@ it("清除本机历史必须确认，取消保留原记录", async () => {
   await click("确认清除");
   expect(loadSafeHistory()).toHaveLength(0);
   expect(panelButton("清除记录")?.disabled).toBe(true);
+});
+
+it("AI 操作记录在原处反馈失败，再次读取后显示记录并可收起", async () => {
+  await openSettings();
+  const audit = vi.spyOn(api, "agentAuditList").mockRejectedValueOnce(new Error("暂时不可用")).mockResolvedValueOnce([
+    { time: "2026-12-21 10:00", tool: "task.create", event: "success", risk: "write", summary: "创建晨间任务" },
+  ]);
+  try {
+    await pressIn("查看最近记录");
+    expect(host.querySelector('[data-setting=history] + [role=alert]')?.textContent).toContain("暂时不可用");
+    await pressIn("查看最近记录");
+    expect(host.querySelector('.ai-panel [role=alert]')).toBeNull();
+    expect(panelButton("收起记录")?.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector("#ai-recent-records")?.textContent).toContain("创建晨间任务");
+    await pressIn("收起记录");
+    expect(host.querySelector("#ai-recent-records")).toBeNull();
+  } finally { audit.mockRestore(); }
 });
 
 it("修改超时时间保留尚未保存的自定义模型草稿", async () => {

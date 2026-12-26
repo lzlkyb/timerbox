@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePageScene } from "../../agent/pageCompanion";
 import "./secondary.css";
 import "./accounts.css";
@@ -59,6 +59,8 @@ function AccountMore({ label, children }: { label: string; children: ReactNode }
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
     onKeyDown={e => {
       if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
       e.currentTarget.open = false;
       e.currentTarget.querySelector("summary")?.focus();
     }}>
@@ -123,17 +125,27 @@ export default function AccountsView({
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [passwordSaved, setPasswordSaved] = useState<string | null>(null);
   const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordFailed, setPasswordFailed] = useState(false);
+  const editRow = useRef<HTMLElement | null>(null);
   const reauthStarted = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (passwordEdit !== null || !editRow.current) return;
+    // 保存期间用户可能已转去搜索或切页，只有焦点随编辑区卸载时才还给原按钮。
+    if (active && document.activeElement === document.body) editRow.current.querySelector<HTMLButtonElement>(".account-password button")?.focus();
+    editRow.current = null;
+  }, [active, passwordEdit]);
   useEffect(() => {
     if (!passwordSaved) return;
     const timer = window.setTimeout(() => setPasswordSaved(null), 2400);
     return () => window.clearTimeout(timer);
   }, [passwordSaved]);
-  function startPasswordEdit(user: string) {
+  function startPasswordEdit(user: string, button: HTMLButtonElement) {
+    editRow.current = button.closest(".account");
     setPasswordEdit(user);
     setPasswordDraft("");
     setPasswordVisible(false);
     setPasswordSaved(null);
+    setPasswordFailed(false);
   }
   function cancelPasswordEdit() {
     setPasswordEdit(null);
@@ -144,13 +156,17 @@ export default function AccountsView({
     const value = passwordDraft;
     if (!value || passwordBusy) return;
     setPasswordBusy(true);
+    setPasswordFailed(false);
     try {
       const ok = await onSavePassword(user, value);
-      if (ok === false) return;
-      setPasswordEdit(null);
-      setPasswordDraft("");
-      setPasswordVisible(false);
+      if (ok === false) {
+        setPasswordFailed(true);
+        return;
+      }
+      cancelPasswordEdit();
       setPasswordSaved(user);
+    } catch {
+      setPasswordFailed(true);
     } finally {
       setPasswordBusy(false);
     }
@@ -321,7 +337,7 @@ export default function AccountsView({
           <div className="task-search"><Search size={15} aria-hidden="true" />
             <input ref={searchRef} type="search" aria-label="搜索账号或关联任务" placeholder="搜索平台、账号或关联任务"
               value={query} onChange={e => setQuery(e.target.value)} />
-            {query && !noMatches && <button className="icon-btn" aria-label="清除搜索" onClick={clearSearch}><X size={14} aria-hidden="true" /></button>}
+            {query && (showHistory || !noMatches) && <button className="icon-btn" aria-label="清除搜索" onClick={clearSearch}><X size={14} aria-hidden="true" /></button>}
           </div>
           {issues > 0 && <div className="account-issues">
             <span>{issues} 个授权需检查，影响 {affected} 项任务</span>
@@ -345,10 +361,10 @@ export default function AccountsView({
             <span>添加签到或刷步账号，也可以直接授权网站。</span>
             {addButton}
           </div>}
-          {noMatches && <div className="empty panel" role="status">
+          {noMatches && <div className="empty panel account-no-results" role="status">
             <SearchX size={24} aria-hidden="true" />
             <strong>{onlyExpired ? "没有匹配的异常账号" : "没有匹配的账号"}</strong>
-            {onlyExpired && <span>点击「查看全部」可在所有账号中搜索。</span>}
+            <span>{onlyExpired ? "点击「查看全部」可在所有账号中搜索。" : "可以换个平台名称、账号或关联任务再试。"}</span>
             <button className="btn btn-ghost btn-sm" onClick={clearSearch}>清除搜索</button>
           </div>}
           {authorizations.length > 0 && <>
@@ -398,6 +414,8 @@ export default function AccountsView({
             <div className="panel account-list">
               {visibleAccounts.map(({ account, bound }) => {
                 const name = maskUser(account.user);
+                const editing = passwordEdit === account.user;
+                const confirming = confirmRemove === account.user;
                 return (
                   <div className="account account-row" key={account.id}>
                     <div className="account-identity">
@@ -410,29 +428,35 @@ export default function AccountsView({
                         {related(bound)}
                       </div>
                     </div>
-                    <div className="account-controls">
-                      {passwordEdit !== account.user && <div className="account-password">
+                    {!editing && !confirming && <div className="account-controls">
+                      <div className="account-password">
                         {passwordSaved === account.user ? (
                           <span className="password-saved" role="status"><Check size={14} aria-hidden="true" />已保存</span>
                         ) : (
                           <span className="password-mask">•••• 已保存</span>
                         )}
-                        <button type="button" className="btn btn-ghost btn-sm" disabled={passwordBusy} onClick={() => startPasswordEdit(account.user)}>
+                        <button type="button" className="btn btn-ghost btn-sm" disabled={passwordBusy} onClick={event => startPasswordEdit(account.user, event.currentTarget)}>
                           修改密码
                         </button>
-                      </div>}
+                      </div>
                       <label className="switch">
                         <input type="checkbox" role="switch" aria-label={"启用账号 " + name} checked={account.enabled}
                           onChange={(event) => onToggle(account.user, event.target.checked)} />
                         <span className="track" />
                       </label>
-                      {confirmRemove !== account.user && <AccountMore label={name}>
+                      <AccountMore label={name}>
                         <button aria-label={"移除账号 " + name} title="移除账号" disabled={passwordBusy}
                           onClick={() => onRemove(account.user)}><Trash2 size={15} aria-hidden="true" />移除账号</button>
-                      </AccountMore>}
-                    </div>
-                    {passwordEdit === account.user && (
-                      <div className="account-password-editor">
+                      </AccountMore>
+                    </div>}
+                    {editing && (
+                      <div className="account-password-editor" role="group" aria-label={"修改密码 " + name} aria-busy={passwordBusy}
+                        onKeyDown={event => {
+                          if (event.key !== "Escape" || event.nativeEvent.isComposing || passwordBusy) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          cancelPasswordEdit();
+                        }}>
                         <PasswordField
                           autoFocus
                           visible={passwordVisible}
@@ -440,17 +464,17 @@ export default function AccountsView({
                           onToggle={() => setPasswordVisible((v) => !v)}
                           inputClassName="inline-pwd"
                           aria-label={`新密码 ${name}`}
+                          aria-describedby={passwordFailed ? "account-password-error" : undefined}
                           placeholder="输入新密码"
                           autoComplete="new-password"
                           value={passwordDraft}
                           disabled={passwordBusy}
-                          onChange={(event) => setPasswordDraft(event.target.value)}
+                          onChange={(event) => { setPasswordDraft(event.target.value); setPasswordFailed(false); }}
                           onKeyDown={(event) => {
-                            if (event.key === "Enter") {
+                            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                               event.preventDefault();
                               void savePassword(account.user);
                             }
-                            if (event.key === "Escape" && !passwordBusy) cancelPasswordEdit();
                           }}
                         />
                         <div className="account-password-actions">
@@ -463,9 +487,12 @@ export default function AccountsView({
                             取消
                           </button>
                         </div>
+                        {passwordFailed && <span className="account-password-error" id="account-password-error" role="alert">
+                          <CircleAlert size={15} aria-hidden="true" />密码未保存。已保留输入内容，请重试。
+                        </span>}
                       </div>
                     )}
-                    {confirmRemove === account.user && <div className="account-impact is-error" role="alert">
+                    {confirming && <div className="account-impact is-error" role="alert">
                       <span>将清除 {name} 的登录缓存。{bound.length > 0 && "影响 " + bound.length + " 项刷步任务，任务将保留。"}</span>
                       <button className="btn btn-danger btn-sm" title="确认移除账号" aria-label={"确认移除账号 " + name}
                         disabled={passwordBusy} onClick={() => onRemove(account.user)}>确认移除</button>

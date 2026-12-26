@@ -65,9 +65,21 @@
 .settings-search-result > small { color:var(--text-3); font-size:10px; }
 .settings-search-empty { padding:8px 10px; color:var(--text-3); font-size:10px; line-height:1.5; }
 .sidebar-collapsed .settings-back,.sidebar-collapsed .settings-search-collapsed { justify-content:center; padding:0; }
-.sidebar-collapsed .settings-back span,.sidebar-collapsed .settings-directory-item span,.sidebar-collapsed .settings-directory-item small { display:none; }
-.sidebar-collapsed .settings-directory-item { display:flex; justify-content:center; min-height:38px; padding:0; }
+.sidebar-collapsed .settings-back span { display:none; }
+.sidebar-collapsed .settings-directory { gap:3px; }
+.sidebar-collapsed .settings-directory-item { display:flex; flex-direction:column; justify-content:center; min-height:46px; padding:0; }
+.app.sidebar-collapsed .settings-directory-item > span { font-size:11px; line-height:15px; }
 .sidebar-collapsed .settings-directory-item > svg { grid-row:auto; }
+.settings-sidebar-mode :is(.settings-back,.settings-search-collapsed,.settings-directory-item):focus-visible {
+  outline:2px solid var(--focus); outline-offset:-2px;
+}
+/* 固定定位避开目录滚动裁剪，纵向跟随按钮的 flex 居中位置。 */
+.sidebar-collapsed .settings-sidebar-mode button:is(:hover,:focus-visible)::after {
+  content:attr(aria-label); position:fixed; left:calc(var(--sidebar-width) + 4px); z-index:20;
+  padding:6px 10px; border-radius:7px; background:var(--text); color:var(--surface-1);
+  font-size:12px; line-height:18px; font-weight:550; white-space:nowrap; pointer-events:none;
+  box-shadow:var(--workspace-shade);
+}
 .sidebar-help { width:23px; height:23px; border:0; color:var(--text-3); background:transparent; }
 .app-frame { display:grid; grid-template-rows:52px minmax(0,1fr); min-width:0; min-height:0; overflow:hidden; }
 .shell-topbar { display:flex; user-select:none; align-items:center; min-width:0; min-height:52px; padding:0 12px; border-bottom:1px solid var(--border-subtle); background:color-mix(in srgb,var(--chrome) 96%,transparent); }

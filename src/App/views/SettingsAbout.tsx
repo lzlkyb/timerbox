@@ -27,6 +27,7 @@ export default function SettingsAbout({ focusSignal, update }: Props) {
   const [error, setError] = useState("");
   const [logPath, setLogPath] = useState("");
   const [open, setOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let alive = true;
@@ -52,6 +53,7 @@ export default function SettingsAbout({ focusSignal, update }: Props) {
           <button
             type="button"
             className="btn btn-ghost about-toggle"
+            ref={toggleRef}
             aria-expanded={open}
             aria-controls="changelog-history"
             onClick={() => setOpen((value) => !value)}
@@ -60,8 +62,18 @@ export default function SettingsAbout({ focusSignal, update }: Props) {
             <ChevronDown size={14} className={open ? "about-chevron is-open" : "about-chevron"} aria-hidden="true" />
           </button>
         </SettingRow>
-        {open && <div className="cl-wrap" tabIndex={-1} ref={historyRef}>
-          <ChangelogView id="changelog-history" />
+        {open && <div className="cl-wrap" id="changelog-history" role="region" aria-label="更新历史" tabIndex={0} ref={historyRef}
+          onClick={event => {
+            // 展开旧版本后按钮会卸载，保留阅读位置和键盘滚动能力。
+            if ((event.target as Element).closest(".cl-more")) event.currentTarget.focus({ preventScroll: true });
+          }}
+          onKeyDown={event => {
+            if (event.key !== "Escape") return;
+            event.stopPropagation();
+            setOpen(false);
+            toggleRef.current?.focus();
+          }}>
+          <ChangelogView limit={1} />
         </div>}
         <SettingRow name="update" icon={RefreshCw} title="软件更新" hint={update.lastCheckedAt && formatCheckedAt(update.lastCheckedAt)}>
           <StatusPill update={update} />

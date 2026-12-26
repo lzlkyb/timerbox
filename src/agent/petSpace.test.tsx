@@ -27,12 +27,23 @@ describe("跨页自动落点", () => {
     expect(findPetPlace(area, [area], size, null, { ...sidebar, top: 650 })).toBeNull();
   });
 
-  it("折叠栏只作最后备用，40px 人物与两端图标各留至少 8px", () => {
+  it("折叠栏只作最后备用，最窄时保留 40px 热区与两端各 8px 间距", () => {
     const slot = { left: 8, right: 48, top: 350, bottom: 406 };
     expect(findPetPlace(area, [area], size, null, slot, true)).toMatchObject({ x: 8, y: 358, w: 40, h: 40, figure: 40, left: 0, right: 0 });
     expect(findPetPlace(area, [area], size, null, { ...slot, top: 351 }, true)).toBeNull();
     expect(findPetPlace(area, [area, slot], size, null, slot, true)).toBeNull();
     expect(findPetPlace(area, [accounts], size, null, slot, true)).toMatchObject({ ...size, x: 988 });
+  });
+
+  it("折叠栏按偏好利用纵向空间，避开临时遮挡且不横向走动", () => {
+    const slot = { left: 8, right: 48, top: 200, bottom: 400 };
+    for (const [scale, height] of [[.75, 48], [1, 64], [1.2, 76]]) {
+      expect(findPetPlace(area, [area], petStageSize(720, scale), null, slot, true, scale))
+        .toMatchObject({ x: 8, y: 300 - height / 2, w: 40, h: height, figure: height, left: 0, right: 0 });
+    }
+    const block = { ...slot, top: 274 };
+    expect(findPetPlace(area, [area, block], size, null, slot, true)).toMatchObject({ y: 208, h: 58 });
+    expect(findPetPlace(area, [area, { ...block, top: 255 }], size, null, slot, true)).toBeNull();
   });
 
   it("识别标题下的登录卡两侧及相邻内容间隙，不跨过卡片漫步", () => {
@@ -115,11 +126,16 @@ describe("悬浮舞台重新测量", () => {
     content = new DOMRect(69, 60, 638, 820);
     const stage = render();
     expect(stage.dataset.compact).toBe("alone");
-    expect([stage.style.width, stage.style.height]).toEqual(["40px", "40px"]);
+    expect(stage.dataset.rail).toBe("true");
+    expect([stage.style.width, stage.style.height]).toEqual(["40px", "64px"]);
+    expect(stage.style.getPropertyValue("--floating-pet-size")).toBe("64px");
     expect(parseFloat(stage.style.top)).toBeGreaterThanOrEqual(directory.bottom + 8);
-    expect(parseFloat(stage.style.top) + 40).toBeLessThanOrEqual(505 - 8);
+    expect(parseFloat(stage.style.top) + 64).toBeLessThanOrEqual(505 - 8);
     act(() => stage.querySelector<HTMLElement>(".pet-character")!.click());
     expect(open).toHaveBeenCalledOnce();
+    render(false, 1.2);
+    expect(stage.style.height).toBe("76px");
+    expect(moved).not.toHaveBeenCalled();
     const nav = host.querySelector("nav")!;
     await act(async () => {
       host.classList.remove("sidebar-collapsed");
@@ -130,6 +146,7 @@ describe("悬浮舞台重新测量", () => {
       nav.appendChild(document.createElement("button"));
     });
     expect(stage.dataset.noSpace).toBe("true");
+    expect(stage.dataset.rail).toBeUndefined();
     await act(async () => { directory.height = 190; nav.replaceChildren(); });
     expect(stage.dataset.noSpace).toBeUndefined();
     expect(parseFloat(stage.style.top)).toBeGreaterThanOrEqual(directory.bottom + 8);

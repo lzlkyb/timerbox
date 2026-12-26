@@ -12,6 +12,8 @@ dist
 dist-ssr
 *.local
 
+/test-results/ui/
+
 # Rust build output（几十 GB，绝不能进仓库）
 src-tauri/target
 target

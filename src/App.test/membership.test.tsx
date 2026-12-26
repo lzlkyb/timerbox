@@ -1,5 +1,6 @@
 import { act } from "react";
 import { getPet } from "../agent/petStore";
+import { saveLocalPreferences } from "../agent/localPreferences";
 import { describe, expect, it } from "vitest";
 
 // 窄窗降级只在 CSS 里（jsdom 不计算媒体查询），真实样式规则放到 scripts 下的源码守卫测试里断言；
@@ -202,6 +203,25 @@ async function selectPlan(root: ParentNode, tier: string) {
 }
 
 describe("会员中心（云端中心概览）", () => {
+  it("概览与邀请复用悬浮舞台，关闭悬浮时保留横幅插画与聊天入口", async () => {
+    loggedIn();
+    backend.membershipPlans = plans();
+    backend.membershipStatus = status();
+    await openCloud();
+    const member = await openMembership("会员详情");
+    const stage = host.querySelector(".shell-main > .pet-dock > .pet-stage");
+    expect(stage).not.toBeNull();
+    for (const tab of ["会员概览", "邀请有礼"]) {
+      await clickIn(member, tab);
+      expect(member.querySelector(".ma-art .ma-hands")).not.toBeNull();
+      expect(host.querySelector(".pet-dock .pet-stage")).toBe(stage);
+    }
+    act(() => { saveLocalPreferences({ floatingPet: false }); });
+    expect(host.querySelector(".pet-dock")).toBeNull();
+    expect(member.querySelector(".ma-art img")).not.toBeNull();
+    expect(host.querySelector(".sidebar-ai")).not.toBeNull();
+  });
+
   it("展示会员卡、额度用量与套餐比较，首购价只对月付显示", async () => {
     const used = status({
       usage: {

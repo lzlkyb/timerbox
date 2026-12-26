@@ -2,7 +2,7 @@ import { usePageScene } from "../../agent/pageCompanion";
 import "./secondary.css";
 import "./logs.css";
 import { memo, useRef, useLayoutEffect, useMemo, useState } from "react";
-import { CalendarClock, Check, ChevronDown, CircleAlert, Download, History, Minus, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { CalendarClock, Check, ChevronDown, CircleAlert, Download, History, Minus, Search, SearchX, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { cloudLabel } from "../../planState";
 import type { AppCloudDashboard, LastRun, RunRecord, TaskConfig } from "../../api";
 import { exportRuns, type RunExportFormat } from "../../runExport";
@@ -33,6 +33,11 @@ interface Props {
 const filters = ["全部", "失败", "待核实"] as const;
 const empty = { status: "全部", account: "", device: "", date: "", query: "" };
 
+function runMeta(label: string, elapsed: number) {
+  const text = [label, Number.isFinite(elapsed) && elapsed + " ms"].filter(Boolean).join(" · ");
+  return text && <small>{text}</small>;
+}
+
 function describe(record: RunRecord, accountKey?: string) {
   if (record.system_event) {
     return {
@@ -54,6 +59,7 @@ function describe(record: RunRecord, accountKey?: string) {
 
 function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: Props) {
   const menu = useRef<HTMLDetailsElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState(empty);
   const [showReport, setShowReport] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -119,27 +125,37 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
   /** 清空日志不可恢复：第一次点只是进入待确认，隔一小会儿的第二次才真清 */
   const [clearArmed, tapClear, cancelClear] = useTwoStep<"clear">();
   useLayoutEffect(() => {
-    if (!active) menu.current?.removeAttribute("open");
-  }, [active]);
+    if (!active || focusRun) {
+      menu.current?.removeAttribute("open");
+      cancelClear();
+    }
+  }, [active, focusRun, cancelClear]);
   const clearDisabled = logs.length === 0 && !last;
+
+  function closeMenu() {
+    cancelClear();
+    menu.current?.removeAttribute("open");
+    menu.current?.querySelector("summary")?.focus();
+  }
 
   function requestClear() {
     if (clearDisabled) return;
     const step = tapClear("clear");
     if (step === "confirm") {
-      menu.current?.removeAttribute("open");
+      closeMenu();
+      setExportNote(null);
       onClear();
     }
   }
 
   /** 导出当前筛选结果（CSV / JSON，只含脱敏展示字段） */
-  const [exportNote, setExportNote] = useState("");
+  const [exportNote, setExportNote] = useState<{ text: string; failed: boolean } | null>(null);
   const [exporting, setExporting] = useState<"" | RunExportFormat>("");
   function exportFiltered(format: RunExportFormat) {
     if (matches.length === 0 || exporting) return;
-    menu.current?.removeAttribute("open");
+    closeMenu();
     setExporting(format);
-    setExportNote("");
+    setExportNote(null);
     // 先让按钮切到「正在导出…」再序列化：日志量大时主线程会忙一小会儿，不至于看起来像没反应
     window.setTimeout(() => {
       try {
@@ -149,9 +165,10 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
         });
         const stamp = new Date().toISOString().slice(0, 10);
         downloadBlob(blob, `timerbox-runs-${stamp}.${format}`);
-        setExportNote(`已导出 ${matches.length} 条记录（${format.toUpperCase()}）`);
+        setExportNote({ text: `已导出 ${matches.length} 条记录（${format.toUpperCase()}）`, failed: false });
       } catch (e) {
-        setExportNote(`导出失败：${String(e)}`);
+        const reason = e instanceof Error ? e.message : String(e);
+        setExportNote({ text: `导出失败，${reason}。可在「导出与管理」中重试。`, failed: true });
       } finally {
         setExporting("");
       }
@@ -159,23 +176,30 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
   }
 
   return (
-    <section className="secondary" id="view-logs" hidden={!active} aria-labelledby="logs-heading">
+    <section className="secondary" id="view-logs" hidden={!active} aria-labelledby="logs-heading"
+      onClickCapture={event => {
+        // 内联操作区会改变布局。等点击命中后再收起，避免按下筛选时目标先移走。
+        if (menu.current?.open && !menu.current.contains(event.target as Node)) {
+          menu.current.open = false;
+          cancelClear();
+        }
+      }}>
       <div className="page-head">
         <div className="secondary-line">
           <h1 className="workspace-title" id="logs-heading">执行日志</h1>
           {logs.length > 0 && <button className="btn btn-ghost btn-sm" aria-expanded={showReport} onClick={() => setShowReport(!showReport)}>{showReport ? "收起足迹" : "我的足迹"}</button>}
-          {exportNote && <small role="status" className="log-export-note">{exportNote}</small>}
         </div>
         {!clearDisabled && <details className="workspace-export" ref={menu}
           onToggle={e => { if (!e.currentTarget.open) cancelClear(); }}
-          onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
+          onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) cancelClear(); }}
           onKeyDown={e => {
-            if (e.key === "Escape") {
-              e.currentTarget.open = false;
-              e.currentTarget.querySelector("summary")?.focus();
+            if (e.key === "Escape" && e.currentTarget.open) {
+              e.preventDefault();
+              e.stopPropagation();
+              closeMenu();
             }
           }}>
-          <summary className="btn btn-ghost"><Download size={15} />导出与管理<ChevronDown size={14} /></summary>
+          <summary className="btn btn-ghost"><Download size={15} aria-hidden="true" />导出与管理<ChevronDown size={14} aria-hidden="true" /></summary>
           <div>
             <button
               className="btn btn-ghost"
@@ -196,7 +220,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
               <Download size={16} aria-hidden="true" />{exporting === "json" ? "正在导出…" : "导出 JSON"}
             </button>
             <button
-              className={clearArmed ? "btn btn-danger" : "btn btn-ghost"}
+              className={clearArmed ? "log-clear btn btn-danger" : "log-clear btn btn-ghost"}
               type="button"
               onClick={requestClear}
               disabled={clearDisabled}
@@ -204,9 +228,16 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
             >
               <Trash2 size={16} aria-hidden="true" />{clearArmed ? "确认清空" : "清空日志"}
             </button>
+            {clearArmed && <p className="secondary-alert" role="alert">将永久清空全部执行日志，包括筛选外的记录。按 Esc 可取消。</p>}
           </div>
         </details>}
       </div>
+      {exporting && <p className="log-export-note" role="status">正在导出 {exporting.toUpperCase()}…</p>}
+      {exportNote && <div className="log-export-note" role={exportNote.failed ? "alert" : "status"}>
+        {exportNote.failed ? <CircleAlert size={16} aria-hidden="true" /> : <Check size={16} aria-hidden="true" />}
+        <span>{exportNote.text}</span>
+        <button className="icon-btn" aria-label="关闭导出提示" onClick={() => { setExportNote(null); menu.current?.querySelector("summary")?.focus(); }}><X size={14} aria-hidden="true" /></button>
+      </div>}
       {active && logs.length > 0 && showReport && <Footprints logs={logs} />}
       {fallback && <article id={"run-" + focusRun!.id} tabIndex={-1} className="panel workspace-issue">
         <div><strong>{fallback.taskName} · 云端回执 · {fallback.outcome_label || cloudLabel(fallback.outcome)}</strong>
@@ -219,12 +250,11 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
         {groups.map(({ status, records }) => <button key={status} aria-pressed={filter.status === status}
           onClick={() => setFilter({ ...filter, status })}>{status} <small>{records.length}</small></button>)}
       </div>}
-      {clearArmed && <p className="secondary-alert" role="alert">将永久清空全部执行日志，包括筛选外的记录。</p>}
       {(logs.length > 0 || hasFilters) && <div className="log-filters">
         <div className="log-search-row">
           <label className="task-search">
             <Search size={15} aria-hidden="true" />
-            <input type="search" aria-label="搜索日志任务或账号" placeholder="搜索任务或账号" value={filter.query} onChange={e => setFilter({ ...filter, query: e.target.value })} />
+            <input ref={search} type="search" aria-label="搜索日志任务或账号" placeholder="搜索任务或账号" value={filter.query} onChange={e => setFilter({ ...filter, query: e.target.value })} />
           </label>
           <button
             type="button"
@@ -237,7 +267,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
             筛选
             {activeCount > 0 && <span className="filter-count" aria-label={`${activeCount} 项已选`}>{activeCount}</span>}
           </button>
-          {hasFilters && <button className="btn btn-ghost btn-sm" onClick={() => setFilter(empty)}>清除筛选</button>}
+          {hasFilters && <button className="btn btn-ghost btn-sm" onClick={() => { setFilter(empty); search.current?.focus(); }}>清除筛选</button>}
         </div>
         {(activeCount > 0) && <div className="filter-chips" role="group" aria-label="已选筛选条件">
           {filter.account && (
@@ -274,12 +304,16 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
         </div>}
       </div>}
       <div className="panel log-list">
-        {logs.length > 0 && !matches.length && <div className="empty"><strong>没有匹配的记录</strong><span>请修改或清除筛选条件。</span></div>}
+        {logs.length > 0 && !matches.length && <div className="empty" role="status">
+          <SearchX size={24} aria-hidden="true" />
+          <strong>没有匹配的记录</strong>
+          <span>请更换关键词或清除筛选，查看全部 {logs.length} 条记录。</span>
+        </div>}
         {logs.length === 0 && !fallback && (
-          <div className="empty">
+          <div className="empty" role="status">
             <History size={24} aria-hidden="true" />
             <strong>还没有执行记录</strong>
-            <span>任务执行后，结果会显示在这里。</span>
+            <span>任务执行后，可以在这里查看结果、排查异常或导出记录。</span>
           </div>
         )}
         {matches.map(({ record, status, source, pending, failed, summary, rows }) => {
@@ -324,7 +358,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
                     <span className="log-msg">
                       {note && <span className="log-note">{note}</span>}
                       {checkinDetail(checkin.outcome)}
-                      <small>{checkin.business_day} · {checkin.elapsed_ms} ms</small>
+                      {runMeta(checkin.business_day, checkin.elapsed_ms)}
                     </span>
                     <span />
                   </div>
@@ -336,7 +370,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
                       <span className="log-msg">
                         {!uncertainStep(result) && !skippedStep(result) && <span className="log-note">{stepText(result, true)}</span>}
                         {result.message}
-                        <small>{result.device && result.device + " · "}{result.elapsed_ms} ms</small>
+                        {runMeta(result.device, result.elapsed_ms)}
                       </span>
                       {result.from_cache && <span className="tag">缓存</span>}
                     </div>
