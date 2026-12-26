@@ -29,7 +29,7 @@ describe("关于与更新历史", () => {
 
     expect(host.textContent).toContain("TimerBox v");
 
-    await click("关于与诊断");
+    await click("关于与更新");
     await click("更新历史");
     expect(host.querySelector("#changelog-history")).not.toBeNull();
     expect(host.textContent).toContain("三号功能");

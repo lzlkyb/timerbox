@@ -61,6 +61,15 @@
 /* 悬浮：坐标由 petLayout 算出后写在舞台的 left/top 上（默认右下角，拖过按页记忆） */
 .pet-stage.is-floating { position: fixed; z-index: 810; }
 
+/* 自动避让给整块舞台留位，长提示和动作都不能越界。窄侧栏的气泡留在头顶。 */
+.pet-dock .pet-stage { overflow: clip; }
+.pet-dock .pet-stage :is(.pet-status,.pet-speech) { top:auto; bottom:35%; }
+.pet-dock .pet-stage.is-floating[data-compact="above"] :is(.pet-status,.pet-speech,.yue-hint) {
+  top:auto; bottom:calc(var(--pet-size) + 4px); left:0; right:0; margin:auto;
+  width:fit-content; max-width:100%; white-space:normal;
+}
+.pet-dock .pet-stage[data-compact="alone"] :is(.pet-status,.pet-speech,.yue-hint) { display:none; }
+
 /* 呼吸已包含在素材内，不再叠加整体位移，脚底与影子保持稳定。 */
 
 @media (max-width: 900px) {

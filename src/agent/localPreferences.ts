@@ -17,7 +17,7 @@ export type LocalPreferences = {
   doNotDisturb: { enabled: boolean; startHour: number; endHour: number };
 };
 export const DEFAULT_LOCAL_PREFERENCES: Readonly<LocalPreferences> = Object.freeze({
-  allowSend: false, proactiveReminders: false, companionMode: "natural", petScale: 1,
+  floatingPet: true, allowSend: false, proactiveReminders: false, companionMode: "natural", petScale: 1,
   autoWalk: true, fixedPosition: false, walkArea: "window", sleepMinutes: 5,
   doNotDisturb: Object.freeze({ enabled: false, startHour: 22, endHour: 8 }),
 });
@@ -41,7 +41,8 @@ function parsePrefs(raw: string | null): LocalPreferences {
     const value = JSON.parse(raw) as Partial<LocalPreferences>;
     const dnd = value.doNotDisturb;
     return {
-      ...(value.floatingPet === true && { floatingPet: true }),
+      // 旧版只在开启时写入 true，已有偏好且缺少此字段时保留原来的关闭状态。
+      floatingPet: value.floatingPet === true,
       petScale: value.petScale === 0.75 || value.petScale === 1.2 ? value.petScale : 1,
       companionMode: value.companionMode === "quiet" || value.companionMode === "lively" ? value.companionMode : "natural",
       autoWalk: value.autoWalk !== false,
@@ -61,7 +62,7 @@ export function saveLocalPreferences(patch: Partial<LocalPreferences>, storage?:
   const current = loadLocalPreferences(storage);
   const dnd = patch.doNotDisturb;
   const next: LocalPreferences = {
-    ...((patch.floatingPet ?? current.floatingPet) && { floatingPet: true }),
+    floatingPet: patch.floatingPet ?? current.floatingPet,
     petScale: patch.petScale ?? current.petScale,
     allowSend: patch.allowSend ?? current.allowSend,
     proactiveReminders: patch.proactiveReminders ?? current.proactiveReminders,

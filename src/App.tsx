@@ -40,7 +40,8 @@ import { isMacRuntime } from "./App/macWindow";
 import "./App.css";
 import "./styles/shell.css";
 import "./styles/workspace.css";
-import Yue from "./agent/Yue";
+import { taskSaved } from "./TaskEditor/EditorYue";
+import { PageCompanion } from "./agent/pageCompanion";
 import "./agent/yue.css";
 
 export default function App() {
@@ -108,7 +109,7 @@ export default function App() {
   const [sky, setSky] = useState(() => {
     try { return localStorage.getItem("timerbox.sky") || "auto"; } catch { return "auto"; }
   });
-  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("appearance");
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("general");
   const [settingsLocation, setSettingsLocation] = useState<SettingsLocation | null>(null);
   const previousWorkspace = useRef<{ view: Exclude<View, "settings"> | "cloud" | "membership"; top: number }>({ view: "plan", top: 0 });
   const [adminSection, setAdminSection] = useState(false);
@@ -136,7 +137,6 @@ export default function App() {
       const created = data.cfg.tasks.find(t => !beforeCreate.current!.has(t.id));
       if (created) {
         setFocusTask({ id: created.id });
-        petEvent({ type: "cue", cue: "guide", now: Date.now() });
       }
       beforeCreate.current = null;
     }
@@ -174,7 +174,10 @@ export default function App() {
     void cloud.refreshDashboard();
     if (failed.length) {
       notify(`已保留计划，${failed.length} 条云端交接未确认，请在列表查看或重试：${failed[0]}`, "error");
-    } else notify(ids.length > 1 ? `已创建 ${ids.length} 条云端任务` : "已创建云端任务，本机不再执行");
+    } else {
+      if (ids.length) taskSaved();
+      notify(ids.length > 1 ? `已创建 ${ids.length} 条云端任务` : "已创建云端任务，本机不再执行");
+    }
   }
   const site = useSiteActions({
     finishCloud,
@@ -239,7 +242,7 @@ export default function App() {
   }
 
   function openAgentSettings() {
-    selectSettings("pet");
+    selectSettings("ai");
     setAiFocus(value => value + 1);
   }
 
@@ -446,7 +449,7 @@ export default function App() {
         {/* 更新对话框只挂载一次，切换目录时也能接收强制更新和安装进度。 */}
         <div className="sidebar-bottom">
           {!settings && <button className="sidebar-settings-link" aria-label="设置" title="设置" aria-controls="view-settings"
-            onClick={() => unread ? openHistory() : selectSettings("appearance")}>
+            onClick={() => unread ? openHistory() : selectSettings("general")}>
             <Settings2 size={17} /><span>设置</span>
             {unread > 0 && <i className="sidebar-alert nav-dot" aria-label={`${unread} 项更新说明`} />}
           </button>}
@@ -474,6 +477,7 @@ export default function App() {
           <WindowControls />
         </header>
         <main className="app-main shell-main" ref={main}>
+        <PageCompanion>
         <div className="shell-width workspace">
           {!data.ready ? (
             <div className="panel app-loading" role="status">
@@ -537,7 +541,12 @@ export default function App() {
             taskPreset={taskPreset}
             newCheckin={newCheckin}
             onNewCheckin={setNewCheckin}
-            onAddTask={site.addTask}
+            onAddTask={async (kind, target, binding, plan) => {
+              const id = await site.addTask(kind, target, binding, plan);
+              // 云端交接单独确认，站点绑定则等待完成事件。关闭弹窗本身不算创建成功。
+              if (id && !plan?.start_paused) taskSaved();
+              return id;
+            }}
             onReload={async () => {
               const refreshed = await data.refreshConfig();
               if (!refreshed) throw new Error("配置刷新失败，请稍后重试");
@@ -590,7 +599,7 @@ export default function App() {
             onRemoveConnection={(c) => void site.removeConnection(c)}
             onNotify={notify}
             onPendingChange={reportPlanPending}
-            pet={<PetStageLive view="plan" paused={agentOpen || showAddTask || view !== "plan"} pending={petPending} onGreet={greet} onOpen={openAgent}><Yue paused={agentOpen || showAddTask || view !== "plan"}/></PetStageLive>}
+            pet={<PetStageLive view="plan" paused={agentOpen || showAddTask || view !== "plan"} pending={petPending} onGreet={greet} onOpen={openAgent} />}
             onRunRemote={(deviceId, id) => {
               return api.triggerRemoteCloudTask(deviceId, id)
                 .then((result) => {
@@ -721,8 +730,9 @@ export default function App() {
           )}
         </div>
         {data.ready && floatingPet && view !== "plan" && <div className="pet-dock">
-          <PetStageLive floating paused={agentOpen} view={view} pending={petPending} onGreet={greet} onOpen={openAgent}><Yue paused={agentOpen}/></PetStageLive>
+          <PetStageLive floating paused={agentOpen || showAddTask} view={view} pending={petPending} onGreet={greet} onOpen={openAgent} />
         </div>}
+        </PageCompanion>
         </main>
       </div>
 

@@ -1,3 +1,4 @@
+import { usePageScene } from "./agent/pageCompanion";
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { ChevronRight, Clock3 } from "lucide-react";
@@ -13,6 +14,7 @@ import { useNow } from "./useNow";
 import "./styles/valley.css";
 
 interface Props {
+  active?: boolean;
   sky?: string;
   replay?: ReactNode;
   onLocate: (key: string) => void;
@@ -29,7 +31,7 @@ interface Props {
 
 const position = (minute: number) => (minute / MINUTES_PER_DAY) * 100 + "%";
 
-export default function ScheduleOverview({ sky = "auto", replay, status, last, tasks, remote, device, cloudData, handoffs, onLocate, showBrandMarkers = false }: Props) {
+export default function ScheduleOverview({ active = true, sky = "auto", replay, status, last, tasks, remote, device, cloudData, handoffs, onLocate, showBrandMarkers = false }: Props) {
   const [open, setOpen] = useState(false);
   const plotRef = useRef<HTMLDivElement>(null);
   const [plotWidth, setPlotWidth] = useState(720);
@@ -60,6 +62,10 @@ export default function ScheduleOverview({ sky = "auto", replay, status, last, t
     schedule: { times: t.schedule?.times ?? [], weekdays: t.schedule?.weekdays ?? [], jitter_mins: t.schedule?.jitter_mins ?? 0 },
     source: "云端 · " + (t.device_name || "其他设备"), zone: t.timezone, ts: t.next_run_at, label: undefined })));
   const upcoming = rows.filter(t => t.enabled && t.ts && t.ts * 1000 > now.getTime()).sort((a, b) => a.ts! - b.ts!)[0];
+  // 只提醒调度器已确认的下一次时间，暂停和交接中的任务不会进入 upcoming。
+  const soon = upcoming?.ts && upcoming.ts * 1000 - now.getTime() <= 5 * 60000;
+  usePageScene(active && !reviewing, "plan", "schedule", soon ? String(upcoming.ts) : "",
+    soon ? "有任务即将执行" : undefined);
   const localLabel = upcoming ? upcoming.label : status?.next_run;
   const parsed = splitNextRun(localLabel || "");
   const clock = parsed?.clock || displayTime(upcoming?.ts, now).slice(-5);

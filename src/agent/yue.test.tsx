@@ -45,8 +45,7 @@ afterEach(() => {
 describe("Yue 状态视频", () => {
   it.each([true, false])("待办在空闲八秒后播放提醒卡，仅在未打断时接续指引，打断=%s", interrupted => {
     saveLocalPreferences({ proactiveReminders: true });
-    act(() => root.render(<PetStageLive view="plan" pending={["「签到」需要重新授权"]} onGreet={() => {}} onOpen={() => {}}>
-      <Yue paused={false}/></PetStageLive>));
+    act(() => root.render(<PetStageLive view="plan" pending={["「签到」需要重新授权"]} onGreet={() => {}} onOpen={() => {}} />));
     const art = host.querySelector<HTMLElement>(".yue-art")!;
     act(() => { vi.advanceTimersByTime(8000); });
     expect(art.dataset.sheet).toBe("notice-card");
@@ -72,7 +71,7 @@ describe("Yue 状态视频", () => {
   it("自主散步遇到输入框和键盘操作，等重新空闲后转身原路回家", () => {
     vi.spyOn(Math, "random").mockReturnValue(.5);
     act(() => root.render(<div className="pet-dock">
-      <PetStageLive view="logs" floating onGreet={() => {}} onOpen={() => {}}><Yue paused={false}/></PetStageLive>
+      <PetStageLive view="logs" floating onGreet={() => {}} onOpen={() => {}} />
     </div>));
     const stage = host.querySelector<HTMLElement>(".pet-stage")!;
     const art = stage.querySelector<HTMLElement>(".yue-art")!;

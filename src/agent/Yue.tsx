@@ -69,7 +69,7 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
   useEffect(() => { if (!fallingAsleep) setRest(false); }, [fallingAsleep]);
   const action = cue === 'walk' ? (portrait ? null : stride ?? cue) : cue;
   const response = reaction === 'pat' || reaction === 'tilt' || (portrait && (reaction === 'night' || reaction === 'thanks')) ? reaction : null;
-  const act = social || response || action || (fallingAsleep && rest ? 'rest' : state);
+  const act = (!portrait && stride) || social || response || action || (fallingAsleep && rest ? 'rest' : state);
   const hoverable = !still && !portrait && act === 'idle';
 
   useEffect(() => {

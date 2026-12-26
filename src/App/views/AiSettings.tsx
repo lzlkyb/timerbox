@@ -1,10 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type AgentSettingsPatch, type AgentSettingsView } from "../../api";
-import CompanionSettings from "../../agent/CompanionSettings";
+import { Boxes, ChevronRight, History, KeyRound, ListChecks, ShieldCheck, Sparkles, Timer } from "lucide-react";
+import SettingRow from "./SettingRow";
+import ConfirmDialog from "../../ConfirmDialog";
 import { isMacRuntime } from "../macWindow";
-import { clearSafeHistory, loadSafeHistory, loadLocalPreferences, saveLocalPreferences, subscribeLocalAgentStorage, type SafeHistoryEntry } from "../../agent/localPreferences";
+import { clearSafeHistory, loadSafeHistory, subscribeLocalAgentStorage, type SafeHistoryEntry } from "../../agent/localPreferences";
 
 const TIMEOUTS = [15, 30, 60, 120];
+const historyTools: Record<SafeHistoryEntry["tool"], string> = {
+  "task.create": "创建任务", "task.create_checkin": "创建签到任务", "task.update": "修改任务", "task.delete": "删除任务",
+  "task.duplicate": "复制任务", "task.run": "执行任务", "task.run_batch": "批量执行", "task.set_execution_target": "切换执行位置",
+  "account.set_enabled": "更改账号状态", "cloud.sync": "同步任务", "cloud.retry_credentials": "重新上传凭据", "cloud.trigger": "云端执行",
+  "settings.update": "修改设置", "credential.check": "检查凭据", "credential.reauthorize": "重新授权", "account.check": "检查账号",
+  "config.read": "读取设置", other: "其他操作",
+};
+const historyResults = { success: "成功", failure: "失败", cancelled: "已取消", blocked: "已阻止" };
 
 type Message = { kind: "success" | "error"; text: string };
 
@@ -40,12 +50,16 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
   const [connected, setConnected] = useState(false);
   const [audit, setAudit] = useState<Array<{ time: string; event: string; tool: string; risk: string; summary: string }>>([]);
   const [auditOpen, setAuditOpen] = useState(false);
-  const [localPrefs, setLocalPrefs] = useState(loadLocalPreferences);
+  const [confirmClear, setConfirmClear] = useState<"history" | "key" | null>(null);
   const [safeHistory, setSafeHistory] = useState<SafeHistoryEntry[]>(loadSafeHistory);
-  useEffect(() => subscribeLocalAgentStorage(() => { setLocalPrefs(loadLocalPreferences()); setSafeHistory(loadSafeHistory()); }), []);
+  useEffect(() => subscribeLocalAgentStorage(() => setSafeHistory(loadSafeHistory())), []);
+
+  const endpointChanged = !!view && (baseUrl !== view.baseUrl || model !== view.model);
 
   function apply(next: AgentSettingsView) {
     setView(next);
+    // 切换发送权限、测试连接等操作也会返回完整设置，不能覆盖未提交的地址和模型名。
+    if (endpointChanged && next.baseUrl === view?.baseUrl && next.model === view.model && next.preset === view.preset) return;
     setBaseUrl(next.baseUrl);
     setModel(next.model);
   }
@@ -68,11 +82,11 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
     return () => cancelAnimationFrame(frame);
   }, [focusSignal]);
 
-  // 输入框里有还没保存的密钥：关窗时不能销毁窗口，否则刚粘贴的内容就没了
+  // 编辑中的密钥和服务地址只存在内存里，关窗时保留草稿。
   useEffect(() => {
-    api.setWindowDirty(key !== "").catch(() => {});
+    api.setWindowDirty(key !== "" || endpointChanged).catch(() => {});
     return () => { api.setWindowDirty(false).catch(() => {}); };
-  }, [key]);
+  }, [key, endpointChanged]);
 
   /** 做一项会改设置的操作，带回最新的设置。失败时把原因显示出来，返回 false。 */
   async function save(work: () => Promise<AgentSettingsView>): Promise<boolean> {
@@ -131,6 +145,7 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
         text: result.ok && facts ? `${result.message} ${facts}` : result.message,
       });
     } catch (error) {
+      setConnected(false);
       setMessage({ kind: "error", text: errorText(error) });
     }
     // 测试可能改判了工具调用形态，重新读一次设置。不走 save()：那会清掉刚显示的结果
@@ -143,84 +158,45 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
   }
 
   const status = view ? statusOf(view, connected) : null;
-  const endpointChanged = !!view && (baseUrl !== view.baseUrl || model !== view.model);
 
+  const limit = aiDailyLimit || view?.cloud?.dailyLimit || 0;
+  const official = view?.mode === "model" && view.source === "cloud" && view.cloud;
   return (
-    <>
-      <div ref={panelRef} tabIndex={-1} className="panel settings-list cloud-panel ai-panel" aria-labelledby="ai-heading">
-        <div className="setting-row">
-          <div>
-            <strong id="ai-heading">盒仔玥玥</strong>
-            <p id="ai-status-hint">
-              用自然语言查任务、看记录，并在你确认后帮助创建刷步任务。
-              连接云端账号后默认可用，不需要自己配置；也可以填自己的密钥，填了优先用自己的。
-            </p>
-            {view?.source === "cloud" && view.cloud && (
-              <>
-                <p>
-                  正在使用官方 AI 服务：模型 {view.cloud.model}，
-                  {(aiDailyLimit ?? 0) > 0
-                    ? `当前会员档位每天最多 ${aiDailyLimit} 次请求`
-                    : view.cloud.dailyLimit > 0
-                      ? `每天最多 ${view.cloud.dailyLimit} 次请求`
-                      : "每天次数不限"}。
-                </p>
-                {(aiDailyLimit ?? 0) > 0 && (
-                  <p>次数按会员档位区分（Free 30 / Starter 80 / Plus 200 / Pro 400 / Max 800 次/日）；自己填密钥不受这个次数限制。</p>
-                )}
-                <p>
-                  这时你的话和脱敏后的任务信息会经你的云端账号转发给模型服务；
-                  云端只在内存中转发，不保存对话内容。
-                </p>
-              </>
-            )}
-            {view?.mode === "local" && view.reason ? <p role="status">{view.reason}</p> : null}
-          </div>
-          <span
-            className={`cloud-badge ${status?.ok ? "ok" : ""}`}
-            role="status"
-            aria-describedby="ai-status-hint"
-          >
-            {status ? status.text : "正在读取…"}
+    <div ref={panelRef} tabIndex={-1} className="ai-panel" aria-labelledby="ai-heading">
+      <h2 id="ai-heading">模型服务</h2>
+      <div className="panel settings-list cloud-panel">
+        <SettingRow name="service" icon={Sparkles} title="当前服务"
+          hint={official ? official.model + (limit ? " · 每天最多 " + limit + " 次" : " · 每天次数不限") : view?.reason || view?.model}>
+          <span className={"cloud-badge" + (connected && status?.ok ? " ok" : "")} role="status">
+            {status?.text ?? (message ? "读取失败" : "正在读取…")}
           </span>
-        </div>
-
-        <CompanionSettings prefs={localPrefs} active={active} onChange={setLocalPrefs} />
-        {view && (
-          <>
-            <div className="setting-row" data-setting="reminders">
-              <div><strong>陪伴提醒</strong><p>玥玥只在你空闲且有待处理事项时提醒一次；不向模型发送提醒内容。</p></div>
-              <label className="secondary-line">主动提醒<span className="switch"><input type="checkbox" role="switch" aria-label="开启主动提醒" checked={localPrefs.proactiveReminders} onChange={(event) => setLocalPrefs(saveLocalPreferences({ proactiveReminders: event.target.checked }))}/><span className="track" /></span></label>
-            </div>
-            <div className="setting-row" data-setting="quiet">
-              <div><strong>免打扰时段</strong><p>本机时间内隐藏主动提醒，状态会保存在本机。</p></div>
-              <div className="ai-local-schedule"><label><input type="checkbox" aria-label="开启免打扰" checked={localPrefs.doNotDisturb.enabled} onChange={(event) => setLocalPrefs(saveLocalPreferences({ doNotDisturb: { ...localPrefs.doNotDisturb, enabled: event.target.checked } }))}/> 开启</label><label>从 <select aria-label="免打扰开始时间" value={localPrefs.doNotDisturb.startHour} onChange={(event) => setLocalPrefs(saveLocalPreferences({ doNotDisturb: { ...localPrefs.doNotDisturb, startHour: Number(event.target.value) } }))}>{Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{String(hour).padStart(2, "0")}:00</option>)}</select></label><label>到 <select aria-label="免打扰结束时间" value={localPrefs.doNotDisturb.endHour} onChange={(event) => setLocalPrefs(saveLocalPreferences({ doNotDisturb: { ...localPrefs.doNotDisturb, endHour: Number(event.target.value) } }))}>{Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{String(hour).padStart(2, "0")}:00</option>)}</select></label></div>
-            </div>
-            <div className="setting-row">
-              <div><strong>本机安全历史</strong><p>最多保存 100 条、保留 7 天；只记操作类别和结果，不保存原话、任务名、参数或凭据。</p></div>
-              <button className="btn btn-ghost btn-sm" type="button" onClick={() => setSafeHistory(clearAndReadHistory())}>清除记录</button>
-            </div>
-            <div className="ai-audit-list" aria-label="本机安全历史">{safeHistory.length ? safeHistory.slice(-8).reverse().map((entry, index) => <div className="ai-audit-row" key={`${entry.at}-${index}`}><span>{new Date(entry.at).toLocaleString()}</span><strong>{entry.tool}</strong><span>{entry.outcome}</span></div>) : <p>没有保留的本机安全历史。</p>}</div>
-            <div className="setting-row" data-setting="history">
-              <div>
-                <strong>AI 操作记录</strong>
-                <p>这里只显示最近的操作摘要和结果，不显示参数、密钥或账号凭据。</p>
-              </div>
-              <button className="btn btn-ghost btn-sm" type="button" onClick={() => void loadAudit()}>查看最近记录</button>
-            </div>
-            {auditOpen && <div className="ai-audit-list" aria-label="AI 操作记录">
-              {audit.length === 0 ? <p>还没有 AI 发起的写操作。</p> : audit.map((entry, index) => <div className="ai-audit-row" key={`${entry.time}-${index}`}>
-                <span>{entry.time}</span><strong>{entry.tool}</strong><span>{entry.event}</span><span>{entry.summary}</span>
-              </div>)}
-            </div>}
-            <div className="setting-row" data-setting="model">
-              <div>
-                <label htmlFor="ai-preset">模型服务</label>
-                <p id="ai-preset-hint">
-                  只在使用自己的密钥时生效。默认使用 Agnes AI，也可以换成任何兼容 OpenAI
-                  接口的服务，或本机运行的模型。
-                </p>
-              </div>
+          {view && <button className="btn btn-ghost btn-sm" disabled={!!busy || view.mode !== "model"} onClick={() => void test()}>
+            {busy === "test" ? "测试中…" : "测试模型"}
+          </button>}
+          {!view && message && <button className="btn btn-ghost btn-sm" onClick={() => { setMessage(null); setLoaded(false); }}>重新读取</button>}
+        </SettingRow>
+        {message && <p className={"cloud-msg cloud-msg-" + message.kind} role={message.kind === "error" ? "alert" : "status"}>
+          {message.text}
+        </p>}
+        {view && <>
+          <SettingRow name="send" icon={ShieldCheck} title="允许发送任务描述" htmlFor="ai-allow-send"
+            hint="向模型发送对话、脱敏的账号别名和时间表。关闭后仅用本地规则。">
+            <span className="switch">
+              <input
+                id="ai-allow-send"
+                type="checkbox"
+                role="switch"
+                aria-describedby="ai-allow-send-hint"
+                checked={view.allowSend}
+                disabled={!!busy}
+                onChange={(event) => update({ allowSend: event.target.checked })}
+              />
+              <span className="track" />
+            </span>
+          </SettingRow>
+          <details>
+            <summary><ChevronRight size={16} />自定义模型与密钥<small>{view.hasApiKey ? "已配置" : "可选"}</small></summary>
+            <SettingRow name="model" icon={Boxes} title="模型服务" htmlFor="ai-preset" hint="仅在使用自己的密钥时生效。支持兼容 OpenAI 的服务和本机模型。">
               <select
                 id="ai-preset"
                 className="ai-select"
@@ -232,8 +208,7 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
                 <option value="agnes">Agnes AI</option>
                 <option value="custom">自定义</option>
               </select>
-            </div>
-
+            </SettingRow>
             {view.preset === "custom" && (
               <div className="setting-row">
                 <div>
@@ -270,18 +245,8 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
               </div>
             )}
 
-            <div className="setting-row" data-setting="key">
-              <div>
-                <label htmlFor="ai-key">API Key</label>
-                <p id="ai-key-hint">
-                  {view.hasApiKey
-                    ? "已配置。更换时输入新的 Key 并保存。"
-                    : view.source === "cloud"
-                      ? "可选。现在用的是官方服务；填了自己的密钥会优先使用它。"
-                      : "可选。连接云端账号后不填也能用模型。"}
-                  密钥只保存在 {isMacRuntime() ? "macOS 钥匙串" : "Windows 系统凭据"}里，不写入配置文件，也不会在这里显示。
-                </p>
-              </div>
+            <SettingRow name="key" icon={KeyRound} title="API Key" htmlFor="ai-key"
+              hint={<>{view.hasApiKey ? "已配置，输入新密钥可更换。" : "自备密钥优先。"}仅存于{isMacRuntime() ? " macOS 钥匙串" : " Windows 系统凭据"}。</>}>
               <div className="cloud-input ai-key">
                 <input
                   id="ai-key"
@@ -307,54 +272,17 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
                   <button
                     className="btn btn-ghost"
                     disabled={!!busy}
-                    onClick={() => void save(() => api.agentClearApiKey())}
+                    onClick={() => setConfirmClear("key")}
                   >
                     清除
                   </button>
                 )}
               </div>
-            </div>
-
-            <div className="setting-row">
-              <div>
-                <strong>连接</strong>
-                <p>按现在使用的方式（官方服务或自己的密钥）向模型发一条很短的请求，确认可以连通。</p>
-              </div>
-              <button className="btn btn-ghost btn-sm" disabled={!!busy || view.source === "none"} onClick={() => void test()}>
-                {busy === "test" ? "测试中…" : "测试模型"}
-              </button>
-            </div>
-
-            <div className="setting-row">
-              <div>
-                <label htmlFor="ai-allow-send">发送任务描述</label>
-                <p id="ai-allow-send-hint">
-                  允许玥玥把你的话、脱敏后的账号别名和时间表发给模型服务。关闭后只用本地规则。
-                  密码、令牌和完整日志无论如何都不会发送。
-                </p>
-              </div>
-              <label className="secondary-line">
-                允许发送任务描述
-                <span className="switch">
-                  <input
-                    id="ai-allow-send"
-                    type="checkbox"
-                    role="switch"
-                    aria-describedby="ai-allow-send-hint"
-                    checked={view.allowSend}
-                    disabled={!!busy}
-                    onChange={(event) => update({ allowSend: event.target.checked })}
-                  />
-                  <span className="track" />
-                </span>
-              </label>
-            </div>
-
-            <div className="setting-row" data-setting="timeout">
-              <div>
-                <label htmlFor="ai-timeout">等待时间</label>
-                <p>模型超过这个时间没有回应，就改用本地规则处理。</p>
-              </div>
+            </SettingRow>
+          </details>
+          <details>
+            <summary><ChevronRight size={16} />等待时间与数据说明</summary>
+            <SettingRow name="timeout" icon={Timer} title="模型超时" htmlFor="ai-timeout" hint="超时后改用本地规则。">
               <select
                 id="ai-timeout"
                 className="ai-select"
@@ -366,19 +294,47 @@ export default function AiSettings({ active, focusSignal = 0, aiDailyLimit }: { 
                   <option key={seconds} value={seconds}>{seconds} 秒</option>
                 ))}
               </select>
-            </div>
-          </>
-        )}
-
-        {message && (
-          <p className={`cloud-msg cloud-msg-${message.kind}`} role={message.kind === "error" ? "alert" : "status"}>
-            {message.text}
-          </p>
-        )}
-        <p className="cloud-note">所有写入操作都会先生成计划，等你确认后才执行。</p>
+            </SettingRow>
+            <p className="cloud-note">连接云端账号后默认可用，不需要自己配置。官方服务经你的云端账号转发给模型服务，云端只在内存中转发，不保存对话内容。</p>
+            {official && !!aiDailyLimit && <p className="cloud-note">次数按会员档位区分（Free 30 / Starter 80 / Plus 200 / Pro 400 / Max 800 次/日），自己填密钥不受这个次数限制。</p>}
+            <p className="cloud-note">密码、令牌和完整日志不会发送给模型。所有写入都需你确认。</p>
+          </details>
+        </>}
       </div>
-    </>
+      <h2>操作记录</h2>
+      <div className="panel settings-list">
+        <SettingRow name="safe" icon={History} title="本机安全历史" hint="仅记录操作类别和结果，最多 100 条，保留 7 天。">
+          {!safeHistory.length && <small>暂无记录</small>}
+          <button className="btn btn-ghost btn-sm" disabled={!safeHistory.length} onClick={() => setConfirmClear("history")}>清除记录</button>
+        </SettingRow>
+        {!!safeHistory.length && <div className="ai-audit-list" aria-label="本机安全历史">
+          {safeHistory.slice(-8).reverse().map((entry, index) => <div className="ai-audit-row" key={entry.at + "-" + index}>
+            <span>{new Date(entry.at).toLocaleString()}</span>
+            <strong>{historyTools[entry.tool]}</strong><span>{historyResults[entry.outcome]}</span>
+          </div>)}
+        </div>}
+        <SettingRow name="history" icon={ListChecks} title="AI 操作记录" hint="仅显示操作摘要和结果。">
+          <button className="btn btn-ghost btn-sm" onClick={() => auditOpen ? setAuditOpen(false) : void loadAudit()}>
+            {auditOpen ? "收起记录" : "查看最近记录"}
+          </button>
+        </SettingRow>
+        {auditOpen && <div className="ai-audit-list" aria-label="AI 操作记录">
+          {audit.length === 0 ? <p>还没有 AI 发起的写操作。</p> : audit.map((entry, index) => <div className="ai-audit-row" key={`${entry.time}-${index}`}>
+            <span>{entry.time}</span><strong>{entry.tool}</strong><span>{entry.event}</span><span>{entry.summary}</span>
+          </div>)}
+        </div>}
+      </div>
+      {confirmClear === "key" && <ConfirmDialog title="清除已保存的密钥？" confirmLabel="确认清除" busy={busy === "save"}
+        onCancel={() => setConfirmClear(null)} onConfirm={() => {
+          setConfirmClear(null);
+          void save(() => api.agentClearApiKey());
+        }}>
+        将从系统凭据中删除密钥。若官方服务可用，将优先使用官方服务。
+      </ConfirmDialog>}
+      {confirmClear === "history" && <ConfirmDialog title="清除本机安全历史？" confirmLabel="确认清除" onCancel={() => setConfirmClear(null)}
+        onConfirm={() => { clearSafeHistory(); setSafeHistory(loadSafeHistory()); setConfirmClear(null); }}>
+        清除后无法恢复，不影响 AI 操作记录。
+      </ConfirmDialog>}
+    </div>
   );
 }
-
-function clearAndReadHistory() { clearSafeHistory(); return loadSafeHistory(); }

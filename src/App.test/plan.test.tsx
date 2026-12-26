@@ -276,3 +276,15 @@ it('复制刷步计划保留排期，重新选账号，不立即写入',async()=
   expect(input('.ed-time input').value).toBe(zepp.schedule.times[0].slice(0,2));
   expect(calls('add_zepp_tasks')).toHaveLength(0);
 });
+
+it("收起时间轴保留下次执行，切换回放不会丢失收起状态", async () => {
+  await mount();
+  await press(host.querySelector(".timeline-toggle"), "收起时间轴");
+  expect(host.querySelector('[data-compact="true"] .next-execution')).not.toBeNull();
+  await press(host.querySelector(".plan-modes button:last-child"), "执行回放");
+  expect(host.querySelector(".timeline-toggle")).toBeNull();
+  await click("返回计划");
+  expect(host.querySelector(".timeline-toggle")?.getAttribute("aria-expanded")).toBe("false");
+  await press(host.querySelector(".timeline-toggle"), "展开时间轴");
+  expect(host.querySelector('[data-compact="false"] .day-plot')).not.toBeNull();
+});

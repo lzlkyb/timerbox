@@ -310,7 +310,7 @@ describe("其它入口一致性", () => {
     const tablist = host.querySelector('[role="tablist"]');
     expect(tablist).not.toBeNull();
     const tabs = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["概览", "同步任务", "设备", "执行记录", "调度诊断"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["概览", "任务列表", "设备", "执行记录", "调度诊断"]);
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
     expect(host.querySelector("#cloud-panel-overview")?.getAttribute("role")).toBe("tabpanel");
 
@@ -336,8 +336,12 @@ describe("其它入口一致性", () => {
   it("空态直接给出下一步动作", async () => {
     backend.config = config({ accounts: [], tasks: [] });
     await mount();
+    expect(host.querySelector("#view-plan .day-plot, #view-plan .task-list-toolbar")).toBeNull();
+    expect(host.querySelectorAll("#view-plan .btn-primary")).toHaveLength(1);
     expect(host.querySelector("#view-plan .empty button")?.textContent).toContain("新建任务");
     await click("账号");
     expect(host.querySelector("#view-accounts .empty button")?.textContent).toContain("添加账号");
+    await click("执行日志");
+    expect(host.querySelector("#view-logs .workspace-logs-filter, #view-logs .workspace-export")).toBeNull();
   });
 });

@@ -128,6 +128,8 @@ describe("删除任务要两段确认", () => {
   it("连点两下不会真的删掉：第二下落在「确认删除」上，但不算确认", async () => {
     await mount();
     await press(host.querySelector(".expand-task"), "任务详情");
+    expect(host.querySelector('.ed-menu')).toBeNull();
+    await press(host.querySelector(".ed-options button"), "更多操作");
     expect(host.querySelector('.ed-menu')).not.toBeNull();
     vi.useFakeTimers();
     try {

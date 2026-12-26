@@ -1,3 +1,4 @@
+import { usePageScene } from "../../agent/pageCompanion";
 import { X } from "lucide-react";
 import BaseDialog from "../../BaseDialog";
 import type { CloudCtl } from "../useCloud";
@@ -35,6 +36,7 @@ export default function MembershipUpgradeDialog({
   onNotify,
   onOpenLogs,
 }: Props) {
+  usePageScene(active && inline, "membership", "membership");
   const accountEmail = cloud.dashboard?.email ?? cloud.cloud?.account_email ?? "";
   const content = (
     <MembershipPart

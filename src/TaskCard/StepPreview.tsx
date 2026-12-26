@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { stepModeLabel, formatRange, formatCompactRange, planToday, type StepSettings } from "../zeppPlan";
+import { stepModeLabel, formatRange, planToday, type StepSettings } from "../zeppPlan";
 import { whileVisible } from "../panelActivity";
 import type { Schedule } from "../api";
 
@@ -21,18 +21,6 @@ function useNow(intervalMs = 30_000): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => whileVisible(() => setNow(new Date()), intervalMs), [intervalMs]);
   return now;
-}
-
-/** 折叠态：紧挨下次时间显示的一行「约 X–Y 步」。 */
-export function StepCompact({ settings, schedule, taskId, current }: Props) {
-  const now = useNow();
-  const plan = planToday({ settings, schedule, now, taskId, current });
-  const first = plan.slots[0];
-  if (!first || first.skip) return null;
-  const text = plan.nextIsTomorrow
-    ? `明天 ${formatCompactRange(first.lo, first.hi, first.exact)}`
-    : formatCompactRange(first.lo, first.hi, first.exact);
-  return <span className="step-compact" title="按当前设置预测这次会写入的步数（实际含随机）">{text}</span>;
 }
 
 /** 编辑区：一行摘要 + 可展开的今日时间线。 */

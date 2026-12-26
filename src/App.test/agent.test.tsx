@@ -108,14 +108,17 @@ describe("盒仔玥玥接入正式应用", () => {
     expect(calls("agent_confirm")).toHaveLength(2);
   });
 
-  it("计划页把角色锚在概览卡右上，其他页面默认只留侧栏入口", async () => {
+  it("计划页把角色锚在概览卡右上，其他页面默认悬浮，关闭后保留侧栏入口", async () => {
     await mount();
     expect(host.querySelector("#view-plan .schedule-pet-anchor .pet-stage.is-anchored")).not.toBeNull();
     expect(host.querySelector(".pet-stage.is-floating")).toBeNull();
 
     await click("账号");
     expect(host.querySelector("#view-accounts")?.hasAttribute("hidden")).toBe(false);
+    expect(host.querySelector(".pet-stage.is-floating")).not.toBeNull();
+    act(() => { saveLocalPreferences({ floatingPet: false }); });
     expect(host.querySelector(".pet-stage.is-floating")).toBeNull();
+    expect(loadLocalPreferences().floatingPet).toBe(false);
     expect(host.querySelector(".sidebar-ai")).not.toBeNull();
     // 计划页的锚定舞台留在被隐藏的计划页里，不跟着显示
     expect(host.querySelector("#view-plan")?.hasAttribute("hidden")).toBe(true);
@@ -526,7 +529,7 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
     saveLocalPreferences({ floatingPet: true });
     await mount();
     await click("设置");
-    await click("盒仔玥玥");
+    await click("玥玥陪伴");
     const preview = host.querySelector<HTMLImageElement>(".companion-size-preview img")!;
     expect(preview.width).toBe(96);
     await click("小巧");
@@ -544,7 +547,7 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
   it("切换陪伴模式和预览只影响本地偏好，不触发真实业务动作", async () => {
     await mount();
     await click("设置");
-    await click("盒仔玥玥");
+    await click("玥玥陪伴");
     const walking = host.querySelector<HTMLInputElement>('[aria-label="自主走动"]')!;
     await click("安静陪伴");
     expect(walking.disabled).toBe(true);
@@ -666,7 +669,7 @@ describe("盒仔玥玥的位置：按页默认落点、拖动记忆与复位", (
     expect(localStorage.getItem("timerbox.pet.spot.v1")).not.toBeNull();
 
     await click("设置");
-    await click("盒仔玥玥");
+    await click("玥玥陪伴");
     const settings = host.querySelector<HTMLElement>("#view-settings")!;
     const resetButton = [...settings.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("恢复默认位置"));
     expect(resetButton, "设置页应有「恢复默认位置」按钮").toBeDefined();

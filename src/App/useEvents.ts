@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, type BindComplete } from "../api";
+import { taskSaved } from "../TaskEditor/EditorYue";
 import { runState } from "../activity";
 import { runSummary } from "../执行明细";
 import { checkinLabel } from "../checkin";
@@ -47,7 +48,7 @@ export function useEvents(
       }
       const label = p.receipt ? ` · ${checkinLabel(p.receipt)}` : "";
       if (p.created) {
-        // 任务由后端随授权记录一起建好了，不靠这条事件；这里只是说一声
+        if (p.task && next?.tasks.some(t => t.id === p.task) && !next.handoffs?.[p.task]?.pending) taskSaved();
         const note =
           p.receipt?.code === "checked-in"
             ? "，首次登录已领到今天的额度"

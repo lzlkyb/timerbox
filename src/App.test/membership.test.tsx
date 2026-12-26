@@ -1,4 +1,5 @@
 import { act } from "react";
+import { getPet } from "../agent/petStore";
 import { describe, expect, it } from "vitest";
 
 // 窄窗降级只在 CSS 里（jsdom 不计算媒体查询），真实样式规则放到 scripts 下的源码守卫测试里断言；
@@ -434,6 +435,7 @@ describe("会员中心（云端中心概览）", () => {
     await clickIn(dialog, "预览");
     expect(calls("preview_redeem_code")).toHaveLength(1);
     expect(argsOf("preview_redeem_code").code).toBe("AB12CD34");
+    expect(getPet().successCount).toBe(0);
     // 预览不消耗：此时还没调兑换接口
     expect(calls("redeem_membership_code")).toHaveLength(0);
     expect(dialog.textContent).toContain("增加时长");
@@ -443,6 +445,7 @@ describe("会员中心（云端中心概览）", () => {
     expect(calls("redeem_membership_code")).toHaveLength(1);
     expect(host.querySelector('dialog[aria-label="兑换会员码"]')).toBeNull();
     expect(calls("get_membership_status").length).toBeGreaterThan(before);
+    expect(getPet().successCount).toBe(1);
   });
 
   it("在 Max 有效期内兑换 Plus 码：确认页显示待生效开始时间，会员卡显示待生效区间", async () => {

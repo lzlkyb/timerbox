@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { taskSaved } from "../../TaskEditor/EditorYue";
 import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import candidates from "../../../src-tauri/assets/sites/签到候选.json";
@@ -372,6 +373,16 @@ export default function TaskCreateModal({
                         ? "该账号已有云端刷步任务，请更换账号"
                         : null;
   const blocked = busy || wbBusy || !!blockedReason;
+  const [draftPhase, setDraftPhase] = useState<"new" | "thinking" | "ready">("new");
+  function updateDraftPhase() {
+    // 切换模板后先建立初始快照。非受控凭据只判断是否填齐，不传给预览。
+    if (catalog || !creating) return setDraftPhase("new");
+    const required = automatic && checkinForm.current?.querySelectorAll<HTMLInputElement>(".create-daily input[required]");
+    const incomplete = blockedReason || issue || (required && Array.from(required).some(field => !field.value.trim()));
+    const phase = incomplete ? "thinking" : isDirty() ? "ready" : "new";
+    if (phase !== draftPhase) setDraftPhase(phase);
+  }
+  useLayoutEffect(updateDraftPhase);
 
   function changePlatform(next: DailySite) {
     if (next !== dailySite) {
@@ -447,6 +458,7 @@ export default function TaskCreateModal({
       if (cloudSelected) await onFinishCloud([id]);
       else {
         await onReload();
+        taskSaved();
         onNotify(message);
       }
       onClose();
@@ -891,7 +903,7 @@ export default function TaskCreateModal({
                           </section>
                         ))}
                       {automatic && (
-                        <div className="checkin-form create-daily" key={dailySite}>
+                        <div className="checkin-form create-daily" key={dailySite} onInput={updateDraftPhase}>
                           {dailyTasks.length > 0 && (
                             <label className="field">
                               <span>账号任务</span>
@@ -1200,6 +1212,8 @@ export default function TaskCreateModal({
                   </div>
                   {!binding && (
                     <Preview
+                      phase={busy || wbBusy ? "executing" : confirmCloud || confirmLeave || connect ? "waitConfirm"
+                        : page ? "thinking" : !creating ? "waitConfirm" : draftPhase}
                       siteId={siteId}
                       kind={kind}
                       schedule={current?.schedule ?? schedule}

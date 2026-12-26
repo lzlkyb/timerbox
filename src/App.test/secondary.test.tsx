@@ -190,7 +190,7 @@ it("从计划定位日志时清除冲突筛选、展开结果，返回原任务"
   await act(async () => root.render(<LogsView {...props} focusRun={{ id: pending.id }} />));
   await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   expect(document.activeElement?.id).toBe("run-second");
-  expect(host.querySelector("#run-second details[open]")).not.toBeNull();
+  expect(host.querySelector("#run-second details[open] summary.log-overview")).not.toBeNull();
   await action("#run-second", "回到计划");
   expect(onViewTask).toHaveBeenCalledWith(checkin.id);
 });
@@ -276,9 +276,9 @@ it("外观偏好生效，通知测试和诊断仅响应主动点击", async () =
   await act(async () => input("#motion").click());
   expect(localStorage.getItem("timerbox.reducedMotion")).toBe("true");
   expect(calls("plugin:notification|notify")).toHaveLength(0);
-  await action("#view-settings", "发送测试通知");
+  await action("#view-settings", "测试通知");
   expect(calls("plugin:notification|notify")).toHaveLength(1);
-  await click("关于与诊断");
+  await click("关于与更新");
   await action("#view-settings", "打开日志文件");
   expect(calls("open_log_file")).toHaveLength(1);
   expect(host.querySelector("#view-settings")?.textContent).toContain("/tmp/timerbox.log");
@@ -353,6 +353,14 @@ it("异机同 ID 的异常只关联来源设备，旧记录不猜，普通账号
   await click("云端");
   const page = host.querySelector("#view-cloud")!;
   expect(page.textContent).not.toContain("管理员");
+  expect(page.querySelector('[data-issue-id="1"]')?.textContent).toContain("异机同名编号");
+  expect(page.querySelector('[data-issue-id="2"]')?.textContent).toContain("来源设备未知");
+  await action('[data-issue-id="1"]', "查看回执");
+  const receipt = host.querySelector("#run-cloud-1")!;
+  expect(receipt.textContent).toContain("异机同名编号");
+  expect(receipt.textContent).toContain("电脑二");
+  expect(receipt.textContent).not.toContain("本机同名编号");
+  await click("云端");
   await action("#view-cloud", "查看全部异常（2）");
   expect(page.textContent).toContain("异机同名编号");
   expect(page.textContent).toContain("来源设备未知");

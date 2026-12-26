@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, CalendarCheck, KeyRound, Monitor, X } from "lucide-react";
+import { ArrowLeft, CalendarCheck, KeyRound, X } from "lucide-react";
 import { useModalFocus } from "../../useModalFocus";
 import type { DailySite } from "../../api";
 import { ackZeppSteps, ZeppSteps, type ZeppChecks } from "../../ZeppSteps";
@@ -19,7 +19,16 @@ interface Props {
   onAddWebsite: () => void;
 }
 
-/** 添加 Zepp Life 账号：字段少，放进小弹窗，不再占用账号列表顶部 */
+const platforms: [DailySite, string, string][] = [
+  ["workbuddy", "WorkBuddy", "账号登录"],
+  ["workbuddy-ai", "WorkBuddy 国际版", "账号登录"],
+  ["xingchi", "星驰 API", "登录后自动续期"],
+  ["minimax", "MiniMax Code", "浏览器确认，每天领积分"],
+  ["modelscope", "魔搭 ModelScope", "粘贴 ms- 令牌，每天领魔粒"],
+  ["agentrouter-claim", "AgentRouter · 自动领取", "领取并核对到账"],
+  ["agentrouter", "AgentRouter · 仅核验", "只查到账，不自动领取"],
+];
+
 export default function AccountAddModal({
   user,
   password,
@@ -62,7 +71,7 @@ export default function AccountAddModal({
   return (
     <div className="modal-overlay" onClick={() => !busy && onClose()}>
       <div
-        className="modal-card modal-card-sm"
+        className="modal-card modal-card-sm account-add-dialog"
         ref={cardRef}
         role="dialog"
         aria-modal="true"
@@ -71,7 +80,7 @@ export default function AccountAddModal({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="modal-head">
-          <h2 id="account-add-title">{step === "choose" ? "添加哪类账号？" : "添加 Zepp Life 账号"}</h2>
+          <h2 id="account-add-title">{step === "choose" ? "添加账号" : "添加 Zepp Life 账号"}</h2>
           {!busy && (
             <button type="button" className="icon-btn" onClick={onClose} title="关闭" aria-label="关闭">
               <X size={18} aria-hidden="true" />
@@ -79,32 +88,30 @@ export default function AccountAddModal({
           )}
         </div>
         {step === "choose" ? <div className="modal-body account-add-choices">
-          <p className="account-add-intro">选择要使用的平台。账号信息只在对应流程中填写。</p>
-          <button type="button" className="account-add-choice" onClick={() => setStep("zepp")}>
-            <span className="account-add-icon"><SiteLogo brand={siteBrand("zepp")!} size="sm" /></span>
-            <span><strong>Zepp Life 刷步账号</strong><small>单独保存账号，用于创建刷步任务。</small></span>
-          </button>
-          <div className="account-add-group-label">签到平台（授权后同时创建定时任务）</div>
-          <div className="account-add-platforms">
-            <button type="button" onClick={() => onAddDaily("workbuddy")}><span className="account-add-platform"><SiteLogo brand={siteBrand("workbuddy")!} size="sm" /><strong>WorkBuddy</strong></span><small>账号登录</small></button>
-            <button type="button" onClick={() => onAddDaily("workbuddy-ai")}><span className="account-add-platform"><SiteLogo brand={siteBrand("workbuddy")!} size="sm" /><strong>WorkBuddy 国际版</strong></span><small>账号登录</small></button>
-            <button type="button" onClick={() => onAddDaily("xingchi")}><span className="account-add-platform"><SiteLogo brand={siteBrand("xingchi")!} size="sm" /><strong>星驰 API</strong></span><small>登录一次，长期自动续期</small></button>
-            <button type="button" onClick={() => onAddDaily("minimax")}><span className="account-add-platform"><SiteLogo brand={siteBrand("minimax")!} size="sm" /><strong>MiniMax Code</strong></span><small>浏览器确认一次，每天领积分</small></button>
-            <button type="button" onClick={() => onAddDaily("modelscope")}><span className="account-add-platform"><SiteLogo brand={siteBrand("modelscope")!} size="sm" /><strong>魔搭 ModelScope</strong></span><small>贴 ms- 令牌，每天领魔粒换 API 额度</small></button>
-            <button type="button" onClick={() => onAddDaily("agentrouter-claim")}><span className="account-add-platform"><SiteLogo brand={siteBrand("agentrouter")!} size="sm" /><strong>AgentRouter · 自动领取</strong></span><small>自动领取并核对到账</small></button>
-            <button type="button" onClick={() => onAddDaily("agentrouter")}><span className="account-add-platform"><SiteLogo brand={siteBrand("agentrouter")!} size="sm" /><strong>AgentRouter · 仅核验</strong></span><small>只检查到账状态，不自动领取</small></button>
+          <div className="account-add-types">
+            <button type="button" className="account-add-choice" onClick={() => setStep("zepp")}>
+              <span className="account-add-icon"><SiteLogo brand={siteBrand("zepp")!} size="sm" /></span>
+              <span><strong>Zepp Life 刷步账号</strong><small>先保存账号，再建刷步任务</small></span>
+            </button>
+            <button type="button" className="account-add-choice" onClick={onAddWebsite}>
+              <span className="account-add-icon"><KeyRound size={18} aria-hidden="true" /></span>
+              <span><strong>网站授权</strong><small>登录网站，绑定或创建任务</small></span>
+            </button>
           </div>
-          <p className="account-add-hint"><CalendarCheck size={15} aria-hidden="true" />任务默认在本机执行；创建后可在计划页切换到云端。</p>
-          <button type="button" className="account-add-choice" onClick={onAddWebsite}>
-            <span className="account-add-icon"><KeyRound size={18} aria-hidden="true" /></span>
-            <span><strong>网站授权</strong><small>登录网站并绑定或创建对应任务。</small></span>
-            <Monitor size={16} aria-hidden="true" />
-          </button>
+          <div className="account-add-group-label"><strong>签到平台</strong>授权后同时创建定时任务</div>
+          <div className="account-add-platforms">
+            {platforms.map(([site, name, hint]) => <button key={site} type="button" onClick={() => onAddDaily(site)}>
+              <span className="account-add-platform"><SiteLogo brand={siteBrand(site)!} size="sm" /><strong>{name}</strong></span>
+              <small>{hint}</small>
+            </button>)}
+          </div>
+          <p className="account-add-hint"><CalendarCheck size={15} aria-hidden="true" />默认在本机执行，可在计划页切换到云端。</p>
         </div> : <form className="modal-body account-add-form" onSubmit={(event) => void submit(event)}>
-          <button type="button" className="account-add-back" onClick={() => setStep("choose")}><ArrowLeft size={15} aria-hidden="true" />返回账号类型</button>
+          <button type="button" className="account-add-back" disabled={busy} onClick={() => { setShowPassword(false); setStep("choose"); }}><ArrowLeft size={15} aria-hidden="true" />返回账号类型</button>
           <label className="field">
             <span>邮箱或手机号</span>
             <input
+              autoFocus
               required
               id="account-add-user"
               autoComplete="username"
@@ -126,7 +133,10 @@ export default function AccountAddModal({
               onChange={(event) => onPassword(event.target.value)}
             />
           </label>
-          <ZeppSteps checks={checks} onCheck={setChecks} />
+          <div>
+            <ZeppSteps checks={checks} onCheck={setChecks} />
+            <p className="account-add-hint">同步到支付宝也需在「我的 → 第三方接入」中绑定。</p>
+          </div>
           <div className="modal-actions">
             <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>
               取消

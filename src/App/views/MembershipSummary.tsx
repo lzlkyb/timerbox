@@ -13,7 +13,6 @@ import {
   tierArt,
   tierName,
   tierSub,
-  usageAlerts,
   yuan,
   type MembershipOpenTarget,
 } from "./membershipModel";
@@ -137,7 +136,14 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
   }, [focusSignal]);
 
   const overLimit = !!downgrade && (downgrade.over_limit || downgrade.paused_now > 0);
-  const alerts = usageAlerts(status);
+  const limits = [
+    ["云端任务", usage.cloud_tasks, ent.cloud_tasks],
+    ["云端账号", usage.cloud_accounts, ent.cloud_accounts],
+    ["绑定设备", usage.devices, ent.devices],
+    ["今日执行", usage.daily_cloud_runs.used, ent.daily_cloud_runs],
+  ] as const;
+  const full = limits.filter(([, used, max]) => max > 0 && used >= max);
+  const near = limits.filter(([, used, max]) => used < max && nearLimit(used, max));
   const expiryWillPause = downgrade?.expiry_will_pause ?? 0;
   const expiryAffectedAccounts = downgrade?.expiry_affected_accounts ?? 0;
   const expiryAccounts = downgrade?.expiry_accounts ?? usage.cloud_accounts;
@@ -160,17 +166,11 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
                 <span className="secondary-badge warn">已暂停</span>
               ) : active ? (
                 <span className="secondary-badge ok">生效中</span>
-              ) : (
-                <span className="secondary-badge">免费档</span>
-              )}
+              ) : null}
             </div>
-            <p>
-              {active && status.current_period_end
-                ? `到期时间 ${fmtDate(status.current_period_end)}${left !== null ? ` · 还剩 ${left} 天` : ""} · 到期不自动扣款`
-                : active
-                  ? "历史权益长期有效 · 不自动扣款"
-                  : `Free 免费版 · ${summaryLine(ent.cloud_tasks, ent.cloud_accounts, ent.daily_cloud_runs)}`}
-            </p>
+            {active && <p>{status.current_period_end
+              ? "到期时间 " + fmtDate(status.current_period_end) + (left !== null ? " · 还剩 " + left + " 天" : "") + " · 到期不自动扣款"
+              : "历史权益长期有效 · 不自动扣款"}</p>}
           </div>
         </div>
         <button className="btn btn-ghost btn-sm" onClick={() => onOpen("overview")}>会员中心 ↗</button>
@@ -242,53 +242,53 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
           {tierName(status.tier)}（{tierSub(status.tier)}）来自早期方案，权益长期有效、无需续费；可点「查看套餐对比」了解各档差异。
         </p>
       )}
-      <div className="workspace-limits membership-metrics">
-        <Metric label="云端任务" used={usage.cloud_tasks} limit={ent.cloud_tasks} onClick={onViewTasks ?? (() => onOpen("overview"))} />
-        <Metric label="云端账号" used={usage.cloud_accounts} limit={ent.cloud_accounts} onClick={() => onOpen("overview")} />
-        <Metric label="绑定设备" used={usage.devices} limit={ent.devices} onClick={onViewDevices ?? (() => onOpen("overview"))} />
-        <Metric label="今日执行" used={usage.daily_cloud_runs.used} limit={ent.daily_cloud_runs} onClick={() => onOpen("overview")} />
-      </div>
-      {alerts.full.length > 0 && (
+      {full.length > 0 && (
         <p className="membership-usage-warn is-full" role="status">
           <Info size={14} aria-hidden="true" />
           <span>
-            已达上限：{alerts.full.join("；")}。
+            {full.map(([label, used, max]) => label + " " + used + "/" + max).join("、")} 已达上限
             <button className="secondary-link" type="button" onClick={() => onOpen("overview")}>
               查看额度详情
             </button>
           </span>
         </p>
       )}
-      {alerts.near.length > 0 && (
+      {near.length > 0 && (
         <p className="membership-usage-warn" role="status">
           <Info size={14} aria-hidden="true" />
-          <span>{alerts.near.join(" ")}</span>
+          <span>{near.map(([label]) => label).join("、")}额度已用 80% 以上</span>
         </p>
       )}
       <details className="membership-details">
-        <summary>会员快捷操作</summary>
-      <p className="membership-summary-note">本地功能始终免费，不受会员影响。</p>
-      <div className="membership-card-foot">
-        <div className="membership-card-links membership-card-actions">
-          <button
-            className={"btn btn-sm " + (legacy ? "btn-ghost" : "btn-primary")}
-            type="button"
-            onClick={() => onOpen("plans")}
-          >
-            {legacy ? "查看套餐对比" : active ? "续费 / 升级" : "升级会员"}
-          </button>
-          <button className="btn btn-ghost btn-sm" type="button" onClick={() => onOpen("redeem")}>
-            <Ticket size={14} aria-hidden="true" />兑换会员码
-          </button>
-
-          <button className="secondary-link" type="button" onClick={() => onOpen("orders")}>订单记录</button>
-          <button className="secondary-link" type="button" onClick={() => onOpen("referral")}>推荐有礼</button>
-          <button className="secondary-link" type="button" onClick={() => onOpen("notices")}>
-            通知记录{unread > 0 ? `（${unread} 未读）` : ""}
-          </button>
-          <button className="secondary-link" type="button" onClick={() => onOpen("overview")}>会员详情</button>
+        <summary>额度与快捷操作</summary>
+        <div className="workspace-limits membership-metrics">
+          <Metric label="云端任务" used={usage.cloud_tasks} limit={ent.cloud_tasks} onClick={onViewTasks ?? (() => onOpen("overview"))} />
+          <Metric label="云端账号" used={usage.cloud_accounts} limit={ent.cloud_accounts} onClick={() => onOpen("overview")} />
+          <Metric label="绑定设备" used={usage.devices} limit={ent.devices} onClick={onViewDevices ?? (() => onOpen("overview"))} />
+          <Metric label="今日执行" used={usage.daily_cloud_runs.used} limit={ent.daily_cloud_runs} onClick={() => onOpen("overview")} />
         </div>
-      </div>
+        <p className="membership-summary-note">本地功能始终免费，不受会员影响。</p>
+        <div className="membership-card-foot">
+          <div className="membership-card-links membership-card-actions">
+            <button
+              className={"btn btn-sm " + (legacy ? "btn-ghost" : "btn-primary")}
+              type="button"
+              onClick={() => onOpen("plans")}
+            >
+              {legacy ? "查看套餐对比" : active ? "续费 / 升级" : "升级会员"}
+            </button>
+            <button className="btn btn-ghost btn-sm" type="button" onClick={() => onOpen("redeem")}>
+              <Ticket size={14} aria-hidden="true" />兑换会员码
+            </button>
+
+            <button className="secondary-link" type="button" onClick={() => onOpen("orders")}>订单记录</button>
+            <button className="secondary-link" type="button" onClick={() => onOpen("referral")}>推荐有礼</button>
+            <button className="secondary-link" type="button" onClick={() => onOpen("notices")}>
+              通知记录{unread > 0 ? `（${unread} 未读）` : ""}
+            </button>
+            <button className="secondary-link" type="button" onClick={() => onOpen("overview")}>会员详情</button>
+          </div>
+        </div>
       </details>
     </section>
   );

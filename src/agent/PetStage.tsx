@@ -3,6 +3,7 @@ import { type PetState } from "../api/agent";
 import { clipFor, PET_VIDEOS, type PetCue } from "./petClips";
 import PetVideo from "./PetVideo";
 import { StrideContext, usePetRoam } from "./petRoam";
+import { usePetSpace } from "./petSpace";
 import { REACTION_TEXT, type PetReaction } from "./companionInteraction";
 import { dispatch as petEvent } from "./petStore";
 import { chromeHeight, clampPetSpot, defaultPetSpot, petBounds, petStageSize, snapPetSpot, viewportSize } from "./petLayout";
@@ -24,9 +25,12 @@ type DragState = {
 
 export type PetStageProps = {
   children?: React.ReactNode;
+  stageRef?: React.RefObject<HTMLButtonElement | null>;
   view?: string;
   scale?: number;
   paused?: boolean;
+  /** 反馈前尝试向内容靠近一小步，不修改手动落点。 */
+  approach?: boolean;
   state: PetState;
   /** 叠在待机上的彩蛋或招呼 */
   cue?: PetCue | null;
@@ -57,10 +61,11 @@ export type PetStageProps = {
  * 按下的点如果没动过 4px，仍按点击处理（开面板）。
  */
 export default function PetStage({
-  children, scale = 1, view = "plan", paused = false, state, cue = null, reaction = null, status, speech = null, floating = false, spot = null, onMove, onOpen, onGreet, onAway,
+  children, stageRef: externalRef, scale = 1, view = "plan", paused = false, approach = false, state, cue = null, reaction = null, status, speech = null, floating = false, spot = null, onMove, onOpen, onGreet, onAway,
 }: PetStageProps) {
   const clip = clipFor(state, cue);
-  const stageRef = useRef<HTMLButtonElement>(null);
+  const localRef = useRef<HTMLButtonElement>(null);
+  const stageRef = externalRef ?? localRef;
   const dragRef = useRef<DragState | null>(null);
   /** 刚拖完的那次 pointerup 会带出一个 click：吃掉它，别把拖动当点击开面板 */
   const suppressClickRef = useRef(false);
@@ -72,19 +77,28 @@ export default function PetStage({
   const [dragging, setDragging] = useState(false);
   const [, setTick] = useState(0);
   const [blocked, setBlocked] = useState(false);
-  const size = petStageSize(viewportSize().w, scale);
+  const place = usePetSpace(stageRef, view, floating && view !== "plan", scale, spot);
+  const size = (!live && place) || petStageSize(viewportSize().w, scale);
   const custom = blocked ? null : spot;
   const isFloating = live !== null || (floating && !(blocked && view === "plan"));
-  const stride = usePetRoam(stageRef, view, cue, paused, dragging, state === "idle" && !cue && !reaction);
-  const pos = live ?? (isFloating ? resolveSpot(custom, size) : null);
+  const stride = usePetRoam(stageRef, view, cue, paused, dragging, state === "idle" && !cue && !reaction, place, approach);
+  const pos = live ?? place ?? (isFloating ? resolveSpot(custom, size) : null);
   const style = pos ? ({ left: pos.x, top: pos.y, width: size.w, height: size.h,
-    "--floating-pet-size": size.h + "px" } as CSSProperties) : undefined;
+    "--floating-pet-size": (!live && place ? place.figure : size.h) + "px" } as CSSProperties) : undefined;
 
   useLayoutEffect(() => {
-    if (!floating) { setBlocked(false); return; }
+    // 切页只淡入，不沿两页落点连线穿过表单，也不改变漫步用的 transform。
+    const stage = stageRef.current;
+    if (!stage || view === "plan" || stage.querySelector('[data-still="true"]')) return;
+    const fade = stage.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" });
+    return () => fade?.cancel();
+  }, [view]);
+
+  useLayoutEffect(() => {
+    if (!floating || view !== "plan") { setBlocked(false); return; }
     const shell = stageRef.current?.closest(".shell-main");
     const workspace = shell?.querySelector(":scope > .workspace");
-    const content = view === "plan" ? workspace?.querySelector("#view-plan .list-section") : workspace;
+    const content = workspace?.querySelector("#view-plan .list-section");
     // 用记忆坐标判断遮挡，临时回到山谷或停靠区时不改写用户的位置。
     const check = () => {
       if (!spot || !content) { setBlocked(false); return; }
@@ -214,7 +228,9 @@ export default function PetStage({
     type="button"
     className={"pet-stage " + (isFloating ? "is-floating" : "is-anchored") + (dragging ? " is-dragging" : "")}
     data-state={state}
-    data-docked={isFloating && !custom && !live || undefined}
+    data-docked={isFloating && !live && (place ? !place.manual : !custom) || undefined}
+    data-no-space={!live && place === null || undefined}
+    data-compact={!live && place && place.w === place.figure ? (place.h > place.figure ? "above" : "alone") : undefined}
     data-clip={clip.key}
     data-reaction={reaction ?? undefined}
     style={style}

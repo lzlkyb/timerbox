@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { dispatch as petEvent } from "../agent/petStore";
 import { whileVisible } from "../panelActivity";
 import { api, type AppCloudDashboard, type CloudMeta, type CloudState } from "../api";
 
@@ -8,6 +9,7 @@ export interface CloudCtl {
   dashboardError?: string;
   dashboardAt?: number;
   refreshing?: boolean;
+  syncing?: boolean;
   origin: string;
   setOrigin: (value: string) => void;
   code: string;
@@ -83,6 +85,7 @@ export function useCloud(): CloudCtl {
   const [origin, setOrigin] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [msg, setMsg] = useState<CloudFeedback | null>(null);
   const originSave = useRef<Promise<void> | null>(null);
   const feedbackVersion = useRef(0);
@@ -228,16 +231,20 @@ export function useCloud(): CloudCtl {
   }
 
   async function sync() {
+    setSyncing(true);
     setBusy(true);
     setMsg(null);
     try {
       const s = await api.syncNow();
       setCloud(s);
       setMsg({ kind: "success", text: "同步完成" });
+      petEvent({ type: "result", ok: !s.last_error, now: Date.now() });
     } catch (e) {
       setMsg({ kind: "error", text: String(e) });
       reload();
+      petEvent({ type: "result", ok: false, now: Date.now() });
     } finally {
+      setSyncing(false);
       setBusy(false);
     }
   }
@@ -384,6 +391,7 @@ export function useCloud(): CloudCtl {
     dashboard,
     dashboardAt,
     dashboardError,
+    syncing,
     refreshing,
     origin,
     setOrigin: editOrigin,

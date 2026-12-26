@@ -1,0 +1,35 @@
+.cloud-session { position: relative; }
+.cloud-session > button {
+  position: absolute; top: calc(100% + 5px); right: 0; z-index: 10;
+  min-width: 124px; min-height: 40px; background: var(--surface-1);
+  box-shadow: 0 6px 24px #2415001a;
+}
+#view-cloud .workspace-cloud { gap: 12px; grid-template-columns: minmax(0,1fr); }
+#view-cloud .workspace-devices {
+  display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); padding: 12px 0;
+}
+#view-cloud .workspace-devices button {
+  display: grid; gap: 5px; padding: 3px 18px; border: 0; border-radius: 0;
+}
+#view-cloud .workspace-devices button + button { border-left: 1px solid var(--border-subtle); }
+#view-cloud .workspace-devices span, .cloud-healthy, .cloud-latest {
+  display: flex; gap: 8px; align-items: center;
+}
+#view-cloud .workspace-devices span { color: var(--text-2); font-size: 13px; }
+#view-cloud .workspace-devices svg { color: var(--accent-ink); }
+#view-cloud .workspace-devices b {
+  color: var(--text-strong); font-size: 17px; font-variant-numeric: tabular-nums; margin: 0;
+}
+.cloud-healthy { padding: 4px 14px; color: var(--ok); }
+.cloud-latest { padding: 12px 18px; gap: 16px; flex-wrap: wrap; }
+.cloud-latest > div { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+#view-cloud .membership-summary { margin: 0; padding: 12px 18px; gap: 7px; }
+#view-cloud .membership-summary .membership-tier { align-items: center; }
+#view-cloud .membership-summary .membership-usage-warn { margin: 0; padding: 5px 10px; }
+#view-cloud .membership-usage-warn .secondary-link { padding: 3px 9px; color: var(--accent-ink); }
+@media (max-width: 850px) {
+  #view-cloud .workspace-devices button { padding: 3px 11px; }
+  #view-cloud .workspace-devices b { font-size: 15px; }
+  #view-cloud .issue-board { order: -1; }
+  .cloud-latest { gap: 8px; }
+}

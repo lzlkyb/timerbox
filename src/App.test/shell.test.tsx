@@ -67,18 +67,28 @@ it("回车优先命中具体设置项，不被同组分类简介抢占", async (
   }
 });
 
-it("搜索等待玥玥配置加载，切换分类不会丢失未提交输入", async () => {
+it("搜索定位前置开关但不会自动开启提醒，切换分类保留未保存的密钥", async () => {
   await mount();
   await click("设置");
   await type(input(".settings-search input"), "免打扰");
   await hit(".settings-search-result");
-  expect(document.activeElement?.getAttribute("aria-label")).toBe("开启免打扰");
+  const reminders = input("#pet-proactiveReminders");
+  expect(document.activeElement).toBe(reminders);
+  expect(reminders.checked).toBe(false);
+  expect(host.querySelector("#pet-quiet")).toBeNull();
+  await act(async () => reminders.click());
+  await type(input(".settings-search input"), "免打扰");
+  await hit(".settings-search-result");
+  expect(document.activeElement).toBe(input("#pet-quiet"));
+  await act(async () => input("#pet-quiet").click());
+  expect(host.querySelector('[aria-label="免打扰开始时间"]')).not.toBeNull();
+  await click("AI 与隐私");
+  await hit(".ai-panel details summary");
   await type(input("#ai-key"), "unsaved");
-  await hit(".settings-search button");
-  await click("任务执行");
+  await click("通用");
   expect(input("#account-gap").closest("[hidden]")).toBeNull();
   expect(host.querySelector("[data-located]")).toBeNull();
-  await click("盒仔玥玥");
+  await click("AI 与隐私");
   expect(input("#ai-key").value).toBe("unsaved");
 });
 
@@ -110,4 +120,21 @@ it("macOS 三色灯的缩放和独立全屏走不同窗口动作", async () => {
     expect(argsOf("mac_main_window_action", 1)).toEqual({ action: "minimize" });
     expect(argsOf("mac_main_window_action", 2)).toEqual({ action: "toggle-fullscreen" });
   } finally { ua.mockRestore(); }
+});
+
+it("通用页合并启动、任务和外观，搜索隐藏的活动范围时定位到自主走动", async () => {
+  await mount();
+  await click("设置");
+  expect([...host.querySelectorAll(".settings-directory-item")].map(el => el.textContent)).toEqual([
+    "通用", "玥玥陪伴", "AI 与隐私", "云端连接", "关于与更新",
+  ]);
+  expect(input("#account-gap").closest("[hidden]")).toBeNull();
+  await click("玥玥陪伴");
+  const walking = input("#pet-autoWalk");
+  await act(async () => walking.click());
+  expect(host.querySelector('[data-setting="area"]')?.hasAttribute("hidden")).toBe(true);
+  await type(input(".settings-search input"), "活动范围");
+  await hit(".settings-search-result");
+  expect(document.activeElement).toBe(walking);
+  expect(walking.checked).toBe(false);
 });

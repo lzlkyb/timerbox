@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CalendarClock, History, Search, KeyRound, Play, Plus, Trash2 } from "lucide-react";
+import "./compactPlan.css";
+import { ChevronUp, ChevronDown, CalendarClock, History, Search, KeyRound, Play, Plus, Trash2 } from "lucide-react";
 import {
   type Account,
   type AppConfig,
@@ -167,6 +168,11 @@ export default function PlanView({
     [connections, tasks],
   );
   const remote = (dashboard?.tasks ?? []).filter(t => t.executor === "cloud" && t.device_id !== device);
+  const hasTasks = tasks.length + remote.length > 0;
+  // 任务移除后仍允许回看历史。首次进入时只留建任务的入口。
+  const firstUse = !hasTasks && replay.events.length === 0;
+  const [collapsed, setCollapsed] = useState(false);
+  const compact = collapsed && !replay.reviewing;
   const search = query.trim().toLowerCase();
   const match = (text: string) => text.toLowerCase().includes(search);
   const localRows = tasks.map(task => {
@@ -253,7 +259,8 @@ export default function PlanView({
 
   return (
     <section id="view-plan" hidden={!active} aria-labelledby="plan-heading">
-      <div className="page-head">
+      {firstUse && <h1 id="plan-heading" className="workspace-title">计划</h1>}
+      {!firstUse && <div className="page-head">
         <div className="plan-title"><h1 id="plan-heading">任务概览</h1>
           <div className="plan-modes" role="group" aria-label="概览视图">
             <button aria-pressed={!replay.reviewing} onClick={() => replay.choose(false)}><CalendarClock size={16} />今日计划</button>
@@ -261,12 +268,17 @@ export default function PlanView({
               <History size={16} />执行回放<small title="最近可回放的记录数">{replay.events.length}</small>
             </button>
           </div>
+          {!replay.reviewing && <button className="timeline-toggle icon-btn" aria-expanded={!compact}
+            aria-label={compact ? "展开时间轴" : "收起时间轴"} title={compact ? "展开时间轴" : "收起时间轴"}
+            onClick={() => setCollapsed(!collapsed)}>
+            {compact ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+          </button>}
           {notice ? <button className="replay-new" onClick={replay.openLatest}
             title={replayName(notice) + " · " + runSummary(notice)}>
             <Play size={13} />新结果<span> · {replayName(notice)}</span>
           </button> : <time dateTime={day}>{new Date(day + "T12:00:00").toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" })}</time>}
         </div>
-        <div className="page-actions">
+        {hasTasks && <div className="page-actions">
           <button className="btn btn-primary" aria-haspopup="dialog" onClick={() => onOpenAddTask()}>
             <Plus size={16} aria-hidden="true" />
             新建任务
@@ -280,15 +292,15 @@ export default function PlanView({
             {running ? <span className="spinner" aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
             {running ? "执行中…" : "执行本机任务"}
           </button>
-        </div>
-      </div>
+        </div>}
+      </div>}
 
-      <div className="schedule-pet-anchor">
-        <ScheduleOverview sky={sky} status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} showBrandMarkers onLocate={locate}
+      <div className="schedule-pet-anchor" data-compact={compact} data-first-use={firstUse}>
+        {!firstUse && <ScheduleOverview active={active} sky={sky} status={status} tasks={tasks} remote={remote} device={device} cloudData={cloudData} last={last} handoffs={handoffs} showBrandMarkers onLocate={locate}
           replay={replay.reviewing ? <Replay key={replay.focusId} events={replay.events} receipts={replay.receipts} active={active}
             taskFor={id => localRows.find(row => row.task.id === id)}
             back={() => replay.choose(false)} onLocate={id => locate(taskKey(null, id))} onViewLog={onViewLog}
-            onOpenLogs={replay.more ? onOpenLogs : undefined} onLatest={notice ? replay.markSeen : undefined} /> : null} />
+            onOpenLogs={replay.more ? onOpenLogs : undefined} onLatest={notice ? replay.markSeen : undefined} /> : null} />}
         {/* 编辑预览有独立的玥玥，抽屉打开时释放背景播放器。 */}
         {editing && localVisible.some(row => row.task.id === editing) ? null : pet}
       </div>
@@ -300,7 +312,7 @@ export default function PlanView({
       </div>}
       {batch && <BatchPreview tasks={tasks} running={running} close={() => setBatch(false)} run={onRunAll} />}
       <section className="list-section" aria-label="任务列表">
-        <div className="task-list-toolbar">
+        {hasTasks && <div className="task-list-toolbar">
           <div className="task-filter" role="group" aria-label="筛选任务">
             {filters.map(([value, label]) => {
               const count = [...localRows, ...remoteRows].filter(row => include(row, value)).length;
@@ -309,7 +321,7 @@ export default function PlanView({
             })}
           </div>
           <label className="task-search"><Search size={15} /><input type="search" value={query} placeholder="搜索任务或账号" aria-label="搜索任务或账号" onChange={e => { setQuery(e.target.value); setSelected(null); }} /></label>
-        </div>
+        </div>}
         <div className="plan-workspace">
         <div className="panel task-list">
           {/* 绑定进行中：用户此刻要做的是去那个浏览器窗口里登录 */}
@@ -335,9 +347,9 @@ export default function PlanView({
           {localVisible.length + remoteVisible.length === 0 && !showAddTask && (
             <div className="empty">
               <CalendarClock size={24} aria-hidden="true" />
-              <strong>{tasks.length || remote.length ? filter === "attention" && !query ? "已全部处理" : "没有符合筛选条件的任务" : "还没有任务"}</strong>
-              <span>{tasks.length || remote.length ? "切换执行位置筛选，查看其他任务。" : "新建任务后，可以为它设置执行时间。"}</span>
-              {tasks.length || remote.length ? (
+              <strong>{hasTasks ? filter === "attention" && !query ? "已全部处理" : "没有符合筛选条件的任务" : "还没有任务"}</strong>
+              <span>{hasTasks ? "清除筛选后查看全部任务。" : "创建第一个任务，按计划自动执行。"}</span>
+              {hasTasks ? (
                 <button type="button" className="btn btn-ghost btn-sm" onClick={reset}>
                   显示全部任务
                 </button>

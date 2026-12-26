@@ -68,9 +68,6 @@
 .sidebar-collapsed .settings-back span,.sidebar-collapsed .settings-directory-item span,.sidebar-collapsed .settings-directory-item small { display:none; }
 .sidebar-collapsed .settings-directory-item { display:flex; justify-content:center; min-height:38px; padding:0; }
 .sidebar-collapsed .settings-directory-item > svg { grid-row:auto; }
-.settings-theme-options { display:flex; gap:4px; padding:3px; border:1px solid var(--border); border-radius:9px; background:var(--surface-2); }
-.settings-theme-options button { min-height:30px; padding:5px 9px; border:0; border-radius:6px; color:var(--text-3); background:transparent; font-size:11px; }
-.settings-theme-options button[aria-pressed=true] { color:var(--accent-ink); background:var(--surface-1); box-shadow:var(--shadow-panel); font-weight:650; }
 .sidebar-help { width:23px; height:23px; border:0; color:var(--text-3); background:transparent; }
 .app-frame { display:grid; grid-template-rows:52px minmax(0,1fr); min-width:0; min-height:0; overflow:hidden; }
 .shell-topbar { display:flex; user-select:none; align-items:center; min-width:0; min-height:52px; padding:0 12px; border-bottom:1px solid var(--border-subtle); background:color-mix(in srgb,var(--chrome) 96%,transparent); }
@@ -108,19 +105,12 @@
 .sidebar-collapsed .sidebar-help { width:24px; }
 .shell-redesign .workspace { padding-top:20px; padding-bottom:28px; }
 
-/* 默认只用内容下方的空位。拖动过的角色仍按视口坐标定位。 */
-.shell-main:has(> .pet-dock) { display:flex; flex-direction:column; }
-.shell-main:has(> .pet-dock) > .workspace { flex:none; }
-.pet-dock { position:relative; flex:1; container:pet-space / size; }
-.pet-dock .pet-stage[data-docked] { position:absolute; inset:auto 8px 8px auto !important; --pet-size:min(var(--floating-pet-size),calc(100cqh - 8px)); }
+/* 不给 fixed 舞台建立新的定位容器，也不让停靠区改变正文高度和滚动范围。 */
+.pet-dock { display:contents; }
+.pet-dock .pet-stage[data-no-space],
+.app:has(dialog[open], [aria-modal="true"], section:not([hidden]) > .page-head :is(.workspace-export,.cloud-session)[open]) .pet-dock .pet-stage { display:none; }
 .pet-stage.is-floating .pet-speech { right:auto; left:0; max-width:100%; white-space:normal; }
 .pet-stage.is-floating:is(:hover,:focus-visible,:has(.pet-speech.is-on)) .pet-status { opacity:0; }
-@container pet-space (height < 194px) {
-  .pet-dock [data-docked] :is(.pet-status,.pet-speech) { top:auto; bottom:16px; }
-}
-@container pet-space (height < 86px) {
-  .pet-dock .pet-stage[data-docked] { display:none; }
-}
 
 .app-sidebar > *:not(.sidebar-spacer, .settings-sidebar-mode) { flex-shrink:0; }
 .sidebar-version button { border:0; background:transparent; color:inherit; padding:0; }
@@ -159,7 +149,6 @@
 .settings-content .settings-list { margin-top:0; }
 .settings-content .setting-row { min-height:74px; padding:16px 22px; overflow-wrap:anywhere; scroll-margin-block:20px; }
 .settings-content .setting-row[data-located] { outline:2px solid var(--accent-line); outline-offset:-2px; border-radius:8px; background:var(--accent-soft); }
-.settings-theme-options button { white-space:nowrap; }
 .settings-search input::-webkit-search-cancel-button { display:none; }
 .settings-search > svg { flex:none; }
 .settings-directory { align-content:start; }

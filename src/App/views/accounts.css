@@ -1,0 +1,111 @@
+#view-accounts {
+  --account-pad: 16px;
+  --account-gap: 10px;
+
+  & .page-head { margin-bottom: 6px; }
+  & .page-actions [aria-expanded="true"] { background: var(--accent-soft); color: var(--accent-ink); }
+  & .page-actions [aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+  & .account-toolbar { margin-bottom: 6px; gap: 12px; }
+  & .task-search { flex: 1 1 220px; width: auto; padding-right: 5px; }
+  & .task-search:focus-within { border-color: var(--accent-line); }
+  & .task-search input::-webkit-search-cancel-button { display: none; }
+  & .task-search svg { flex: none; }
+  & .account-issues { display: flex; align-items: center; gap: 10px; color: var(--warn); font-size: 12px; }
+  & .account-issues button { color: inherit; border-color: var(--warn-line); }
+  & .account-issues [aria-pressed="true"] { background: var(--warn-soft); }
+  & .secondary-heading { margin: 16px 0 7px; }
+  & .account-toolbar + .secondary-heading, & #account-history[hidden] + .secondary-heading { margin-top: 6px; }
+  & .account-empty { margin-top: 16px; padding-block: clamp(40px, 12vh, 112px); }
+  & .account-empty > svg { box-sizing: content-box; padding: 14px; background: var(--accent-soft); border-radius: 18px; }
+
+  & .account-row { scroll-margin-top: 65px; }
+  & .account-row + .account-row { border-top: 1px solid var(--border-subtle); }
+  & .account-row:first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
+  & .account-row:last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
+  & :is(.site-account, .account) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 10px var(--account-pad);
+    gap: var(--account-gap);
+  }
+  & .account-identity { align-items: center; gap: var(--account-gap); }
+  & .account-identity > div { min-width: 0; }
+  & .account-identity strong { color: var(--text-strong); font-size: 14px; }
+  & .secondary-badge { white-space: nowrap; padding-block: 2px; }
+  & .secondary-badge svg { color: inherit; }
+  & .related-task { margin-top: 2px; }
+  & .account-controls { gap: var(--account-gap); }
+  & .password-mask { font-size: 12px; letter-spacing: 0; }
+  & .account-password-editor { grid-column: 1 / -1; }
+  & .account-impact {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--danger-soft);
+    padding: 8px 12px;
+    border-radius: var(--r-sm);
+  }
+  & .account-impact .btn { flex: none; }
+
+  /* 菜单向行内展开，最后一行也不依赖滚动区底部留白。 */
+  & .account-more { position: relative; }
+  & .account-more summary { list-style: none; cursor: pointer; }
+  & summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+  & .account-more[open] summary { background: var(--surface-3); color: var(--text); }
+  & .account-more button {
+    position: absolute;
+    z-index: 2;
+    top: 50%;
+    right: calc(100% + 5px);
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 10px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    background: var(--surface-elevated);
+    color: var(--danger);
+    box-shadow: var(--shadow-float);
+    white-space: nowrap;
+    font-size: 13px;
+  }
+  & .account-more button:hover { background: var(--danger-soft); }
+
+  & .workspace-assets { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; overflow: hidden; }
+  & .workspace-assets > .btn { margin: 18px var(--account-pad) 0 0; }
+  & .workspace-assets summary {
+    grid-template-columns: 26px minmax(0, 1fr) 17% 21% 18px;
+    gap: var(--account-gap);
+    padding: 10px var(--account-pad);
+    min-height: 66px;
+  }
+  & .workspace-assets summary small svg { flex: none; }
+  & :is(.workspace-detail, .account-trend) { padding-left: calc(var(--account-pad) + var(--account-gap) + 26px); }
+  & .workspace-detail > div:last-child { display: flex; flex-wrap: wrap; gap: 6px; }
+  & .workspace-detail .btn + .btn { margin-left: 0; }
+
+  @media (max-width: 820px), (max-height: 640px) {
+    --account-pad: 12px;
+    --account-gap: 8px;
+    & .account-toolbar { gap: 8px; }
+    & .password-mask { display: none; }
+    & .account-issues { gap: 6px; }
+    & .workspace-assets summary { grid-template-columns: 26px minmax(0, 1fr) 16% 19% 15px; }
+  }
+}
+
+.account-add-dialog {
+  &.modal-card-sm { width: min(540px, 100%); }
+  & .account-add-types { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  & .account-add-choice { grid-template-columns: 30px minmax(0, 1fr); gap: 8px; padding: 10px; }
+  & .account-add-icon { width: 30px; height: 30px; }
+  & .account-add-group-label { display: flex; align-items: baseline; gap: 9px; font-weight: 400; }
+  & .account-add-group-label strong { font-size: 14px; color: var(--text); }
+  & .account-add-platforms small { padding-left: 33px; }
+  & .account-add-form .account-add-hint { margin-top: 6px; }
+  @media (max-height: 640px) {
+    & .account-add-choices { gap: 8px; }
+    & .account-add-platforms button { padding-block: 6px; }
+  }
+}

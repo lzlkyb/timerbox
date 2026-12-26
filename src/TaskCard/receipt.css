@@ -1,0 +1,22 @@
+.task-receipt-body { line-height: 1.55; overflow-wrap: anywhere; }
+.task-receipt-body .receipt-time { font-size: var(--fs-xs); margin-top: 2px; }
+.task-receipt-body .receipt-reason {
+  margin-block: 9px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  color: var(--text);
+  background: var(--danger-soft);
+}
+.task-receipt-body .receipt-reason strong {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--danger);
+  font-size: var(--fs-xs);
+}
+.task-receipt-body .receipt-reason p { margin: 3px 0 0; }
+.task-receipt-body .receipt-advice { margin-block: 10px; color: var(--text-2); }
+.task-receipt-body .receipt-advice b { margin-right: 8px; color: var(--accent-ink); }
+.task-receipt-body .receipt-notice { color: var(--warn); }
+.task-receipt-body .receipt-previous { border-top: 1px solid var(--border); margin-top: 10px; }
+.task-receipt-body .receipt-previous summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-sm); padding: 8px 0; }

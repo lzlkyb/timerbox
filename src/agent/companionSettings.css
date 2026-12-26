@@ -1,24 +1,10 @@
-.ai-panel .setting-row.companion-options { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; container-type: inline-size; justify-items: stretch; }
-.companion-options > div { justify-self: stretch; width: 100%; box-sizing: border-box; }
 .companion-head,.motion-preview header { display: flex; align-items: center; gap: 12px; }
 .companion-head img { border-radius: 50%; }
 .companion-head .btn,.motion-preview header button { margin-left: auto; flex: none; }
-.companion-modes,.companion-prefs { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
-.companion-modes { background: var(--surface-3); padding: 4px; border-radius: 10px; gap: 4px; }
+.companion-modes { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); background: var(--surface-3); padding: 4px; border-radius: 10px; gap: 4px; }
 .companion-modes button,.motion-list button { border-radius: 7px; border: 1px solid transparent; background: transparent; min-height: 32px; color: var(--text-2); font: inherit; font-weight: 600; font-size: 13px; cursor: pointer; }
 .companion-modes button:hover,.motion-list button:hover { background: var(--surface-1); }
 .companion-modes button[aria-pressed=true],.motion-list button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent-line); }
-.ai-panel .companion-prefs label { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; margin: 0; padding-inline: 3px; }
-.ai-panel .companion-prefs select { min-width: 0; width: auto; padding-block: 5px; }
-.companion-prefs label:has(:disabled) { opacity: .58; }
-.companion-prefs { gap: 24px; }
-.companion-prefs button { justify-self: end; }
-@container (width < 730px) {
-  .companion-head img { display: none; }
-  .companion-prefs { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px 28px; }
-  .companion-prefs label:first-child { grid-column: 1 / -1; }
-}
-@container (width < 475px) { .companion-prefs { grid-template-columns: minmax(0,1fr); } }
 .motion-preview { width: min(720px,94vw); max-height: 92vh; border: 1px solid var(--line); color: var(--text); background: var(--surface-1); padding: 0; border-radius: 18px; box-shadow: var(--shadow-panel); }
 .motion-preview::backdrop { background: rgb(25 18 12 / .36); backdrop-filter: blur(5px); }
 .motion-preview > div { padding: 20px; }

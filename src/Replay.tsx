@@ -1,8 +1,10 @@
+import { usePageScene } from "./agent/pageCompanion";
 import { useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from "react";
 import { CalendarClock, ChevronLeft, ChevronRight, History, Pause, Play } from "lucide-react";
 import type { RunRecord } from "./api";
 import SiteLogo from "./brand/SiteLogo";
 import { siteBrand } from "./brand/sites";
+import { runState } from "./activity";
 import { checkinDetail } from "./checkin";
 import { runVerdict } from "./执行明细";
 import { whileVisible } from "./panelActivity";
@@ -51,6 +53,7 @@ function Gain({ text }: { text: string }) {
 }
 
 export default function Replay(props: Props) {
+  usePageScene(props.active && !props.events.length, "plan", "replay");
   if (!props.events.length) return <div className="replay-empty">
     <History size={24} /><b>还没有执行记录</b>
     <span>本地任务完成或云端记录同步后，就能在这里回放。</span>
@@ -89,6 +92,8 @@ function Playback({ events: recent, receipts, taskFor, active, back, onLocate, o
     select(events[to].id);
   }
   const { failed, pending, summary, status } = runVerdict(run);
+  const confirmed = runState(run) === "done";
+  usePageScene(active, "plan", failed ? "replayFailed" : pending ? "replayPending" : confirmed ? "replayOK" : "replay", run.id);
   const parts = summary.split(" · ");
   const gain = failed || pending ? undefined : parts.find(part => /^(获得 |本次净增 )/.test(part));
   const detail = failed || pending

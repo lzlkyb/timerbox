@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import {
   ChevronRight,
-  ArrowUpRight,
   Cloud,
   Leaf,
   Crown,
@@ -116,7 +115,6 @@ interface OverviewProps {
   plans: MembershipPlan[];
   expired: boolean;
   select: (tier: string) => void;
-  onOrders: () => void;
   onLogs?: () => void;
   children: ReactNode;
   details: ReactNode;
@@ -127,7 +125,6 @@ export function MembershipOverview({
   plans,
   expired,
   select,
-  onOrders,
   onLogs,
   children,
   details,
@@ -234,11 +231,8 @@ export function MembershipOverview({
                     : "续费会员"}
             <ChevronRight />
           </button>
-          {!legacy && (
-            <button className="ma-soft" onClick={() => (free || !next || full ? onOrders() : select(next.tier))}>
-              {free || !next || full ? "订单记录" : "升级套餐"}
-              <ArrowUpRight />
-            </button>
+          {!legacy && !free && next && !full && (
+            <button className="ma-soft" onClick={() => select(next.tier)}>升级套餐<ChevronRight /></button>
           )}
         </div>
       </div>

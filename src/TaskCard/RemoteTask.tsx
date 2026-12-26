@@ -1,8 +1,8 @@
-import { Cloud, Ellipsis, Play } from "lucide-react";
+import { Cloud, Info, Play } from "lucide-react";
 import { useState } from "react";
 import { cloudProgress, displayTime, nextCloudTime, type CloudSnapshot, type CloudTask } from "../planState";
 import PlanDrawer from "./PlanDrawer";
-import Receipt, { type ReceiptControl } from "./任务回执";
+import Receipt, { CloudResult, type ReceiptControl } from "./任务回执";
 
 export default function RemoteTask({ task, snapshot, onRun, receipt }: {
   receipt: ReceiptControl;
@@ -42,15 +42,13 @@ export default function RemoteTask({ task, snapshot, onRun, receipt }: {
       <div className="task-actions">
         {info.uncertain ? <button className="btn btn-ghost btn-sm" onClick={() => setOpen(true)}>查看结果</button> :
           <button className="btn btn-ghost btn-sm" onClick={run} disabled={blocked}><Play size={14} />{sending ? "提交中" : "执行"}</button>}
-        <button className="icon-btn" aria-label="查看云端任务详情" onClick={() => setOpen(true)}><Ellipsis size={17} aria-hidden="true" /></button>
+        <button className="icon-btn" aria-label="查看云端任务详情" aria-haspopup="dialog" onClick={() => setOpen(true)}><Info size={17} aria-hidden="true" /></button>
       </div>
     </div>
     {receipt.selected && !open && <Receipt control={receipt} title={task.name} onDetails={() => setOpen(true)}
-      subtitle={[device, "云端执行", task.enabled ? nextCloudTime(task.next_run_at) : "已暂停"].join(" · ")}>
-      <div className="drawer-result">
-        <strong className={info.attention ? "warn" : ""}>{info.label || "待同步结果"}</strong>
-        <p>{displayTime(info.at)} {info.retry}</p>
-        <p>{info.detail || "尚未收到详细回执"}</p>
+      subtitle={device + " · 云端执行"}>
+      <div className="drawer-result task-receipt-body">
+        <CloudResult info={info} zepp={task.kind === "zepp-step"} />
       </div>
     </Receipt>}
     {open && <PlanDrawer title="云端任务详情" close={() => setOpen(false)}>

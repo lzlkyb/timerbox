@@ -4,6 +4,7 @@ import { busySurface, dispatch, getPet, quietMotion } from "./petStore";
 import { recentlyDragged } from "./petSpots";
 import { loadLocalPreferences } from "./localPreferences";
 import type { PetCue } from "./petClipLogic";
+import type { PetPlace } from "./petSpace";
 
 type Rect = Pick<DOMRect, "top" | "bottom" | "left" | "right">;
 
@@ -41,6 +42,12 @@ export function walkDistance(space: ReturnType<typeof walkSpace>, offset: number
   return (space.left >= space.right ? -1 : 1) * Math.round(80 + random * (max - 80));
 }
 
+export function approachDistance(space: ReturnType<typeof walkSpace>, towardRight: boolean) {
+  if (!space) return 0;
+  const step = Math.min(24, Math.floor(towardRight ? space.right : space.left));
+  return step < 12 ? 0 : towardRight ? step : -step;
+}
+
 function measure(stage: HTMLElement, zone: HTMLElement) {
   const body = stage.querySelector(".pet-character")!.getBoundingClientRect();
   if (!body.width) return null;
@@ -70,7 +77,8 @@ function measure(stage: HTMLElement, zone: HTMLElement) {
 }
 
 /** 只平移当前舞台。保存位置始终属于手动拖动，自动往返不写进位置记忆。 */
-export function usePetRoam(ref: RefObject<HTMLButtonElement | null>, view: string, cue: PetCue | null, paused: boolean, dragging: boolean, resting: boolean) {
+export function usePetRoam(ref: RefObject<HTMLButtonElement | null>, view: string, cue: PetCue | null, paused: boolean, dragging: boolean, resting: boolean,
+  place?: PetPlace | null, approach = false) {
   const walking = cue === "walk";
   const [stride, setStride] = useState<Stride | null>(null);
   const offset = useRef(0);
@@ -84,6 +92,8 @@ export function usePetRoam(ref: RefObject<HTMLButtonElement | null>, view: strin
       returnAt.current = 0;
       stage.style.transform = "";
     };
+    // 悬浮页已经监听布局，换空位时先撤掉旧通道的偏移。
+    if (place !== undefined) return reset;
     const check = () => {
       if (offset.current && !walkDistance(measure(stage, zone), offset.current, 0)) {
         reset();
@@ -106,14 +116,17 @@ export function usePetRoam(ref: RefObject<HTMLButtonElement | null>, view: strin
       window.removeEventListener("resize", check);
       reset();
     };
-  }, [ref, view, dragging, paused]);
+  }, [ref, view, dragging, paused, place]);
 
   useLayoutEffect(() => {
     const stage = ref.current;
     const zone = stage?.closest<HTMLElement>(".schedule-pet-anchor, .pet-dock");
     if (!stage || !zone || paused || dragging) return;
+    // 空白与舞台都用静止时的坐标，不能把动画中的偏移再次算入可行距离。
+    const available = () => place === undefined ? measure(stage, zone) : place &&
+      { left: place.left + offset.current, right: place.right - offset.current };
     if (cue === "roll") {
-      const space = measure(stage, zone);
+      const space = available();
       if (!space || Math.max(space.left, space.right) < 80) dispatch({ type: "interrupt", now: Date.now() });
       return;
     }
@@ -123,7 +136,7 @@ export function usePetRoam(ref: RefObject<HTMLButtonElement | null>, view: strin
         recentlyDragged(view) || quietMotion(Date.now(), prefs) || busySurface() || stage.matches(":hover, :focus-visible") ||
         !!stage.querySelector('[data-still="true"]');
     };
-    if (!walking) {
+    if (!walking && !approach) {
       if (!resting || !offset.current) return;
       // 玩耍或短暂注视不会重新抽取整段停留时间。用户刚操作过则继续等。
       const sleepAt = getPet().quietSince + loadLocalPreferences().sleepMinutes * 60000;
@@ -149,11 +162,13 @@ export function usePetRoam(ref: RefObject<HTMLButtonElement | null>, view: strin
     };
     returnAt.current = 0;
     const start = offset.current;
-    const distance = blocked() ? 0 : walkDistance(measure(stage, zone), start, Math.random());
+    const space = blocked() ? null : available();
+    const distance = walking ? walkDistance(space, start, Math.random()) :
+      start ? 0 : approachDistance(space, place?.towardRight ?? false);
     if (!distance) { stop(); return; }
     const plan = planStride(start, distance, loadLocalPreferences().companionMode === "lively");
     const speed = plan.stride === "jog" ? 82 : 35 + Math.random() * 20;
-    const duration = Math.max(start ? 350 : 2000, Math.abs(distance) * 1000 / speed);
+    const duration = walking ? Math.max(start ? 350 : 2000, Math.abs(distance) * 1000 / speed) : 480;
     const now = performance.now();
     const begin = now + (plan.turn ? PET_VIDEO_SECONDS * 1000 : 0);
     setStride(plan.turn ? "turn" : plan.stride);
@@ -162,9 +177,9 @@ export function usePetRoam(ref: RefObject<HTMLButtonElement | null>, view: strin
     let frame: number;
     const move = (time: number) => {
       if (time >= nextCheck) {
-        const space = measure(stage, zone);
+        const space = available();
         const remaining = start + distance - offset.current;
-        if (blocked() || !space || (remaining > 0 ? space.right : space.left) + .5 < Math.abs(remaining)) { stop(); return; }
+        if (blocked() || !space || (remaining > 0 ? space.right : space.left) + .5 < Math.abs(remaining)) { setStride(null); stop(); return; }
         nextCheck = time + 150;
       }
       if (time < begin) { frame = requestAnimationFrame(move); return; }
@@ -173,10 +188,11 @@ export function usePetRoam(ref: RefObject<HTMLButtonElement | null>, view: strin
       offset.current = start + distance * progress;
       stage.style.transform = offset.current ? "translateX(" + offset.current + "px)" : "";
       if (progress < 1) frame = requestAnimationFrame(move);
+      else if (!walking) setStride(null);
       else if (getPet().flash?.clip === "walk") dispatch({ type: "tick", arrived: start ? "home" : "away", now: Date.now() });
     };
     frame = requestAnimationFrame(move);
     return () => { cancelAnimationFrame(frame); setStride(null); };
-  }, [ref, view, cue, walking, paused, dragging, resting]);
-  return walking ? stride : null;
+  }, [ref, view, cue, walking, paused, dragging, resting, place, approach]);
+  return walking || approach ? stride : null;
 }

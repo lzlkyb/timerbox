@@ -1,0 +1,21 @@
+#view-plan .timeline-toggle { width: 28px; height: 30px; margin-left: -6px; }
+#view-plan > h1.workspace-title { font-size: 20px; margin: 0 0 14px; }
+#view-plan .schedule-pet-anchor[data-first-use=true] > .pet-stage.is-anchored {
+  top: 18px; right: 4%; z-index: 2;
+  --pet-size: min(var(--figure), 44cqw - 110px);
+}
+#view-plan .schedule-pet-anchor[data-first-use=true] ~ .list-section .task-list > .empty { min-height: 255px; }
+#view-plan .schedule-pet-anchor[data-compact=true]:not([data-first-use=true]) {
+  --figure: clamp(48px, 60px * var(--pet-scale, 1), 72px);
+  & .day-plot, & .is-anchored :is(.pet-speech,.yue-hint) { display: none; }
+  & .valley-actions { align-self: center; margin: 0; }
+  & .schedule-board { min-height: 0; grid-template-rows: auto; align-items: center; padding: 8px 15px; }
+  & .next-execution { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: calc(var(--figure) - 14px); }
+  & .next-execution strong { font-size: 19px; letter-spacing: 0; }
+  & .next-info { margin-right: var(--figure); min-width: 0; }
+  & .next-info b { font-size: 14px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  & .next-info span { display: none; }
+  & .pet-stage.is-anchored { --pet-size: var(--figure); top: 2px; right: calc(var(--agenda) + 22px); }
+}
+#view-plan .task-filter button[data-filter=attention]::after { display: inline; }
+#view-plan .task-filter button[data-filter=attention]:not([data-count="0"])::after { color: var(--warn); font-weight: 650; }

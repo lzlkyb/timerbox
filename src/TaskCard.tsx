@@ -19,11 +19,11 @@ import {
   KeyRound,
   Monitor,
   Play,
-  Trash2,
 } from "lucide-react";
 import StepTarget from "./TaskEditor/StepTarget";
 import Times from "./TaskEditor/Times";
 import Preview, { useSchedule } from "./TaskEditor/Preview";
+import { taskSaved } from "./TaskEditor/EditorYue";
 import { Logo, siteOf } from "./TaskEditor/Catalog";
 import RandomDelay from "./RandomDelay";
 import "./TaskEditor/editor.css";
@@ -49,7 +49,6 @@ import {
   type TaskStatus,
 } from "./api";
 import {
-  checkinDetail,
   checkinTone,
   cloudBlockReason,
   checkinAuth,
@@ -61,14 +60,13 @@ import {
 } from "./checkin";
 
 import BaseDialog from "./BaseDialog";
-import Receipt, { type ReceiptControl } from "./TaskCard/任务回执";
+import Receipt, { CloudResult, LocalResult, type ReceiptControl } from "./TaskCard/任务回执";
+import TaskMenu, { DeleteTaskButton } from "./TaskCard/TaskMenu";
 import { displayTime, nextCloudTime, taskResult, type CloudSnapshot } from "./planState";
 import { parseTimes } from "./timeEditor";
 import WeekdayPicker, { weekdayText as formatWeekdays } from "./WeekdayPicker";
 import { stepSettingsOf, stepModeLabel } from "./zeppPlan";
 import { stepErrors } from "./zeppPresets";
-import { StepCompact } from "./TaskCard/StepPreview";
-import { balanceText, stepText, uncertainStep, zeppDeviceStatus } from "./执行明细";
 import { useTwoStep } from "./useTwoStep";
 import SiteLogo from "./brand/SiteLogo";
 import { siteBrand } from "./brand/sites";
@@ -171,7 +169,7 @@ export default function TaskCard({
   const [open, showDrawer] = useState(false);
   const [draft, setDraft] = useState<TaskConfig>(() => structuredClone(task));
   const [saving, setSaving] = useState(false);
-  const [restoring, setRestoring] = useState(false);
+  const [toggling, setToggling] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
@@ -265,19 +263,11 @@ export default function TaskCard({
   async function saveDraft(closeAfterSave = false) {
     if (saving || !dirty || blocked) return;
     setConfirmLeave(false);
-    const parsedTimes = timeDraft === null ? { times: draft.schedule.times, error: null } : parseTimes(timeDraft);
-    if (!draft.name.trim()) { setSaveError("请填写任务名称"); return; }
-    if (parsedTimes.error) { setSaveError("请检查执行时间格式"); return; }
-    if (!parsedTimes.times.length) { setSaveError("请至少设置一个执行时间"); return; }
-    if (!draft.schedule.weekdays.length) { setSaveError("请至少选择一天"); return; }
-    if (draft.kind === "zepp-step") {
-      const errors = stepErrors(stepSettingsOf(draft as unknown as Record<string, unknown>));
-      if (errors.length) { setSaveError(errors[0]); return; }
-    }
+    if (draftError) { setSaveError(draftError); return; }
     setSaving(true);
     setSaveError(null);
     try {
-      const savedDraft = { ...draft, name: draft.name.trim(), schedule: { ...draft.schedule, times: parsedTimes.times } };
+      const savedDraft = { ...draft, name: draft.name.trim(), schedule: { ...schedule } };
       const ok = await onCommit(savedDraft);
       if (!ok) { setSaveError("保存失败，修改仍然保留，请重试。"); return; }
       setDraft(savedDraft);
@@ -289,17 +279,21 @@ export default function TaskCard({
       if (closeAfterSave) setOpen(false);
     } catch {
       setSaveError("保存失败，修改仍然保留，请重试。");
+      return;
     } finally {
       setSaving(false);
     }
+    taskSaved();
   }
-  async function restoreTask() {
-    if (restoring) return;
-    setRestoring(true);
+  async function toggleTask() {
+    if (blocked || saving || sending) return;
+    setToggling(true);
     try {
-      await onCommit({ ...task, enabled: true });
+      await onCommit({ ...task, enabled: !task.enabled });
+    } catch {
+      onNotify("更新任务状态失败，请重试", "error");
     } finally {
-      setRestoring(false);
+      setToggling(false);
     }
   }
   function discardDraft() {
@@ -467,14 +461,14 @@ export default function TaskCard({
   const weekdayText = formatWeekdays(task.schedule.weekdays);
   const jitterText = task.schedule.jitter_mins > 0 ? `随机延迟 0–${task.schedule.jitter_mins} 分钟` : "准点";
   const timeText = task.schedule.times.join(" / ");
-  const { previousAccount, accountChanged, info, useCloudResult, summary, attention, uncertain: pendingResult,
+  const { accountChanged, info, useCloudResult, summary, attention, uncertain: pendingResult,
     acknowledged = false } =
     resultState ?? taskResult(task, record, snapshot, task.kind === "daily-checkin" ? task.name :
       task.kind === "zepp-step" ? zeppResult : bound?.account_label, day);
   const isRunning = running && runningTaskId === task.id;
 
   const cloudPending = task.cloud && (info.busy || sending);
-  const blocked = switching || handingOff || isRunning || cloudPending;
+  const blocked = switching || handingOff || isRunning || cloudPending || toggling;
   const inFlight = blocked || sending;
   const receiptId = useCloudResult ? snapshot?.run?.id : record?.id;
   const previousReceipt = useRef(receiptId);
@@ -516,116 +510,44 @@ export default function TaskCard({
     : steps != null ? steps.toLocaleString("zh-CN") + " 步" : notice || headline;
   const account = bound?.account_label || target?.label || (task.kind === "zepp-step" ? zeppLabel : "") || siteLabel || (claiming ? "自动领取" : auditing ? "只核验到账" : KIND_LABEL[task.kind]);
 
-  // 刷步设备状态：首次成功后显示绑定的设备，没绑上时明确提示
-  const deviceStatus = task.kind === "zepp-step"
-    ? zeppDeviceStatus(useCloudResult ? undefined : record, useCloudResult ? info.detail : undefined)
-    : { state: "unknown" as const };
-  const deviceLine = task.kind === "zepp-step" && deviceStatus.state !== "unknown" ? (
-    deviceStatus.state === "bound" ? (
-      <p className="zepp-device-line">
-        <span>设备：{deviceStatus.device || "测试设备"}</span>
-        <span className="zepp-badge">已绑定</span>
-        {deviceStatus.autoBound && <span>本次自动绑定</span>}
-      </p>
-    ) : (
-      <p className="zepp-device-line unbound">
-        <span>设备：未绑定</span>
-        <span>微信运动不会同步，请检查自动绑定设置或重新执行</span>
-      </p>
-    )
-  ) : null;
-  const zeppAftercare = task.kind === "zepp-step" && (record || useCloudResult) ? (
-    <p className="zepp-aftercare">
-      步数写入成功但微信运动还没收到？请确认 Zepp Life App「我的 → 第三方接入」里已开启微信。
-    </p>
-  ) : null;
-
-  const result = (open || receipt?.selected) && (
-    <div className="drawer-result">
-      <strong className={tone}>{notice || (record && record.results.length > 1 ? summary : headline)}</strong>
-      {acknowledged && <p className="receipt-time">已核对 · 这一天的结果你已确认，不再计入待处理</p>}
-      {task.kind === "zepp-step" && task.enabled && timeText && (
-        <StepCompact
-          settings={stepSettingsOf(task as unknown as Record<string, unknown>)}
-          schedule={task.schedule}
-          taskId={task.id}
-          current={latestCurrent(record)}
-        />
-      )}
-      {notice && <p>{pending ? progress : handingOff ? "等待交接回执，确认前本机暂停执行" : summary}</p>}
-      {uncertain && <p className="hint">后台会自动核对站点状态，确认已签到后会自动更新，无需手动操作。</p>}
-      {useCloudResult && (
-        <p>
-          {resultTime} {info.retry} {info.detail}
-        </p>
-      )}
-      {record && (
-        <>
-          <p className="receipt-time">
-            {useCloudResult ? "上一条日志 · " : accountChanged ? "历史账号 · " : ""}
-            {record.time} · {record.trigger} {previousAccount !== task.name && previousAccount}
-          </p>
-          {record.checkin ? (
-            <>
-              <div className="receipt-readings">
-                {balanceText(record.checkin, true)
-                  .split(" · ")
-                  .filter(Boolean)
-                  .map((text, i) => (
-                    <span key={i}>{text}</span>
-                  ))}
-              </div>
-              <p>{checkinDetail(record.checkin.outcome)}</p>
-            </>
-          ) : (
-            record.results.map((r, i) => (
-              <div key={i} className="receipt-account">
-                {record.results.length > 1 && <b>{r.user}</b>}
-                {!uncertainStep(r) && (
-                  <div className="receipt-readings">
-                    {stepText(r, true)
-                      .split(" · ")
-                      .filter(Boolean)
-                      .map((text, n) => (
-                        <span key={n}>{text}</span>
-                      ))}
-                  </div>
-                )}
-                <p>{r.message}</p>
-              </div>
-            ))
-          )}
-          {deviceLine}
-          {zeppAftercare}
-          {onViewLog && (
-            <button
-              className="btn btn-ghost btn-sm"
-              onClick={() => {
-                if (open && dirty) {
-                  setSaveError("请先保存修改，再查看日志");
-                  return;
-                }
-                if (open) setOpen(false);
-                onViewLog(record.id);
-              }}
-            >
-              查看执行日志
-            </button>
-          )}
-        </>
-      )}
-      {!record && useCloudResult && (
-        <>
-          {deviceLine}
-          {zeppAftercare}
-        </>
-      )}
+  const showResult = open || receipt?.selected;
+  const zepp = task.kind === "zepp-step";
+  const localResult = showResult && record && <>
+    <LocalResult record={record} zepp={zepp} historical={accountChanged} acknowledged={acknowledged}
+      previous={useCloudResult} uncertain={uncertain} retrying={!!status?.has_retry} />
+    {onViewLog && <button className="btn btn-ghost btn-sm" onClick={() => {
+      if (open && dirty) {
+        setSaveError("请先保存修改，再查看日志");
+        return;
+      }
+      if (open) setOpen(false);
+      onViewLog(record.id);
+    }}>查看执行日志</button>}
+  </>;
+  const result = showResult && (
+    <div className="drawer-result task-receipt-body">
+      {useCloudResult ? <>
+        <CloudResult info={info} zepp={zepp} historical={summary === "历史账号记录"} />
+        {localResult && <details className="receipt-previous">
+          <summary>上一条日志</summary>
+          {localResult}
+        </details>}
+      </> : localResult || <strong>{headline}</strong>}
+      {notice && notice !== headline && <p className="receipt-notice">
+        {handingOff ? "等待交接回执，确认前本机暂停执行" : pending && !needsAuth ? progress : notice}
+      </p>}
     </div>
   );
 
-  const schedule = timeDraft === null ? draft.schedule : { ...draft.schedule, times: parseTimes(timeDraft).times };
+  const parsedTimes = timeDraft === null ? null : parseTimes(timeDraft);
+  const schedule = parsedTimes ? { ...draft.schedule, times: parsedTimes.times } : draft.schedule;
   const timezone = snapshot?.task?.timezone || (task.kind === "daily-checkin" ? "Asia/Shanghai" : undefined);
   const settings = open && draft.kind === "zepp-step" ? stepSettingsOf({ ...draft }) : undefined;
+  const draftError = !draft.name.trim() ? "请填写任务名称"
+    : parsedTimes?.error ? "请检查执行时间格式"
+    : !schedule.times.length ? "请至少设置一个执行时间"
+    : !schedule.weekdays.length ? "请至少选择一天"
+    : settings && stepErrors(settings)[0];
   const changes: [string, string][] = [];
   if (open && dirty) {
     function diff(label: string, from: string, to: string) {
@@ -648,7 +570,7 @@ export default function TaskCard({
         <div className="task-identity">
           {brand ? <SiteLogo brand={brand} /> : <span className={"task-tile tile-" + task.kind} aria-hidden="true"><Tile size={19} /></span>}
           <div className="task-main">
-            <button className="task-name" onClick={() => setOpen(true)}>{task.name || KIND_LABEL[task.kind]}</button>
+            <button className="task-name expand-task" aria-haspopup="dialog" onClick={() => setOpen(true)}>{task.name || KIND_LABEL[task.kind]}</button>
             <div className="task-tags">
               {hideCloud ? <span>本地</span> : <div className="task-location">
                 <button type="button" aria-pressed={cloudOn} disabled={locked || blocked || !cloudOffered}
@@ -673,8 +595,9 @@ export default function TaskCard({
         <div className="task-actions">
           {handingOff || cloudPending || (uncertain && !auditing && !siteAudit) ? (
             <button className="btn btn-ghost btn-sm" onClick={() => setOpen(true)}>{uncertain ? "查看结果" : "查看进度"}</button>
-          ) : !task.enabled && !needsAuth ? (            <button className="btn btn-ghost btn-sm" disabled={blocked || restoring} onClick={() => { void restoreTask(); }}>
-              {restoring ? "恢复中…" : "恢复"}
+          ) : !task.enabled && !needsAuth ? (
+            <button className="btn btn-ghost btn-sm" disabled={blocked} onClick={() => { void toggleTask(); }}>
+              {toggling ? "恢复中…" : "恢复"}
             </button>
           ) : manual ? (
             <button type="button" className="btn btn-ghost btn-sm" disabled={!target || !task.enabled || task.cloud}
@@ -707,7 +630,7 @@ export default function TaskCard({
             <button
               className="btn btn-ghost btn-sm"
               onClick={run}
-              disabled={handingOff || sending || running || previewing || !canRun || switching || (task.cloud && waiting)}
+              disabled={inFlight || running || previewing || !canRun || (task.cloud && waiting)}
               title={
                 isRunning
                   ? "正在执行这个任务"
@@ -724,10 +647,9 @@ export default function TaskCard({
               {isRunning || sending ? "执行中…" : "执行"}
             </button>
           )}
-          <button className="icon-btn expand-task" title="任务详情与设置" aria-label={"查看详情与设置 " + task.name}
-            aria-haspopup="dialog" aria-expanded={open} onClick={() => { setOpen(true); setMenu(true); }}>
-            <Ellipsis size={18} aria-hidden="true" />
-          </button>
+          <TaskMenu name={task.name || KIND_LABEL[task.kind]} enabled={task.enabled} blocked={inFlight || saving}
+            removeArmed={removeArmed} onRemove={onRemove} onEdit={() => setOpen(true)}
+            onToggle={() => void toggleTask()} onCopy={onCopy && (() => onCopy(task))} />
         </div>
       </div>
       {switching && <p className="hint location-feedback" role="status"><span className="spinner" />
@@ -737,7 +659,7 @@ export default function TaskCard({
       </p>}
       {!open && !handingOff && cloudError && <p className="hint location-feedback task-cloud-error" role="alert">{cloudError}</p>}
       {receipt?.selected && !open && <Receipt control={receipt} title={task.name || KIND_LABEL[task.kind]}
-        subtitle={[account, cloudOn ? "云端执行" : "本地执行", next].join(" · ")} onDetails={() => setOpen(true)}>
+        subtitle={[account, cloudOn ? "云端执行" : "本地执行"].join(" · ")} onDetails={() => setOpen(true)}>
         {result}
       </Receipt>}
       {open && !locationAction && (
@@ -848,15 +770,7 @@ export default function TaskCard({
                             复制任务
                           </button>
                         )}
-                        <button
-                          className="ed-danger"
-                          disabled={blocked || saving}
-                          title={removeArmed ? "确认删除任务" : "删除任务"}
-                          onClick={onRemove}
-                        >
-                          <Trash2 />
-                          {removeArmed ? "确认删除" : "删除任务"}
-                        </button>
+                        <DeleteTaskButton blocked={blocked || saving} removeArmed={removeArmed} onRemove={onRemove} />
                       </div>
                     )}
                   </div>
@@ -1130,6 +1044,8 @@ export default function TaskCard({
               </div>
               {!quick && (
                 <Preview
+                  phase={saving || inFlight ? "executing" : confirmLeave || locationAction ? "waitConfirm"
+                    : draftError || saveError || cloudError ? "thinking" : dirty ? "waitConfirm" : "listening"}
                   kind={draft.kind}
                   enabled={draft.enabled}
                   siteId={siteOf(draft)}

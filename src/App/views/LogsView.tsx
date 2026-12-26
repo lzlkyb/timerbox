@@ -1,6 +1,8 @@
+import { usePageScene } from "../../agent/pageCompanion";
 import "./secondary.css";
+import "./logs.css";
 import { memo, useRef, useLayoutEffect, useMemo, useState } from "react";
-import { Check, ChevronDown, CircleAlert, Download, History, Minus, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { CalendarClock, Check, ChevronDown, CircleAlert, Download, History, Minus, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { cloudLabel } from "../../planState";
 import type { AppCloudDashboard, LastRun, RunRecord, TaskConfig } from "../../api";
 import { exportRuns, type RunExportFormat } from "../../runExport";
@@ -15,7 +17,7 @@ import { localDay } from "./AccountAssets";
 export interface LogTarget {
   /** 从回放打开全部日志时清除旧筛选，但不展开某条明细。 */
   id: string | null;
-  cloudRun?: AppCloudDashboard["runs"][number];
+  cloudRun?: AppCloudDashboard["runs"][number] & { taskName: string; deviceName: string };
 }
 
 interface Props {
@@ -44,8 +46,9 @@ function describe(record: RunRecord, accountKey?: string) {
   const identity = checkinAccount(record);
   const rows = record.checkin ? [{ user: record.checkin.account, device: "", key: accountKey ?? identity!.key, label: identity!.label }]
     : record.results.map(row => ({ ...row, key: row.user, label: "Zepp Life · " + row.user }));
-  const summary = record.checkin ? balanceText(record.checkin) || checkinDetail(record.checkin.outcome)
-    : rows.length === 1 ? stepText(record.results[0]) || record.results[0].message : totals;
+  const summary = record.checkin
+    ? (!failed && !pending && balanceText(record.checkin)) || checkinDetail(record.checkin.outcome)
+    : rows.length === 1 ? (!failed && !pending && stepText(record.results[0])) || record.results[0].message : totals;
   return { record, failed, pending, source, status, rows, summary };
 }
 
@@ -90,6 +93,9 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
   });
   const groups = filters.map(status => ({ status, records: matchesFor(status) }));
   const matches = groups.find(group => group.status === filter.status)!.records;
+  const problem = matches.find(item => item.failed) ?? matches.find(item => item.pending);
+  usePageScene(active, "logs", problem?.failed ? "failed" : problem ? "uncertain" : "logs", problem?.record.id,
+    problem?.failed ? "有异常记录，可展开查看" : problem ? "有结果待核实" : undefined);
   const fallback = focusRun?.cloudRun && !hasFilters && !items.some(item => item.record.id === focusRun.id) ? focusRun.cloudRun : null;
 
   // 从计划定位单条日志时，先让被旧筛选隐藏的记录重新挂载。
@@ -102,7 +108,7 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
       const target = document.getElementById("run-" + focusRun.id);
       if (target) {
         document.querySelectorAll<HTMLDetailsElement>(".log-item details[open]").forEach(el => { el.open = false; });
-        const details = target.querySelector("details");
+        const details = target.querySelector<HTMLDetailsElement>(".log-item details");
         if (details) details.open = true;
         target.focus({ preventScroll: true });
       }
@@ -157,10 +163,10 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
       <div className="page-head">
         <div className="secondary-line">
           <h1 className="workspace-title" id="logs-heading">执行日志</h1>
-          <button className="btn btn-ghost btn-sm" aria-expanded={showReport} onClick={() => setShowReport(!showReport)}>{showReport ? "收起足迹" : "我的足迹"}</button>
+          {logs.length > 0 && <button className="btn btn-ghost btn-sm" aria-expanded={showReport} onClick={() => setShowReport(!showReport)}>{showReport ? "收起足迹" : "我的足迹"}</button>}
           {exportNote && <small role="status" className="log-export-note">{exportNote}</small>}
         </div>
-        <details className="workspace-export" ref={menu}
+        {!clearDisabled && <details className="workspace-export" ref={menu}
           onToggle={e => { if (!e.currentTarget.open) cancelClear(); }}
           onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
           onKeyDown={e => {
@@ -199,19 +205,20 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
               <Trash2 size={16} aria-hidden="true" />{clearArmed ? "确认清空" : "清空日志"}
             </button>
           </div>
-        </details>
+        </details>}
       </div>
-      {active && showReport && <Footprints logs={logs} />}
+      {active && logs.length > 0 && showReport && <Footprints logs={logs} />}
       {fallback && <article id={"run-" + focusRun!.id} tabIndex={-1} className="panel workspace-issue">
-        <div><strong>云端回执 · {fallback.outcome_label || cloudLabel(fallback.outcome)}</strong>
-          <p>{new Date(fallback.created_at * 1000).toLocaleString()} · {fallback.account || fallback.task_local_id}</p>
-          <p>{fallback.detail}</p><small>本机暂无对应日志，此回执来自云端，不计入本机导出。</small>
+        <div><strong>{fallback.taskName} · 云端回执 · {fallback.outcome_label || cloudLabel(fallback.outcome)}</strong>
+          <p>{new Date(fallback.created_at * 1000).toLocaleString()} · {fallback.deviceName}{fallback.account && " · " + fallback.account}</p>
+          <p>{fallback.detail}</p>
+          <details><summary>来源详情</summary>任务编号 {fallback.task_local_id}</details><small>本机暂无对应日志，此回执来自云端，不计入本机导出。</small>
         </div>
       </article>}
-      <div className="workspace-logs-filter task-filter" role="group" aria-label="执行结果">
+      {(logs.length > 0 || hasFilters) && <div className="workspace-logs-filter task-filter" role="group" aria-label="执行结果">
         {groups.map(({ status, records }) => <button key={status} aria-pressed={filter.status === status}
           onClick={() => setFilter({ ...filter, status })}>{status} <small>{records.length}</small></button>)}
-      </div>
+      </div>}
       {clearArmed && <p className="secondary-alert" role="alert">将永久清空全部执行日志，包括筛选外的记录。</p>}
       {(logs.length > 0 || hasFilters) && <div className="log-filters">
         <div className="log-search-row">
@@ -290,19 +297,19 @@ function LogsView({ active, logs, last, onClear, onViewTask, tasks, focusRun }: 
               onFocus={event => {
                 if (event.target === event.currentTarget) event.currentTarget.querySelector("details")!.open = true;
               }}>
-              <header className="log-overview">
-                <div>
-                  <div className="secondary-line">
-                    <span className={"secondary-badge " + tone}><Icon size={14} aria-hidden="true" />{status}</span>
-                    <h2>{record.task_name || "刷步"}</h2>
-                  </div>
-                  <small>{record.time} · {source}{source !== record.trigger && " · " + record.trigger}{rows.length === 1 && record.task_name !== (accounts.get(rows[0].key) || rows[0].label) && " · " + (accounts.get(rows[0].key) || rows[0].label)}</small>
-                </div>
-                <div>{summary}</div>
-                {onViewTask && taskExists && <button className="btn btn-ghost btn-sm" onClick={() => onViewTask(record.task_id)}>回到计划</button>}
-              </header>
+              {onViewTask && taskExists && <button className={failed || pending ? "log-jump needs-action" : "log-jump"}
+                title="回到计划" aria-label={"回到计划 " + record.task_name} onClick={() => onViewTask(record.task_id)}>
+                {failed || pending ? "回到计划" : <CalendarClock size={16} aria-hidden="true" />}
+              </button>}
               <details>
-                <summary>{record.system_event ? "问题详情" : "执行明细"}{!checkin && !record.system_event && " · " + record.success + "/" + record.results.length + " 个账号成功"}</summary>
+                <summary className="log-overview" title={record.system_event ? "问题详情" : "执行明细"}>
+                  <span className={"secondary-badge " + tone}><Icon size={14} aria-hidden="true" />{status}</span>
+                  <strong>{record.task_name || "刷步"}</strong>
+                  <span className={"log-result " + (failed ? "is-error" : "")}>{summary}</span>
+                  <small>{record.time} · {source}{source !== record.trigger && " · " + record.trigger}{rows.length === 1 && record.task_name !== (accounts.get(rows[0].key) || rows[0].label) && " · " + (accounts.get(rows[0].key) || rows[0].label)}</small>
+                  <ChevronDown className="log-arrow" size={16} aria-hidden="true" />
+                </summary>
+                <div className="log-detail-title">{record.system_event ? "问题详情" : "执行明细"}{!checkin && !record.system_event && " · " + record.success + "/" + record.results.length + " 个账号成功"}</div>
                 {record.system_event ? (
                   <div className="log-row">
                     {record.system_event.level === "error" ? <CircleAlert size={15} className="is-error" aria-label="云端异常" /> : <Check size={15} className="ok" aria-label="连接恢复" />}

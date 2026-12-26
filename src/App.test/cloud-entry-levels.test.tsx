@@ -1,10 +1,11 @@
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
-import CloudCenterView from "../App/views/CloudCenterView";
 import type { CloudCtl } from "../App/useCloud";
 import {
   backend, button, click, cloudState, config, host, mount, press, root, setupAppTest, settle,
 } from "./harness";
+// 先加载 harness，让云端组件使用测试环境提供的 Tauri 调用。
+import CloudCenterView from "../App/views/CloudCenterView";
 
 setupAppTest();
 
@@ -12,12 +13,12 @@ describe("云端入口与查看层级", () => {
   it("设置页默认收起连接配置，并把日常入口指向云端中心", async () => {
     await mount();
     await click("设置");
-    await click("云端");
+    await click("云端连接");
     await settle();
 
     const advanced = host.querySelector<HTMLDetailsElement>("#view-settings details.cloud-panel");
     expect(advanced?.open).toBe(false);
-    expect(advanced?.querySelector("summary")?.textContent).toContain("高级配置");
+    expect(advanced?.querySelector("summary")?.textContent).toContain("服务器与配对");
 
     await press(button("打开云端中心"), "打开云端中心");
     expect(host.querySelector("#view-cloud")?.hasAttribute("hidden")).toBe(false);

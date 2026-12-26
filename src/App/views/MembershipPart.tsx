@@ -1,3 +1,4 @@
+import { dispatch as petEvent } from "../../agent/petStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BadgeCheck,
@@ -296,6 +297,7 @@ export default function MembershipPart({ inline, onOpenLogs, accountEmail, onCha
         // 幂等键撞上已支付订单（极少）：直接按到账处理
         await afterChange();
         setDialog(null);
+        petEvent({ type: "result", ok: true, now: Date.now() });
         notify("支付成功，会员权益已到账");
       }
     } catch (e) {
@@ -353,6 +355,7 @@ export default function MembershipPart({ inline, onOpenLogs, accountEmail, onCha
   async function orderPaid(order: BillingOrder) {
     setDialog(null);
     await afterChange();
+    petEvent({ type: "result", ok: true, now: Date.now() });
     show(`${order.tier_name}（${order.tier_subtitle}）已到账`);
     notify("支付成功，会员权益已到账");
     if (returnTaskName) {
@@ -482,7 +485,6 @@ export default function MembershipPart({ inline, onOpenLogs, accountEmail, onCha
               goTab("plans");
             }}
             onLogs={onOpenLogs}
-            onOrders={() => goTab("orders")}
             details={
               <details className="membership-details">
                 <summary>
@@ -656,7 +658,7 @@ export default function MembershipPart({ inline, onOpenLogs, accountEmail, onCha
             setDialog(null);
             show("兑换成功，会员权益已到账");
             void afterChange();
-            void preview;
+            if (!preview.already_redeemed) petEvent({ type: "result", ok: true, now: Date.now() });
             if (returnTaskName) onReturnTask?.();
           }}
         />

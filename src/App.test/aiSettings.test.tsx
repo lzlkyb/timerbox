@@ -6,6 +6,7 @@ import {
   aiDefaults, argsOf, backend, calls, click, cloudState, config, host, input, mount, press, settle, setupAppTest, withAiMode, type,
 } from "./harness";
 import { api } from "../api";
+import { loadSafeHistory, saveSafeHistoryEntry } from "../agent/localPreferences";
 
 setupAppTest();
 
@@ -53,7 +54,8 @@ async function openSettings(ai: Partial<AgentSettingsView> = {}, cloud: AgentClo
   backend.ai = withAiMode({ ...aiDefaults(), ...ai });
   await mount();
   await click("设置");
-  await click("盒仔玥玥");
+  await click("AI 与隐私");
+  await act(async () => host.querySelector<HTMLElement>(".ai-panel summary")!.click());
 }
 
 it("没有可用模型时说明原因，不催用户去配密钥；保存密钥后输入框清空、页面上找不到密钥。配置过不等于连得上，先说已配置", async () => {
@@ -61,7 +63,7 @@ it("没有可用模型时说明原因，不催用户去配密钥；保存密钥�
   expect(badgeText()).toBe("仅本地规则");
   expect(panelText()).toContain("还没连接云端账号，当前只用本地规则");
   expect(panelText()).toContain("连接云端账号后默认可用，不需要自己配置");
-  expect(panelText()).toContain("可选。连接云端账号后不填也能用模型。");
+  expect(panelText()).toContain("自备密钥优先。");
   expect(panelText()).toContain("Agnes AI");
   expect(panelText()).toContain("Windows 系统凭据");
   // 默认预设不显示地址输入
@@ -137,10 +139,10 @@ it("没有可用模型时不能测试模型", async () => {
 it("连接了云端账号、没填密钥：用的是官方 AI 服务，不用配置就能测试；关闭发送后退回本地规则", async () => {
   await openSettings({}, OFFICIAL);
   expect(badgeText()).toBe("官方 AI 服务 · 未测试");
-  expect(panelText()).toContain("正在使用官方 AI 服务：模型 agnes-3.0-flash，每天最多 300 次请求");
+  expect(panelText()).toContain("agnes-3.0-flash · 每天最多 300 次");
   expect(panelText()).toContain("经你的云端账号转发给模型服务");
   expect(panelText()).toContain("云端只在内存中转发，不保存对话内容");
-  expect(panelText()).toContain("可选。现在用的是官方服务；填了自己的密钥会优先使用它。");
+  expect(panelText()).toContain("自备密钥优先。");
   expect(panelText()).not.toContain("当前只用本地规则");
 
   expect(panelButton("测试模型")?.disabled).toBe(false);
@@ -158,24 +160,29 @@ it("连接了云端账号、没填密钥：用的是官方 AI 服务，不用配
   expect(argsOf("agent_update_settings")).toEqual({ patch: { allowSend: false } });
   expect(badgeText()).toBe("仅本地规则");
   expect(panelText()).toContain("已关闭「允许发送任务描述」");
-  expect(panelText()).not.toContain("正在使用官方 AI 服务");
+  expect(panelText()).not.toContain("官方 AI 服务");
   expect(panelButton("测试模型")?.disabled).toBe(true);
 });
 
 it("官方服务下填了自己的密钥就改用自己的，清除后回到官方服务；额度为 0 显示不限", async () => {
   await openSettings({}, { model: "cloud-model", dailyLimit: 0 });
-  expect(panelText()).toContain("正在使用官方 AI 服务：模型 cloud-model，每天次数不限");
+  expect(panelText()).toContain("cloud-model · 每天次数不限");
 
   await type(input("#ai-key"), "sk-own-key");
   await pressIn("保存");
   expect(badgeText()).toBe("已配置模型 · 未测试");
-  expect(panelText()).toContain("已配置。更换时输入新的 Key 并保存。");
-  expect(panelText()).not.toContain("正在使用官方 AI 服务");
+  expect(panelText()).toContain("已配置，输入新密钥可更换。");
+  expect(panelText()).not.toContain("官方 AI 服务");
 
   // 清除后什么都没填，回到官方服务
   await pressIn("清除");
+  await click("取消");
+  expect(calls("agent_clear_api_key")).toHaveLength(0);
+  await pressIn("清除");
+  await click("确认清除");
+  expect(calls("agent_clear_api_key")).toHaveLength(1);
   expect(badgeText()).toBe("官方 AI 服务 · 未测试");
-  expect(panelText()).toContain("正在使用官方 AI 服务");
+  expect(panelText()).toContain("官方 AI 服务");
 });
 
 it("官方服务连不上时显示后端给的原因，不显示成功样式", async () => {
@@ -263,7 +270,30 @@ it("连云端走官方服务且会员有云端 AI 次数：设置页按会员档
   };
   await openSettings({}, OFFICIAL);
   await settle();
-  expect(panelText()).toContain("正在使用官方 AI 服务：模型 agnes-3.0-flash，当前会员档位每天最多 200 次请求");
+  expect(panelText()).toContain("agnes-3.0-flash · 每天最多 200 次");
   expect(panelText()).toContain("次数按会员档位区分（Free 30 / Starter 80 / Plus 200 / Pro 400 / Max 800 次/日）");
   expect(panelText()).toContain("自己填密钥不受这个次数限制");
+});
+
+it("清除本机历史必须确认，取消保留原记录", async () => {
+  saveSafeHistoryEntry({ at: Date.now(), tool: "task.run", outcome: "success" });
+  await openSettings();
+  expect(panelText()).toContain("执行任务成功");
+  await pressIn("清除记录");
+  await click("取消");
+  expect(loadSafeHistory()).toHaveLength(1);
+  await pressIn("清除记录");
+  await click("确认清除");
+  expect(loadSafeHistory()).toHaveLength(0);
+  expect(panelButton("清除记录")?.disabled).toBe(true);
+});
+
+it("修改超时时间保留尚未保存的自定义模型草稿", async () => {
+  await openSettings({ preset: "custom" });
+  await type(input("#ai-base-url"), "https://example.test/v1");
+  await type(input("#ai-model"), "draft-model");
+  await choose("#ai-timeout", "60");
+  expect(input("#ai-base-url").value).toBe("https://example.test/v1");
+  expect(input("#ai-model").value).toBe("draft-model");
+  expect(lastArgs("agent_update_settings")).toEqual({ patch: { timeoutSecs: 60 } });
 });

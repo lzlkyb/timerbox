@@ -1,6 +1,6 @@
 import { CalendarClock, CalendarDays, Cloud, Monitor, Clock3, Check, Undo2 } from "lucide-react";
 import { Scenery } from "../ScheduleOverview";
-import Yue from "../agent/Yue";
+import EditorYue, { type EditorPhase } from "./EditorYue";
 import { weekdayText } from "../WeekdayPicker";
 import { planToday, formatRange, parseHhmm24 } from "../zeppPlan";
 import { Logo } from "./Catalog";
@@ -35,6 +35,7 @@ export function useSchedule(schedule: Schedule, enabled: boolean, cloud: boolean
   return { now, next: enabled ? previewSchedule(schedule, now) : null };
 }
 interface Props {
+  phase: EditorPhase;
   siteId: string;
   kind: TaskKind;
   enabled: boolean;
@@ -94,7 +95,7 @@ export default function Preview(d: Props) {
       <div className="ed-scenery" data-period={period}>
         <Scenery />
         <div className="ed-pet">
-          <Yue paused={false} portrait />
+          <EditorYue phase={d.phase} />
         </div>
         <small>
           <CalendarClock size={15} />

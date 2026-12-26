@@ -1,6 +1,7 @@
+import SettingRow from "./SettingRow";
+import { ChevronDown, Download, FileSearch, FileText, Info, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
-import { ChevronDown, FileText } from "lucide-react";
 import ChangelogView from "../../ChangelogView";
 import StatusPill from "../../update/StatusPill";
 import { formatCheckedAt } from "../../update/progress";
@@ -44,60 +45,51 @@ export default function SettingsAbout({ focusSignal, update }: Props) {
   }, [focusSignal]);
 
   return (
-    <div className="panel settings-list about-panel" aria-labelledby="about-heading">
-      <div className="setting-row" data-setting="version">
-        <div>
-          <label id="about-heading">关于</label>
-          <p>
-            TimerBox v{pkg.version} · 任务按时间表执行，电脑关着也能交给云端代跑。
-          </p>
-        </div>
-        <button
-          type="button"
-          className="btn btn-ghost about-toggle"
-          aria-expanded={open}
-          aria-controls="changelog-history"
-          onClick={() => setOpen((value) => !value)}
-        >
-          更新历史
-          <ChevronDown size={14} className={open ? "about-chevron is-open" : "about-chevron"} aria-hidden="true" />
-        </button>
-      </div>
-
-      <div className="setting-row" data-setting="update">
-        <div><strong>软件更新</strong>{update.lastCheckedAt && <p>{formatCheckedAt(update.lastCheckedAt)}</p>}</div>
-        <StatusPill update={update} />
-      </div>
-      <div className="setting-row" data-setting="preload">
-        <div><label htmlFor="update-preload">自动预下载更新</label>
-          <p>使用网络和磁盘在后台下载并校验安装包，安装和重启前会请你确认。</p></div>
-        <span className="switch">
-          <input id="update-preload" type="checkbox" role="switch" checked={update.autoPreload}
-            onChange={event => update.setAutoPreload(event.target.checked)} />
-          <span className="track" />
-        </span>
-      </div>
-      <div className="setting-row" data-setting="diagnostics">
-        <div><strong>诊断日志</strong><p>导出仅含版本、平台、错误统计和界面异常时间，不含账号与日志正文。</p>
-          {logPath && <p>日志文件：<code>{logPath}</code></p>}
-          {error && <p className="is-error" role="alert">{error}</p>}
-        </div>
-        <div className="secondary-line">
-        <button className="btn btn-ghost btn-sm" onClick={() => {
-          setError("");
-          void api.exportDiagnostics().catch(e => setError("导出诊断失败，" + String(e)));
-        }}>导出诊断</button>
-        <button className="btn btn-ghost btn-sm" onClick={() => {
-          setError("");
-          void api.openLogFile().catch(e => setError("打开日志失败，" + String(e)));
-        }}><FileText size={15} aria-hidden="true" />打开日志文件</button>
-        </div>
-      </div>
-      {open ? (
-        <div className="cl-wrap" tabIndex={-1} ref={historyRef}>
+    <>
+      <h2>软件更新</h2>
+      <div className="panel settings-list about-panel">
+        <SettingRow name="version" icon={Info} title={"TimerBox v" + pkg.version}>
+          <button
+            type="button"
+            className="btn btn-ghost about-toggle"
+            aria-expanded={open}
+            aria-controls="changelog-history"
+            onClick={() => setOpen((value) => !value)}
+          >
+            更新历史
+            <ChevronDown size={14} className={open ? "about-chevron is-open" : "about-chevron"} aria-hidden="true" />
+          </button>
+        </SettingRow>
+        {open && <div className="cl-wrap" tabIndex={-1} ref={historyRef}>
           <ChangelogView id="changelog-history" />
-        </div>
-      ) : null}
-    </div>
+        </div>}
+        <SettingRow name="update" icon={RefreshCw} title="软件更新" hint={update.lastCheckedAt && formatCheckedAt(update.lastCheckedAt)}>
+          <StatusPill update={update} />
+        </SettingRow>
+        <SettingRow name="preload" icon={Download} title="自动预下载更新" htmlFor="update-preload" hint="后台下载安装包，安装和重启前会请你确认。">
+          <span className="switch">
+            <input id="update-preload" type="checkbox" role="switch" checked={update.autoPreload}
+              onChange={event => update.setAutoPreload(event.target.checked)} />
+            <span className="track" />
+          </span>
+        </SettingRow>
+      </div>
+      <h2>诊断</h2>
+      <div className="panel settings-list about-panel">
+        <SettingRow name="diagnostics" icon={FileSearch} title="诊断日志" hint={<>导出不含账号与日志正文。
+          {logPath && <code className="settings-log-path">{logPath}</code>}
+          {error && <span className="is-error" role="alert">{error}</span>}
+        </>}>
+          <button className="btn btn-ghost btn-sm" onClick={() => {
+            setError("");
+            void api.exportDiagnostics().catch(e => setError("导出诊断失败，" + String(e)));
+          }}>导出诊断</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => {
+            setError("");
+            void api.openLogFile().catch(e => setError("打开日志失败，" + String(e)));
+          }}><FileText size={15} aria-hidden="true" />打开日志文件</button>
+        </SettingRow>
+      </div>
+    </>
   );
 }

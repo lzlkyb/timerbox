@@ -1,7 +1,9 @@
+import Yue from "./Yue";
+import { usePageAction } from "./pageCompanion";
 import PetStage from "./PetStage";
 import { useEffect, useRef, useState } from "react";
-import { leavePet, dispatch, getPet, busySurface, quietMotion, usePet, usePetVisual } from "./petStore";
-import { PET_STATE_LABEL, type PetState } from "../api/agent";
+import { leavePet, busySurface, quietMotion, usePet, usePetVisual } from "./petStore";
+import { PET_STATE_LABEL, PET_STATE_MIN_MS, type PetState } from "../api/agent";
 import { savedPetSpot } from "./petLayout";
 import { setPetSpot, usePetSpots } from "./petSpots";
 import { canShowReminder, markReminderShown, reminderEventId } from "./companionReminders";
@@ -18,7 +20,7 @@ export function petStatus(visual: { state: PetState; cue: string | null }, view:
   } as Record<string, string>)[visual.cue] ?? "陪着你";
   if (visual.state === "idle") {
     return (
-      ({ plan: "我在看今天的安排", accounts: "我在看账号状态", logs: "我在看执行记录" } as Record<string, string>)[view] ??
+      ({ plan: "我在看今天的安排", accounts: "我在看账号状态", logs: "我在看执行记录", cloud: "我在看云端状态", settings: "我陪你调整设置", membership: "我陪你看看会员权益" } as Record<string, string>)[view] ??
       "告诉我想做什么"
     );
   }
@@ -44,8 +46,7 @@ export function petSpeech(visual: { state: PetState; cue?: string | null }, pend
  *
  * 位置按页记忆（petSpots）：拖动松手写进 localStorage；计划页没拖过时仍走卡内锚定插槽。
  */
-export default function PetStageLive({ children, view, paused = false, floating = false, pending = [], onGreet, onOpen }: {
-  children?: React.ReactNode;
+export default function PetStageLive({ view, paused = false, floating = false, pending = [], onGreet, onOpen }: {
   view: string;
   paused?: boolean;
   floating?: boolean;
@@ -56,68 +57,90 @@ export default function PetStageLive({ children, view, paused = false, floating 
 }) {
   const visual = usePetVisual();
   const machine = usePet();
-  const shownReminder = useRef<{ id: string; started: number; guided: boolean } | null>(null);
-  const [, refreshReminder] = useState(0);
+  const [, refresh] = useState(0);
+  useEffect(() => subscribeLocalAgentStorage(() => refresh(value => value + 1)), []);
   const preferences = loadLocalPreferences();
-  const pendingKey = pending.join("\u001f");
-  const reminderId = pending.length ? reminderEventId(pendingKey) : null;
-  const readyAt = machine.quietSince + 8000;
   const quiet = paused || quietMotion(Date.now(), preferences);
-  const allowed = preferences.proactiveReminders && !quiet;
-  const idle = allowed && !busySurface() && !machine.panelOpen && !machine.holding.length && !visual.reaction && !visual.cue && visual.state === "idle";
-  const reminderReady = reminderId && idle && Date.now() >= readyAt && canShowReminder(reminderId, Date.now());
-  const current = shownReminder.current;
-  const showing = current && current.id === reminderId && current.started === machine.quietSince && allowed && !busySurface() &&
-    !machine.panelOpen && !machine.holding.length && (visual.state === "notice" || visual.cue === "guide" || (idle && !current.guided));
-  useEffect(() => subscribeLocalAgentStorage(() => refreshReminder(value => value + 1)), []);
-  useEffect(() => {
-    // 空闲期内可能没有动画或数据更新，单独唤醒一次以检查提醒。
-    if (!reminderId || !idle || reminderReady) return;
-    const delay = readyAt - Date.now();
-    if (delay <= 0) return;
-    const timer = window.setTimeout(() => refreshReminder(value => value + 1), delay);
-    return () => window.clearTimeout(timer);
-  }, [idle, readyAt, reminderId, reminderReady]);
-  useEffect(() => {
-    // 只有仍然是同一条待办且用户没操作过，才从提醒卡接到指引。
-    if (showing && current && idle && !current.guided) {
-      current.guided = true;
-      dispatch({ type: "cue", cue: "guide", now: Date.now() });
-    } else if (!showing) {
-      shownReminder.current = null;
-      if (!reminderId || !reminderReady) return;
-      const now = Date.now();
-      dispatch({ type: "enter", state: "notice", now });
-      if (getPet().flash?.clip !== "notice") return;
-      shownReminder.current = { id: reminderId, started: now, guided: false };
-      markReminderShown(reminderId, now);
-    }
-  }, [reminderReady, reminderId, current, showing, idle]);
+  const free = !quiet && !machine.panelOpen && !machine.holding.length && !visual.reaction && !visual.cue && visual.state === "idle";
+  const page = usePageAction(view, free);
+  const items = page.reviewing ? [] : pending.length ? pending : page.reminder ? [page.reminder] : [];
+  const key = items.join("\u001f");
+  const id = key ? reminderEventId(pending.length ? key : [view, page.key, key].join("\u001f")) : null;
+  const allowed = free && preferences.proactiveReminders && !busySurface();
+  const stageRef = useRef<HTMLButtonElement>(null);
+  const reminder = useReminder(id, allowed, machine.quietSince, view, stageRef);
+  const action = reminder ?? page.action;
+  const cue = action === "guide" || action === "look" || action === "tilt" ? action : null;
+  const state = action && action !== "guide" && action !== "look" && action !== "tilt" ? action : visual.state;
   const spots = usePetSpots();
   const spot = savedPetSpot(spots, view);
   let status = petStatus(visual, view);
   if (visual.state === "idle" && !visual.cue) {
     if (machine.restPhase === "drowsy") status = "有点困了，准备休息";
     else if (machine.mood && Date.now() < machine.moodUntil) status = machine.mood === "success" ? "刚才的事情处理好啦，继续陪你" : "我陪你一起处理";
+    else if (page.reviewing) status = "我在看这次执行的回放";
+    else if (page.action === "executing") status = "正在同步本机计划";
   }
-  return (
-    <PetStage
-      children={children}
-      view={view}
-      scale={preferences.petScale}
-      paused={paused}
-      state={visual.state}
-      cue={visual.cue}
-      reaction={quiet ? null : visual.reaction}
-      status={status}
-      speech={quiet ? null : showing || reminderReady ? petSpeech(visual, pending) : petSpeech(visual)}
-      // 计划页没拖过时走卡内锚定插槽；拖过或其它页面都按坐标悬浮
-      floating={floating || spot !== null}
-      spot={spot}
-      onMove={(next) => setPetSpot(view, next)}
-      onGreet={onGreet}
-      onAway={leavePet}
-      onOpen={onOpen}
-    />
-  );
+  return <PetStage
+    stageRef={stageRef}
+    view={view}
+    scale={preferences.petScale}
+    paused={paused}
+    approach={page.issue && action === "concern"}
+    state={state}
+    cue={cue ?? visual.cue}
+    reaction={quiet ? null : visual.reaction}
+    status={status}
+    speech={quiet ? null : petSpeech(visual, reminder ? items : [])}
+    floating={floating || spot !== null}
+    spot={spot}
+    onMove={(next) => setPetSpot(view, next)}
+    onGreet={onGreet}
+    onAway={leavePet}
+    onOpen={onOpen}
+  ><Yue paused={paused} social={action}/></PetStage>;
+}
+
+// 提醒只在所属页面播放。切页或开始操作立即取消，不把上个页面的指引带到新页面。
+function useReminder(id: string | null, allowed: boolean, since: number, view: string, stageRef: React.RefObject<HTMLButtonElement | null>) {
+  const [phase, set] = useState<{ id: string; since: number; action: "notice" | "guide" } | null>(null);
+  useEffect(() => {
+    if (!id || !allowed) return;
+    let guide: number | undefined;
+    let finish: number | undefined;
+    let space: MutationObserver | undefined;
+    const show = () => {
+      const now = Date.now();
+      if (busySurface() || quietMotion() || !canShowReminder(id, now)) return;
+      const stage = stageRef.current;
+      if (!stage || stage.querySelector('[data-still="true"]')) return;
+      // 折叠侧栏或时间轴时可能只容得下人物，等有位置展示文字再消耗这次提醒。
+      const anchor = stage.closest(".schedule-pet-anchor");
+      // 气泡在播放前本就隐藏，只检查布局是否允许展示。
+      const collapsed = stage.classList.contains("is-anchored") && anchor?.getAttribute("data-compact") === "true";
+      if (collapsed || stage.matches('[data-no-space], [data-compact="alone"]') || window.matchMedia?.("(max-width: 580px)").matches) {
+        space ??= new MutationObserver(show);
+        space.observe(stage, { attributeFilter: ["data-no-space", "data-compact", "class"] });
+        if (anchor) space.observe(anchor, { attributeFilter: ["data-compact"] });
+        window.addEventListener("resize", show);
+        return;
+      }
+      space?.disconnect();
+      window.removeEventListener("resize", show);
+      markReminderShown(id, now);
+      set({ id, since, action: "notice" });
+      guide = window.setTimeout(() => set({ id, since, action: "guide" }), PET_STATE_MIN_MS.notice!);
+      finish = window.setTimeout(() => set(null), PET_STATE_MIN_MS.notice! * 2);
+    };
+    const start = window.setTimeout(show, Math.max(0, since + 8000 - Date.now()));
+    return () => {
+      space?.disconnect();
+      window.removeEventListener("resize", show);
+      window.clearTimeout(start);
+      window.clearTimeout(guide);
+      window.clearTimeout(finish);
+      set(null);
+    };
+  }, [id, allowed, since, view, stageRef]);
+  return allowed && phase && phase.id === id && phase.since === since ? phase.action : undefined;
 }
