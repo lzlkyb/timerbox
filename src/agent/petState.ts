@@ -14,12 +14,13 @@ export type { PetCue } from "./petClipLogic.ts";
 /** 一次性动作播多久（毫秒）。彩蛋只在待机时出现，招呼只在没事时出现。 */
 export const PET_FLASH_MS = Object.fromEntries(
   Object.keys(PET_EXTRA_CLIP).map(cue =>
-    [cue, PET_VIDEO_SECONDS * 1000 * (cue === "walk" ? 2 : 1) + 200]),
+    // 最远返程有一次转身，再留两个步态循环的移动时间。
+    [cue, PET_VIDEO_SECONDS * 1000 * (cue === "walk" ? 3 : 1) + 200]),
 ) as Record<PetIdleCue | PetGreeting, number>;
 
 /** 连续陪伴动作不重复；纯函数方便验证选择边界。 */
 export function pickIdleCue(previous: PetIdleCue | null, random: number): PetIdleCue {
-  const choices = (["walk", "sitToy", "handSuck", "roll", "look"] as const).filter(cue => cue !== previous);
+  const choices = (["walk", "sitToy", "handSuck", "roll", "look", "tilt", "sitDown"] as const).filter(cue => cue !== previous);
   return choices[Math.min(choices.length - 1, Math.max(0, Math.floor(random * choices.length)))];
 }
 /** 彩蛋间隔：待机时偶尔来一个，不按固定节拍播放 */
@@ -43,7 +44,7 @@ export type PetEvent =
   /** 会话面板打开或关闭。打开期间不睡、不出彩蛋 */
   | { type: "panel"; open: boolean; now: number }
   /** `dueOf` 指定的时刻到了 */
-  | { type: "tick"; now: number };
+  | { type: "tick"; now: number; arrived?: "away" | "home" };
 
 interface Flash { clip: PetState | PetCue; until: number; }
 
@@ -115,6 +116,8 @@ export function reducePet(m: PetMachine, event: PetEvent, sleepAfter = PET_SLEEP
       return m.flash && rank(m.flash.clip) === CUE_RANK && !["guide", "bye", "greet"].includes(m.flash.clip)
         ? { ...m, flash: null } : m;
     case "reaction": {
+      if (event.kind === "pat" && m.reaction?.kind === "pat" && now < m.reaction.until) return m;
+      if (event.kind === "pat" && m.flash?.clip === "greet") m = { ...m, flash: null };
       if (event.kind === "pat" || event.kind === "land") m = reducePet(m, { type: "interrupt", now });
       const blocked = m.holding.some(state => !["listening", "speaking"].includes(state));
       const allowedBusiness = event.kind === "guide" ? m.holding.includes("waitConfirm")
@@ -185,7 +188,7 @@ export function reducePet(m: PetMachine, event: PetEvent, sleepAfter = PET_SLEEP
         next.restPhase = quiet >= sleepAfter - 60000 ? "drowsy" : quiet >= 60000 ? "play" : "awake";
       }
       if (now >= next.moodUntil) next.mood = null;
-      if (next.flash && now >= next.flash.until) next.flash = null;
+      if (next.flash && (now >= next.flash.until || (event.arrived && next.flash.clip === "walk"))) next.flash = null;
       if (!next.holding.length && !next.panelOpen && !next.flash && !next.sleeping && now - next.quietSince >= sleepAfter) next.sleeping = true;
       if (atRest(next, now) && !next.panelOpen && next.restPhase !== "drowsy" && now >= next.nextCueAt) {
         next.cuePending = true;

@@ -20,7 +20,8 @@ export const PET_STATE_PRIORITY: readonly PetState[] = [
 ];
 
 /** 只在 idle 下允许的低频彩蛋，不属于业务状态。 */
-export type PetIdleCue = "walk" | "sitToy" | "handSuck" | "roll" | "look";
+export type PetIdleCue = "walk" | "sitToy" | "handSuck" | "roll" | "look" | "tilt"
+  | "sitDown" | "standUp" | "yawn" | "rubEyes";
 
 /** 一次性交互反馈：招呼、告别。 */
 export type PetGreeting = "greet" | "bye";
@@ -46,6 +47,11 @@ export const PET_STATE_CLIP: Record<PetState, PetClip> = {
 /** 彩蛋与交互反馈的素材。 */
 export const PET_EXTRA_CLIP: Record<PetIdleCue | PetGreeting, PetClip> = {
   walk: { sheet: "walk-loop", loop: true },
+  tilt: { sheet: "tilt", loop: false },
+  sitDown: { sheet: "sit-down", loop: false },
+  standUp: { sheet: "stand-up", loop: false },
+  yawn: { sheet: "yawn", loop: false },
+  rubEyes: { sheet: "rub-eyes", loop: false },
   sitToy: { sheet: "sit-toy", loop: false },
   handSuck: { sheet: "hand-suck", loop: false },
   roll: { sheet: "roll-play", loop: false },
@@ -54,7 +60,7 @@ export const PET_EXTRA_CLIP: Record<PetIdleCue | PetGreeting, PetClip> = {
   bye: { sheet: "bye-wave", loop: false },
 };
 
-/** A 方案的 19 段视频均为 96 帧、24fps。一次性动作播完后再退出。 */
+/** 现有 29 段视频均为 96 帧、24fps。一次性动作播完后再退出。 */
 export const PET_VIDEO_SECONDS = 4;
 
 /** 一次性业务动作播完整组素材，再留一小段落定时间。 */

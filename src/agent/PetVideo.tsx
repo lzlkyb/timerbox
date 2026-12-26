@@ -28,7 +28,7 @@ function drawStacked(video: HTMLVideoElement, canvas: HTMLCanvasElement, scratch
   return true;
 }
 
-type Props = { src: string; loop: boolean; clipKey: string };
+type Props = { src: string; loop: boolean; clipKey: string; onEnded?: () => void };
 
 export default function PetVideo({ still, ...clip }: Props & { still: boolean }) {
   // 安静陪伴、减动效和隐藏窗口都不需要加载视频或保留逐帧回调。
@@ -39,7 +39,7 @@ function Poster() {
   return <img className="pet-video-canvas" src={body} alt="" draggable={false} />;
 }
 
-function Player({ src, loop, clipKey }: Props) {
+function Player({ src, loop, clipKey, onEnded }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvases = useRef<(HTMLCanvasElement | null)[]>([]);
   const current = useRef(-1);
@@ -107,7 +107,7 @@ function Player({ src, loop, clipKey }: Props) {
 
   return <>
     {front < 0 && <Poster />}
-    <video key={clipKey} ref={videoRef} src={src} muted playsInline loop={loop} preload="auto" hidden />
+    <video key={clipKey} ref={videoRef} src={src} muted playsInline loop={loop} onEnded={onEnded} preload="auto" hidden />
     {[0, 1].map(i => <canvas key={i} ref={el => { canvases.current[i] = el; }}
       width={SIZE} height={SIZE} className="pet-video-slot pet-video-canvas"
       data-front={i === front || undefined} style={{ opacity: i === front ? 1 : 0 }} />)}

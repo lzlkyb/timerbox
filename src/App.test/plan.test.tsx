@@ -6,6 +6,18 @@ import { cloudProgress, snapshots } from "../planState";
 
 setupAppTest();
 
+it("编辑任务时只解码预览里的玥玥，关闭后恢复山谷舞台", async () => {
+  backend.config = config({ tasks: [zepp] });
+  await mount();
+  expect(host.querySelector(".pet-stage video")).not.toBeNull();
+  await press(host.querySelector(".expand-task"), "打开任务编辑");
+  expect(host.querySelector(".ed-pet video")).not.toBeNull();
+  expect(host.querySelectorAll(".yue-art video")).toHaveLength(1);
+  await press(host.querySelector(".drawer-title button"), "关闭");
+  expect(host.querySelector(".pet-stage video")).not.toBeNull();
+  expect(host.querySelectorAll(".yue-art video")).toHaveLength(1);
+});
+
 it("时间轴合并相邻计划，选择同名任务只展开对应回执，保留任务编辑", async () => {
   const daily = { ...zepp, schedule: { ...zepp.schedule, weekdays: [0,1,2,3,4,5,6] } };
   backend.config = config({ tasks: [

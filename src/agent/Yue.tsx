@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { PET_EXTRA_CLIP, PET_STATE_CLIP, type PetState } from '../api/agent';
 import { usePetVisual } from './petStore';
+import { StrideContext } from './petRoam';
 import { PET_VIDEOS } from './petClips';
 import PetVideo from './PetVideo';
 import { loadLocalPreferences, subscribeLocalAgentStorage } from './localPreferences';
@@ -14,6 +15,7 @@ function isHidden() {
 
 /** 当前动作 → 视频素材名。状态机与彩蛋定义不变，只换渲染层。 */
 function sheetFor(act: string): { sheet: string; loop: boolean } {
+  if (act === 'walk-left' || act === 'walk-right' || act === 'jog' || act === 'rest' || act === 'turn') return { sheet: act, loop: act !== 'turn' };
   if (act === 'pat' || act === 'thanks' || act === 'success') return { sheet: 'celebrate', loop: false };
   if (act === 'night') return { sheet: 'sleep', loop: true };
   if (act === 'guide') return { sheet: 'point-guide', loop: false };
@@ -61,8 +63,13 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
     return () => { document.removeEventListener('timerbox:motion-preview', refresh); document.removeEventListener('timerbox:panel-activity', refresh); document.removeEventListener('visibilitychange', refresh); media?.removeEventListener('change', refresh); unsubscribe(); };
   }, []);
 
-  const action = portrait && cue === 'walk' ? null : cue;
-  const act = social || (reaction === 'pat' ? 'pat' : '') || (portrait && (reaction === 'night' || reaction === 'thanks') ? reaction : action ?? state);
+  const stride = useContext(StrideContext);
+  const [rest, setRest] = useState(false);
+  const fallingAsleep = state === 'sleep' && !portrait && !still;
+  useEffect(() => { if (!fallingAsleep) setRest(false); }, [fallingAsleep]);
+  const action = cue === 'walk' ? (portrait ? null : stride ?? cue) : cue;
+  const response = reaction === 'pat' || reaction === 'tilt' || (portrait && (reaction === 'night' || reaction === 'thanks')) ? reaction : null;
+  const act = social || response || action || (fallingAsleep && rest ? 'rest' : state);
   const hoverable = !still && !portrait && act === 'idle';
 
   useEffect(() => {
@@ -90,7 +97,8 @@ export default function Yue({ paused, portrait = false, social }: { paused: bool
   const clip = sheetFor(still ? 'idle' : act);
 
   return <span ref={root} className={'pet-body-frame yue-art' + (portrait ? ' agent-mark-sprite' : '')} data-still={still} data-act={act} data-sheet={clip.sheet}>
-    <PetVideo src={PET_VIDEOS[clip.sheet]} loop={clip.loop} clipKey={still ? 'still' : act} still={still} />
+    <PetVideo src={PET_VIDEOS[clip.sheet]} loop={clip.loop && !(fallingAsleep && !rest)} clipKey={still ? 'still' : act} still={still}
+      onEnded={fallingAsleep && !rest ? () => setRest(true) : undefined} />
     {hint && hoverable && !reaction && <span className="yue-hint">点我聊聊</span>}
   </span>;
 }

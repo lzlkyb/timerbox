@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { type PetState } from "../api/agent";
-import { clipFor, type PetCue } from "./petClips";
+import { clipFor, PET_VIDEOS, type PetCue } from "./petClips";
 import PetVideo from "./PetVideo";
-import { usePetRoam } from "./petRoam";
+import { StrideContext, usePetRoam } from "./petRoam";
 import { REACTION_TEXT, type PetReaction } from "./companionInteraction";
 import { dispatch as petEvent } from "./petStore";
 import { chromeHeight, clampPetSpot, defaultPetSpot, petBounds, petStageSize, snapPetSpot, viewportSize } from "./petLayout";
@@ -80,7 +80,7 @@ export default function PetStage({
   const [, setTick] = useState(0);
 
 
-  usePetRoam(stageRef, view, cue === "walk", paused, dragging, state === "idle" && !cue && !reaction);
+  const stride = usePetRoam(stageRef, view, cue, paused, dragging, state === "idle" && !cue && !reaction);
   const isFloating = floating || live !== null;
   const pos: Spot | null = live ?? (isFloating ? resolveSpot(spot, stageSize(stageRef.current)) : null);
   const style = pos ? ({ left: pos.x + "px", top: pos.y + "px" } as CSSProperties) : undefined;
@@ -206,8 +206,8 @@ export default function PetStage({
     data-clip={clip.key}
     data-reaction={reaction ?? undefined}
     style={style}
-    aria-label={"和盒仔玥玥聊天。" + status}
-    title="点我聊天，停留时我会看向你；按住拖动可以换位置"
+    aria-label={"和盒仔玥玥聊天。" + status + (speech ? "。" + speech : "")}
+    title={speech ?? "点我聊天，停留时我会看向你；按住拖动可以换位置"}
     onClick={(event) => {
       if (suppressClickRef.current) {
         suppressClickRef.current = false;
@@ -227,10 +227,13 @@ export default function PetStage({
     <span className="pet-character" aria-hidden="true">
       <span className="pet-shadow"/>
       <span className="pet-breathe">
-        {children ?? <span className="pet-body-frame"><PetVideo src={clip.src} loop={clip.loop} clipKey={clip.key} still={false} /></span>}
+        <StrideContext.Provider value={stride}>
+          {children ?? <span className="pet-body-frame"><PetVideo src={stride ? PET_VIDEOS[stride] : clip.src}
+            loop={stride === "turn" ? false : clip.loop} clipKey={stride ?? clip.key} still={paused} /></span>}
+        </StrideContext.Provider>
       </span>
     </span>
-    <span className={"pet-speech" + (speech || reaction ? " is-on" : "")}>{dragging ? "轻轻放下我呀" : speech ?? (reaction ? REACTION_TEXT[reaction] : "点我聊天 · 按住可拖动")}</span>
+    <span className={"pet-speech" + (speech || reaction ? " is-on" : "")}><span>{dragging ? "轻轻放下我呀" : speech ?? (reaction ? REACTION_TEXT[reaction] : "点我聊天 · 按住可拖动")}</span></span>
   </button>;
 }
 

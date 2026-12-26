@@ -12,6 +12,8 @@ export function petStatus(visual: { state: PetState; cue: string | null }, view:
   if (visual.cue) return ({
     look: "在看你呢", greet: "你好呀，我在这里", bye: "下次见呀",
     guide: "这里有一项安排", walk: "活动一下小脚丫", sitToy: "陪你玩一会儿",
+    tilt: "让我瞧瞧", sitDown: "坐一会儿", standUp: "起来活动一下",
+    yawn: "有点困了", rubEyes: "揉揉眼睛，准备休息",
     handSuck: "乖乖陪着你", roll: "伸伸手，翻个身",
   } as Record<string, string>)[visual.cue] ?? "陪着你";
   if (visual.state === "idle") {
@@ -30,8 +32,8 @@ export function petSpeech(visual: { state: PetState; cue?: string | null }, pend
   if (visual.cue === "look") return "在看你呢";
   if (visual.cue === "bye") return "下次见，我在这里";
   if (visual.state === "concern") return "我来帮你看看";
-  if (pending.length === 1) return pending[0] + "，点我看看";
-  if (pending.length > 1) return "有 " + pending.length + " 项待处理，点我看看";
+  if (pending.length === 1) return pending[0];
+  if (pending.length > 1) return "有 " + pending.length + " 项待处理，请查看待处理列表";
   if (visual.cue === "guide") return "这里有一项安排，看看吗？";
   return null;
 }
@@ -54,7 +56,7 @@ export default function PetStageLive({ children, view, paused = false, floating 
 }) {
   const visual = usePetVisual();
   const machine = usePet();
-  const shownReminder = useRef<string | null>(null);
+  const shownReminder = useRef<{ id: string; started: number; guided: boolean } | null>(null);
   const [, refreshReminder] = useState(0);
   const preferences = loadLocalPreferences();
   const pendingKey = pending.join("\u001f");
@@ -62,9 +64,11 @@ export default function PetStageLive({ children, view, paused = false, floating 
   const readyAt = machine.quietSince + 8000;
   const quiet = paused || quietMotion(Date.now(), preferences);
   const allowed = preferences.proactiveReminders && !quiet;
-  const idle = allowed && !busySurface() && !machine.panelOpen && !machine.holding.length && visual.state === "idle";
-  const reminderReady = reminderId && idle && !visual.reaction && (!visual.cue || visual.cue === "guide") && Date.now() >= readyAt &&
-    (shownReminder.current === reminderId || canShowReminder(reminderId, Date.now()));
+  const idle = allowed && !busySurface() && !machine.panelOpen && !machine.holding.length && !visual.reaction && !visual.cue && visual.state === "idle";
+  const reminderReady = reminderId && idle && Date.now() >= readyAt && canShowReminder(reminderId, Date.now());
+  const current = shownReminder.current;
+  const showing = current && current.id === reminderId && current.started === machine.quietSince && allowed && !busySurface() &&
+    !machine.panelOpen && !machine.holding.length && (visual.state === "notice" || visual.cue === "guide" || (idle && !current.guided));
   useEffect(() => subscribeLocalAgentStorage(() => refreshReminder(value => value + 1)), []);
   useEffect(() => {
     // 空闲期内可能没有动画或数据更新，单独唤醒一次以检查提醒。
@@ -75,14 +79,20 @@ export default function PetStageLive({ children, view, paused = false, floating 
     return () => window.clearTimeout(timer);
   }, [idle, readyAt, reminderId, reminderReady]);
   useEffect(() => {
-    if (!reminderReady) { shownReminder.current = null; return; }
-    if (reminderId && shownReminder.current !== reminderId) {
+    // 只有仍然是同一条待办且用户没操作过，才从提醒卡接到指引。
+    if (showing && current && idle && !current.guided) {
+      current.guided = true;
       dispatch({ type: "cue", cue: "guide", now: Date.now() });
-      if (getPet().flash?.clip !== "guide") return;
-      shownReminder.current = reminderId;
-      markReminderShown(reminderId, Date.now());
+    } else if (!showing) {
+      shownReminder.current = null;
+      if (!reminderId || !reminderReady) return;
+      const now = Date.now();
+      dispatch({ type: "enter", state: "notice", now });
+      if (getPet().flash?.clip !== "notice") return;
+      shownReminder.current = { id: reminderId, started: now, guided: false };
+      markReminderShown(reminderId, now);
     }
-  }, [reminderReady, reminderId]);
+  }, [reminderReady, reminderId, current, showing, idle]);
   const spots = usePetSpots();
   const spot = savedPetSpot(spots, view);
   let status = petStatus(visual, view);
@@ -99,7 +109,7 @@ export default function PetStageLive({ children, view, paused = false, floating 
       cue={visual.cue}
       reaction={quiet ? null : visual.reaction}
       status={status}
-      speech={quiet ? null : reminderReady ? petSpeech(visual, pending) : petSpeech(visual)}
+      speech={quiet ? null : showing || reminderReady ? petSpeech(visual, pending) : petSpeech(visual)}
       // 计划页没拖过时走卡内锚定插槽；拖过或其它页面都按坐标悬浮
       floating={floating || spot !== null}
       spot={spot}

@@ -289,7 +289,8 @@ export default function PlanView({
             taskFor={id => localRows.find(row => row.task.id === id)}
             back={() => replay.choose(false)} onLocate={id => locate(taskKey(null, id))} onViewLog={onViewLog}
             onOpenLogs={replay.more ? onOpenLogs : undefined} onLatest={notice ? replay.markSeen : undefined} /> : null} />
-        {pet}
+        {/* 编辑预览有独立的玥玥，抽屉打开时释放背景播放器。 */}
+        {editing && localVisible.some(row => row.task.id === editing) ? null : pet}
       </div>
       {cloud.dashboardError && <div className="secondary-alert" role="status">
         <span>云端刷新失败{cloud.dashboardAt ? " · 上次更新 " + new Date(cloud.dashboardAt).toLocaleString() : ""}</span>

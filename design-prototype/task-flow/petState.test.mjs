@@ -162,10 +162,11 @@ test('every one-shot deadline covers playback plus a settling hold', () => {
 });
 
 test('idle choices avoid immediate repeats and greetings have a cooldown', () => {
-  const cues = Object.keys(PET_EXTRA_CLIP).filter(cue => !['greet','bye'].includes(cue));
+  const cues = Object.keys(PET_EXTRA_CLIP).filter(cue => !['greet','bye','standUp','yawn','rubEyes'].includes(cue));
   for (const previous of cues) {
     const choices = new Set(Array.from({ length: 100 }, (_, i) => pickIdleCue(previous, i / 100)));
     assert.equal(choices.has(previous), false);
+    assert.ok([...choices].every(cue => cues.includes(cue)));
     assert.equal(choices.size, cues.length - 1);
   }
   let m = reducePet(initialPet(T0), { type: 'greet', greeting: 'greet', now: T0 });

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import Yue from "./Yue";
-import { dispatch, resetPet } from "./petStore";
+import PetStageLive from "./PetStageLive";
+import { saveLocalPreferences } from "./localPreferences";
+import { dispatch, resetPet, trackPetActivity } from "./petStore";
 import { PET_STATE_CLIP, PET_EXTRA_CLIP, PET_STATE_MIN_MS } from "../api/agent";
 import { PET_FLASH_MS } from "./petState";
 import { PET_VIDEOS } from "./petClips";
@@ -41,9 +43,72 @@ afterEach(() => {
 });
 
 describe("Yue 状态视频", () => {
-  it("19 个基础动作素材齐全，新增动作独立加载", () => {
+  it.each([true, false])("待办在空闲八秒后播放提醒卡，仅在未打断时接续指引，打断=%s", interrupted => {
+    saveLocalPreferences({ proactiveReminders: true });
+    act(() => root.render(<PetStageLive view="plan" pending={["「签到」需要重新授权"]} onGreet={() => {}} onOpen={() => {}}>
+      <Yue paused={false}/></PetStageLive>));
+    const art = host.querySelector<HTMLElement>(".yue-art")!;
+    act(() => { vi.advanceTimersByTime(8000); });
+    expect(art.dataset.sheet).toBe("notice-card");
+    expect(host.querySelector(".pet-speech.is-on")?.textContent).toContain("需要重新授权");
+    if (interrupted) act(() => dispatch({ type: "activity", now: Date.now() + 1 }));
+    act(() => { vi.advanceTimersByTime(PET_STATE_MIN_MS.notice!); });
+    expect(art.dataset.sheet).toBe(interrupted ? "idle-loop" : "point-guide");
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(host.querySelector(".pet-speech.is-on")).toBeNull();
+  });
+
+  it("当天初次启动才招手，之后的启动保持待机", () => {
+    const art = mountYue();
+    for (const expected of ["greet-wave", "idle-loop"]) {
+      act(() => resetPet());
+      const off = trackPetActivity();
+      act(() => vi.advanceTimersByTime(2000));
+      off();
+      expect(art.dataset.sheet).toBe(expected);
+    }
+  });
+
+  it("自主散步遇到输入框和键盘操作，等重新空闲后转身原路回家", () => {
+    vi.spyOn(Math, "random").mockReturnValue(.5);
+    act(() => root.render(<div className="pet-dock">
+      <PetStageLive view="logs" floating onGreet={() => {}} onOpen={() => {}}><Yue paused={false}/></PetStageLive>
+    </div>));
+    const stage = host.querySelector<HTMLElement>(".pet-stage")!;
+    const art = stage.querySelector<HTMLElement>(".yue-art")!;
+    const box = stage.querySelector<HTMLElement>(".pet-character")!;
+    vi.spyOn(stage.parentElement!, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 800, 200));
+    vi.spyOn(box, "getBoundingClientRect").mockImplementation(() => {
+      const shift = parseFloat(stage.style.transform.slice(11)) || 0;
+      return new DOMRect(700 + shift, 40, 100, 100);
+    });
+    const advance = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+    advance(42000);
+    expect(art.dataset.sheet).toBe("walk-left");
+    advance(4000);
+    expect(stage.style.transform).toBe("translateX(-170px)");
+    const input = host.appendChild(document.createElement("input"));
+    input.focus();
+    advance(30000);
+    expect(art.dataset.sheet).toBe("idle-loop");
+    act(() => dispatch({ type: "activity", now: Date.now() }));
+    input.blur();
+    advance(14999);
+    expect(art.dataset.sheet).toBe("idle-loop");
+    advance(1);
+    expect(art.dataset.sheet).toBe("turn");
+    advance(3990);
+    expect(stage.style.transform).toBe("translateX(-170px)");
+    advance(100);
+    expect(art.dataset.sheet).toBe("walk-right");
+    advance(4000);
+    expect(stage.style.transform).toBe("");
+  });
+
+  it("29 个动作都有独立视频", () => {
     const clips = [...Object.values(PET_STATE_CLIP), ...Object.values(PET_EXTRA_CLIP)];
-    expect(Object.keys(PET_VIDEOS)).toEqual(expect.arrayContaining([...clips.map(c => c.sheet), "point-guide"]));
+    expect(Object.keys(PET_VIDEOS).sort()).toEqual([...clips.map(c => c.sheet), "point-guide", "walk-left", "walk-right", "turn", "jog", "rest"].sort());
+    expect(Object.keys(PET_VIDEOS)).toHaveLength(29);
     expect(new Set(Object.values(PET_VIDEOS)).size).toBe(Object.keys(PET_VIDEOS).length);
     for (const ms of [...Object.values(PET_STATE_MIN_MS), ...Object.values(PET_FLASH_MS)]) {
       expect(ms).toBeGreaterThanOrEqual(4000);
@@ -76,13 +141,20 @@ describe("Yue 状态视频", () => {
     expect(mountYue({ portrait: true, social: "thanks" }).dataset.sheet).toBe("celebrate");
   });
 
-  it("招呼播 greet-wave，睡觉播 sleep", () => {
+  it("入睡播完后循环趴卧，唤醒后恢复站姿", () => {
     act(() => { dispatch({ type: "greet", greeting: "greet", now: Date.now() }); });
     expect(mountYue().dataset.sheet).toBe("greet-wave");
     act(() => { dispatch({ type: "tick", now: Date.now() + 300001 }); });
     const art = mountYue();
     expect(art.dataset.act).toBe("sleep");
     expect(art.dataset.sheet).toBe("sleep");
+    const sleep = art.querySelector("video")!;
+    expect(sleep.loop).toBe(false);
+    act(() => sleep.dispatchEvent(new Event("ended")));
+    expect(art.dataset.sheet).toBe("rest");
+    expect(art.querySelector("video")!.loop).toBe(true);
+    act(() => dispatch({ type: "activity", now: Date.now() + 306000 }));
+    expect(art.dataset.sheet).toBe("stretch");
   });
 
   it("窗口收起时释放视频，恢复后继续展示当前业务状态", () => {

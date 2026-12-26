@@ -27,7 +27,7 @@
   & .shell-main>.workspace{padding:16px 20px 24px;max-width:1420px}
   & .sidebar-nav button{color:var(--text-2);border-radius:10px;min-height:41px}
   & .sidebar-nav button[aria-current=page]{background:var(--workspace-paper);box-shadow:var(--workspace-shade);color:var(--workspace-gold)}
-  & :is([data-screen=plan] .sidebar-ai-wrap,.schedule-pet-anchor .pet-stage.is-anchored .pet-speech,.pet-status){display:none!important}
+  & :is([data-screen=plan] .sidebar-ai-wrap,.pet-status){display:none!important}
   & .topbar-center-status{border:0;background:transparent;padding:6px;margin-left:15px;margin-right:auto;cursor:pointer;color:var(--text-2);visibility:visible;font-size:12px;gap:8px}
   & .pending-entry{color:var(--warn);background:var(--workspace-paper);border:1px solid var(--warn-line);border-radius:16px}
   & .shell-redesign .workspace .page-head h1.workspace-title{display:block;position:static;width:auto;height:auto;clip-path:none;margin:0;font-size:20px;letter-spacing:-.5px;color:var(--text-strong);font-weight:680}
