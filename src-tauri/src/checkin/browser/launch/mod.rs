@@ -134,27 +134,39 @@ impl Drop for ProcessJob {
 
 #[cfg(windows)]
 pub fn find_browser() -> Option<PathBuf> {
+    let (edge, chrome) = windows_browsers();
+    edge.or(chrome)
+}
+
+#[cfg(windows)]
+fn windows_browsers() -> (Option<PathBuf>, Option<PathBuf>) {
     if let Some(explicit) = crate::diag::debug_env(ENV_BROWSER_EXE) {
         let p = PathBuf::from(explicit.trim());
         if p.is_file() {
-            return Some(p);
+            return (Some(p), None);
         }
         log::warn!("{ENV_BROWSER_EXE} 指向的文件不存在: {}", p.display());
     }
     let pf = std::env::var("ProgramFiles").unwrap_or_default();
     let pf_x86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    [
+    let edge = [
         format!("{pf_x86}\\Microsoft\\Edge\\Application\\msedge.exe"),
         format!("{pf}\\Microsoft\\Edge\\Application\\msedge.exe"),
         format!("{local}\\Microsoft\\Edge\\Application\\msedge.exe"),
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .find(|p| p.is_file());
+    let chrome = [
         format!("{pf}\\Google\\Chrome\\Application\\chrome.exe"),
         format!("{pf_x86}\\Google\\Chrome\\Application\\chrome.exe"),
         format!("{local}\\Google\\Chrome\\Application\\chrome.exe"),
     ]
     .into_iter()
     .map(PathBuf::from)
-    .find(|p| p.is_file())
+    .find(|p| p.is_file());
+    (edge, chrome)
 }
 
 /// macOS 的浏览器是一个 `.app` 包，可执行文件在 `Contents/MacOS/` 下。
@@ -244,14 +256,84 @@ fn launch_args(opts: &LaunchOptions) -> Vec<String> {
 }
 
 pub fn launch(opts: &LaunchOptions) -> Result<BrowserProcess> {
-    // 单元测试不得启动浏览器：见 browser::browser_tests_enabled。
     #[cfg(test)]
+    ensure_browser_tests_enabled()?;
+    let exe = find_browser().ok_or_else(|| anyhow!("没有找到 Microsoft Edge 或 Chrome"))?;
+    launch_exe(opts, &exe)
+}
+
+/// 仅用于用完即删的窗口。永久配置不能在不同浏览器之间混用。
+#[cfg(windows)]
+pub(super) fn launch_temporary(opts: &LaunchOptions) -> Result<BrowserProcess> {
+    #[cfg(test)]
+    ensure_browser_tests_enabled()?;
+    let (edge, chrome) = windows_browsers();
+    let Some(edge) = edge else {
+        let chrome = chrome.ok_or_else(|| anyhow!("没有找到 Microsoft Edge 或 Chrome"))?;
+        return launch_exe(opts, &chrome);
+    };
+    try_temporary(
+        opts.profile_dir,
+        &edge,
+        chrome.as_deref(),
+        |exe, profile_dir| {
+            launch_exe(
+                &LaunchOptions {
+                    profile_dir,
+                    ..*opts
+                },
+                exe,
+            )
+        },
+    )
+}
+
+#[cfg(windows)]
+fn try_temporary<T>(
+    root: &Path,
+    edge: &Path,
+    chrome: Option<&Path>,
+    mut start: impl FnMut(&Path, &Path) -> Result<T>,
+) -> Result<T> {
+    // 进程提前退出也可能留下子进程。两次尝试用独立目录，由调用者统一清理。
+    let first = start(edge, &root.join("edge"));
+    if let (Err(err), Some(chrome)) = (&first, chrome)
+        && err
+            .downcast_ref::<std::process::ExitStatus>()
+            .is_some_and(|s| matches!(s.code(), Some(0 | 21)))
+    {
+        log::warn!("临时窗口改用 Chrome 重试");
+        return start(chrome, &root.join("chrome"));
+    }
+    first
+}
+
+fn early_exit(exe: &Path, status: std::process::ExitStatus) -> anyhow::Error {
+    let name = match exe.file_name().and_then(|s| s.to_str()) {
+        Some("msedge.exe" | "Microsoft Edge") => "Edge",
+        Some("chrome.exe" | "Google Chrome") => "Chrome",
+        _ => "浏览器",
+    };
+    let advice = match status.code() {
+        Some(21) => "配置目录可能被占用，请关闭上次的授权窗口后重试",
+        Some(0) if cfg!(windows) => "请退出 TimerBox，以普通用户身份重新打开后重试",
+        _ => "请检查浏览器能否正常打开，并更新到最新版本",
+    };
+    log::warn!("浏览器启动未完成：{name} 提前退出（{status}）");
+    anyhow::Error::msg(status).context(format!("{name} 在窗口就绪前退出（{status}）。{advice}"))
+}
+
+#[cfg(test)]
+fn ensure_browser_tests_enabled() -> Result<()> {
     if !super::browser_tests_enabled() {
         return Err(anyhow!(
             "测试没有启用浏览器（需要 TIMERBOX_BROWSER_TESTS=1），已拒绝启动"
         ));
     }
-    let exe = find_browser().ok_or_else(|| anyhow!("没有找到 Microsoft Edge 或 Chrome"))?;
+    Ok(())
+}
+
+fn launch_exe(opts: &LaunchOptions, exe: &Path) -> Result<BrowserProcess> {
     std::fs::create_dir_all(opts.profile_dir)
         .with_context(|| format!("创建浏览器配置目录失败: {}", opts.profile_dir.display()))?;
     let port_file = opts.profile_dir.join("DevToolsActivePort");
@@ -261,7 +343,7 @@ pub fn launch(opts: &LaunchOptions) -> Result<BrowserProcess> {
 
     let args = launch_args(opts);
 
-    let mut cmd = Command::new(&exe);
+    let mut cmd = Command::new(exe);
     // 三个流都必须接到 null：接了管道又不读，浏览器写满缓冲区后会整个卡住。
     cmd.args(&args)
         .stdin(Stdio::null())
@@ -290,9 +372,7 @@ pub fn launch(opts: &LaunchOptions) -> Result<BrowserProcess> {
     let started = Instant::now();
     loop {
         if let Ok(Some(status)) = child.try_wait() {
-            bail!(
-                "浏览器启动后立即退出（{status}）。通常是因为另一个浏览器进程正在使用同一个配置目录"
-            );
+            return Err(early_exit(exe, status));
         }
         if let Some((port, path)) = read_port_file(&port_file) {
             return Ok(BrowserProcess {

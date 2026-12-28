@@ -261,7 +261,7 @@ fn capture_refresh_token(
     cancel: &AtomicBool,
 ) -> Result<String, String> {
     let profile_dir = browser::profile_dir(data_dir, profile_id);
-    let mut browser = Browser::open(&LaunchOptions {
+    let mut browser = Browser::open_temporary(&LaunchOptions {
         profile_dir: &profile_dir,
         // 必须是有头窗口：人机验证要用户本人过
         headless: false,

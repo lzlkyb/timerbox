@@ -1,5 +1,113 @@
 use super::*;
 
+#[cfg(windows)]
+fn exited(browser: &str, code: u32) -> anyhow::Error {
+    use std::os::windows::process::ExitStatusExt;
+    early_exit(Path::new(browser), std::process::ExitStatus::from_raw(code))
+}
+
+#[cfg(windows)]
+#[test]
+fn only_profile_in_use_suggests_a_busy_directory() {
+    let message = exited("msedge.exe", 0).to_string();
+    assert!(
+        message.contains("Edge") && message.contains('0'),
+        "{message}"
+    );
+    assert!(!message.contains("占用"));
+    assert!(!exited("chrome.exe", 1).to_string().contains("占用"));
+    assert!(exited("chrome.exe", 21).to_string().contains("占用"));
+}
+
+#[cfg(windows)]
+#[test]
+fn temporary_window_retries_once_with_an_independent_directory() {
+    let root = Path::new("临时 授权");
+    let mut attempts = Vec::new();
+    let result = try_temporary(
+        root,
+        Path::new("msedge.exe"),
+        Some(Path::new("chrome.exe")),
+        |exe, dir| {
+            attempts.push((exe.to_owned(), dir.to_owned()));
+            if attempts.len() == 1 {
+                Err(exited("msedge.exe", 0))
+            } else {
+                Ok(())
+            }
+        },
+    );
+    result.unwrap();
+    assert_eq!(
+        attempts,
+        vec![
+            (PathBuf::from("msedge.exe"), root.join("edge")),
+            (PathBuf::from("chrome.exe"), root.join("chrome")),
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn temporary_window_opens_and_cleans_up_real_browsers_when_enabled() {
+    use crate::checkin::browser::{Browser, browser_tests_enabled, remove_tree_with_retry};
+    if !browser_tests_enabled() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("TimerBox 授权 {}", uuid::Uuid::new_v4()));
+    let opts = LaunchOptions {
+        profile_dir: &root,
+        headless: false,
+        user_agent: None,
+        no_proxy: true,
+    };
+    let result = Browser::open_temporary(&opts).map(Browser::close);
+    remove_tree_with_retry(&root).unwrap();
+    result.unwrap();
+
+    if let (Some(edge), Some(chrome)) = windows_browsers() {
+        // 只模拟首个进程的提前退出，第二次真实开关 Chrome 空白窗口。
+        let result = try_temporary(&root, &edge, Some(&chrome), |exe, profile_dir| {
+            if exe == edge {
+                return Err(exited("msedge.exe", 0));
+            }
+            launch_exe(
+                &LaunchOptions {
+                    profile_dir,
+                    ..opts
+                },
+                exe,
+            )
+        })
+        .and_then(Browser::connect)
+        .map(Browser::close);
+        remove_tree_with_retry(&root).unwrap();
+        result.unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn temporary_window_does_not_retry_success_missing_alternative_or_unrelated_errors() {
+    let chrome = Some(Path::new("chrome.exe"));
+    for (alternate, outcome) in [
+        (chrome, Ok(())),
+        (None, Err(exited("msedge.exe", 0))),
+        (chrome, Err(anyhow!("创建目录失败"))),
+        (chrome, Err(exited("msedge.exe", 1))),
+    ] {
+        let expected = outcome.as_ref().err().map(ToString::to_string);
+        let mut outcome = Some(outcome);
+        let result = try_temporary(
+            Path::new("tmp"),
+            Path::new("msedge.exe"),
+            alternate,
+            |_, _| outcome.take().expect("不应重试"),
+        );
+        assert_eq!(result.err().map(|e| e.to_string()), expected);
+    }
+}
+
 #[test]
 fn port_file_requires_port_and_devtools_path() {
     let dir = std::env::temp_dir().join(format!("timerbox_launch_{}", uuid::Uuid::new_v4()));

@@ -118,7 +118,18 @@ pub struct Browser {
 
 impl Browser {
     pub fn open(opts: &LaunchOptions) -> Result<Self> {
-        let proc = launch(opts)?;
+        Self::connect(launch(opts)?)
+    }
+
+    /// 调用方会删除整个临时目录，允许在启动失败时换浏览器并使用新目录。
+    pub fn open_temporary(opts: &LaunchOptions) -> Result<Self> {
+        #[cfg(windows)]
+        return Self::connect(launch::launch_temporary(opts)?);
+        #[cfg(not(windows))]
+        Self::open(opts)
+    }
+
+    fn connect(proc: BrowserProcess) -> Result<Self> {
         let mut cdp = Cdp::connect(&proc.ws_url, Duration::from_secs(10))?;
         cdp.call(
             None,
