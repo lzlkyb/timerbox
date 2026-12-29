@@ -251,3 +251,20 @@ test("两个 darwin 架构共用 universal 包时，待上传附件只列一次"
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// 镜像 job 建 release 时 target_commitish 不能写死 master：Gitee 的 master
+// 可能落后于本次发布（本地推 Gitee 被 pre-push 门禁拖慢时就会发生），
+// 用它建 release 会让新标签指向上一版提交（0.9.0 踩过）。
+test("Gitee 建 release 的 target_commitish 不写死 master，优先用发布提交", async () => {
+  const fs = await import("node:fs/promises");
+  const source = await fs.readFile(new URL("./publish-gitee.mjs", import.meta.url), "utf8");
+  assert.ok(
+    !/target_commitish:\s*process\.env\.GITEE_BRANCH\s*\|\|\s*"master"/.test(source),
+    "target_commitish 不能回退到写死的 master",
+  );
+  assert.ok(
+    /target_commitish:[\s\S]{0,220}GITHUB_SHA/.test(source) &&
+      /\["rev-parse",\s*"HEAD"\]/.test(source),
+    "target_commitish 应来自本次发布提交（GITHUB_SHA 或 git HEAD）",
+  );
+});

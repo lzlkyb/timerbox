@@ -28,6 +28,7 @@
  * 失败不会静默：任何一步非 2xx 都打印响应并退出 1。
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBundleFile } from "./release-paths.mjs";
@@ -212,8 +213,14 @@ async function pushAll({ files, manifestPath, policy }) {
         tag_name: tag,
         name: tag,
         body: `TimerBox ${version}`,
-        // Gitee 的建 release 接口强制要求 target_commitish（GitHub 那边是可选的）
-        target_commitish: process.env.GITEE_BRANCH || "master",
+        // Gitee 的建 release 接口强制要求 target_commitish（GitHub 那边是可选的）。
+        // 不能写死 master：镜像 job 与本地 Gitee 推送并行时，Gitee 的 master 可能还停在
+        // 上一版提交，用它建 release 会让新标签指向旧提交（0.9.0 踩过，标签被 Gitee
+        // 自动创建成上一版 commit）。固定用本次发布提交，两个远端进度无关。
+        target_commitish:
+          process.env.GITEE_BRANCH ||
+          process.env.GITHUB_SHA ||
+          execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(),
       },
     });
     console.log(`✅ 已创建 Release ${tag}（id=${release.id}）`);
