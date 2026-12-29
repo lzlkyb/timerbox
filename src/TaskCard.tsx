@@ -1148,12 +1148,12 @@ export default function TaskCard({
           action={locationAction}
           task={task}
           cloud={cloud}
+          onUpgrade={onUpgrade ? () => { setLocationAction(null); onUpgrade(task); } : undefined}
           onNotice={(text) => onNotify(text)}
           onCancel={() => setLocationAction(null)}
           onContinue={() => {
             const action = locationAction;
             setLocationAction(null);
-            // 返回 Promise：注册赠礼提示要等切换云端（及其提示）完成后再出现
             return action === "run" ? submitRun() : setCloud(action === "enable");
           }}
         />

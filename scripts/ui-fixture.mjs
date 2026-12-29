@@ -1,7 +1,13 @@
 // 仅供本地界面检查使用。Playwright 将函数直接注入空白页面，不能依赖闭包。
 export function installDemo() {
   const empty = location.search === "?empty";
-  const admin = !empty;
+  const trialUser = new URLSearchParams(location.search).get("trial");
+  const admin = !empty && !trialUser;
+  const policy = { open: true, days: 7, tasks: 3, accounts: 3, runs: 15, ai: 10, daily_slots: 50 };
+  const trial = { ...policy, state: trialUser || "eligible",
+    ends_at: trialUser === "active" ? Date.now() / 1000 + 2 * 86400 : trialUser === "expired" ? Date.now() / 1000 - 1 : null };
+  let report = { enabled: false, policy, affected_users: 2, affected_tasks: 2,
+    total: 0, active: 0, today: 0, paid: 0, transition: 0, runs: 0 };
   const email = "demo@example.com";
   const task = {
     id: "demo-step", kind: "zepp-step", account_id: "example", enabled: true, cloud: false,
@@ -28,13 +34,23 @@ export function installDemo() {
     usage: { cloud_tasks: 0, cloud_accounts: 0, devices: 1,
       daily_cloud_runs: { used: 0, limit: 30, timezone: "Asia/Shanghai", reset_at: 1_800_000_000 } },
   };
+  if (trialUser) {
+    membership.trial = trial;
+    const active = trialUser === "active";
+    const hosted = active || trialUser === "expired";
+    task.cloud = hosted;
+    Object.assign(membership.entitlements, { cloud_tasks: active ? 3 : 0, cloud_accounts: active ? 3 : 0,
+      daily_cloud_runs: active ? 15 : 0, ai_daily_limit: active ? 10 : 0 });
+    membership.usage.cloud_tasks = membership.usage.cloud_accounts = Number(hosted);
+    membership.usage.daily_cloud_runs.limit = active ? 15 : 0;
+  }
   let id = 0;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
     transformCallback: () => ++id,
     unregisterCallback() {},
-    async invoke(cmd) {
+    async invoke(cmd, args) {
       switch (cmd) {
         case "plugin:event|listen": return ++id;
         case "ui_heartbeat": return true;
@@ -54,11 +70,16 @@ export function installDemo() {
         }));
         case "agent_get_settings": return { mode: "local", source: "none", cloud: null, hasApiKey: false,
           allowSend: false, preset: "", baseUrl: "", model: "", toolMode: "native", timeoutSecs: 30 };
+        case "test_cloud": return { service: "timerbox-cloud", register_open: true, membership_enabled: true, trial };
+        case "admin_trial_policy":
+          if (args.policy) report = { ...report, enabled: true, policy: args.policy, transition: 2 };
+          return report;
         case "get_cloud_state": return cloud;
         case "sync_now": return { ...cloud, last_error: "演示设备离线，请检查网络后重试" };
         case "get_app_cloud_dashboard": return { email, is_admin: admin, admin_api: admin, membership,
-          tasks: [], devices: [], runs: [], jobs: [] };
-        case "get_cloud_admin_overview": return { registration: "invite", smtp_configured: false, key_version: 1,
+          tasks: task.cloud ? [{ ...task, local_id: task.id, executor: "cloud", device_id: 1, device_name: cloud.device_name }] : [],
+          devices: trialUser ? [{ id: 1, name: cloud.device_name }] : [], runs: [], jobs: [] };
+        case "get_cloud_admin_overview": return { membership_enabled: true, registration: "invite", smtp_configured: false, key_version: 1,
           tenants: [{ id: 1, email, is_admin: true, status: "active", created_at: 1_700_000_000 }], sites: [], audit: [] };
         case "get_membership_plans": return [free, { ...free, tier: "starter", name: "Starter", subtitle: "轻享版",
           max_tasks: 5, max_accounts: 10, max_devices: 2, daily_runs: 100, sort_order: 1, monthly_price_cents: 990,

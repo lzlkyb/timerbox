@@ -653,7 +653,7 @@ mod tests {
                 password: "pw".into(),
                 enabled: true,
             }],
-            ..AppConfig::default()
+            ..AppConfig::with_step_fixture()
         };
         let account_id = cfg.accounts[0].id.clone();
         if let TaskSpec::ZeppStep {

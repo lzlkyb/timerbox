@@ -20,6 +20,7 @@ struct Task {
     timezone: String,
     schedule_version: i64,
     next_run_at: i64,
+    resume_after: i64,
     active: bool,
 }
 
@@ -37,7 +38,7 @@ async fn seed_at(pool: &SqlitePool, now: DateTime<Utc>) -> Result<usize> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let tasks = sqlx::query_as::<_, Task>(
         "SELECT t.id, t.tenant_id, t.device_id, t.local_id, t.kind, t.schedule_json, \
-                t.timezone, t.schedule_version, t.next_run_at, a.status = 'active' AS active \
+                t.timezone, t.schedule_version, t.next_run_at, t.resume_after, a.status = 'active' AS active \
          FROM tasks AS t JOIN tenants AS a ON a.id = t.tenant_id \
          WHERE t.executor = 'cloud' AND t.enabled = 1 AND t.paused = 0 AND t.device_id IS NOT NULL \
            AND t.next_run_at <= ? ORDER BY t.next_run_at, t.id LIMIT ?",
@@ -144,7 +145,8 @@ async fn advance(
         }
         let points = slots(day, tz, &times);
         let passed = points.partition_point(|p| p.at <= now);
-        if let Some(slot) = points[..passed].last() {
+        // 恢复权益后只补真正错过的后续时点，暂停期间的时点不进入队列。
+        if let Some(slot) = points[..passed].last().filter(|p| p.at > task.resume_after) {
             // 只补今天最近一点。持久化的触发时间若早于它，说明停机期间又错过了时点。
             let catch_up = task.next_run_at < slot.at;
             let fire = if task.next_run_at >= slot.at {

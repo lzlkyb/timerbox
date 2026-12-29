@@ -108,7 +108,7 @@ fn reauth_restores_tasks_paused_for_auth() {
 #[test]
 fn saving_a_binding_keeps_changes_made_while_it_ran() {
     let dir = tmp();
-    let state = AppState::new(dir.clone(), config::AppConfig::default());
+    let state = AppState::new(dir.clone(), config::AppConfig::with_step_fixture());
     let tpl = template::find("agentrouter.daily-login").unwrap();
 
     // 绑定开始之后，用户改了东西：改任务名、加账号

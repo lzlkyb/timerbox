@@ -142,7 +142,17 @@ pub(crate) async fn plans(State(state): State<AppState>, AppAuth(_auth): AppAuth
                 })
             })
             .collect();
-        let feat = t.limits();
+        let closed = t == Tier::Free && crate::trial::enabled(&state.pool).await.unwrap_or(false);
+        let feat = if closed {
+            crate::trial::free()
+        } else {
+            t.limits()
+        };
+        let (tasks, accounts, runs) = if closed {
+            (0, 0, 0)
+        } else {
+            (tasks, accounts, runs)
+        };
         out.push(json!({
             "tier": tier,
             "name": name,
@@ -183,7 +193,12 @@ pub(crate) async fn status_value(
         .await
         .map_err(|_| "读取会员状态失败")?;
     let enabled = membership::enabled(&state.pool).await.unwrap_or(false);
-    let limits = membership::limits_for(tier, enabled);
+    let limits = crate::quota::for_tenant(&state.pool, tenant)
+        .await
+        .map_err(|_| "读取会员额度失败")?;
+    let trial = crate::trial::view(&state.pool, Some(tenant), now)
+        .await
+        .map_err(|_| "读取体验状态失败")?;
     // 期限和来源必须属于实际生效的订阅，不能给管理员永久档附上普通订阅的到期日。
     let sub: Option<(String, i64, i64, String, String)> = sqlx::query_as(
         "SELECT tier, starts_at, ends_at, source, source_ref FROM subscriptions \
@@ -306,6 +321,7 @@ pub(crate) async fn status_value(
         "first_purchase_used": first_used,
         "auto_renew": false,
         "membership_enabled": enabled,
+        "trial":trial,
         "alipay_qr": state.config.alipay_qr,
         "entitlements": {
             "cloud_tasks": limits.tasks,
@@ -1028,6 +1044,9 @@ async fn run_once(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     // 到期/降级后超限的云端任务暂停（保留项优先；幂等，每轮可安全重跑）
     if let Err(e) = crate::membership_downgrade::sync_downgrades(pool, now).await {
         tracing::warn!("会员到期降级核对失败: {e:#}");
+    }
+    if let Err(e) = crate::trial::tick(pool, now).await {
+        tracing::warn!("云端体验巡检失败: {e:#}");
     }
     // 到期前 7/3/1 天提醒与到期回落通知（dedup 幂等，每轮可安全重跑）
     crate::membership_notify::sync_expiry(pool, now).await?;

@@ -1,3 +1,4 @@
+import TrialAdmin from "./TrialAdmin";
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, RefreshCw } from "lucide-react";
 import {
@@ -903,12 +904,13 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
             )}
           </div>
 
+          {memberTab === "settings" && <TrialAdmin enabled={!!enabled} />}
           <div className="panel cloud-list cloud-admin-panel" hidden={memberTab !== "settings"}>
             <div className="cloud-admin-panel-head">
               <div>
                 <p className="cloud-admin-eyebrow">会员开关</p>
                 <h2>灰度与开关</h2>
-                <p>当前{overview.membership_enabled == null ? "状态未知" : enabled ? "已开启" : "关闭"}。会员开关统一在平台设置管理；新注册用户注册赠 1 个月 Starter 仅在开启时生效。</p>
+                <p>当前{overview.membership_enabled == null ? "状态未知" : enabled ? "已开启" : "关闭"}。会员开关统一在平台设置管理。</p>
               </div>
             </div>
             <button className="btn btn-ghost btn-sm" type="button" onClick={onGoToPlatform}>前往平台设置管理</button>
@@ -1319,7 +1321,7 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
                   <article><strong>{referrals.stats.revoked}</strong><span>已撤销</span></article>
                   <article><strong>{referrals.stats.total_reward_days}<small> 天</small></strong><span>累计奖励时长</span></article>
                 </div>
-                <form className="cloud-admin-form" onSubmit={(e) => void saveReferralRule(e)} aria-label="推荐规则">
+                {referrals.rule.version !== "purchase-v2" && <form className="cloud-admin-form" onSubmit={(e) => void saveReferralRule(e)} aria-label="推荐规则">
                   <label>
                     每月奖励人数上限
                     <input value={refLimit} onChange={(e) => setRefLimit(e.target.value)} inputMode="numeric" aria-label="推荐每月上限" />
@@ -1331,7 +1333,7 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
                   <button className="btn btn-sm" type="submit" disabled={!!busy}>
                     {busy === "referral-rule" ? "保存中…" : "保存推荐规则"}
                   </button>
-                </form>
+                </form>}
                 <p className="membership-admin-note">
                   当前规则：每月最多 {referrals.rule.monthly_limit} 人、每人 {referrals.rule.days} 天 {referrals.rule.tier_name}；
                   达成条件：{referrals.rule.condition ?? "新用户完成注册后，首次成功绑定设备或完成一次云端任务"}。
@@ -1395,7 +1397,7 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
                   </strong>
                   <small>
                     {r.status === "pending" ? "待达成" : r.status === "achieved" ? "已达成" : "已拒绝"}
-                    {r.achievement_by ? `（${r.achievement_by === "device" ? "首次绑定设备" : "完成云端任务"}）` : ""}
+                    {r.achievement_by ? `（${r.achievement_by === "purchase" ? "首次付费" : r.achievement_by === "device" ? "首次绑定设备" : "完成云端任务"}）` : ""}
                     {r.achieved_at ? ` · ${fmtDateTime(r.achieved_at)}` : ""}
                     {" · "}奖励 {r.reward_days} 天 {tierName(r.reward_tier)}（月上限 {r.monthly_limit} 人）
                     {" · "}
@@ -1408,9 +1410,9 @@ export default function MembershipAdmin({ section, target, overview, onReload, o
                           : r.reward_status === "revoked"
                             ? "已撤销"
                             : "未发放"}
-                    {r.risk_status !== "clean" ? ` · 风控：${r.risk_status === "revoked" ? "已撤销并限制参与" : "拦截"}（${r.risk_reason}）` : ""}
+                    {r.risk_status !== "clean" ? ` · 风控：${r.risk_status === "refund_review" ? "已退款，待复核" : r.risk_status === "revoked" ? "已撤销并限制参与" : "拦截"}（${r.risk_reason}）` : ""}
                   </small>
-                  {r.reward_status === "granted" && r.risk_status === "clean" && (
+                  {r.reward_status === "granted" && ["clean", "refund_review"].includes(r.risk_status) && (
                     <div className="membership-unmatched-actions">
                       <input
                         className="membership-inline-input"

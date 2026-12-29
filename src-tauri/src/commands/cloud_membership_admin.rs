@@ -157,6 +157,17 @@ pub async fn admin_run_launch_gift(
 }
 
 #[tauri::command]
+pub async fn admin_trial_policy(
+    state: State<'_, AppState>,
+    policy: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    run(state, "体验与转化", move |c| {
+        c.admin_trial_policy(policy)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn admin_set_membership_enabled(
     state: State<'_, AppState>,
     enabled: bool,

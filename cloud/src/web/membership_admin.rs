@@ -45,6 +45,10 @@ pub(super) fn routes() -> axum::Router<AppState> {
             get(list_shadow_diffs),
         )
         .route("/api/app/admin/membership/launch-gift", post(launch_gift))
+        .route(
+            "/api/app/admin/membership/trial",
+            get(trial_report).post(set_trial),
+        )
         .route("/api/app/admin/membership/settings", post(set_membership))
         .route(
             "/api/app/admin/membership/usage-timezone",
@@ -526,6 +530,30 @@ struct MembershipSettingRequest {
     enabled: bool,
 }
 
+async fn trial_report(State(state): State<AppState>, AppAuth(auth): AppAuth) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    match crate::trial::report(&state.pool, chrono::Utc::now().timestamp()).await {
+        Ok(v) => axum::Json(v).into_response(),
+        Err(_) => bad_request("无法读取体验统计"),
+    }
+}
+async fn set_trial(
+    State(state): State<AppState>,
+    AppAuth(auth): AppAuth,
+    axum::Json(p): axum::Json<crate::trial::Policy>,
+) -> Response {
+    if let Err(r) = require_admin(&auth) {
+        return r;
+    }
+    if let Err(e) =
+        crate::trial::configure(&state.pool, &auth.email, p, chrono::Utc::now().timestamp()).await
+    {
+        return bad_request(e.to_string());
+    }
+    trial_report(State(state), AppAuth(auth)).await
+}
 async fn set_membership(
     State(state): State<AppState>,
     AppAuth(auth): AppAuth,

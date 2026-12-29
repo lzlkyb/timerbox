@@ -36,6 +36,27 @@ async fn session(t: &TestApp) -> (String, String) {
 }
 
 #[tokio::test]
+async fn workspace_exposes_trial_only_after_policy_is_enabled() {
+    use timerbox_cloud::{membership, settings, trial};
+
+    let t = setup().await;
+    let (cookie, _) = session(&t).await;
+    let path = "/web/workspace";
+    let old = request(&t, &cookie, path, Value::Null, StatusCode::OK).await;
+    assert!(old["membership"]["trial"].is_null());
+    settings::set(&t.pool, membership::ENABLED, "1")
+        .await
+        .unwrap();
+    let now = chrono::Utc::now().timestamp();
+    trial::configure(&t.pool, "admin", trial::Policy::default(), now)
+        .await
+        .unwrap();
+    let value = request(&t, &cookie, path, Value::Null, StatusCode::OK).await;
+    assert_eq!(value["membership"]["trial"]["state"], "eligible");
+    assert_eq!(value["membership"]["entitlements"]["cloud_tasks"], 0);
+}
+
+#[tokio::test]
 async fn workspace_receipts_are_scoped_and_ack_is_idempotent() {
     let t = setup().await;
     let (cookie, csrf) = session(&t).await;

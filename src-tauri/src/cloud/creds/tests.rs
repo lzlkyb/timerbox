@@ -67,7 +67,7 @@ fn cookie(name: &str, domain: &str, expires: f64) -> Value {
 
 #[test]
 fn zepp_payload_carries_the_one_account_and_this_tasks_range() {
-    let mut cfg = AppConfig::default();
+    let mut cfg = AppConfig::with_step_fixture();
     cfg.tasks[0] = TaskConfig {
         cloud: true,
         spec: TaskSpec::ZeppStep {
@@ -118,7 +118,7 @@ fn zepp_payload_carries_the_one_account_and_this_tasks_range() {
 /// 新模式与约束必须原样传到云端，不能悄悄丢掉。
 #[test]
 fn zepp_payload_carries_extended_step_settings() {
-    let mut cfg = AppConfig::default();
+    let mut cfg = AppConfig::with_step_fixture();
     cfg.tasks[0] = TaskConfig {
         cloud: true,
         spec: TaskSpec::ZeppStep {
@@ -411,7 +411,7 @@ fn old_cloud_refuses_a_second_zepp_task_in_the_cloud() {
                 ..zepp_task(true)
             },
         ],
-        ..AppConfig::default()
+        ..AppConfig::with_step_fixture()
     };
     let old = CloudState {
         server_snapshot_schema: 2,

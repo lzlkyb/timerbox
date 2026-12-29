@@ -168,7 +168,7 @@ pub async fn run_launch_gift(
 /// 新注册赠送：成功后（事务外调用）给新租户发 1 个月 Starter。
 /// 只在会员开关打开时赠；幂等（同租户重复调用跳过）；失败只记日志，不影响注册结果。
 pub async fn grant_register_gift(pool: &SqlitePool, tenant: TenantId, _now: i64) -> Result<bool> {
-    if !membership::enabled(pool).await? {
+    if !membership::enabled(pool).await? || crate::trial::enabled(pool).await? {
         return Ok(false);
     }
     let exists: i64 = sqlx::query_scalar(

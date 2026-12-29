@@ -523,6 +523,7 @@ pub fn run() {
             commands::admin_list_shadow_diffs,
             commands::admin_grant_membership_batch,
             commands::admin_run_launch_gift,
+            commands::admin_trial_policy,
             commands::admin_set_membership_enabled,
             commands::admin_set_membership_suspend,
             commands::admin_list_daily_close,

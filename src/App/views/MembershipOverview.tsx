@@ -1,3 +1,4 @@
+import { trialLabel } from "./TrialPanel";
 import type { ReactNode } from "react";
 import {
   ChevronRight,
@@ -212,7 +213,7 @@ export function MembershipOverview({
           {legacy
             ? "历史会员权益长期有效"
             : free
-              ? "本地功能始终免费 · 云端按免费版额度执行"
+              ? s.trial ? "本地永久免费 · " + trialLabel(s.trial) : "本地功能始终免费 · 云端按免费版额度执行"
               : end
                 ? fmtDate(end) + " 到期 · 剩余 " + daysLeft(end) + " 天 · 不自动扣款"
                 : null}

@@ -265,7 +265,7 @@ mod tests {
                 password: "pw".into(),
                 enabled: true,
             }],
-            ..AppConfig::default()
+            ..AppConfig::with_step_fixture()
         };
         if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
             *account_id = "acc-1".into();
@@ -300,7 +300,7 @@ mod tests {
     /// 启用着的任务全由云端执行时，托盘与状态栏的「下次执行」不能说「未设置执行时间」。
     #[test]
     fn an_all_delegated_schedule_says_so_instead_of_no_times_set() {
-        let mut cfg = AppConfig::default();
+        let mut cfg = AppConfig::with_step_fixture();
         assert_eq!(idle_label(&cfg), "未设置执行时间", "没有任务由云端执行");
 
         cfg.tasks[0].cloud = true;
@@ -315,7 +315,7 @@ mod tests {
 
         let empty = AppConfig {
             tasks: Vec::new(),
-            ..AppConfig::default()
+            ..AppConfig::with_step_fixture()
         };
         assert_eq!(idle_label(&empty), "未设置执行时间", "一个任务都没有");
     }

@@ -48,7 +48,7 @@
 
   <section class="panel">
     <h2>注册方式</h2>
-    <p class="muted small">当前：{{ registration_label }}。开放注册需要先配置系统发信邮箱，新用户默认是免费套餐（任务、凭据、每日云端执行都有配额）。</p>
+    <p class="muted small">当前：{{ registration_label }}。开放注册需要先配置系统发信邮箱，新用户的云端权益以当前会员和体验规则为准。</p>
     <form method="post" action="/admin/registration" class="inline-form">
       <input type="hidden" name="_csrf" value="{{ csrf }}">
       <label for="registration-mode">注册方式

@@ -1119,6 +1119,18 @@ async fn scenario_claim_failure_limiter_and_success_clears() {
     assert_eq!(order_of(&t.pool, &no).await.status, "pending");
 
     // 4.2 成功认领清零失败计数：9 次失败 → 1 次成功 → 再 2 次失败仍是 400 而非 429
+    // 避免第二笔转账的测试金额碰巧命中第一笔订单的随机尾数。
+    let res = send(
+        &t.app,
+        api(
+            "POST",
+            &format!("/api/app/billing/orders/{no}/cancel"),
+            &token1,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
     let (_u2, token2) = setup_tenant(&t, "lim2@example.com").await;
     let res = send(
         &t.app,

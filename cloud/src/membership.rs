@@ -345,8 +345,23 @@ pub async fn effective_limits_in(
     tenant: TenantId,
     now: i64,
 ) -> Result<Limits> {
+    limits_in(conn, tenant, now, false).await
+}
+
+/// 仅凭据和任务交接可临时预留体验名额，其余接口始终返回实际生效权益。
+pub(crate) async fn limits_in(
+    conn: &mut SqliteConnection,
+    tenant: TenantId,
+    now: i64,
+    staging: bool,
+) -> Result<Limits> {
     let tier = effective_tier_in(conn, tenant, now).await?;
     let on = enabled_in(conn).await?;
+    if tier == Tier::Free
+        && let Some(limits) = crate::trial::limits(conn, tenant, now, staging).await?
+    {
+        return Ok(limits);
+    }
     let actual = limits_for(tier, on);
     if !on {
         // 观察模式（方案 §11 第一阶段）：开关关闭时只记录新旧额度差异，实际仍用旧口径。

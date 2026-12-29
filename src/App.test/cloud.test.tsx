@@ -204,6 +204,8 @@ describe("云端控制面", () => {
     await click("登录并继续");
 
     expect(argsOf("cloud_login")).toMatchObject({ email: "a@example.com", password: "password-123" });
+    expect(calls("set_task_cloud")).toHaveLength(0);
+    await click("确认切换到云端");
     expect(argsOf("set_task_cloud")).toEqual({ id: "zepp-step", enabled: true });
     expect(host.textContent).toContain("改由云端执行");
   });
@@ -249,6 +251,8 @@ describe("云端控制面", () => {
     expect(button("注册并继续")?.disabled).toBe(false);
     await click("注册并继续");
 
+    expect(calls("set_task_cloud")).toHaveLength(0);
+    await click("确认切换到云端");
     expect(argsOf("cloud_register")).toEqual({
       email: "new@example.com",
       code: "112233",
@@ -298,8 +302,32 @@ describe("云端控制面", () => {
     expect(argsOf("cloud_register")).toMatchObject({ email: "gift@example.com", terms: true });
     // 注册成功提示：既在云端状态消息里，也通过全局 toast 在切换任务后继续可见
     expect(toast()).toContain("注册成功，已赠送 1 个月 Starter 会员（轻享版）");
-    // 任务照常完成云端切换（赠礼提示覆盖了切云端的提示，但切换本身没有被打断）
+    expect(calls("set_task_cloud")).toHaveLength(0);
+    await click("确认切换到云端");
     expect(host.textContent).toContain("云端执行");
+  });
+
+  it("限时体验注册不承诺旧赠礼，取消交接不会上传账号", async () => {
+    backend.config = config({ accounts: [{ id: "acc-1", user: "a@b.c", password: "", enabled: true }] });
+    backend.cloud = cloudState({ default_is_placeholder: false });
+    backend.cloudMeta = { register_open: true, membership_enabled: true, trial: {
+      state: "eligible", days: 7, tasks: 3, accounts: 3, runs: 15, ai: 10, ends_at: null,
+    } };
+    await mount();
+    await press(host.querySelector<HTMLButtonElement>(".task-location button:last-child"), "切换到云端");
+    await click("注册新账号");
+    const card = host.querySelector(".cloud-login-card")!;
+    expect(card.textContent).toContain("免费体验 7 天");
+    expect(card.textContent).not.toContain("赠送 1 个月");
+    expect(card.querySelector("details")?.open).toBe(false);
+    await click("登录");
+    await type(input('dialog input[type="email"]'), "a@example.com");
+    await type(input('dialog input[type="password"]'), "password-123");
+    await click("登录并继续");
+    expect(button("确认切换到云端")).toBeDefined();
+    await click("取消");
+    expect(calls("set_task_cloud")).toHaveLength(0);
+    expect(backend.config.tasks[0].cloud).toBe(false);
   });
 
   it("云端未开放注册时不显示注册入口", async () => {
@@ -353,6 +381,8 @@ describe("云端控制面", () => {
     await type(card.querySelector<HTMLInputElement>('input[type="password"]')!, "new-password-1");
     expect(button("重置并登录")?.disabled).toBe(false);
     await click("重置并登录");
+    expect(calls("set_task_cloud")).toHaveLength(0);
+    await click("确认切换到云端");
 
     expect(argsOf("cloud_password_reset")).toEqual({
       email: "old@example.com",

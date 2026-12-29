@@ -534,7 +534,7 @@ export default function MembershipPart({ inline, onOpenLogs, accountEmail, onCha
                   会员权益已被管理员暂停
                   {suspendNoteShown ? <span title={suspendNote}>：{suspendNoteShown}</span> : null}。
                   {status.suspended_until ? `剩余有效期保留至 ${fmtDate(status.suspended_until)}，恢复后继续生效；` : ""}
-                  暂停期间按 Free 档位执行
+                  {status.trial ? "暂停期间云端托管按当前权益核定" : "暂停期间按 Free 档位执行"}
                   {downgrade && downgrade.paused_now > 0
                     ? `，其中 ${downgrade.paused_now} 个超限的云端任务已暂停（不删除）`
                     : ""}
@@ -550,6 +550,8 @@ export default function MembershipPart({ inline, onOpenLogs, accountEmail, onCha
                   ）。到期后回落到 {expiryTierLabel}：{expiryLine}；
                   {expiryWillPause == null
                     ? "尚未确认受影响的任务数，超出额度的任务到期后将暂停"
+                    : expiryWillPause > 0 && downgrade?.expiry_limit_tasks === 0
+                      ? `这 ${expiryWillPause} 个云端任务到期后都会暂停，可切回本地继续执行`
                     : expiryWillPause > 0
                       ? `你当前 ${downgrade?.cloud_tasks ?? usage.cloud_tasks} 个云端任务，将有 ${expiryWillPause} 个超出上限、到期后暂停（由你选择保留项，不静默删除）`
                       : "当前云端任务在额度内，到期不受影响"}
@@ -580,10 +582,10 @@ export default function MembershipPart({ inline, onOpenLogs, accountEmail, onCha
                 <CircleAlert size={15} aria-hidden="true" />
                 <span>
                   {downgrade?.keep_until != null && downgrade.within_keep_window !== false
-                    ? `会员已到期。配置与凭据保留至 ${fmtDateTime(downgrade.keep_until)}（还剩 ${daysLeft(downgrade.keep_until)} 天），续费即可恢复；正在按 Free 规则执行。`
+                    ? `会员已到期。配置与凭据保留至 ${fmtDateTime(downgrade.keep_until)}（还剩 ${daysLeft(downgrade.keep_until)} 天），续费即可恢复。`
                     : downgrade?.keep_until != null && downgrade.within_keep_window === false
-                      ? `会员已到期超过 30 天（保留期已于 ${fmtDateTime(downgrade.keep_until)} 结束）。超出 Free 上限的配置不再保留，续费后需重新启用；正在按 Free 规则执行。`
-                      : "会员已到期。配置与凭据保留 30 天，续费即可恢复；正在按 Free 规则执行。"}
+                      ? `会员已到期超过 30 天（保留期已于 ${fmtDateTime(downgrade.keep_until)} 结束）。超出 Free 上限的配置不再保留，续费后需重新启用。`
+                      : "会员已到期。配置与凭据保留 30 天，续费即可恢复。"}
                 </span>
                 <div className="membership-expiring-actions">
                   <button className="btn btn-ghost btn-sm" type="button" onClick={() => goTab("plans")}>
@@ -592,7 +594,7 @@ export default function MembershipPart({ inline, onOpenLogs, accountEmail, onCha
                 </div>
               </div>
             )}
-            {downgrade && (downgrade.over_limit || downgrade.paused_now > 0) && (
+            {downgrade && downgrade.limit_tasks > 0 && (downgrade.over_limit || downgrade.paused_now > 0) && (
               <DowngradeCard
                 state={downgrade}
                 keepIds={keepIds}

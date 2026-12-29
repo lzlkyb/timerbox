@@ -1,7 +1,7 @@
 import "./secondary.css";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Cloud, ShieldCheck } from "lucide-react";
-import { api } from "../../api";
+import { api, type CloudTrial } from "../../api";
 import CloudInsecureNotice from "../CloudInsecureNotice";
 import type { CloudCtl } from "../useCloud";
 import PasswordField from "../../PasswordField";
@@ -43,6 +43,7 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
   // 网络抖动不把注册入口藏起来。
   const [registerOpen, setRegisterOpen] = useState<boolean | null>(null);
   // 会员开关是否打开（决定免费额度口径与注册赠送说明）；旧服务端没有该字段，按关闭处理。
+  const [trial, setTrial] = useState<CloudTrial | null>(null);
   const [membershipOn, setMembershipOn] = useState(false);
   const [code, setCode] = useState("");
   const [referral, setReferral] = useState(() => {
@@ -83,14 +84,15 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
   // 只有云端明确声明开放注册（register_open）才隐藏注册入口；旧服务端返回缺字段按未开放处理，
   // 探测失败则保留入口，由提交时的服务端错误兜底。
   useEffect(() => {
-    if (!login || expired || !probeOrigin) {
-      setRegisterOpen(null);
-      return;
-    }
+    setTrial(null);
+    setRegisterOpen(null);
+    setMembershipOn(false);
+    if (!login || expired || !probeOrigin) return;
     let alive = true;
     api.testCloud(probeOrigin)
       .then((meta) => {
         if (!alive) return;
+        setTrial(meta.trial ?? null);
         setRegisterOpen(Boolean(meta.register_open));
         setMembershipOn(Boolean(meta.membership_enabled));
       })
@@ -174,7 +176,8 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
       if (!state.paired) throw new Error("设备未连接，请重试");
       const gift = registering ? state.register_gift : null;
       await onConnected();
-      // 放在 onConnected 之后：切云端的提示先出，注册赠礼的提示最后出现、不被覆盖
+      // 注册反馈不会替用户确认任务交接。
+      if (registering && trial?.state === "eligible") onNotice?.("注册成功，首次成功托管后开始计时，不自动扣款");
       if (gift?.granted) {
         onNotice?.(`注册成功，已赠送 ${gift.months} 个月 ${gift.tier_name} 会员（${gift.tier_subtitle}）`);
       }
@@ -204,13 +207,18 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
     ? "用邮箱验证码注册新账号，注册后自动登录并连接这台设备。"
     : resetting
       ? "用邮箱验证码设置新密码，重置后自动登录并连接这台设备。"
-      : purpose ?? "连接后可以查看云端任务、设备和执行记录。";
+      : purpose ?? "电脑关机也能按时执行，任务和执行记录集中查看。";
 
   return (
     <div className="panel cloud-login-card secondary-access">
       <div className="cloud-login-mark"><Cloud size={21} aria-hidden="true" /></div>
       <h2>{title}</h2>
       <p>{intro}</p>
+      {trial && !resetting && <div className="trial-intro">
+        {trial.state === "eligible" ? <><strong>首次成功托管，免费体验 {trial.days} 天</strong>
+          <span>{trial.tasks} 项任务 · {trial.accounts} 个账号 · 每天执行 {trial.runs} 次</span>
+          <span>注册不计时，到期不扣款。本地永久免费。</span></> : trial.state === "full" ? "今日体验名额已满，可明天再试。本地永久免费。" : "新体验暂未开放，本地功能永久免费。"}
+      </div>}
       {login && !expired && canRegister && !resetting && (
         <div className="secondary-options cloud-mode-tabs" role="group" aria-label="登录或注册">
           <button type="button" aria-pressed={activeMode === "login"} disabled={cloud.busy} onClick={() => switchMode("login")}>登录</button>
@@ -219,7 +227,7 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
       )}
       <form onSubmit={submit} aria-busy={cloud.busy}>
         {server
-          ? <span className="muted cloud-server">{officialServer ? "TimerBox 官方云端" : "服务器"} · {server}</span>
+          ? <span className="muted cloud-server">{officialServer ? "TimerBox 官方云端" : "服务器 · " + server}</span>
           : cloud.cloud?.default_is_placeholder && <span className="muted cloud-server">请在「设置」中填写云端服务器地址。</span>}
         {cloud.cloud?.insecure && <CloudInsecureNotice />}
         {login ? <>
@@ -230,7 +238,11 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
           {needsPassword && <div className="cloud-code-row">
             <label className="cloud-login-field">
               <span>邮箱验证码</span>
-              <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6 位数字" value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} required disabled={cloud.busy} />
+              <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6 位数字" value={code} onChange={(event) => {
+                const digits = event.target.value.replace(/\D/g, "");
+                setCode(digits);
+                if (digits.length === 6) passwordField.current?.focus();
+              }} required disabled={cloud.busy} />
             </label>
             <button className="btn btn-ghost" type="button" onClick={() => void sendCode()} disabled={cloud.busy || sendingCode || cooldown > 0 || !email.trim()}>
               {sendingCode ? "发送中…" : cooldown > 0 ? `${cooldown}s 后重发` : "发送验证码"}
@@ -260,7 +272,9 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
               : `密码至少 ${MIN_PASSWORD} 位（已输入 ${passwordChars} 位）`}
           </p>}
           {registering && <>
-            <p className="cloud-register-hint">{membershipOn ? `${FREE_PLAN_HINT}；${REGISTER_GIFT_HINT}` : FREE_PLAN_HINT_LEGACY}</p>
+            {!trial && registerOpen && <p className="cloud-register-hint">{membershipOn ? `${FREE_PLAN_HINT}；${REGISTER_GIFT_HINT}` : FREE_PLAN_HINT_LEGACY}</p>}
+            <details className="cloud-terms-doc" open={referral.length > 0 || undefined}>
+              <summary>填写推荐码（选填）</summary>
             <label className="cloud-login-field">
               <span>推荐码（选填）</span>
               <input
@@ -272,7 +286,8 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
                 disabled={cloud.busy}
               />
             </label>
-            <p className="cloud-register-hint">填写有效推荐码后，好友在你首次绑定设备或完成一次云端任务后可获得奖励；不影响你的注册福利。</p>
+            <p className="cloud-register-hint">{trial ? "你首次付费后，邀请人可获得会员奖励。" : "填写有效推荐码后，好友在你首次绑定设备或完成一次云端任务后可获得奖励；不影响你的注册福利。"}</p>
+            </details>
             <label className="cloud-terms">
               <input type="checkbox" checked={terms} onChange={(event) => setTerms(event.target.checked)} disabled={cloud.busy} />
               <span>我已阅读并同意 TimerBox 的《服务条款》与《隐私说明》</span>
@@ -280,7 +295,8 @@ export default function CloudAccess({ cloud, expired, purpose, onConnected, onCa
             <details className="cloud-terms-doc">
               <summary>查看条款与隐私要点</summary>
               <p>服务内容：按你的计划自动完成站点签到与步数同步，电脑关机时由云端代为执行。你的责任：上传的凭据须属于你本人或已获授权，不得规避站点访问限制。凭据只以密文保存，可随时撤销。执行结果不承诺百分之百成功，积分等权益以站点记录为准。你可以随时注销账号，注销后任务、运行记录与凭据会被删除。</p>
-              <p>隐私：只收集账号邮箱与密码哈希、你主动上传的任务计划、凭据密文、运行记录与设备信息；不读取浏览器历史与站点密码，不把数据卖给任何人。完整文本见云端网页的服务条款与隐私说明页。</p>
+              {trial && <p>为防止重复领取，邮箱和可识别的平台账号会生成防重摘要，最后登记后保留 180 天，注销后仍按期清除。</p>}
+              <p>隐私：只收集账号邮箱与密码哈希、你主动上传的任务计划、凭据密文、运行记录与设备信息；不读取浏览器历史，托管所需授权须经你确认，不把数据卖给任何人。完整文本见云端网页的服务条款与隐私说明页。</p>
             </details>
           </>}
           {resetting && <p className="cloud-register-hint">验证码 10 分钟内有效；重置后其他设备上的云端登录会失效。</p>}

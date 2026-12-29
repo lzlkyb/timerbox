@@ -26,6 +26,7 @@ import { useToast, type Notify } from "./App/useToast";
 import WindowControls from "./App/WindowControls";
 import AccountsView from "./App/views/AccountsView";
 import LogsView, { type LogTarget } from "./App/views/LogsView";
+import { trialLabel } from "./App/views/TrialPanel";
 import PlanView from "./App/views/PlanView";
 import SettingsView from "./App/views/SettingsView";
 import CloudCenterView from "./App/views/CloudCenterView";
@@ -328,6 +329,24 @@ export default function App() {
   const tierBadge = membershipBadge(cloud.dashboard?.membership);
 
   // 点侧栏「云端」：进云端中心并回到概览、定位会员摘要卡（用户可能上次停在执行记录等分区）
+  const trial = cloud.dashboard?.email === cloud.cloud?.account_email ? cloud.dashboard?.membership?.trial : null;
+  const entry = cloud.cloud && !cloud.cloud.logged_in ? "登录 / 注册" : trialLabel(trial);
+  const localHosted = cfg.tasks.filter(t => t.cloud);
+  async function returnAll() {
+    if (data.unsaved.current.size) throw new Error("请先保存本地修改");
+    if (!window.confirm("将本机的 " + localHosted.length + " 项云端任务切回本地？其他设备不受影响。切回后请保持电脑开机并运行 TimerBox。")) return;
+    const failed: string[] = [];
+    for (const task of localHosted) {
+      try { await api.setTaskCloud(task.id, false); }
+      catch (err) { failed.push(task.name + " · " + String(err)); }
+    }
+    await data.loadAll();
+    cloud.reload();
+    await cloud.refreshDashboard();
+    if (failed.length) throw new Error("已切回 " + (localHosted.length - failed.length) + " 项，" + failed.length + " 项未确认。" + failed[0]);
+    notify("本机的 " + localHosted.length + " 项任务已切回本地");
+  }
+
   function openCloud() {
     navigate("cloud");
     setCloudFocus((value) => value + 1);
@@ -483,6 +502,7 @@ export default function App() {
           </button>
           {planPending.length > 0 && <button className="btn btn-ghost btn-sm pending-entry" onClick={() => { navigate("plan"); setFocusTask({ attention: true }); }}
             title={planPending.slice(0, 3).join("；")}><CircleAlert size={15} />待处理 {planPending.length}</button>}
+          {entry && <button className="btn btn-ghost btn-sm trial-entry" onClick={openCloud} title="查看云端托管与账号"><Cloud size={14} />{entry}</button>}
           <button className="shell-theme-toggle" aria-label={themeLabel} title={themeLabel} onClick={() => setMode(dark ? "light" : "dark")}>
             {dark ? <Sun size={16} /> : <Moon size={16} />}
           </button>
@@ -516,6 +536,7 @@ export default function App() {
           )}
 
           <PlanView
+            onOpenCloud={openCloud}
             sky={sky}
             active={view === "plan"}
             tasks={cfg.tasks}
@@ -584,6 +605,7 @@ export default function App() {
               }
               try {
                 await tasks.setTaskCloud(task, enabled);
+                void cloud.refreshDashboard();
               } finally {
                 // 云端手里的账号、以及上次上传失败的原因都可能变了：
                 // 面板与任务卡上那两行提示要跟着变
@@ -727,6 +749,13 @@ export default function App() {
           )}
           <CloudCenterView onViewCloudTasks={() => { navigate("plan"); setFocusTask({ cloud: true }); }}
             active={view === "cloud"}
+            localCount={localHosted.length} onReturnLocal={returnAll}
+            onCreateCloud={() => {
+              navigate("plan");
+              setNewCheckin(null);
+              setTaskPreset({ kind: "daily-checkin", dailySite: "workbuddy", cloud: true });
+              setShowAddTask(true);
+            }}
             managing={!!managing} focusSignal={cloudFocus}
             cloud={cloud}
             onOpenLogs={(run) => { setFocusRun(run ? { id: "cloud-" + run.id, cloudRun: run } : null); navigate("logs"); }}

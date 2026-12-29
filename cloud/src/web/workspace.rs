@@ -230,7 +230,7 @@ async fn load(state: &AppState, auth: &Auth) -> anyhow::Result<Value> {
         "trigger":j.trigger,"detail":detail(&j.detail),"updated_at":j.updated_at,"acked_at":acks.get(&("job".into(),j.id.clone()))})).collect();
     let membership = crate::web_billing::status_value(state,tenant).await.ok().map(|m| json!({
         "tier":m["tier"],"name":m["name"],"status":m["status"],"current_period_end":m["current_period_end"],
-        "suspended":m["suspended"],"membership_enabled":m["membership_enabled"],"usage":m["usage"],"entitlements":m["entitlements"]}));
+        "suspended":m["suspended"],"membership_enabled":m["membership_enabled"],"usage":m["usage"],"entitlements":m["entitlements"],"trial":m["trial"]}));
     let commands: Vec<_> = device::recent_commands(pool, tenant, 20)
         .await?
         .iter()

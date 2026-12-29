@@ -105,7 +105,7 @@ pub(super) fn send_snapshot(
 
 #[test]
 fn handoff_survives_restart_and_requires_matching_receipt() {
-    let mut cfg = AppConfig::default();
+    let mut cfg = AppConfig::with_step_fixture();
     let id = cfg.tasks[0].id.clone();
     cfg.tasks[0].cloud = true;
     cfg.handoffs.insert(
@@ -139,7 +139,7 @@ fn handoff_survives_restart_and_requires_matching_receipt() {
 
 #[test]
 fn removed_connection_cannot_restore_old_handoff() {
-    let mut cfg = AppConfig::default();
+    let mut cfg = AppConfig::with_step_fixture();
     let id = cfg.tasks[0].id.clone();
     cfg.tasks[0].cloud = true;
     cfg.tasks[0].spec = config::TaskSpec::SiteCheckin {

@@ -8,6 +8,7 @@ import { cloudLabel, cloudProgress, nextCloudTime, snapshots, taskKey, type Clou
 import { triggerLabel } from "../../api/labels";
 import { api, type AppCloudDashboard } from "../../api";
 import { ChevronRight, ChevronDown, Cloud, Monitor, Clock3, CalendarClock, CircleAlert, RefreshCw, ShieldCheck, LogOut } from "lucide-react";
+import TrialPanel, { trialBlocked } from "./TrialPanel";
 import CloudAccess from "./CloudAccess";
 import CloudAdminView from "./CloudAdminView";
 import MembershipSummary from "./MembershipSummary";
@@ -52,6 +53,9 @@ function ResultBadge({ status, label }: { status: string; label?: string }) {
 
 interface Props {
   active: boolean;
+  localCount?: number;
+  onReturnLocal?: () => Promise<void>;
+  onCreateCloud?: () => void;
   cloud: CloudCtl;
   onViewCloudTasks?: () => void;
   /** 云端登录/注册结果的全局提示（成功/失败） */
@@ -65,7 +69,7 @@ interface Props {
   onOpenMembership: (target: MembershipOpenTarget) => void;
 }
 
-export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNotify, focusSignal = 0, managing, onOpenLogs, onOpenMembership }: Props) {
+export default function CloudCenterView({ active, cloud, localCount = 0, onReturnLocal, onCreateCloud, onViewCloudTasks, onNotify, focusSignal = 0, managing, onOpenLogs, onOpenMembership }: Props) {
   const state = cloud.cloud;
   const dashboard = state?.account_email && cloud.dashboard?.email !== state.account_email ? null : cloud.dashboard;
   const sections = SECTIONS;
@@ -130,7 +134,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
   }
 
   async function signOut() {
-    if (!window.confirm("退出后，已托管任务仍由云端执行。本机任务不受影响。确认退出吗？")) return;
+    if (!window.confirm("退出不会更改已托管任务或本机计划。确认退出吗？")) return;
     try {
       await cloud.logout();
       setError("");
@@ -144,7 +148,16 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
   const showLogin = !accountReady;
   const byTask = snapshots(dashboard);
   // 暂停的云端任务仍会保留在同步列表，但不应被概览统计成“正在执行”。
-  const hosted = dashboard?.tasks.filter(t => t.executor === "cloud" && t.enabled) ?? [];
+  const trial = dashboard?.membership?.trial;
+  const blocked = trialBlocked(trial);
+  const [returning, setReturning] = useState(false);
+  async function restore() {
+    if (!onReturnLocal || returning) return;
+    setReturning(true);
+    setError("");
+    try { await onReturnLocal(); } catch (e) { setError(String(e)); } finally { setReturning(false); }
+  }
+  const hosted = blocked ? [] : dashboard?.tasks.filter(t => t.executor === "cloud" && t.enabled) ?? [];
   const quota = dashboard?.cloud_run_quota;
   const tasks = dashboard?.tasks.filter(t => deviceId == null || t.device_id === deviceId) ?? [];
   const jobs = dashboard?.jobs ?? [];
@@ -307,6 +320,9 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
           {loading && !dashboard ? <div className="panel cloud-center-empty">正在读取云端信息…</div> : null}
           {dashboard && current === "overview" && (
             <div className="workspace-cloud">
+              {trial && trial.state !== "paid" && <TrialPanel trial={trial} stats={dashboard.membership?.achievements}
+                localCount={localCount} returning={returning} create={onCreateCloud}
+                upgrade={() => onOpenMembership("plans")} restore={restore} />}
               <div className="panel workspace-devices" aria-label="云端运行概览">
                 <button title={"共同步 " + dashboard.tasks.length + " 项"} onClick={onViewCloudTasks ?? (() => selectSection("tasks"))}>
                   <span><Cloud size={16} />云端计划</span><b>已启用 {hosted.length} 项</b>
@@ -319,7 +335,7 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
                 </button>
                 <button onClick={() => selectSection("tasks")} title={stale ? undefined : upcoming?.name}>
                   <span><CalendarClock size={16} />下次执行</span>
-                  <b>{stale ? "待同步" : upcoming ? nextCloudTime(upcoming.next_run_at) : hosted.length ? "待调度" : "暂无计划"}</b>
+                  <b>{blocked ? "托管已暂停" : stale ? "待同步" : upcoming ? nextCloudTime(upcoming.next_run_at) : hosted.length ? "待调度" : "暂无计划"}</b>
                 </button>
               </div>
               {visibleTotal === 0 && <div className="cloud-healthy"><ShieldCheck size={16} />近期异常：暂无</div>}
@@ -383,12 +399,12 @@ export default function CloudCenterView({ active, cloud, onViewCloudTasks, onNot
                 return (
                 <div className="cloud-list-row" key={String(task.device_id) + "-" + task.local_id}>
                   <div>{taskTitle(task)}
-                    <small>{task.device_name ?? "未知设备"} · {task.enabled ? "已启用" : "已暂停"}{task.device_id !== state.device_id && " · 由来源设备管理"}</small>
-                    {task.enabled && task.executor === "cloud" && <small>下次执行 {stale ? "待同步" : nextCloudTime(task.next_run_at)}
+                    <small>{task.device_name ?? "未知设备"} · {blocked && task.executor === "cloud" ? "托管已暂停" : task.enabled ? "已启用" : "已暂停"}{task.device_id !== state.device_id && " · 由来源设备管理"}</small>
+                    {!blocked && task.enabled && task.executor === "cloud" && <small>下次执行 {stale ? "待同步" : nextCloudTime(task.next_run_at)}
                       {task.schedule?.times?.length ? " · 计划 " + task.schedule.times.join("、") + " " + (task.timezone ?? "") : ""}</small>}
                     {progress.label && <small className={progress.attention ? "is-error" : ""}>{progress.label} · {time(progress.at)} {progress.retry}</small>}
                   </div>
-                  <span className={"tag " + (task.executor === "cloud" ? "tag-cloud" : "")}>{task.executor === "cloud" ? "云端执行" : "本机任务镜像"}</span>
+                  <span className={"tag " + (task.executor === "cloud" ? "tag-cloud" : "")}>{task.executor === "cloud" ? blocked ? "云端已暂停" : "云端执行" : "本机任务镜像"}</span>
                 </div>
               );})}
             </div>

@@ -333,11 +333,20 @@
   function membership() {
     const m = data.membership;
     if (!m) return link('/member', '查看会员权益');
+    const trial = m.trial;
+    const trialLabel = {
+      eligible: '首次托管可体验 ' + trial?.days + ' 天',
+      active: '体验至 ' + stamp(trial?.ends_at),
+      transition: '过渡期至 ' + stamp(trial?.ends_at),
+      full: '今日体验名额已满',
+      unavailable: '体验暂未开放',
+      expired: '云端托管已暂停，可在桌面端切回本地',
+    }[trial?.state];
     return (
       '<section class="box benefits">' +
       line(
         m.name || m.tier,
-        m.current_period_end ? '到期时间 ' + stamp(m.current_period_end) : '当前权益',
+        m.suspended ? '会员已暂停' : trialLabel || (m.current_period_end ? '到期时间 ' + stamp(m.current_period_end) : '当前权益'),
         link('/member', '会员中心'),
         icon('crown', 20),
       ) +

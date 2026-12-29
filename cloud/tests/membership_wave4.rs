@@ -1086,6 +1086,95 @@ async fn expiry_reminder_and_state_show_affected_tasks_and_accounts() {
 }
 
 #[tokio::test]
+async fn paid_expiry_preview_and_reminder_use_the_remaining_trial_quota() {
+    let t = setup().await;
+    settings::set(&t.pool, membership::ENABLED, "1")
+        .await
+        .unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let (id, _) = setup_tenant(&t, "trial-after-paid@example.com").await;
+    let trial = timerbox_cloud::trial::Policy::default();
+    timerbox_cloud::trial::configure(&t.pool, "admin", trial.clone(), now)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO cloud_trials (tenant_id, kind, starts_at, ends_at, terms) \
+         VALUES (?, 'trial', ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(now)
+    .bind(now + 2 * 86_400)
+    .bind(serde_json::to_string(&trial).unwrap())
+    .execute(&t.pool)
+    .await
+    .unwrap();
+    seed_subscription(&t.pool, id, "plus", now + 3600, now).await;
+    seed_tasks(&t.pool, id, 1, 4).await;
+
+    let st = timerbox_cloud::membership_downgrade::state(&t.pool, TenantId(id), now)
+        .await
+        .unwrap();
+    assert_eq!(st.expiry_limit_tasks, trial.tasks);
+    assert_eq!(st.expiry_will_pause, 1);
+    assert_eq!(
+        timerbox_cloud::membership_notify::sync_expiry(&t.pool, now)
+            .await
+            .unwrap(),
+        1
+    );
+    let body: String =
+        sqlx::query_scalar("SELECT body FROM user_notices WHERE tenant_id=? AND kind='expiry'")
+            .bind(id)
+            .fetch_one(&t.pool)
+            .await
+            .unwrap();
+    assert!(
+        body.contains("3 个云端任务 / 3 个账号 / 每日 15 次执行"),
+        "{body}"
+    );
+    assert!(body.contains("超出上限 1 个"), "{body}");
+}
+
+#[tokio::test]
+async fn expiry_notices_offer_local_execution_when_no_cloud_tasks_can_be_kept() {
+    let t = setup().await;
+    settings::set(&t.pool, membership::ENABLED, "1")
+        .await
+        .unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let (id, _) = setup_tenant(&t, "zero-expiry@example.com").await;
+    let end = now + 3600;
+    seed_subscription(&t.pool, id, "plus", end, now).await;
+    seed_tasks(&t.pool, id, 1, 2).await;
+    timerbox_cloud::trial::configure(&t.pool, "admin", Default::default(), now)
+        .await
+        .unwrap();
+
+    for ts in [now, end + 1] {
+        assert_eq!(
+            timerbox_cloud::membership_notify::sync_expiry(&t.pool, ts)
+                .await
+                .unwrap(),
+            1
+        );
+    }
+    let bodies: Vec<String> = sqlx::query_scalar(
+        "SELECT body FROM user_notices WHERE tenant_id=? AND kind='expiry' ORDER BY id",
+    )
+    .bind(id)
+    .fetch_all(&t.pool)
+    .await
+    .unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert!(bodies[0].contains("2 个云端任务到期后都会暂停"));
+    assert!(bodies[1].contains("云端任务将暂停"));
+    for body in bodies {
+        assert!(body.contains("切回本地"), "{body}");
+        assert!(!body.contains("选择保留"), "{body}");
+    }
+}
+
+#[tokio::test]
 async fn code_batch_admin_routes_and_restrictions_flow() {
     let t = setup().await;
     let admin = setup_admin(&t, "codes-admin@example.com").await;
@@ -1686,4 +1775,52 @@ async fn shadow_mode_records_diffs_without_changing_actual_limits() {
     )
     .await;
     assert_eq!(body_json(res).await["enabled"], true);
+}
+
+#[tokio::test]
+async fn trial_admin_preview_is_scoped_and_enabling_keeps_existing_grants() {
+    let t = setup().await;
+    let (_, token) = setup_tenant(&t, "trialuser@example.com").await;
+    let admin = setup_admin(&t, "trialadmin@example.com").await;
+    let path = "/api/app/admin/membership/trial";
+    let policy = serde_json::to_value(timerbox_cloud::trial::Policy::default()).unwrap();
+    for method in ["GET", "POST"] {
+        let res = send(
+            &t.app,
+            api(
+                method,
+                path,
+                &token,
+                (method == "POST").then(|| policy.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    }
+    let preview = body_json(send(&t.app, api("GET", path, &admin, None)).await).await;
+    assert_eq!(preview["enabled"], false);
+    settings::set(&t.pool, membership::ENABLED, "1")
+        .await
+        .unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let (id, member) = setup_tenant(&t, "member@example.com").await;
+    seed_subscription(&t.pool, id, "starter", now + 86400, now).await;
+    let saved = body_json(send(&t.app, api("POST", path, &admin, Some(policy))).await).await;
+    assert_eq!(saved["enabled"], true);
+    let status =
+        body_json(send(&t.app, api("GET", "/api/app/membership", &member, None)).await).await;
+    assert_eq!(status["tier"], "starter");
+    assert_eq!(status["trial"]["state"], "paid");
+    assert_eq!(status["entitlements"]["cloud_tasks"], 5);
+    let off = send(
+        &t.app,
+        api(
+            "POST",
+            "/api/app/admin/membership/settings",
+            &admin,
+            Some(json!({"enabled":false})),
+        ),
+    )
+    .await;
+    assert_eq!(off.status(), StatusCode::BAD_REQUEST);
 }

@@ -224,7 +224,12 @@ pub async fn sync_expiry(pool: &SqlitePool, now: i64) -> Result<u64> {
             impact.limit_accounts,
             impact.limit_runs,
         );
-        if impact.affected_tasks > 0 {
+        if impact.affected_tasks > 0 && impact.limit_tasks == 0 {
+            body.push_str(&format!(
+                "你当前的 {} 个云端任务到期后都会暂停，可在桌面端切回本地继续执行。",
+                impact.cloud_tasks
+            ));
+        } else if impact.affected_tasks > 0 {
             body.push_str(&format!(
                 "你当前有 {} 个云端任务，到期后将超出上限 {} 个，超出的任务会暂停并由你选择保留项（不静默删除）；",
                 impact.cloud_tasks, impact.affected_tasks
@@ -282,6 +287,17 @@ pub async fn sync_expiry(pool: &SqlitePool, now: i64) -> Result<u64> {
         if later.is_some() {
             continue;
         }
+        let limits = crate::membership::effective_limits_in(
+            &mut *pool.acquire().await?,
+            crate::models::TenantId(tenant_id),
+            now,
+        )
+        .await?;
+        let body = if limits.tasks == 0 {
+            "你的会员已到期，云端任务将暂停。配置与凭据保留 30 天，可续费恢复，或在桌面端切回本地。到期未自动扣款。"
+        } else {
+            "你的会员已到期，云端任务按当前额度执行。配置与凭据保留 30 天，续费可恢复会员额度。到期未自动扣款。"
+        };
         let n: i64 = sqlx::query_scalar(
             "INSERT INTO user_notices (tenant_id, kind, dedup, title, body, created_at) \
              VALUES (?, 'expiry', ?, ?, ?, ?) \
@@ -290,9 +306,7 @@ pub async fn sync_expiry(pool: &SqlitePool, now: i64) -> Result<u64> {
         .bind(tenant_id)
         .bind(format!("expired:{tier_s}:{ends_at}"))
         .bind(format!("{} 已到期，已回落到 Free", tier.display_name()))
-        .bind(
-            "你的会员已到期。配置与凭据保留 30 天，续费即可恢复；正在按 Free 规则执行，到期未自动扣款。",
-        )
+        .bind(body)
         .bind(now)
         .fetch_optional(pool)
         .await?

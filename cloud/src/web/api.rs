@@ -79,6 +79,10 @@ pub(super) async fn api_meta(State(state): State<AppState>) -> impl IntoResponse
             .await
             .unwrap_or(false)
     );
+    if let Ok(Some(v)) = crate::trial::view(&state.pool, None, chrono::Utc::now().timestamp()).await
+    {
+        meta["trial"] = v;
+    }
     // 桌面端据此决定能否把 AI 管家的模型请求交给云端转发；没配上游密钥的云端没有这个字段。
     if let Some(upstream) = state.config.ai.as_ref() {
         meta["ai"] = json!({ "model": upstream.model(), "dailyLimit": upstream.daily_limit() });

@@ -17,21 +17,32 @@ pub async fn trigger(
     let Some((kind, timezone, version, paused)) = task else {
         return Ok(Trigger::NotCloud);
     };
-    if paused {
+    let now = Utc::now().timestamp();
+    let limit = crate::quota::effective_limits_in(&mut tx, tenant, now)
+        .await?
+        .cloud_runs;
+    if paused || limit == 0 {
         // 到期降级暂停中：不排作业、不占额度；续费或选择保留项后解除
         return Ok(Trigger::Paused);
     }
-    let now = Utc::now().timestamp();
     let day = today_in(&timezone);
-    let existing: Option<(String,String)>=sqlx::query_as(
-        "SELECT id,status FROM cloud_jobs WHERE tenant_id=? AND device_id=? AND task_local_id=? AND business_day=?
+    let existing: Option<(String,String,i64)>=sqlx::query_as(
+        "SELECT id,status,attempts FROM cloud_jobs WHERE tenant_id=? AND device_id=? AND task_local_id=? AND business_day=?
          ORDER BY (status IN ('running','queued') AND schedule_version=?) DESC, slot DESC LIMIT 1",
     ).bind(tenant.0).bind(device).bind(task_local_id).bind(&day).bind(version).fetch_optional(&mut *tx).await?;
-    if let Some((id, status)) = existing {
+    if let Some((id, status, attempts)) = existing {
         match status.as_str() {
             "done" => return Ok(Trigger::AlreadyDone),
             "running" => return Ok(Trigger::AlreadyQueued),
             _ => {
+                // 体验账号重复点击同一条失败作业也受自动重试上限约束。
+                if attempts >= MAX_ATTEMPTS
+                    && crate::trial::enabled_in(&mut tx).await?
+                    && crate::membership::effective_tier_in(&mut tx, tenant, now).await?
+                        == crate::membership::Tier::Free
+                {
+                    return Ok(Trigger::QuotaFull);
+                }
                 // 并发点击不能重置退避和尝试次数。旧版本已失效的排队作业可由用户重新发起。
                 let changed=sqlx::query("UPDATE cloud_jobs SET status='queued',run_at=?,detail='',updated_at=?,
                     schedule_version=?, scheduled_at=?, kind=? WHERE id=? AND (status<>'queued' OR schedule_version<>?)")
@@ -46,9 +57,6 @@ pub async fn trigger(
         // 额度按租户统一计量时区核算（方案 §4.2），与任务自己的调度时区无关
         let win = crate::usage::window_in(&mut tx, now).await?;
         let used = crate::usage::used_in(&mut tx, tenant, &win).await?;
-        let limit = crate::quota::effective_limits_in(&mut tx, tenant, now)
-            .await?
-            .cloud_runs;
         if used >= limit {
             return Ok(Trigger::QuotaFull);
         }

@@ -4,7 +4,7 @@ use super::*;
 /// `kind` 判别字段、授权引用都不能丢，否则重启后任务变成别的东西或找不授权。
 #[test]
 pub(super) fn site_checkin_and_zepp_tasks_roundtrip_together() {
-    let mut c = AppConfig::default();
+    let mut c = AppConfig::with_step_fixture();
     c.tasks
         .push(checkin_task("agentrouter.daily-login", "conn-1"));
     c.site_connections = vec![SiteConnection {
@@ -68,7 +68,7 @@ pub(super) fn cloud_flag_roundtrips_and_old_configs_default_to_off() {
     // 走一遍真实的加密落盘
     let dir = std::env::temp_dir().join(format!("timerbox_cfgcloud_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut cfg = AppConfig::default();
+    let mut cfg = AppConfig::with_step_fixture();
     cfg.tasks[0].cloud = true;
     save(&dir, &cfg).unwrap();
     assert!(load(&dir).tasks[0].cloud, "重启后仍由云端执行");
@@ -83,7 +83,7 @@ pub(super) fn relogin_sites_cannot_run_in_the_cloud() {
     let agentrouter = find("agentrouter.daily-login").unwrap();
     assert!(!template_cloud_capable(agentrouter));
 
-    let mut cfg = AppConfig::default();
+    let mut cfg = AppConfig::with_step_fixture();
     cfg.tasks
         .push(checkin_task("agentrouter.daily-login", "c1"));
     cfg.tasks[1].cloud = true;
@@ -145,7 +145,7 @@ pub(super) fn a_click_site_without_a_status_api_is_not_cloud_capable() {
 /// 云端刷步任务必须绑定一个存在、启用且有密码的账号；同一账号只能有一条云端刷步任务。
 #[test]
 pub(super) fn zepp_needs_a_bound_enabled_account_and_one_cloud_task_per_account() {
-    let mut cfg = AppConfig::default();
+    let mut cfg = AppConfig::with_step_fixture();
     let why = cfg.cloud_blocker(&cfg.tasks[0]).unwrap();
     assert!(why.contains("还没有绑定账号"), "{why}");
 
@@ -181,7 +181,7 @@ pub(super) fn zepp_needs_a_bound_enabled_account_and_one_cloud_task_per_account(
 pub(super) fn saving_refuses_to_keep_a_task_in_the_cloud_once_its_precondition_breaks() {
     let mut cfg = AppConfig {
         accounts: vec![account("a@b.c", true)],
-        ..AppConfig::default()
+        ..AppConfig::with_step_fixture()
     };
     cfg.tasks[0].spec = TaskSpec::ZeppStep {
         account_id: cfg.accounts[0].id.clone(),

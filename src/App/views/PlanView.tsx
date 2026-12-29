@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import "./compactPlan.css";
-import { ChevronUp, CalendarClock, History, Search, KeyRound, Play, Plus, Trash2 } from "lucide-react";
+import { Bell, Footprints, Sparkles, Cloud, X, ChevronUp, CalendarClock, History, Search, KeyRound, Play, Plus, Trash2 } from "lucide-react";
 import PlanFrame, { highlightTask } from "./PlanFrame";
 import {
   type Account,
@@ -54,6 +54,7 @@ interface Props {
   templates: SiteTemplate[];
   onTemplates: (list: SiteTemplate[]) => void;
   showAddTask: boolean;
+  onOpenCloud?: () => void;
   onOpenAddTask: (preset?: TaskCreatePreset) => void;
   onFinishCloud: (ids: string[]) => Promise<void>;
   onCloseAddTask: () => void;
@@ -111,7 +112,7 @@ export default function PlanView({
   templates,
   onTemplates,
   showAddTask,
-  onOpenAddTask, onFinishCloud,
+  onOpenCloud, onOpenAddTask, onFinishCloud,
   onCloseAddTask,
   newCheckin,
   onNewCheckin,
@@ -170,7 +171,25 @@ export default function PlanView({
   );
   const remote = (dashboard?.tasks ?? []).filter(t => t.executor === "cloud" && t.device_id !== device);
   const hasTasks = tasks.length + remote.length > 0;
-  // 任务移除后仍允许回看历史。首次进入时只留建任务的入口。
+  const [showHint, setShowHint] = useState(false);
+  const event = useMemo(() => {
+    if (cloud.cloud?.logged_in || !logs.length) return null;
+    const ids = new Set(tasks.filter(t => !t.cloud && (t.kind === "zepp-step"
+      || (t.kind === "daily-checkin" && !t.site.startsWith("agentrouter")))).map(t => t.id));
+    const last = logs.find(log => !log.system_event && !log.id.startsWith("cloud-") && ids.has(log.task_id));
+    return last && (last.trigger === "补跑" || last.success > 0) ? last : null;
+  }, [cloud.cloud?.logged_in, logs, tasks]);
+  // 仅在有真实本地回执时邀请，每周至多一次。关闭后本机不再提示。
+  useEffect(() => {
+    if (!active || !event || !cloud.cloud || showAddTask) return;
+    try {
+      const last = localStorage.getItem("tb.cloudHint");
+      if (last === "off" || localStorage.getItem("tb.cloudHint.event") === event.id || (last && Date.now() - Number(last) < 7 * 86400000)) return;
+      localStorage.setItem("tb.cloudHint", String(Date.now()));
+      localStorage.setItem("tb.cloudHint.event", event.id);
+      setShowHint(true);
+    } catch { /* 无法记录频率时不展示 */ }
+  }, [active, event, cloud.cloud, showAddTask]);
   const firstUse = !hasTasks && replay.events.length === 0;
   const [collapsed, setCollapsed] = useState(false);
   const compact = collapsed && !replay.reviewing;
@@ -317,6 +336,11 @@ export default function PlanView({
         {/* 编辑预览有独立的玥玥，抽屉打开时释放背景播放器。 */}
         {editing && localVisible.some(row => row.task.id === editing) ? null : pet}
       </div>
+      {showHint && event && onOpenCloud && <div className="trial-hint"><Cloud size={15} />
+        <span>{event.trigger === "补跑" ? "本次任务在启动后补跑。" : "本地任务执行成功。"}想让电脑关机后也能执行？</span>
+        <button className="secondary-link" onClick={() => { setShowHint(false); onOpenCloud(); }}>了解云端</button>
+        <button className="btn btn-ghost btn-sm" aria-label="不再提示云端托管" onClick={() => { setShowHint(false); try { localStorage.setItem("tb.cloudHint", "off"); } catch { /* 本次已关闭 */ } }}><X size={14} /></button>
+      </div>}
       {cloud.dashboardError && <div className="secondary-alert" role="status">
         <span>云端刷新失败{cloud.dashboardAt ? " · 上次更新 " + new Date(cloud.dashboardAt).toLocaleString() : ""}</span>
         <button className="btn btn-ghost btn-sm" disabled={cloud.refreshing} onClick={() => void cloud.refreshDashboard()}>
@@ -360,17 +384,26 @@ export default function PlanView({
           {localVisible.length + remoteVisible.length === 0 && (
             // 保留入口节点，以便关闭新建弹窗后恢复焦点。
             <div className="empty" hidden={showAddTask}>
-              <CalendarClock size={24} aria-hidden="true" />
+              {hasTasks && <CalendarClock size={24} aria-hidden="true" />}
               <strong>{hasTasks ? filter === "attention" && !query ? "已全部处理" : "没有符合筛选条件的任务" : "还没有任务"}</strong>
-              <span>{hasTasks ? "清除筛选后查看全部任务。" : "创建第一个任务，按计划自动执行。"}</span>
+              <span>{hasTasks ? "清除筛选后查看全部任务。" : "选择第一项计划，本地执行无需登录。"}</span>
               {hasTasks ? (
                 <button type="button" className="btn btn-ghost btn-sm" onClick={reset}>
                   显示全部任务
                 </button>
               ) : (
+                <>
+                <div className="trial-shortcuts">
+                  <button type="button" onClick={() => onOpenAddTask({kind:"daily-checkin", dailySite:"workbuddy"})}><Sparkles />AI 签到</button>
+                  <button type="button" onClick={() => onOpenAddTask({kind:"zepp-step"})}><Footprints />步数同步</button>
+                  <button type="button" onClick={() => onOpenAddTask({kind:"manual-checkin"})}><Bell />手动提醒</button>
+                </div>
+                <div className="trial-actions">
                 <button type="button" className="btn btn-primary btn-sm" aria-haspopup="dialog" onClick={() => onOpenAddTask()}>
                   <Plus size={14} aria-hidden="true" />新建任务
                 </button>
+                {onOpenCloud && <button className="secondary-link" onClick={onOpenCloud}>关机也能执行 · 了解云端</button>}
+                </div></>
               )}
             </div>
           )}

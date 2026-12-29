@@ -299,12 +299,71 @@ pub async fn upsert(
         payload.as_bytes(),
     )?;
     let now = chrono::Utc::now().timestamp();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut trial_mail = None;
+    let mut trial_subject = None;
+    if crate::trial::enabled_in(&mut tx).await?
+        && crate::membership::effective_tier_in(&mut tx, tenant, now).await?
+            == crate::membership::Tier::Free
+    {
+        let email: String = sqlx::query_scalar("SELECT email FROM tenants WHERE id=?")
+            .bind(tenant.0)
+            .fetch_one(&mut *tx)
+            .await?;
+        // 仅对已有的稳定业务标识做用途隔离的摘要。没有稳定标识时不使用密码、令牌或展示名替代。
+        let stable = match input.kind.as_str() {
+            KIND_ZEPP | KIND_NEWAPI => Some(account.clone()),
+            kind if daily::Site::from_credential(kind).is_some_and(|site| site.is_workbuddy()) => {
+                Some(daily::WorkbuddyAuth::from_payload(&input.payload).uid)
+            }
+            kind if daily::Site::from_credential(kind).is_some_and(|site| site.is_password()) => {
+                let auth = crate::newapi_login::LoginAuth::from_payload(&input.payload);
+                if auth.user_id > 0 {
+                    Some(auth.user_id.to_string())
+                } else {
+                    daily::agent::parts(&auth.token).map(|(id, _)| id.to_owned())
+                }
+            }
+            _ => None,
+        };
+        let scope = if input.kind == KIND_ZEPP { "" } else { &origin };
+        if let Some(uid) = stable.filter(|u| !u.is_empty() && u != "null") {
+            trial_subject = Some(
+                keys.account_digest(
+                    TenantId(0),
+                    format!(
+                        "trial-account:{scope}:{}:{}",
+                        input.kind,
+                        uid.trim().to_lowercase()
+                    )
+                    .as_bytes(),
+                )?,
+            );
+        }
+        let mail = keys.account_digest(
+            TenantId(0),
+            format!("trial-email:{}", email.trim().to_lowercase()).as_bytes(),
+        )?;
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM credentials WHERE tenant_id=? AND device_id=? AND kind=? AND subject=?)"
+        ).bind(tenant.0).bind(device).bind(&input.kind).bind(&subject).fetch_one(&mut *tx).await?;
+        crate::trial::on_upload(
+            &mut tx,
+            tenant,
+            trial_subject.as_deref().unwrap_or_default(),
+            &mail,
+            now,
+            !exists,
+        )
+        .await?;
+        trial_mail = Some(mail);
+    }
     sqlx::query(
         "INSERT INTO credentials (tenant_id, device_id, kind, subject, ciphertext, key_version, \
-         fingerprint, label, origin, created_at, account_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         fingerprint, label, origin, created_at, account_key, trial_mail,trial_subject,trial_staged_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?,?,?) \
          ON CONFLICT(tenant_id, device_id, kind, subject) DO UPDATE SET \
            ciphertext = excluded.ciphertext, key_version = excluded.key_version, \
-           fingerprint = excluded.fingerprint, label = excluded.label, origin = excluded.origin, account_key = excluded.account_key",
+           fingerprint = excluded.fingerprint, label = excluded.label, origin = excluded.origin, account_key = excluded.account_key, trial_mail=excluded.trial_mail,trial_subject=excluded.trial_subject, trial_staged_at=excluded.trial_staged_at",
     )
     .bind(tenant.0)
     .bind(device)
@@ -316,9 +375,10 @@ pub async fn upsert(
     .bind(&label)
     .bind(&origin)
     .bind(now)
-    .bind(account_key)
-    .execute(pool)
+    .bind(account_key).bind(&trial_mail).bind(trial_subject).bind(trial_mail.as_ref().map(|_| now))
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     if input.kind == KIND_ZEPP {
         // 凭据更新（密码或账号可能换了）：旧的登录令牌作废，下次执行按新凭据重新登录。
         // 不清的话会继续拿旧令牌刷步，改了密码也不生效。

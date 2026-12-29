@@ -455,12 +455,28 @@ async fn api_chat(
     let actor = format!("device:{}", dev.device_id);
     // 设备 id 是库里的自增整数，直接按原值计限额（不再截断成 32 位）
     let device = dev.device_id;
-    // 按有效会员档位取今日上限（Free 30 … Max 800）；查库失败退回全局默认，不因会员数据挡住转发
-    let tier_limit =
-        crate::membership::ai_daily_limit(&state.pool, dev.tenant, chrono::Utc::now().timestamp())
-            .await
-            .unwrap_or(0)
-            .clamp(0, i64::from(u32::MAX)) as u32;
+    // 旧协议的零表示沿用全局值，新策略下零明确禁用。查库失败不能退回免费调用。
+    let mut conn = match state.pool.acquire().await {
+        Ok(c) => c,
+        Err(_) => return json_err(StatusCode::SERVICE_UNAVAILABLE, "无法核对 AI 权益"),
+    };
+    let tier_limit = match crate::membership::effective_limits_in(
+        &mut conn,
+        dev.tenant,
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    {
+        Ok(limits) => limits.ai_daily_limit.clamp(0, i64::from(u32::MAX)) as u32,
+        Err(_) => return json_err(StatusCode::SERVICE_UNAVAILABLE, "无法核对 AI 权益"),
+    };
+    if tier_limit == 0 && crate::trial::enabled_in(&mut conn).await.unwrap_or(true) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            "当前账号没有云端 AI 额度，可使用本地配置或开通会员",
+        );
+    }
+    drop(conn);
     let limit = upstream.effective_limit(tier_limit);
     let mut permit = match upstream.admit_with(dev.tenant, device, limit) {
         Ok(permit) => permit,

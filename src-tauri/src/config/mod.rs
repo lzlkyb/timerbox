@@ -360,6 +360,16 @@ fn default_true() -> bool {
     true
 }
 
+#[cfg(test)]
+impl AppConfig {
+    pub(crate) fn with_step_fixture() -> Self {
+        Self {
+            tasks: vec![TaskConfig::default_zepp_step()],
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -367,7 +377,7 @@ impl Default for AppConfig {
             handoffs: Default::default(),
             daily_bindings: Default::default(),
             accounts: Vec::new(),
-            tasks: vec![TaskConfig::default_zepp_step()],
+            tasks: Vec::new(),
             site_connections: Vec::new(),
             site_templates: Vec::new(),
             sleep_gap_secs: default_gap(),

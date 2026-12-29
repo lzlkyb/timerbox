@@ -163,7 +163,7 @@ mod tests {
         let dir = tmp();
         let mut cfg = AppConfig {
             accounts: vec![account("a@b.c")],
-            ..AppConfig::default()
+            ..AppConfig::with_step_fixture()
         };
         if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
             *account_id = cfg.accounts[0].id.clone();
@@ -205,7 +205,7 @@ mod tests {
         let dir = tmp();
         let cfg = AppConfig {
             accounts: vec![account("a@b.c")],
-            ..AppConfig::default()
+            ..AppConfig::with_step_fixture()
         };
         let state = AppState::new(dir.clone(), cfg);
         crate::agent::settings::update_core(
@@ -238,7 +238,7 @@ mod tests {
         let dir = tmp();
         let mut cfg = AppConfig {
             accounts: vec![account("a@b.c")],
-            ..AppConfig::default()
+            ..AppConfig::with_step_fixture()
         };
         if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
             *account_id = cfg.accounts[0].id.clone();
@@ -266,7 +266,7 @@ mod tests {
         let dir = tmp();
         let mut cfg = AppConfig {
             accounts: vec![account("a@b.c")],
-            ..AppConfig::default()
+            ..AppConfig::with_step_fixture()
         };
         if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
             *account_id = cfg.accounts[0].id.clone();
@@ -293,7 +293,7 @@ mod tests {
         let dir = tmp();
         let mut cfg = AppConfig {
             accounts: vec![account("a@b.c"), account("other@b.c")],
-            ..AppConfig::default()
+            ..AppConfig::with_step_fixture()
         };
         if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
             *account_id = cfg.accounts[0].id.clone();

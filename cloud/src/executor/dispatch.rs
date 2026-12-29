@@ -21,9 +21,9 @@ pub(super) async fn claim_due(pool: &SqlitePool, limit: usize) -> Result<Vec<Job
     let now = Utc::now().timestamp();
     // 排队作业真正开始前重新核对会员资格（方案 §4.2）：到期降级后超出新额度的排队作业
     // 不启动并幂等释放预留；已经开始的作业不在此列。
-    if let Err(e) = crate::usage::trim_queue_to_limit(&mut tx, now).await {
-        tracing::warn!("排队作业资格核对失败: {e:#}");
-    }
+    crate::usage::trim_queue_to_limit(&mut tx, now).await?;
+    let trial_mode = crate::trial::enabled_in(&mut tx).await?;
+    let mut caps = std::collections::HashMap::new();
     let mut busy: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT tenant_id, coalesce(worker_site,''), coalesce(worker_account,'')
          FROM cloud_jobs WHERE status='running' LIMIT 4",
@@ -53,7 +53,26 @@ pub(super) async fn claim_due(pool: &SqlitePool, limit: usize) -> Result<Vec<Job
         for row in page {
             let j = &row.job;
             cursor = (j.run_at, row.row_key);
-            if !row.valid || row.timezone.as_deref().map(today_in).as_ref() != Some(&j.business_day)
+            // 前一计量日排队和重试的任务也要核对权益，同一批次每租户只读一次。
+            let mut trial = false;
+            let mut allowed = true;
+            if trial_mode {
+                if let std::collections::hash_map::Entry::Vacant(e) = caps.entry(j.tenant_id) {
+                    let id = crate::models::TenantId(j.tenant_id);
+                    let free = crate::membership::effective_tier_in(&mut tx, id, now).await?
+                        == crate::membership::Tier::Free;
+                    let ok = !free
+                        || crate::quota::effective_limits_in(&mut tx, id, now)
+                            .await?
+                            .cloud_runs
+                            > 0;
+                    e.insert((free, ok));
+                }
+                (trial, allowed) = caps[&j.tenant_id];
+            }
+            if !allowed
+                || !row.valid
+                || row.timezone.as_deref().map(today_in).as_ref() != Some(&j.business_day)
             {
                 let changed = sqlx::query("UPDATE cloud_jobs SET status='failed', detail='计划已变更、暂停或过期，已跳过', updated_at=? WHERE id=? AND status='queued'")
                     .bind(now).bind(&j.id).execute(&mut *tx).await?.rows_affected();
@@ -87,11 +106,15 @@ pub(super) async fn claim_due(pool: &SqlitePool, limit: usize) -> Result<Vec<Job
             let account = row
                 .account_key
                 .unwrap_or_else(|| format!("{:?}:{}", j.device_id, j.task_local_id));
-            pending.push((row.job, row.slot, row.scheduled_at, site, account));
+            pending.push((row.job, row.slot, row.scheduled_at, site, account, trial));
         }
         // 同一页有多个租户时，先给还没有运行中作业的租户分配槽位。
+        pending.sort_by_key(|r| r.5);
         for round in 0..2 {
-            for (job, slot, scheduled_at, site, account) in &pending {
+            for (job, slot, scheduled_at, site, account, trial) in &pending {
+                if *trial && round > 0 {
+                    continue;
+                }
                 if jobs.len() >= limit || busy.len() >= MAX_CONCURRENCY {
                     break;
                 }

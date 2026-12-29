@@ -102,13 +102,22 @@
     const upgrade = paid && !purchaseLimit(s) && s.tier !== 'max';
     const end = s.current_period_end;
     const left = Math.ceil((end * 1000 - Date.now()) / 86400000);
+    const trial = s.trial;
+    const trialInfo = {
+      eligible: ['可体验', '首次托管可体验 ' + trial?.days + ' 天，交接成功后开始计时。'],
+      active: ['体验中', '云端体验至 ' + date(trial?.ends_at) + '，到期暂停，不自动扣款。'],
+      transition: ['过渡期', '免费托管过渡期至 ' + date(trial?.ends_at) + '，到期暂停，不自动扣款。'],
+      full: ['今日名额已满', '可以明天再试，桌面本地任务仍可免费使用。'],
+      unavailable: ['体验暂未开放', '桌面本地任务仍可免费使用，开通会员即可托管。'],
+      expired: ['云端托管已暂停', '可开通会员恢复托管，或在桌面端将本机任务切回本地。'],
+    }[trial?.state];
     const validity = s.suspended
       ? '会员已暂停 · ' + (s.suspended_note || '请联系管理员')
       : paid && end
         ? date(end).slice(0, 10) + ' 到期 · 剩余 ' + Math.max(0, left) + ' 天 · 不自动扣款'
         : paid
           ? '当前权益长期有效'
-          : '免费版 · 无需续费';
+          : trialInfo?.[1] || '免费版 · 无需续费';
     const hero = el(
       'div',
       'm-hero',
@@ -118,7 +127,7 @@
         'm-id',
         icon(paid ? 'crown' : 'cloud', 25),
         el('div', '', el('small', '', 'TIMERBOX MEMBER'), el('div', 'm-name', el('b', '', s.name), s.subtitle)),
-        el('span', 'm-badge', s.suspended ? '已暂停' : paid ? '生效中' : '当前套餐'),
+        el('span', 'm-badge', s.suspended ? '已暂停' : paid ? '生效中' : trialInfo?.[0] || '当前套餐'),
       ),
       el('div', 'm-valid', icon('calendar-days'), validity),
       el(
@@ -165,7 +174,9 @@
       'details',
       '',
       el('summary', '', '权益详情'),
-      note('到期后按免费版额度执行，超出额度的任务可能暂停。'),
+      note(trial
+        ? '云端任务按到期后的实际权益执行。没有托管额度时会暂停，可在桌面端切回本地。'
+        : '到期后按免费版额度执行，超出额度的任务可能暂停。'),
       ...s.periods.map((p) =>
         note(p.tier_name + (p.pending ? ' · 待生效 ' : ' · ') + date(p.starts_at) + ' 至 ' + date(p.ends_at)),
       ),
@@ -391,6 +402,7 @@
   function referrals(r) {
     const rule = r.rule,
       stats = r.stats;
+    const purchase = rule.version === 'purchase-v2';
     const reason = !r.enabled ? '邀请活动暂未开放' : r.reason;
     const actions = [];
     if (!reason && !r.code)
@@ -440,16 +452,20 @@
       rejected: '未通过',
     };
     const records = r.relations.map((item) => {
-      const achievement = item.achievement_by === 'device' ? '首次绑定设备' : item.achievement_by === 'cloud_task' ? '完成云端任务' : '';
+      const achievement = {
+        device: '首次绑定设备', cloud_task: '完成云端任务', purchase: '好友首次付费',
+      }[item.achievement_by];
       const next = item.status === 'pending'
-        ? '等待好友首次绑定设备或完成云端任务'
-        : item.reward_status === 'limit_reached'
-          ? '本月名额已用完，此记录不会自动顺延发放'
-          : item.reward_status === 'blocked'
-            ? '奖励未发放，如有疑问请联系管理员复核'
-            : item.reward_status === 'revoked'
-              ? '奖励已撤销，如有疑问请联系管理员'
-              : achievement;
+        ? (purchase ? '等待好友首次付费到账' : '等待好友首次绑定设备或完成云端任务')
+        : item.risk_status === 'refund_review'
+          ? '好友退款，奖励待复核'
+          : item.reward_status === 'limit_reached'
+            ? '本月名额已用完，此记录不会自动顺延发放'
+            : item.reward_status === 'blocked'
+              ? '奖励未发放，如有疑问请联系管理员复核'
+              : item.reward_status === 'revoked'
+                ? '奖励已撤销，如有疑问请联系管理员'
+                : '';
       const period = item.reward_status === 'granted' && item.reward_start_at && item.reward_end_at
         ? date(item.reward_start_at) + ' 至 ' + date(item.reward_end_at)
         : item.achieved_at ? '达成于 ' + date(item.achieved_at) : date(item.created_at);
@@ -486,11 +502,16 @@
       el('section', 'm-referral-steps',
         el('h2', '', '邀请流程'),
         el('ol', '',
-          ...[['分享链接', '好友打开后自动带入推荐码'], ['好友注册', '好友仍可领取自己的注册福利'], ['完成首次使用', '首次绑定设备或完成云端任务'], ['奖励到账', rule.days + ' 天 ' + rule.tier_name + ' 发给你']].map(([title, detail], index) =>
+          ...[
+            ['分享链接', '好友打开后自动带入推荐码'],
+            ['好友注册', purchase ? '好友可按规则使用自己的云端体验' : '好友仍可领取自己的注册福利'],
+            purchase ? ['好友首次付费', '首笔实付到账后达成'] : ['完成首次使用', '首次绑定设备或完成云端任务'],
+            ['奖励到账', rule.days + ' 天 ' + rule.tier_name + ' 发给你'],
+          ].map(([title, detail], index) =>
             el('li', '', el('b', '', String(index + 1)), el('div', '', el('strong', '', title), note(detail))),
           ),
         ),
-        el('p', '', '奖励归邀请人；好友的注册福利不受影响。'),
+        el('p', '', purchase ? '奖励归邀请人。好友退款时会复核奖励。' : '奖励归邀请人；好友的注册福利不受影响。'),
       ),
       progress,
       el(

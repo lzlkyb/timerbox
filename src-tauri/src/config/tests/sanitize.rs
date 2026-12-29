@@ -4,12 +4,10 @@ use super::*;
 pub(super) fn sanitize_swaps_reversed_range_and_clamps() {
     let mut c = AppConfig {
         sleep_gap_secs: 99_999,
-        ..Default::default()
+        ..AppConfig::with_step_fixture()
     };
-    // 默认配置的第一个任务一定是刷步，所以这里用解构直接取出来；
-    // 将来默认配置变了，这个断言会先于测试失败。
     let TaskSpec::ZeppStep { step, .. } = &mut c.tasks[0].spec else {
-        panic!("默认配置的第一个任务应是刷步");
+        panic!("测试需要刷步任务");
     };
     step.min_step = 30_000;
     step.max_step = 25_000;
@@ -22,14 +20,14 @@ pub(super) fn sanitize_swaps_reversed_range_and_clamps() {
 
 #[test]
 pub(super) fn sanitize_rejects_all_invalid_times() {
-    let mut c = AppConfig::default();
+    let mut c = AppConfig::with_step_fixture();
     c.tasks[0].schedule.times = vec!["abc".into(), "25:00".into()];
     assert!(sanitize(&mut c).is_err(), "全非法时间应报错而不是静默清空");
 }
 
 #[test]
 pub(super) fn sanitize_drops_only_invalid_times_and_dedups_accounts() {
-    let mut c = AppConfig::default();
+    let mut c = AppConfig::with_step_fixture();
     c.tasks[0].schedule.times = vec!["08:30".into(), "abc".into(), "08:30".into()];
     c.accounts = vec![
         Account {
@@ -55,7 +53,7 @@ pub(super) fn sanitize_drops_only_invalid_times_and_dedups_accounts() {
 pub(super) fn sanitize_clamps_jitter_and_falls_back_to_all_weekdays() {
     // 抖动超过上限会越过下一个执行点；星期全非法会让调度永久不触发，
     // 两者都必须在保存这一层被挡住，不能指望前端。
-    let mut c = AppConfig::default();
+    let mut c = AppConfig::with_step_fixture();
     c.tasks[0].schedule.jitter_mins = 9_999;
     c.tasks[0].schedule.weekdays = vec![9, 42];
     sanitize(&mut c).unwrap();
@@ -65,7 +63,7 @@ pub(super) fn sanitize_clamps_jitter_and_falls_back_to_all_weekdays() {
 
 #[test]
 pub(super) fn sanitize_dedups_weekdays_and_task_ids() {
-    let mut c = AppConfig::default();
+    let mut c = AppConfig::with_step_fixture();
     c.tasks[0].schedule.weekdays = vec![5, 1, 5, 3];
     let mut dup = c.tasks[0].clone();
     dup.name = "重复任务".into();
@@ -77,7 +75,7 @@ pub(super) fn sanitize_dedups_weekdays_and_task_ids() {
 
 #[test]
 pub(super) fn sanitize_fills_blank_name_and_id() {
-    let mut c = AppConfig::default();
+    let mut c = AppConfig::with_step_fixture();
     c.tasks[0].id = "  ".into();
     c.tasks[0].name = "  ".into();
     sanitize(&mut c).unwrap();
@@ -177,7 +175,7 @@ pub(super) fn sanitize_trims_checkin_refs_and_rejects_blank_ones() {
         .push(checkin_task("  agentrouter.daily-login ", " conn-1 "));
     sanitize(&mut c).unwrap();
     assert_eq!(
-        c.tasks[1].spec.checkin_ref(),
+        c.tasks[0].spec.checkin_ref(),
         Some(("agentrouter.daily-login", "conn-1"))
     );
 

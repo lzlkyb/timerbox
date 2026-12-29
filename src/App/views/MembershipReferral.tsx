@@ -173,7 +173,7 @@ export default function MembershipReferral({ notify, refresh }: { refresh: numbe
               <h2>
                 邀请好友，赢 {data.rule.days} 天{tierSub(data.rule.tier) || data.rule.tier_name}
               </h2>
-              <p>好友注册后首次绑定设备或完成一次云端任务即可达成。</p>
+              <p>{data.rule.condition ?? "好友注册后首次绑定设备或完成一次云端任务即可达成。"}</p>
               {data.code ? (
                 <div className="ma-line membership-referral-actions">
                   {data.link && (
@@ -205,11 +205,11 @@ export default function MembershipReferral({ notify, refresh }: { refresh: numbe
               <h3>邀请流程</h3>
               <ol>
                 <li><span>1</span><strong>分享链接</strong><small>好友打开后自动带入推荐码</small></li>
-                <li><span>2</span><strong>好友注册</strong><small>好友仍可领取自己的注册福利</small></li>
-                <li><span>3</span><strong>完成首次使用</strong><small>首次绑定设备或完成云端任务</small></li>
+                <li><span>2</span><strong>好友注册</strong><small>{data.rule.version === "purchase-v2" ? "好友可按规则使用自己的云端体验" : "好友仍可领取自己的注册福利"}</small></li>
+                <li><span>3</span>{data.rule.version === "purchase-v2" ? <><strong>好友首次付费</strong><small>实付入账后发放，退款后复核</small></> : <><strong>完成首次使用</strong><small>首次绑定设备或完成云端任务</small></>}</li>
                 <li><span>4</span><strong>奖励到账</strong><small>{data.rule.days} 天 {data.rule.tier_name} 发给你</small></li>
               </ol>
-              <p>奖励归邀请人；好友的注册福利不受影响。</p>
+              <p>{data.rule.version === "purchase-v2" ? "奖励归邀请人。好友退款时会复核奖励。" : "奖励归邀请人；好友的注册福利不受影响。"}</p>
             </section>
           )}
           {data.enabled && !data.eligible && !data.flagged && (
@@ -254,14 +254,14 @@ export default function MembershipReferral({ notify, refresh }: { refresh: numbe
               <div key={r.id}>
                 <strong>{r.invitee}</strong>
                 <span>
-                  {r.achievement_by === "device"
+                  {r.achievement_by === "purchase" ? "首次付费" : r.achievement_by === "device"
                     ? "首次绑定设备"
                     : r.achievement_by === "cloud_task"
                       ? "完成云端任务"
                       : ""}
                 </span>
                 <span>{statusText(r)}</span>
-                {r.status === "pending" && <small className="membership-referral-next">等待好友首次绑定设备或完成云端任务</small>}
+                {r.status === "pending" && <small className="membership-referral-next">{data.rule.version === "purchase-v2" ? "等待好友首次付费" : "等待好友首次绑定设备或完成云端任务"}</small>}
                 {r.reward_status === "limit_reached" && <small className="membership-referral-next">本月名额已用完，此记录不会自动顺延发放</small>}
                 {r.reward_status === "blocked" && <small className="membership-referral-next">如认为有误，可在页面上方提交申诉</small>}
                 {r.reward_status === "revoked" && <small className="membership-referral-next">奖励已撤销；如有疑问请联系管理员</small>}
@@ -291,9 +291,9 @@ export default function MembershipReferral({ notify, refresh }: { refresh: numbe
               本月剩余可奖励人数：{data.stats.remaining_this_month}，累计获得会员天数：{data.stats.total_reward_days}。
             </p>
             <ul>
-              <li>好友通过你的推荐链接/推荐码注册，仍照常获得新用户注册福利，推荐奖励不会减少好友的福利。</li>
+              <li>{data.rule.version === "purchase-v2" ? "好友通过你的推荐链接/推荐码注册，可按规则使用自己的云端体验，推荐奖励不会减少好友的权益。" : "好友通过你的推荐链接/推荐码注册，仍照常获得新用户注册福利，推荐奖励不会减少好友的福利。"}</li>
               <li>
-                有效条件：好友完成注册后，<strong>首次成功绑定设备或完成一次云端任务</strong>即达成。
+                有效条件：<strong>{data.rule.condition ?? "好友完成注册后，首次成功绑定设备或完成一次云端任务即达成。"}</strong>
               </li>
               <li>
                 奖励：每位达成的好友给邀请人{" "}

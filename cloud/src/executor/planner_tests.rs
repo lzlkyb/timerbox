@@ -168,3 +168,34 @@ fn spring_gap_skips_missing_time_and_fall_fold_uses_first_occurrence() {
             .timestamp()
     );
 }
+
+#[tokio::test]
+async fn recovering_entitlement_skips_paused_slots_and_keeps_future_runs() -> Result<()> {
+    let pool = setup(json!({"times":["08:00","10:00"]}), 1).await?;
+    sqlx::query("UPDATE tasks SET paused=1, paused_at=1")
+        .execute(&pool)
+        .await?;
+    let now = at(1, 0);
+    crate::membership_downgrade::resume_if_covered(
+        &pool,
+        crate::models::TenantId(1),
+        now.timestamp(),
+    )
+    .await?;
+    seed_at(&pool, now).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM cloud_jobs")
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    assert_eq!(next(&pool).await?, at(2, 0).timestamp());
+    seed_at(&pool, at(2, 0)).await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT slot FROM cloud_jobs")
+            .fetch_all(&pool)
+            .await?,
+        [600]
+    );
+    Ok(())
+}

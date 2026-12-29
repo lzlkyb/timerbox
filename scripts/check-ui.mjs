@@ -149,6 +149,16 @@ try {
       await checkMember("invite", ".membership-referral .ma-main");
       await button("管理").click();
       await check("admin", ".cloud-admin-nav button");
+      await el('.cloud-admin-nav [aria-controls="cloud-admin-membership"]').click();
+      await button("额度与设置").click();
+      const settings = el('.trial-admin input[name="daily_slots"]');
+      await settings.scrollIntoViewIfNeeded();
+      await check("trial-admin", '.trial-admin input[name="daily_slots"]');
+      await settings.fill("12");
+      page.once("dialog", dialog => dialog.accept());
+      await button("确认启用新策略").click();
+      await el(".trial-metrics").waitFor();
+      assert.match(await el(".trial-admin").innerText(), /0 \/ 12/);
       await el(".cloud-admin-nav button").first().focus();
       await press("End");
       await el(".cloud-admin-nav button:last-child:focus").waitFor();
@@ -175,6 +185,12 @@ try {
       await check("dark-logs", ".log-overview");
       await page.goto(url + "?empty");
       await check("empty", ".task-list .empty .btn");
+      for (const name of ["AI 签到", "步数同步", "手动提醒"]) {
+        await button(name).click();
+        await el("#task-create-title").waitFor();
+        await press("Escape");
+        await el(".trial-shortcuts").waitFor();
+      }
       await button("新建任务").click();
       await el(".ed-find input:focus").waitFor();
       assert.equal(await el(".task-list .empty").isVisible(), false);
@@ -186,6 +202,27 @@ try {
       await check("empty-logs", "#view-logs .empty strong");
       await nav("cloud");
       await check("offline", '#view-cloud input[type=email]');
+      await button("注册新账号").click();
+      await check("trial-register", ".trial-intro");
+      assert.match(await el(".trial-intro").innerText(), /免费体验 7 天/);
+      assert.equal(await el(".cloud-terms-doc").first().getAttribute("open"), null);
+      for (const state of ["eligible", "active", "expired", "full"]) {
+        await page.goto(url + "?trial=" + state);
+        await el(".trial-entry").click();
+        await check("trial-" + state, ".trial-strip strong");
+        if (state === "eligible") {
+          await button("新建云端任务").click();
+          await el('.ed-location button[aria-pressed="true"]').waitFor();
+          assert.equal(await el('.ed-location button[aria-pressed="true"]').innerText(), "云端");
+          await press("Escape");
+        } else if (state === "expired") {
+          page.once("dialog", dialog => dialog.dismiss());
+          await button("全部切回本地").click();
+          await button("全部切回本地").waitFor();
+        } else if (state === "full") {
+          assert.equal(await button("新建云端任务").count(), 0);
+        }
+      }
       // 静态截图会跳过退场与中间帧，单独检查真实动画、连续反向操作及 portal。
       await page.emulateMedia({ reducedMotion: "no-preference" });
       await page.goto(url);

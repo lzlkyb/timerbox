@@ -201,13 +201,37 @@ async fn expiry_target(
 ) -> Result<(Tier, crate::quota::Limits)> {
     let tier = membership::base_tier_in(conn, tenant).await?;
     let enabled = membership::enabled_in(conn).await?;
-    Ok((tier, membership::limits_for(tier, enabled)))
+    Ok((
+        tier,
+        if tier == Tier::Free && crate::trial::enabled_in(conn).await? {
+            crate::trial::free()
+        } else {
+            membership::limits_for(tier, enabled)
+        },
+    ))
 }
 
-/// 到期影响评估：到期后按回落档位核算受影响的任务数与账号数。
-pub async fn expiry_impact(pool: &SqlitePool, tenant: TenantId, _now: i64) -> Result<ExpiryImpact> {
+async fn expiry_entitlements(
+    conn: &mut SqliteConnection,
+    tenant: TenantId,
+    end: Option<i64>,
+) -> Result<(Tier, crate::quota::Limits)> {
+    if let Some(end) = end {
+        // 当前段结束时可能已有下一段，预览应与届时实际执行的额度一致。
+        return Ok((
+            membership::effective_tier_in(conn, tenant, end).await?,
+            membership::effective_limits_in(conn, tenant, end).await?,
+        ));
+    }
+    expiry_target(conn, tenant).await
+}
+
+/// 到期影响评估：到期后按实际生效的额度核算受影响的任务数与账号数。
+pub async fn expiry_impact(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<ExpiryImpact> {
     let mut conn = pool.acquire().await?;
-    let (target, limits) = expiry_target(&mut conn, tenant).await?;
+    let tier = membership::effective_tier_in(&mut conn, tenant, now).await?;
+    let end = current_end(&mut conn, tenant, tier, now).await?;
+    let (target, limits) = expiry_entitlements(&mut conn, tenant, end).await?;
     let tasks = cloud_tasks(&mut conn, tenant).await?;
     let kept = kept_set(&tasks, limits.tasks);
     let affected_tasks = tasks.iter().filter(|t| !kept.contains(&t.id)).count() as i64;
@@ -236,16 +260,7 @@ pub async fn state(pool: &SqlitePool, tenant: TenantId, now: i64) -> Result<Down
     let tasks = cloud_tasks(&mut conn, tenant).await?;
     // 到期后回落的档位与影响（到期前卡片与到期提醒同一口径）
     let period_end = current_end(&mut conn, tenant, tier, now).await?;
-    let (exp_target, exp_limits) = if let Some(end) = period_end {
-        // 当前段结束时可能已有下一段，预览应与届时实际执行的额度一致。
-        let next = membership::effective_tier_in(&mut conn, tenant, end).await?;
-        (
-            next,
-            membership::limits_for(next, membership::enabled_in(&mut conn).await?),
-        )
-    } else {
-        expiry_target(&mut conn, tenant).await?
-    };
+    let (exp_target, exp_limits) = expiry_entitlements(&mut conn, tenant, period_end).await?;
     let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM credentials WHERE tenant_id = ?")
         .bind(tenant.0)
         .fetch_one(&mut *conn)
@@ -344,7 +359,8 @@ async fn reconcile_in_tx(
                 .await?;
             paused.push(t.local_id.clone());
         } else if !should_pause && t.paused {
-            sqlx::query("UPDATE tasks SET paused = 0, paused_at = 0 WHERE id = ?")
+            sqlx::query("UPDATE tasks SET paused = 0, paused_at = 0, resume_after = ?, next_run_at = 0 WHERE id = ?")
+                .bind(now)
                 .bind(t.id)
                 .execute(&mut *db)
                 .await?;
@@ -462,10 +478,14 @@ async fn apply_one(
     if notify && out.total > out.limit {
         let over = out.total - out.limit;
         let title = format!("会员已到期，{over} 个云端任务已暂停");
+        let next_step = if out.limit == 0 {
+            "可在桌面端「云端中心」将任务切回本地执行，或续费恢复云端额度。"
+        } else {
+            "可在会员中心选择要保留的任务，或续费恢复云端额度。"
+        };
         let body = format!(
             "当前 {} 的云端任务上限为 {} 个，你有 {} 个云端任务：超出的 {over} 个已暂停，\
-             不会静默删除。可前往「云端中心 → 会员」选择要保留的任务，或续费恢复全部额度；\
-             配置与凭据保留 30 天。",
+             不会静默删除。{next_step}配置与凭据保留 30 天。",
             tier_name(tier),
             out.limit,
             out.total,
@@ -505,7 +525,7 @@ async fn reconcile_task_limits(pool: &SqlitePool, now: i64) -> Result<u64> {
     let counts: Vec<(i64, i64, i64)> = sqlx::query_as(
         "SELECT k.tenant_id, COUNT(*), SUM(k.paused = 0) FROM tasks k \
          JOIN tenants t ON t.id = k.tenant_id WHERE t.status = 'active' AND k.executor = 'cloud' \
-         GROUP BY k.tenant_id HAVING COUNT(*) > 1 OR SUM(k.paused) > 0",
+         GROUP BY k.tenant_id",
     )
     .fetch_all(pool)
     .await?;
@@ -513,13 +533,31 @@ async fn reconcile_task_limits(pool: &SqlitePool, now: i64) -> Result<u64> {
         return Ok(0);
     }
     let enabled = membership::enabled(pool).await?;
+    let trials = crate::trial::enabled(pool).await?;
     let tiers = crate::membership_report::tenant_tiers(pool, now).await?;
+    let trial_caps: std::collections::HashMap<i64, i64> = if trials {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT tenant_id, json_extract(terms,'$.tasks') FROM cloud_trials WHERE ends_at>?",
+        )
+        .bind(now)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect()
+    } else {
+        Default::default()
+    };
     let mut changed = 0;
     for (id, total, active) in counts {
         let Some(&(tier, _)) = tiers.get(&id) else {
             continue;
         };
-        if active != total.min(membership::limits_for(tier, enabled).tasks) {
+        let cap = if trials && tier == Tier::Free {
+            *trial_caps.get(&id).unwrap_or(&0)
+        } else {
+            membership::limits_for(tier, enabled).tasks
+        };
+        if active != total.min(cap) {
             changed += reconcile_manual(pool, TenantId(id), now).await?.paused as u64;
         }
     }

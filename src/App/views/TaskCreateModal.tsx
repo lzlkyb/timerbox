@@ -47,6 +47,7 @@ import { ackZeppSteps, ZeppSteps, zeppStepsAcked, type ZeppChecks } from "../../
 
 import { Logo, Catalog, type Choice } from "../../TaskEditor/Catalog";
 import Times from "../../TaskEditor/Times";
+import { trialBlocked, trialLabel } from "./TrialPanel";
 import Preview, { useSchedule } from "../../TaskEditor/Preview";
 import type { CloudCtl } from "../useCloud";
 import CloudAccess from "./CloudAccess";
@@ -74,6 +75,7 @@ export interface TaskCreatePlan {
 }
 
 export interface TaskCreatePreset {
+  cloud?: boolean;
   copy?: TaskConfig;
   kind: TaskKind;
   dailySite?: DailySite;
@@ -169,7 +171,8 @@ export default function TaskCreateModal({
 }: Props) {
   const copy = preset?.copy;
   const [catalog, setCatalog] = useState(!preset && !newCheckin);
-  const [remote, setRemote] = useState(false);
+  const [remote, setRemote] = useState(!!preset?.cloud);
+  const trial = cloud.dashboard?.membership?.trial;
   const [connect, setConnect] = useState(false);
   const [confirmCloud, setConfirmCloud] = useState(false);
   const [issue, setIssue] = useState("");
@@ -439,7 +442,7 @@ export default function TaskCreateModal({
 
   function changePlatform(next: DailySite) {
     if (next !== dailySite) {
-      setRemote(false);
+      if (next.startsWith("agentrouter")) setRemote(false);
       setIssue("");
       setDailySite(next);
       setTarget("");
@@ -535,6 +538,7 @@ export default function TaskCreateModal({
         setConnect(true);
         return;
       }
+      if (trialBlocked(trial)) { setIssue("云端托管不可用，可选择本地执行或开通会员"); return; }
       setConfirmCloud(true);
       return;
     }
@@ -1294,6 +1298,9 @@ export default function TaskCreateModal({
                       plans={plans}
                       error={stepProblem}
                     >
+                      {canCloud && <p>{cloudSelected ? "关机也能执行 · " + (trialLabel(trial) || "确认后交给云端") : "本地免费执行，需保持电脑开机"}
+                        {cloudSelected && trialBlocked(trial) && onUpgrade && <button type="button" className="secondary-link" onClick={onUpgrade}>查看套餐</button>}
+                      </p>}
                       {zepp && plans.length > 1 && !stepProblem && <p>步数目标 · {stepTarget(currentStep)}</p>}
                       {existing && <p>已有「{existing.name}」，将另建一条计划。</p>}
                       {current && <p>更新授权会保留原任务的时间和启用状态。</p>}
@@ -1379,6 +1386,7 @@ export default function TaskCreateModal({
       {confirmCloud && (
         <BaseDialog className="task-unsaved-dialog" aria-label="确认创建云端任务" initialFocus=".btn-ghost" onDismiss={() => setConfirmCloud(false)}>
           <h2>确认创建云端任务</h2>
+          {trial && trial.state !== "paid" && <p>{trialLabel(trial)}{trial.state === "eligible" && "，到期暂停，不自动扣款。"}</p>}
           <p>
             将加密上传
             {zepp
@@ -1390,7 +1398,7 @@ export default function TaskCreateModal({
             <button className="btn btn-ghost" onClick={() => setConfirmCloud(false)}>
               取消
             </button>
-            <button className="btn btn-primary" onClick={() => void confirm()}>
+            <button className="btn btn-primary" disabled={trialBlocked(trial)} onClick={() => void confirm()}>
               确认并继续
             </button>
           </div>

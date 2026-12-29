@@ -284,6 +284,9 @@ pub async fn snapshot_with_handoffs(
                 .await?;
         }
     }
+    if cloud_count > 0 {
+        crate::trial::activate(&mut tx, auth.tenant, auth.device_id, now).await?;
+    }
     // 会员到期/降级后额度不足：超出的云端任务由服务端暂停（保留项优先，不删除配置）
     crate::membership_downgrade::reconcile_tasks_in(&mut tx, auth.tenant, now).await?;
     tx.commit().await?;

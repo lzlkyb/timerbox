@@ -183,6 +183,7 @@ pub(super) async fn api_pair(
 pub(super) async fn api_snapshot(
     State(state): State<AppState>,
     DeviceAuth(dev): DeviceAuth,
+    headers: axum::http::HeaderMap,
     axum::Json(req): axum::Json<SnapshotReq>,
 ) -> Response {
     if req.schema > crate::version::SNAPSHOT_SCHEMA {
@@ -191,6 +192,18 @@ pub(super) async fn api_snapshot(
             axum::Json(json!({"error": "桌面端版本太新，服务端还不认识这份快照"})),
         )
             .into_response();
+    }
+    // 新客户端预检只读名额。旧客户端仍可按原协议直接交接，最终提交会再次校验。
+    if headers.contains_key("x-timerbox-quota-preview") {
+        let Ok(mut db) = state.pool.acquire().await else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        let count = req.tasks.iter().filter(|t| t.executor == "cloud").count() as i64;
+        return match crate::quota::check_tasks(&mut db, dev.tenant, dev.device_id, count + 1).await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(q) => (StatusCode::FORBIDDEN, axum::Json(q.to_json())).into_response(),
+        };
     }
     match device::snapshot_with_handoffs(&state.pool, &dev, &req.tasks, req.handoffs).await {
         Ok(handoffs) => {

@@ -345,6 +345,8 @@ export const api = {
       skipped: number;
       dry_run: boolean;
     }>("admin_run_launch_gift", { dryRun }),
+  adminTrialPolicy: (policy?: import("./types").TrialPolicy) =>
+    invoke<import("./types").TrialReport>("admin_trial_policy", {policy: policy ?? null}),
   adminSetMembershipEnabled: (enabled: boolean) =>
     invoke<{ ok: boolean; membership_enabled: boolean }>("admin_set_membership_enabled", { enabled }),
   /** 管理端：暂停/恢复单个会员权益（必须填原因） */

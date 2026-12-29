@@ -466,19 +466,24 @@ pub async fn set_membership_enabled(
     actor: &str,
     enabled: bool,
 ) -> Result<(), OpError> {
-    crate::settings::set(
-        &state.pool,
-        crate::membership::ENABLED,
-        if enabled { "1" } else { "0" },
-    )
-    .await?;
+    // 与首次启用体验共用写锁，防止两个管理员同时保存后出现互斥的开关状态。
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    if !enabled && crate::trial::enabled_in(&mut tx).await? {
+        return Err(OpError::Invalid(
+            "已启用云端体验策略，不能关闭会员校验。可单独暂停新体验。".into(),
+        ));
+    }
+    sqlx::query("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        .bind(crate::membership::ENABLED).bind(if enabled { "1" } else { "0" })
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
     audit::record(
         &state.pool,
         None,
         actor,
         "membership.settings",
         if enabled {
-            "会员开关已开启（Free 新额度 1 任务 / 3 账号 / 30 次/日）"
+            "会员开关已开启"
         } else {
             "会员开关已关闭（Free 沿用旧额度 10 任务 / 5 凭据）"
         },

@@ -58,6 +58,7 @@ pub mod rotation;
 pub mod service_incidents;
 pub mod settings;
 pub mod state;
+pub mod trial;
 pub mod usage;
 pub mod version;
 pub mod waf;

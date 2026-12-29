@@ -89,6 +89,14 @@ pub struct Rule {
 }
 
 pub async fn rule(pool: &SqlitePool) -> Result<Rule> {
+    if crate::trial::enabled(pool).await? {
+        return Ok(Rule {
+            version: "purchase-v2".into(),
+            tier: REWARD_TIER,
+            days: 7,
+            monthly_limit: 3,
+        });
+    }
     let limit = setting_i64(pool, MONTHLY_LIMIT_KEY, DEFAULT_MONTHLY_LIMIT).await?;
     let days = setting_i64(pool, REWARD_DAYS_KEY, REWARD_DAYS).await?;
     Ok(Rule {
@@ -277,9 +285,13 @@ pub async fn bind_on_register(
         &format!("referral:invite:{}", invitee.0),
         "已通过好友推荐注册",
         &format!(
-            "推荐来源：{}。你仍可获得新用户注册福利（1 个月 Starter）；\
-             邀请人将在你首次绑定设备或完成一次云端任务后获得推荐奖励。",
-            mask_email(&inviter_email)
+            "推荐来源：{}。{}",
+            mask_email(&inviter_email),
+            if r.version == "purchase-v2" {
+                "首次付费后，邀请人可获得推荐奖励。"
+            } else {
+                "注册福利不变，首次绑定设备或完成云端任务后邀请人可获得奖励。"
+            }
         ),
         now,
     )
@@ -320,10 +332,30 @@ pub async fn achieve(
     .bind(invitee.0)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(rel) = row else {
+    let Some(mut rel) = row else {
         tx.rollback().await.ok();
         return Ok(None);
     };
+    if crate::trial::enabled_in(&mut tx).await? {
+        if by != "purchase" {
+            return Ok(None);
+        }
+        let order: Option<String> = sqlx::query_scalar(
+            "SELECT order_no FROM billing_orders WHERE tenant_id=? AND status='paid'
+             AND paid_at>=? AND paid_cents>0 ORDER BY paid_at,order_no LIMIT 1",
+        )
+        .bind(invitee.0)
+        .bind(rel.created_at)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(order) = order else { return Ok(None) };
+        sqlx::query(
+            "UPDATE membership_referrals SET reward_days=7,monthly_limit=3,rule_version='purchase-v2',
+             reward_order_no=? WHERE id=?"
+        ).bind(order).bind(rel.id).execute(&mut *tx).await?;
+        rel.monthly_limit = 3;
+        rel.reward_days = 7;
+    }
     // 邀请人资格复核：非普通账号、测邮箱、被风控限制 → 拦截，不发奖励
     let inviter_row: Option<(String, String, i64)> =
         sqlx::query_as("SELECT email, status, is_admin FROM tenants WHERE id = ?")
@@ -486,27 +518,25 @@ pub async fn achieve(
     tx.commit().await?;
     // 站内通知（邀请人）+ 审计 + 续费/奖励到账后恢复暂停任务
     let tier_label = format!("{}（{}）", tier.display_name(), tier.subtitle());
+    let achievement = match by {
+        "purchase" => "首次付费",
+        "device" => "首次绑定设备",
+        _ => "完成一次云端任务",
+    };
     let _ = crate::notices::create(
         pool,
         rel.inviter_id,
         "membership",
         &format!("referral:reward:{}", rel.id),
         &format!(
-            "好友已完成有效注册，已获得 {} 天 {}",
+            "好友已{}，已获得 {} 天 {}",
+            if by == "purchase" { "首次付费" } else { "完成有效注册" },
             rel.reward_days,
             tier.display_name()
         ),
         &format!(
-            "好友 {invitee_label} 已完成有效注册（{}）。{} {} {} 天已到账，有效期 {} 至 {}（接续当前会员有效期末；没有有效会员时从发放时刻开始）。\
-             推荐奖励不创建订单、不自动续费，也不消耗首购优惠资格。",
-            if by == "device" {
-                "首次绑定设备"
-            } else {
-                "完成一次云端任务"
-            },
+            "好友 {invitee_label} 已达成推荐条件（{achievement}）。{tier_label} {} 天已到账，有效期 {} 至 {}。推荐奖励不创建订单、不自动续费，也不消耗首购优惠资格。",
             rel.reward_days,
-            "天",
-            tier_label,
             crate::bjtime::fmt_short(start),
             crate::bjtime::fmt_short(end),
         ),
@@ -519,7 +549,7 @@ pub async fn achieve(
         "system:referral",
         "membership.referral.reward",
         &format!(
-            "推荐关系 #{}：{invitee_label} 达成有效注册（{by}），发放 {} 天 {}，（{} 至 {}）",
+            "推荐关系 #{}：{invitee_label} 达成推荐条件（{by}），发放 {} 天 {}，（{} 至 {}）",
             rel.id,
             rel.reward_days,
             tier.as_str(),
@@ -702,7 +732,7 @@ pub async fn summary(
             "days": r.days,
             "monthly_limit": r.monthly_limit,
             "month_timezone": tz,
-            "condition": "新用户完成注册后，首次成功绑定设备或完成一次云端任务即达成",
+            "condition": if r.version=="purchase-v2" {"好友首次付费后发放奖励，退款后复核"} else {"新用户完成注册后，首次成功绑定设备或完成一次云端任务即达成"},
             "valid_for": "仅有效普通账号参与；管理员、测试账号、已封禁及被风控限制的账号不参与",
         },
         "stats": {
@@ -768,6 +798,9 @@ pub async fn admin_set_rule(
     monthly_limit: i64,
     reward_days: i64,
 ) -> Result<Rule> {
+    if crate::trial::enabled(pool).await? {
+        bail!("限时体验启用后，好友首次付费奖励 7 天 Starter，每月最多 3 人");
+    }
     if !(0..=MAX_MONTHLY_LIMIT).contains(&monthly_limit) {
         bail!("每月奖励人数上限需在 0–{MAX_MONTHLY_LIMIT} 之间");
     }
@@ -1134,6 +1167,7 @@ pub async fn admin_overview(pool: &SqlitePool, limit: i64) -> Result<Value> {
             "tier_name": r.tier.display_name(),
             "days": r.days,
             "monthly_limit": r.monthly_limit,
+            "condition": if r.version=="purchase-v2" {"好友首次付费后发放奖励，退款后复核"} else {"新用户完成注册后，首次成功绑定设备或完成一次云端任务即达成"},
             "same_ip_hint_count": SAME_IP_HINT_COUNT,
         },
         "stats": {

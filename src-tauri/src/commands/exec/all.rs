@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn confirmed_batch_never_includes_newly_enabled_or_cloud_tasks() {
-        let mut cfg = AppConfig::default();
+        let mut cfg = AppConfig::with_step_fixture();
         cfg.accounts.push(config::Account {
             id: "acc-demo".into(),
             user: "demo".into(),

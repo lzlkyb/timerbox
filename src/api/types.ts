@@ -411,7 +411,19 @@ export interface ProbeReport {
 }
 
 /** 云端 `/api/meta` 的自报信息：用来确认地址是 TimerBox 云端、接口版本兼容。 */
+export interface CloudTrial {
+  state: "eligible" | "full" | "active" | "expired" | "transition" | "unavailable" | "paid";
+  days: number; ends_at: number | null; tasks: number; accounts: number; runs: number; ai: number;
+}
+export interface TrialPolicy {
+  open: boolean; days: number; tasks: number; accounts: number; runs: number; ai: number; daily_slots: number;
+}
+export interface TrialReport {
+  enabled: boolean; policy: TrialPolicy; affected_users: number; affected_tasks: number;
+  total: number; active: number; today: number; paid: number; transition: number; runs: number;
+}
 export interface CloudMeta {
+  trial?: CloudTrial | null;
   service: string;
   version: string;
   api_version: number;
@@ -736,6 +748,7 @@ export interface MembershipUsage {
 }
 
 export interface MembershipStatus {
+  trial?: CloudTrial | null;
   tier: string;
   name: string;
   subtitle: string;

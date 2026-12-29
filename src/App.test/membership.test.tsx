@@ -1,7 +1,7 @@
 import { act } from "react";
 import { getPet } from "../agent/petStore";
 import { saveLocalPreferences } from "../agent/localPreferences";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 // 窄窗降级只在 CSS 里（jsdom 不计算媒体查询），真实样式规则放到 scripts 下的源码守卫测试里断言；
 // 这里只断言 DOM 上给窄窗用的结构。
@@ -203,6 +203,22 @@ async function selectPlan(root: ParentNode, tier: string) {
 }
 
 describe("会员中心（云端中心概览）", () => {
+  it("体验到期后可确认切回本机云端任务，跳过本地任务", async () => {
+    loggedIn({membership: status({trial:{state:"expired", days:7, tasks:3, accounts:3, runs:15, ai:10, ends_at:1}})});
+    backend.config = config({ tasks: [{...zepp, cloud:true}, {...zepp, id:"local", cloud:false}] });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      await openCloud();
+      const panel = host.querySelector(".trial-strip")!;
+      expect(panel.textContent).toContain("云端托管已暂停");
+      await clickIn(panel, "全部切回本地");
+      expect(calls("set_task_cloud")).toHaveLength(0);
+      await clickIn(panel, "全部切回本地");
+      expect(calls("set_task_cloud")).toHaveLength(1);
+      expect(argsOf("set_task_cloud")).toEqual({id:zepp.id, enabled:false});
+      expect(panel.textContent).not.toContain("全部切回本地");
+    } finally { confirm.mockRestore(); }
+  });
   it("概览与邀请复用悬浮舞台，关闭悬浮时保留横幅插画与聊天入口", async () => {
     loggedIn();
     backend.membershipPlans = plans();
@@ -1227,6 +1243,30 @@ describe("管理端会员运营分区", () => {
     expect(text).toContain("存储成本 未采集");
     expect(text).toContain("执行成本 未采集");
     expect(text).toContain("demo 40%");
+  });
+
+  it("体验规则先预览，确认启用后显示实际转化与可编辑名额", async () => {
+    await openAdmin({membership_enabled:true});
+    const policy = {open:true, days:7, tasks:3, accounts:3, runs:15, ai:10, daily_slots:50};
+    mocks.invoke.mockImplementation((name, args) => name === "admin_trial_policy" ? Promise.resolve({
+      policy: args.policy ?? policy, enabled: !!args.policy, affected_users:2, affected_tasks:3,
+      total:4, today:1, active:2, paid:1, transition:2, runs:3,
+    }) : answer(name,args));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    try {
+      await section("会员管理");
+      expect(calls("admin_trial_policy")).toHaveLength(0);
+      await clickIn(host.querySelector("#cloud-admin-membership")!, "额度与设置");
+      const panel = host.querySelector(".trial-admin")!;
+      expect(panel.textContent).toContain("2 位免费用户、3 项任务");
+      await type(panel.querySelector<HTMLInputElement>('input[name="daily_slots"]')!, "12");
+      await clickIn(panel, "确认启用新策略");
+      expect(calls("admin_trial_policy")).toHaveLength(1);
+      await clickIn(panel, "确认启用新策略");
+      expect(argsOf("admin_trial_policy",1).policy).toEqual({...policy, daily_slots:12});
+      expect(panel.textContent).toContain("25.0%");
+      expect(panel.textContent).toContain("体验设置已保存");
+    } finally { confirm.mockRestore(); }
   });
 
   it("会员管理分区：租户档位、预览首发名单并确认发放", async () => {
@@ -2481,6 +2521,26 @@ describe("会员操作统一进弹框", () => {
     const member = memberPage();
     expect(member.textContent).toContain("到期后保留哪些云端任务？");
     expect(member.querySelector('[aria-label="到期降级与保留项"]')).not.toBeNull();
+  });
+
+  it("到期后托管额度为零时，不显示不可用的保留选项", async () => {
+    const expired = Math.floor(Date.now() / 1000) - 3600;
+    mockAll({ membership: status({
+      tier: "free", name: "Free", subtitle: "免费版",
+      current_period_end: expired, subscription_tier: null, subscription_source: null,
+      trial: { state: "expired", days: 7, tasks: 3, accounts: 3, runs: 15, ai: 10, ends_at: expired },
+    }) });
+    backend.membershipDowngrade = {
+      tier: "free", tier_name: "Free（免费版）", limit_tasks: 0, cloud_tasks: 1,
+      will_pause: 1, paused_now: 1, over_limit: true, current_period_end: null,
+      expired_at: expired, keep_until: expired + 30 * 86_400, within_keep_window: true, tasks: [],
+    };
+    await openCloud();
+    expect(summaryCard().textContent).toContain("选择套餐续费");
+    expect(summaryCard().textContent).not.toContain("选择保留任务");
+    const member = await openMembership("会员详情");
+    expect(member.textContent).toContain("会员已到期");
+    expect(member.querySelector('[aria-label="到期降级与保留项"]')).toBeNull();
   });
 });
 

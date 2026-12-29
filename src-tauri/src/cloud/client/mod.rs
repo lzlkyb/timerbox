@@ -49,6 +49,8 @@ pub struct Meta {
     /// 旧服务端没有此字段，按关闭处理（沿用旧免费额度 10 个任务）。
     #[serde(default)]
     pub membership_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<serde_json::Value>,
     /// 云端自带的模型服务：AI 管家的模型请求可以交给它转发，用户不必自己配密钥。
     /// 旧服务端或没配上游密钥的云端没有这个字段，按不支持处理。
     #[serde(default)]
@@ -375,7 +377,10 @@ impl CloudClient {
         let resp = self
             .http
             .send(|client| {
-                let mut req = client.post(&url).json(snapshot);
+                let mut req = client
+                    .post(&url)
+                    .header("x-timerbox-quota-preview", "1")
+                    .json(snapshot);
                 if !self.token.is_empty() {
                     req = req.bearer_auth(&self.token);
                 }

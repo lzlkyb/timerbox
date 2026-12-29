@@ -350,7 +350,8 @@ export async function click(text: string) {
 }
 
 export async function selectSoftware(kind: "zepp-step"|"manual-checkin"|"site-checkin"|"daily-checkin", id?:string) {
-  if(kind==="manual-checkin")await click("手动提醒");
+  if (kind === "manual-checkin") await press([...host.querySelectorAll<HTMLButtonElement>("button")]
+    .find(b => !b.closest("[hidden]") && b.textContent?.trim() === "手动提醒"), "手动提醒");
   const selector='.ed-grid:not(.recent) .ed-tile[data-kind="'+kind+'"]'+(id?'[value="'+id+'"]':'');
   await press(host.querySelector(selector),id??kind);
 }

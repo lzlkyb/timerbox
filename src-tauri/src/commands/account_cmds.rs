@@ -273,7 +273,7 @@ mod tests {
                 password: "pw".into(),
                 enabled: true,
             }],
-            ..AppConfig::default()
+            ..AppConfig::with_step_fixture()
         };
         if let TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
             *account_id = "acc-1".into();
@@ -320,7 +320,7 @@ mod tests {
                 password: "pw".into(),
                 enabled: false,
             }],
-            ..AppConfig::default()
+            ..AppConfig::with_step_fixture()
         };
         if let TaskSpec::ZeppStep { account_id, .. } = &mut cfg.tasks[0].spec {
             *account_id = "acc-1".into();

@@ -456,7 +456,7 @@ export default function CloudAdminView({ onSessionExpired, onRefresh, openReport
           <AdminSwitch label="平台操作" value={platform} onChange={setPlatform}
             options={[["access", "注册与会员"], ["sites", "站点配额"], ["security", "密码与密钥"]]} />
           <div className="panel cloud-list cloud-admin-panel" hidden={platform !== "access"}>
-            <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">会员开关</p><h2>灰度与开关</h2><p>会员功能默认关闭；关闭时 Free 沿用旧额度（10 任务 / 5 凭据），打开后 Free 变为 1 任务 / 3 账号 / 30 次每日执行。</p></div>
+            <div className="cloud-admin-panel-head"><div><p className="cloud-admin-eyebrow">会员开关</p><h2>灰度与开关</h2><p>会员功能开启后可在会员管理中配置云端体验。启用限时体验后，仅可暂停新领取。</p></div>
               <span className={"tag" + (overview.membership_enabled ? " tag-online" : "")}>{overview.membership_enabled == null ? "服务端未提供" : overview.membership_enabled ? "已开启" : "关闭（默认）"}</span>
             </div>
             <div className="cloud-admin-form">
@@ -470,7 +470,7 @@ export default function CloudAdminView({ onSessionExpired, onRefresh, openReport
               </button>
             </div>
             <p className="cloud-admin-hint">
-              新注册用户注册赠 1 个月 Starter 仅在开关打开时生效。完整会员运营入口在「会员管理」「订单与对账」「兑换码与赠送」分区。
+              完整会员运营入口在「会员管理」「订单与对账」「兑换码与赠送」分区。
             </p>
           </div>
 

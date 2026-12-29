@@ -112,7 +112,7 @@ pub(super) fn config_misjudged_by_an_older_version_is_reclaimed() {
     // 旧版本做过的事：读不懂 → 留档 → 写了一份默认配置
     let kept = dir.join("config.corrupt-1700000000");
     std::fs::rename(data_file(&dir), &kept).unwrap();
-    let mut shell = AppConfig::default();
+    let mut shell = AppConfig::with_step_fixture();
     shell.window.width = 1234;
     save(&dir, &shell).unwrap();
 
@@ -268,4 +268,18 @@ pub(super) fn pre_checkin_config_loads_unchanged() {
     assert_eq!((step.min_step, step.max_step), (1, 2));
     assert!(step.verify && step.auto_bind);
     assert!(c.tasks[0].spec.needs_zepp_account());
+}
+
+#[test]
+fn fresh_install_stays_empty_without_removing_saved_tasks() {
+    let dir = std::env::temp_dir().join(format!("timerbox_empty_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(load(&dir).tasks.is_empty());
+    let mut cfg = AppConfig::with_step_fixture();
+    save(&dir, &cfg).unwrap();
+    assert_eq!(load(&dir).tasks.len(), 1);
+    cfg.tasks.clear();
+    save(&dir, &cfg).unwrap();
+    assert!(load(&dir).tasks.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }

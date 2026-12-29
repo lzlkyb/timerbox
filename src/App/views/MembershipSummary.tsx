@@ -135,7 +135,7 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
     card.focus?.({ preventScroll: true });
   }, [focusSignal]);
 
-  const overLimit = !!downgrade && (downgrade.over_limit || downgrade.paused_now > 0);
+  const canChooseTasks = !!downgrade && downgrade.limit_tasks > 0 && (downgrade.over_limit || downgrade.paused_now > 0);
   const limits = [
     ["云端任务", usage.cloud_tasks, ent.cloud_tasks],
     ["云端账号", usage.cloud_accounts, ent.cloud_accounts],
@@ -182,7 +182,7 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
             会员权益已被管理员暂停
             {suspendNoteShown ? <span title={suspendNote}>：{suspendNoteShown}</span> : null}。
             {status.suspended_until ? `剩余有效期保留至 ${fmtDate(status.suspended_until)}，恢复后继续生效；` : ""}
-            暂停期间按 Free 档位执行，如有疑问请联系管理员。
+            {status.trial ? "暂停期间云端托管按当前权益核定" : "暂停期间按 Free 档位执行"}，如有疑问请联系管理员。
           </span>
         </div>
       )}
@@ -191,7 +191,9 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
           <CircleAlert size={15} aria-hidden="true" />
           <span>
             {left === 0 ? "会员今天到期" : `会员 ${left} 天后到期`}（{fmtDate(periodEnd)}）。到期后回落到 {expiryTierLabel}：{expiryLine}；
-            {expiryWillPause > 0
+            {expiryWillPause > 0 && downgrade?.expiry_limit_tasks === 0
+              ? `这 ${expiryWillPause} 个云端任务到期后都会暂停，可切回本地继续执行`
+              : expiryWillPause > 0
               ? `你当前 ${downgrade?.cloud_tasks ?? usage.cloud_tasks} 个云端任务，将有 ${expiryWillPause} 个超出上限、到期后暂停（由你选择保留项，不静默删除）`
               : "当前云端任务在额度内，到期不受影响"}
             {expiryAffectedAccounts > 0
@@ -204,7 +206,7 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
                 {`续费 1 个月 ${yuan(renewCents)}`}
               </button>
             )}
-            {overLimit && (
+            {canChooseTasks && downgrade?.expiry_limit_tasks !== 0 && (
               <button className="btn btn-ghost btn-sm" type="button" onClick={() => onOpen("overview")}>
                 选择保留任务
               </button>
@@ -220,13 +222,13 @@ export default function MembershipSummary({ status, unread = 0, focusSignal = 0,
           <CircleAlert size={15} aria-hidden="true" />
           <span>
             {downgrade?.keep_until != null && downgrade.within_keep_window !== false
-              ? `会员已到期。配置与凭据保留至 ${fmtDateTime(downgrade.keep_until)}（还剩 ${daysLeft(downgrade.keep_until)} 天），续费即可恢复；正在按 Free 规则执行。`
+              ? `会员已到期。配置与凭据保留至 ${fmtDateTime(downgrade.keep_until)}（还剩 ${daysLeft(downgrade.keep_until)} 天），续费即可恢复。`
               : downgrade?.keep_until != null && downgrade.within_keep_window === false
-                ? `会员已到期超过 30 天（保留期已于 ${fmtDateTime(downgrade.keep_until)} 结束）。超出 Free 上限的配置不再保留，续费后需重新启用；正在按 Free 规则执行。`
-                : "会员已到期。配置与凭据保留 30 天，续费即可恢复；正在按 Free 规则执行。"}
+                ? `会员已到期超过 30 天（保留期已于 ${fmtDateTime(downgrade.keep_until)} 结束）。超出 Free 上限的配置不再保留，续费后需重新启用。`
+                : "会员已到期。配置与凭据保留 30 天，续费即可恢复。"}
           </span>
           <div className="membership-expiring-actions">
-            {overLimit && (
+            {canChooseTasks && (
               <button className="btn btn-ghost btn-sm" type="button" onClick={() => onOpen("overview")}>
                 选择保留任务
               </button>

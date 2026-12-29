@@ -128,9 +128,12 @@ pub async fn check_credentials(
     adding: i64,
 ) -> std::result::Result<(), QuotaExceeded> {
     let now = chrono::Utc::now().timestamp();
-    let lim = for_tenant(pool, tenant)
-        .await
-        .map_err(|e| quota_failure("quota_check_failed", format!("读取套餐额度失败：{e}")))?;
+    let lim = async {
+        let mut db = pool.acquire().await?;
+        membership::limits_in(&mut db, tenant, now, true).await
+    }
+    .await
+    .map_err(|e| quota_failure("quota_check_failed", format!("读取套餐额度失败：{e}")))?;
     let (used,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM credentials WHERE tenant_id = ?")
         .bind(tenant.0)
         .fetch_one(pool)
@@ -162,7 +165,7 @@ pub async fn check_tasks(
     incoming: i64,
 ) -> std::result::Result<(), QuotaExceeded> {
     let now = chrono::Utc::now().timestamp();
-    let lim = effective_limits_in(db, tenant, now)
+    let lim = membership::limits_in(db, tenant, now, true)
         .await
         .map_err(|e| quota_failure("quota_check_failed", format!("读取套餐额度失败：{e}")))?;
     let (others,): (i64,) =

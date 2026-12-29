@@ -338,7 +338,8 @@ describe("其它入口一致性", () => {
     await mount();
     expect(host.querySelector("#view-plan .day-plot, #view-plan .task-list-toolbar")).toBeNull();
     expect(host.querySelectorAll("#view-plan .btn-primary")).toHaveLength(1);
-    expect(host.querySelector("#view-plan .empty button")?.textContent).toContain("新建任务");
+    expect(host.querySelector("#view-plan .empty .btn-primary")?.textContent).toContain("新建任务");
+    expect([...host.querySelectorAll(".trial-shortcuts button")].map(b => b.textContent?.trim())).toEqual(["AI 签到", "步数同步", "手动提醒"]);
     await click("账号");
     expect(host.querySelector("#view-accounts .empty button")?.textContent).toContain("添加账号");
     await click("执行日志");

@@ -30,7 +30,7 @@ fn an_empty_local_schedule_says_when_the_cloud_runs_it_instead() {
             password: "pw".into(),
             enabled: true,
         }],
-        ..AppConfig::default()
+        ..AppConfig::with_step_fixture()
     };
     if let crate::config::TaskSpec::ZeppStep { account_id, .. } = &mut local_cfg.tasks[0].spec {
         *account_id = "acc-1".into();

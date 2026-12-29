@@ -120,6 +120,8 @@ pub struct PendingPeriod {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MembershipStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trial: Option<Value>,
     pub tier: String,
     pub name: String,
     pub subtitle: String,
@@ -689,6 +691,14 @@ impl CloudClient {
             "/api/app/admin/membership/launch-gift",
             &json!({"dry_run": dry_run}),
         )
+    }
+
+    pub fn admin_trial_policy(&self, policy: Option<Value>) -> Result<Value, String> {
+        let path = "/api/app/admin/membership/trial";
+        match policy {
+            Some(p) => self.post(path, &p),
+            None => self.get(path),
+        }
     }
 
     pub fn admin_set_membership(&self, enabled: bool) -> Result<Value, String> {

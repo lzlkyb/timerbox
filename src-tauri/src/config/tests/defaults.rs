@@ -12,7 +12,8 @@ fn task_notifications_default_on_and_preserve_opt_out() {
 
 #[test]
 pub(super) fn defaults_are_reasonable() {
-    let c = AppConfig::default();
+    assert!(AppConfig::default().tasks.is_empty());
+    let c = AppConfig::with_step_fixture();
     assert_eq!(c.tasks.len(), 1);
     let step = c.tasks[0].spec.step_settings().unwrap();
     assert_eq!((step.min_step, step.max_step), (18000, 25000));

@@ -1,0 +1,25 @@
+.trial-entry { color:var(--accent-ink); flex:none; white-space:nowrap; margin-inline:4px; }
+.trial-actions, .trial-shortcuts, .trial-hint, .trial-strip, .trial-metrics { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+.trial-actions, .trial-shortcuts { justify-content:center; }
+.trial-shortcuts button { display:grid; justify-items:center; gap:7px; min-width:88px; padding:12px; border:1px solid var(--border-subtle); border-radius:12px; background:var(--surface); color:var(--text-strong); font-size:13px; cursor:pointer; }
+.trial-shortcuts button:hover, .trial-shortcuts button:focus-visible { background:var(--accent-soft); border-color:var(--accent-ink); }
+.trial-shortcuts svg { color:var(--accent-ink); width:20px; height:20px; }
+#view-plan .schedule-pet-anchor[data-first-use=true] ~ .list-section .task-list > .empty { padding:28px 24% 28px 4%; gap:14px; }
+.trial-intro, .trial-hint { border-radius:12px; background:var(--accent-soft); color:var(--accent-ink); padding:10px 14px; font-size:13px; margin-bottom:12px; }
+.trial-intro { display:grid; gap:4px; line-height:1.5; }
+.trial-strip { grid-column:1/-1; padding:14px 16px; }
+.trial-strip > svg { color:var(--accent-ink); }
+.trial-strip > div:first-of-type { flex:1 1 270px; }
+.trial-strip p, .trial-strip small { margin:4px 0 0; font-size:12px; color:var(--text-2); line-height:1.6; }
+.trial-strip[data-urgent=true] { border-color:var(--accent-ink); }
+.trial-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(90px,1fr)); padding:0; margin:12px 0; gap:10px; border:0; }
+.trial-fields label,.trial-metrics div { display:grid; gap:5px; font-size:13px; color:var(--text-2); }
+.trial-fields input { width:100%; min-width:0; }
+.trial-metrics { gap:12px 24px; }
+.trial-metrics strong { color:var(--text-strong); font-size:16px; }
+.trial-admin .trial-actions { justify-content:flex-start; font-size:13px; }
+@media(max-width:820px) {
+  .trial-shortcuts { gap:6px; }
+  .trial-shortcuts button { min-width:74px; padding:10px 6px; }
+  .trial-entry { padding-inline:5px; }
+}
