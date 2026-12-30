@@ -913,6 +913,8 @@ async fn scenario_claim_boundaries_and_state_guards() {
     assert!(err.contains("认领时限"), "{err}");
 
     // 3.4 到账时间超过 7 天：即使订单级窗口未过也不能再认领 / 扫不出候选
+    // 各场景复用同一到账时间，隔离随机尾款，避免少付金额恰好命中前面的订单。
+    let c = setup_mem().await;
     let t3 = seed_tenant(&c.pool, "b-paiddate@example.com").await;
     let o3 = seed_order(&c.pool, t3, "k-p", now).await;
     let wrong3 = o3.pay_cents - 10;
@@ -935,6 +937,7 @@ async fn scenario_claim_boundaries_and_state_guards() {
     assert!(err.contains("7 天"), "{err}");
 
     // 3.5 超过部分付款补差截止时间：扫描与认领都拒绝
+    let c = setup_mem().await;
     let t4 = seed_tenant(&c.pool, "b-deadline@example.com").await;
     let o4 = seed_order(&c.pool, t4, "k-d", now).await;
     let wrong4 = o4.pay_cents - 10;
@@ -1005,13 +1008,14 @@ async fn scenario_claim_boundaries_and_state_guards() {
 
     // 跨租户不能扫描别人订单
     let other = seed_tenant(&c.pool, "b-other@example.com").await;
-    let err = billing_claims::scan_candidates(&c.pool, other, &o1.order_no, now + 60)
+    let err = billing_claims::scan_candidates(&c.pool, other, &o4.order_no, now + 60)
         .await
         .unwrap_err()
         .to_string();
     assert!(err.contains("订单不存在"), "{err}");
 
     // 3.7 单订单最多认领 3 次
+    let c = setup_mem().await;
     let t6 = seed_tenant(&c.pool, "b-max@example.com").await;
     let o8 = seed_order(&c.pool, t6, "k-m", now).await;
     let mut ts = now + 10;

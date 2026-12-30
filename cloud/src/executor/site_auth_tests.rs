@@ -24,6 +24,8 @@ struct Env {
     device_id: i64,
     job: Job,
     origin: String,
+    // 连接池会按需新建连接，测试结束前必须保留 SQLite 所在目录。
+    _dir: tempfile::TempDir,
 }
 
 async fn env(email: &str, seed: u8, site: Site, payload: Value, app: Router) -> Env {
@@ -85,6 +87,7 @@ async fn env(email: &str, seed: u8, site: Site, payload: Value, app: Router) -> 
         device_id: dev.device_id,
         job,
         origin,
+        _dir: dir,
     }
 }
 
@@ -235,6 +238,7 @@ async fn xingchi_401_triggers_renew_then_succeeds() {
         .route("/api/v1/auth/refresh", refresh);
     let auth = xc_auth("old-access", "old-refresh");
     let e = env("xc@example.org", 11, site, auth.clone(), app).await;
+    assert!(e.pool.connect_options().get_filename().is_file());
 
     let verdict = run_xingchi(&ctx(&e, site, &auth)).await.unwrap();
     assert!(
