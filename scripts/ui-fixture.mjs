@@ -54,6 +54,7 @@ export function installDemo() {
       switch (cmd) {
         case "plugin:event|listen": return ++id;
         case "ui_heartbeat": return true;
+        case "panel_action": window.panelActions = (window.panelActions ?? 0) + 1; return;
         case "get_config": return {
           schema: 2, sleep_gap_secs: 15, autostart: false, site_connections: [], tasks: empty ? [] : [task],
           accounts: empty ? [] : [{ id: task.account_id, user: "13800001234", password: "", enabled: true }],
@@ -80,6 +81,13 @@ export function installDemo() {
           tasks: task.cloud ? [{ ...task, local_id: task.id, executor: "cloud", device_id: 1, device_name: cloud.device_name }] : [],
           devices: trialUser ? [{ id: 1, name: cloud.device_name }] : [], runs: [], jobs: [] };
         case "get_cloud_admin_overview": return { membership_enabled: true, registration: "invite", smtp_configured: false, key_version: 1,
+          stats: { tenants: 1, active_tenants: 1, new_tenants_7d: 0, devices: 1, active_devices_24h: 1, cloud_tasks: 1,
+            runs_today: 1, runs_7d: 6, successful_runs_7d: 6, failed_runs_7d: 0, attention_runs_7d: 0, due_jobs: 0, failed_notifications: 0,
+            installs: { enabled: true, active: 12, guest: 10, automatic: 6, unknown: 1, ratio: "9.1%", week: 23, month: 48,
+              platforms: "windows 10 · macos 2", versions: "0.9.0 12", days: Array.from({length: 30}, (_, i) => {
+                const active = i === 29 ? 12 : 1 + i * 7 % 13;
+                return { day: new Date(Date.UTC(2026, 11, i - 3)).toISOString().slice(0, 10), active, height: Math.round(active * 100 / 13) };
+              }) } },
           tenants: [{ id: 1, email, is_admin: true, status: "active", created_at: 1_700_000_000 }], sites: [], audit: [] };
         case "get_membership_plans": return [free, { ...free, tier: "starter", name: "Starter", subtitle: "轻享版",
           max_tasks: 5, max_accounts: 10, max_devices: 2, daily_runs: 100, sort_order: 1, monthly_price_cents: 990,

@@ -73,6 +73,7 @@ pub struct AdminStats {
     pub new_tenants_7d: i64,
     pub devices: i64,
     pub active_devices_24h: i64,
+    pub installs: Option<crate::install_activity::InstallSummary>,
     pub cloud_tasks: i64,
     pub runs_today: i64,
     pub runs_7d: i64,
@@ -213,7 +214,10 @@ pub async fn sites(pool: &SqlitePool) -> anyhow::Result<Vec<AdminSite>> {
 }
 
 pub async fn overview(state: &AppState) -> anyhow::Result<AdminOverview> {
-    let stats = stats(&state.pool).await?;
+    let mut stats = stats(&state.pool).await?;
+    stats.installs = crate::install_activity::summary(&state.pool, state.install_counts)
+        .await
+        .ok();
     let trends = trends(&state.pool).await?;
     let now = chrono::Utc::now().timestamp();
     let business = crate::membership_report::business_stats(&state.pool, now).await?;
@@ -298,6 +302,7 @@ async fn stats(pool: &SqlitePool) -> anyhow::Result<AdminStats> {
         new_tenants_7d: row.2,
         devices: row.3,
         active_devices_24h: row.4,
+        installs: None,
         cloud_tasks: row.5,
         runs_today: row.6,
         runs_7d: row.7,

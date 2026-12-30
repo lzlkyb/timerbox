@@ -10,6 +10,9 @@ use crate::crypto::Keyring;
 #[derive(Clone)]
 pub struct AppState {
     pub started_at: std::time::Instant,
+    pub install_counts: bool,
+    pub install_writer: Arc<tokio::sync::Mutex<()>>,
+    pub install_limit: Arc<crate::rate_limit::RateLimiter>,
     pub pool: SqlitePool,
     pub scheduler_wake: Arc<tokio::sync::Notify>,
     pub workers: Arc<crate::workers::Workers>,
@@ -30,6 +33,12 @@ impl AppState {
     pub fn new(pool: SqlitePool, keys: Keyring, config: Config) -> Self {
         Self {
             started_at: std::time::Instant::now(),
+            install_counts: !matches!(
+                std::env::var("TIMERBOX_INSTALL_COUNTS").as_deref(),
+                Ok("0" | "false" | "off")
+            ),
+            install_limit: Arc::new(crate::rate_limit::RateLimiter::new(1, 40)),
+            install_writer: Arc::default(),
             pool,
             scheduler_wake: Arc::default(),
             workers: Arc::default(),

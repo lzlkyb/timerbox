@@ -14,6 +14,9 @@ pub mod config;
 mod daily;
 pub mod daily_store;
 pub mod diag;
+mod install_activity;
+#[path = "../../cloud/src/install_event.rs"]
+mod install_event;
 pub mod logger;
 pub mod mac_window;
 pub mod marker;
@@ -336,6 +339,7 @@ pub fn run() {
 
             // 先 manage 再起线程：调度线程第一件事就是 trigger_task，而它要
             // 通过 State<AppState> 拿配置；顺序反了会读到「状态未就绪」空转一轮。
+            install_activity::start(&handle, data_dir.clone());
             app.state::<AppState>().start_scheduler(&handle);
             // 云端同步线程：未配对时什么都不做，配对后每 30 秒心跳一次。
             // 放在调度器之后起：它可能立刻触发手动执行，要保证状态已就绪。
@@ -414,6 +418,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             ui_health::ui_heartbeat,
+            install_activity::panel_action,
             ui_health::export_diagnostics,
             commands::get_config,
             commands::save_config,

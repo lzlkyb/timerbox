@@ -13,6 +13,12 @@ search?.addEventListener('input', () => {
   TB.enter(visible ? rows[0].closest('tbody') : empty);
 });
 
+document.querySelector(".install-stats select")?.addEventListener("change", event => {
+  const chart = event.target.closest(".install-stats");
+  chart.classList.toggle("month", event.target.value === "30");
+  chart.querySelector(".admin-bar-row:last-child").click();
+});
+
 document.querySelectorAll(".admin-bar-row").forEach(bar => {
   bar.addEventListener("click", () => {
     const chart = bar.closest(".admin-chart");

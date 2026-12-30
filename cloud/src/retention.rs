@@ -22,6 +22,7 @@ const RULES: &[(&str, &str, i64)] = &[
     ("commands", "created_at", 30 * DAY),
     // 会话 / 验证码 / 配对码过期即无用，顺带清掉
     ("sessions", "expires_at", 0),
+    ("install_receipts", "expires_at", 0),
     ("email_codes", "expires_at", 0),
     ("pairing_codes", "expires_at", 0),
     // 会员相关只追加表：观察差异、对账日切、支付流水与待认领流水按长窗口清理，

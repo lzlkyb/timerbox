@@ -153,6 +153,7 @@ pub fn trigger_task_outcome(
         serde_json::json!({ "task_id": task.id, "task_name": task.name, "trigger": trigger }),
     );
 
+    let started = chrono::Utc::now().timestamp();
     let mut outcome = match &task.spec {
         TaskSpec::ZeppStep { account_id, .. } => {
             if let Err(reason) = cfg.zepp_account_of(account_id) {
@@ -179,7 +180,20 @@ pub fn trigger_task_outcome(
     };
     outcome.record.binding_id = cfg.daily_bindings.get(&task.id).cloned();
     outcome.record.connection_id = task.spec.checkin_ref().map(|(_, id)| id.to_owned());
+    let performed = outcome.last.checkin.as_ref().is_some_and(|r| {
+        !matches!(
+            r.outcome,
+            CheckinOutcome::Skipped { .. } | CheckinOutcome::Deferred { .. }
+        )
+    }) || outcome.last.results.iter().any(|r| !r.skipped);
     let summary = finish(app, &state, &task, trigger, outcome);
+    if performed {
+        crate::install_activity::executed(
+            app,
+            started,
+            matches!(trigger, "定时" | "补跑" | "重试"),
+        );
+    }
     // 交接也持有 run_lock，避免请求结束后读到旧标记。
     if summary.total > 0 && trigger != "重试" {
         if let Some(plan) = plan {

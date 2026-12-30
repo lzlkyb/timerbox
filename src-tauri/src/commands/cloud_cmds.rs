@@ -214,6 +214,7 @@ fn apply_app_session(
     st.account_is_admin = session.is_admin;
     st.last_error.clear();
     store::save(data_dir, &st).map_err(|e| format!("保存云端登录状态失败: {e}"))?;
+    crate::install_activity::signed_in(app);
     connect_device_if_needed(app, data_dir)?;
     Ok(())
 }

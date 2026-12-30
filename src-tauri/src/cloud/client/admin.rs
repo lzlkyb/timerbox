@@ -9,6 +9,7 @@ use super::CloudClient;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AdminStats {
+    pub installs: Option<serde_json::Value>,
     pub tenants: i64,
     pub active_tenants: i64,
     pub new_tenants_7d: i64,

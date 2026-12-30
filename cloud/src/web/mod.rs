@@ -106,6 +106,11 @@ pub fn router(state: AppState) -> Router {
         // 也要能在 csrf_guard 之前就准备好。
         .layer(middleware::from_fn(client_ip_middleware))
         .layer(middleware::from_fn_with_state(state.clone(), csrf_guard))
+        // 独立计数接口不需要会话、CSRF Cookie 或客户端地址。
+        .route(
+            "/api/installation/activity",
+            post(crate::install_activity::receive).layer(axum::extract::DefaultBodyLimit::max(512)),
+        )
         .layer(middleware::from_fn(security_headers))
         .with_state(state)
 }

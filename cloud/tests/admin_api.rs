@@ -132,6 +132,25 @@ async fn admin_api_requires_admin_and_exposes_no_secrets() {
     assert_eq!(overview["stats"]["tenants"], 3);
     assert_eq!(overview["stats"]["active_tenants"], 3);
     assert_eq!(overview["stats"]["runs_today"], 0);
+    assert_eq!(overview["stats"]["installs"]["active"], 0);
+    assert_eq!(
+        overview["stats"]["installs"]["days"]
+            .as_array()
+            .unwrap()
+            .len(),
+        30
+    );
+    let session = web_login(&t.app, "admin@example.com", "password-123").await;
+    let res = send(
+        &t.app,
+        Request::get("/admin")
+            .header(header::COOKIE, format!("tb_session={session}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let html = body_text(res).await;
+    assert!(html.contains("桌面活跃安装") && html.contains("今日暂无数据"));
     assert_eq!(overview["trends"].as_array().unwrap().len(), 14);
     let tenants = overview["tenants"].as_array().unwrap();
     assert_eq!(tenants.len(), 3);

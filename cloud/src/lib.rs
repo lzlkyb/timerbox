@@ -26,6 +26,8 @@ pub mod device;
 pub mod events;
 pub mod executor;
 pub mod http;
+pub mod install_activity;
+mod install_event;
 pub mod labels;
 pub mod ledger;
 pub mod membership;

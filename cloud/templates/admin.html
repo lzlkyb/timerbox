@@ -14,7 +14,7 @@
   <section class="stats admin-stats" aria-label="核心指标">
     <article class="stat"><b>{{ stats.tenants }}</b><span>注册用户 · {{ stats.active_tenants }} 个正常</span></article>
     <article class="stat"><b>{{ stats.new_tenants_7d }}</b><span>近 7 天新增用户</span></article>
-    <article class="stat"><b>{{ stats.active_devices_24h }} / {{ stats.devices }}</b><span>近 24 小时在线设备</span></article>
+    <article class="stat"><b>{{ stats.active_devices_24h }} / {{ stats.devices }}</b><span>近 24 小时联系过云端的配对设备</span></article>
     <article class="stat"><b>{{ stats.cloud_tasks }}</b><span>启用的云端任务</span></article>
     <article class="stat"><b>{{ stats.runs_today }}</b><span>今日执行记录</span></article>
     <article class="stat"><b>{{ stats.runs_7d }}</b><span>近 7 天执行记录</span></article>
@@ -22,6 +22,26 @@
     <article class="stat"><b>{{ stats.attention_runs_7d }}</b><span>近 7 天需处理 / 待核实</span></article>
   </section>
 
+  {% if let Some(s) = stats.installs %}
+  <details class="panel admin-chart install-stats">
+    <summary><b>桌面活跃安装</b>{% if !s.enabled %} · 已停收{% endif %}
+      {% if s.active > 0 %} · 今日 {{ s.active }} · 仅未登录 {{ s.guest }} · 自动执行 {{ s.automatic }} · 曾登录 {{ s.ratio }}{% else %} · 今日暂无数据{% endif %}</summary>
+    <div class="admin-panel-head">
+      <p>本周 {% if s.week > 0 %}{{ s.week }}{% else %}—{% endif %} · 本月 {% if s.month > 0 %}{{ s.month }}{% else %}—{% endif %}{% if s.active > 0 %} · 今日登录状态未知 {{ s.unknown }}{% endif %}</p>
+      <select aria-label="活跃安装趋势范围"><option value="7">近 7 天</option><option value="30">近 30 天</option></select>
+    </div>
+    <div class="admin-bars" role="group" aria-label="每日活跃安装">
+      {% for p in s.days %}
+      <button type="button" class="admin-bar-row" title="{{ p.day }} · {% if p.active > 0 %}{{ p.active }}{% else %}暂无数据{% endif %}">
+        <span class="admin-bar-track"><i style="height:{{ p.height }}%"></i></span>
+      </button>
+      {% endfor %}
+    </div>
+    <output class="admin-trend-detail">选择柱形查看当天活跃安装</output>
+    {% if s.active > 0 %}<p>今日系统 · {{ s.platforms }}<br>今日版本前 8 · {{ s.versions }}</p>{% endif %}
+    <p class="muted small">按北京时间自然日、周、月估算安装量。自动执行与登录分类可重叠，曾登录占比仅统计登录状态已知的安装。</p>
+  </details>
+  {% endif %}
   <div class="admin-trends">
     <section class="panel admin-chart" id="activity">
       <div class="admin-panel-head"><div><h2>每日云端执行</h2><p class="muted small">最近 14 天 · 成功与失败记录</p></div><strong>近 7 天成功 {{ stats.successful_runs_7d }} 次</strong></div>

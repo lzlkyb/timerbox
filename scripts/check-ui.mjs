@@ -59,10 +59,12 @@ try {
       await page.goto(url);
       await el(".replay-summary").waitFor();
       await check("replay", '[aria-label="上一条"]');
+      assert.equal(await page.evaluate(() => window.panelActions ?? 0), 0);
       await button("上一条").click();
       await el(".replay-value strong.warn").waitFor();
       await button("今日计划").click();
       await check("plan", ".task-name");
+      assert.equal(await page.evaluate(() => window.panelActions), 1);
       const agenda = el(".schedule-board .agenda-open");
       async function openAgenda() {
         assert.equal(await agenda.innerText(), "今日时间表");
@@ -149,6 +151,15 @@ try {
       await checkMember("invite", ".membership-referral .ma-main");
       await button("管理").click();
       await check("admin", ".cloud-admin-nav button");
+      await el(".install-stats summary").click();
+      assert.equal(await el(".install-series button").count(), 7);
+      await el(".install-stats select").selectOption("30");
+      assert.equal(await el(".install-series button").count(), 30);
+      await el(".install-series button").first().click();
+      assert.match(await el(".install-stats output").innerText(), /2026-11-27 · 1$/);
+      await el(".install-stats").scrollIntoViewIfNeeded();
+      await check("install-stats", ".install-stats");
+      await el(".install-stats summary").click();
       await el('.cloud-admin-nav [aria-controls="cloud-admin-membership"]').click();
       await button("额度与设置").click();
       const settings = el('.trial-admin input[name="daily_slots"]');

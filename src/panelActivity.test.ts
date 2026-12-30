@@ -44,6 +44,9 @@ it("原生隐藏优先于旧心跳回包，重新显示时恢复刷新和动画"
   const visibility = events.get("app:panel-visible")!;
   events.get("app:panel-probe")!({ payload: true });
   expect(invoke).toHaveBeenCalledWith("ui_heartbeat");
+  window.dispatchEvent(new Event("pointerdown"));
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  expect(invoke).not.toHaveBeenCalledWith("panel_action");
   visibility({ payload: false });
   await Promise.resolve();
   expect(document.documentElement.hasAttribute("data-panel-paused")).toBe(true);

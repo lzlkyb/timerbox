@@ -1442,6 +1442,11 @@ export interface AdminShadowDiffSummary {
 }
 
 export interface CloudAdminStats {
+  installs?: {
+    enabled: boolean; active: number; guest: number; unknown: number; automatic: number;
+    ratio: string; week: number; month: number; platforms: string; versions: string;
+    days: { day: string; active: number; height: number }[];
+  } | null;
   tenants: number; active_tenants: number; new_tenants_7d: number;
   devices: number; active_devices_24h: number; cloud_tasks: number;
   runs_today: number; runs_7d: number; successful_runs_7d: number;

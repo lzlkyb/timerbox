@@ -36,6 +36,16 @@ export function whileVisible(callback: () => void, interval: number, immediate =
 
 // 与 WebView 同寿命。休眠恢复后立即回应，避免后台计时器被系统延迟导致误判。
 export function monitorPanel() {
+  let lastDay = -1;
+  const action = (event: Event) => {
+    if (!event.isTrusted || document.hidden || !nativeVisible) return;
+    const day = Math.floor((Date.now() + 8 * 3600000) / 86400000);
+    if (day === lastDay) return;
+    lastDay = day;
+    void invoke("panel_action").catch(() => { if (lastDay === day) lastDay = -1; });
+  };
+  window.addEventListener("pointerdown", action, true);
+  window.addEventListener("keydown", action, true);
   let revision = 0;
   const beat = () => {
     if (!document.getElementById("root")?.childElementCount) return;

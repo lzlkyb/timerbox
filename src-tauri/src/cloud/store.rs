@@ -180,21 +180,29 @@ pub fn disconnected(st: &CloudState) -> CloudState {
 /// 读连接状态。文件不存在、损坏、解不开都退回默认值：这只是一条连接记录，
 /// 丢了最多重新配对，不能因此让整个应用起不来。
 pub fn load(data_dir: &Path) -> CloudState {
-    let Ok(raw) = std::fs::read(file(data_dir)) else {
-        return CloudState::default();
+    try_load(data_dir).unwrap_or_default()
+}
+
+// 配置损坏时不能把自托管实例的统计误投到默认服务器。
+pub(crate) fn try_load(data_dir: &Path) -> Option<CloudState> {
+    let raw = match std::fs::read(file(data_dir)) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(CloudState::default()),
+        Err(_) => return None,
     };
     let Ok(text) = String::from_utf8(raw) else {
         log::warn!("cloud.dat 不是文本，忽略");
-        return CloudState::default();
+        return None;
     };
     let Ok(plain) = crate::store::decrypt(text.trim()) else {
         log::warn!("cloud.dat 解不开（密钥或文件损坏），按未连接处理");
-        return CloudState::default();
+        return None;
     };
-    serde_json::from_slice(&plain).unwrap_or_else(|e| {
-        log::warn!("cloud.dat 内容不合法，按未连接处理: {e}");
-        CloudState::default()
-    })
+    serde_json::from_slice(&plain)
+        .inspect_err(|e| {
+            log::warn!("cloud.dat 内容不合法，按未连接处理: {e}");
+        })
+        .ok()
 }
 
 pub fn save(data_dir: &Path, st: &CloudState) -> Result<()> {

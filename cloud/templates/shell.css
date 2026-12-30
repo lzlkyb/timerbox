@@ -321,6 +321,12 @@ body:has(.rail) {
   background: linear-gradient(180deg, var(--accent), #de8319);
   border-radius: 7px 7px 2px 2px;
 }
+.install-stats summary { cursor: pointer; line-height: 1.8; }
+.install-stats select { width: auto; }
+.install-stats .admin-bars { display: flex; gap: 0; }
+.install-stats .admin-bar-row { flex: 1; align-items: center; }
+.install-stats .admin-bar-track { width: 70%; height: 74px; }
+.install-stats:not(.month) .admin-bar-row:nth-last-child(n+8) { display: none; }
 .admin-signup-bars i {
   background: linear-gradient(#a7dbb4, #569879);
 }

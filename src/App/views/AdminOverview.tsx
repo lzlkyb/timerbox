@@ -17,6 +17,11 @@ const seconds = (value: number | null) => value == null ? "未采集" : value + 
 
 export default function AdminOverview({ overview, loading, refresh, open, openReport }: Props) {
   const { stats, trends = [], workers, business, launch_gift: gift, sites } = overview;
+  const installs = stats?.installs;
+  const [range, setRange] = useState(7);
+  const [date, setDate] = useState("");
+  const points = installs?.days.slice(-range) ?? [];
+  const focus = points.find(p => p.day === date) ?? points[points.length - 1];
   const capacity = business?.capacity;
   const renewal = business?.renewal;
   const conversion = business?.conversion;
@@ -47,6 +52,25 @@ export default function AdminOverview({ overview, loading, refresh, open, openRe
           <button onClick={() => open("orders")}><span>近 {days} 天实收 <ArrowUpRight /></span><b>{yuan(business.paid_30d_cents)}</b><small>退款 {business.refunds_30d} 笔 · {yuan(business.refunds_30d_cents)}</small></button>
         </>}
       </div>
+      {installs && <details className="panel install-stats">
+        <summary><b>桌面活跃安装</b>{!installs.enabled && <span>已停收</span>}
+          {installs.active ? <><span>今日 <b>{installs.active}</b></span><span>仅未登录 <b>{installs.guest}</b></span>
+            <span>自动执行 <b>{installs.automatic}</b></span><span>曾登录 <b>{installs.ratio}</b></span></> : <span>今日暂无数据</span>}
+        </summary>
+        <header>
+          <span>本周 {installs.week || "—"} · 本月 {installs.month || "—"} · 今日登录状态未知 {installs.active ? installs.unknown : "—"}</span>
+          <select aria-label="活跃安装趋势范围" value={range} onChange={e => { setRange(Number(e.target.value)); setDate(""); }}>
+            <option value="7">近 7 天</option><option value="30">近 30 天</option>
+          </select>
+        </header>
+        <div className="install-series" role="group" aria-label="每日活跃安装">
+          {points.map(p => <button key={p.day} type="button" aria-pressed={focus === p} onClick={() => setDate(p.day)}
+            title={p.day + " · " + (p.active || "暂无数据")}><i style={{ height: p.height + "%" }} /></button>)}
+        </div>
+        <div className="admin-infra"><small>{points[0]?.day}</small><output>{focus?.day} · {focus?.active || "暂无数据"}</output><small>{points[points.length - 1]?.day}</small></div>
+        {installs.active > 0 && <p>今日系统 · {installs.platforms}<br />今日版本前 8 · {installs.versions}</p>}
+        <small>按北京时间自然日、周、月估算安装量。自动执行与登录分类可重叠，曾登录占比仅统计登录状态已知的安装。</small>
+      </details>}
       <div className="admin-pair">
         <section className="panel admin-plot">
           <header>
@@ -95,7 +119,7 @@ export default function AdminOverview({ overview, loading, refresh, open, openRe
         </section>
       </div>
       {stats && <div className="panel admin-infra">
-        <span>24 小时活跃设备 <b>{stats.active_devices_24h} / {stats.devices}</b></span>
+        <span>近 24 小时联系过云端的配对设备 <b>{stats.active_devices_24h} / {stats.devices}</b></span>
         <button title="网页报表 · 北京时间近 7 个自然日" onClick={() => openReport({ section: "runs", status: "failed", days: "7" })}>
           7 天失败 <b>{stats.failed_runs_7d} 次</b> <ExternalLink />
         </button>
