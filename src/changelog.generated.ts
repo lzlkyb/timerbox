@@ -23,6 +23,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.10.0",
+    date: "2026-12-30",
+    summary: "管理概览新增桌面端活跃趋势，管理员可以查看未登录使用和本机自动执行的情况。",
+    items: [
+      { category: "新增", title: "桌面端自动汇总活跃安装数", text: "未登录时也会计入统计，同一天多次操作只计一次，统计不上传账号、密码或任务内容。" },
+      { category: "新增", title: "管理概览可查看使用趋势", text: "支持查看近 7 天或 30 天的每日变化，以及本周、本月的活跃安装数。" },
+      { category: "新增", title: "区分本地使用与云端连接", text: "管理员可分别查看仅未登录、曾登录和本机自动执行的情况，后台保持连接不会单独计入活跃。" },
+    ],
+  },
+  {
     version: "0.9.0",
     date: "2026-12-29",
     summary: "云端托管改为限时体验，新安装可直接挑选常用计划，星驰授权失败时也会自动换浏览器并说明原因。",
@@ -224,24 +234,6 @@ export const CHANGELOG: ChangelogEntry[] = [
     summary: "自动升级后的配置检查更准确，升级到新版本后刷步任务仍按绑定的账号照常执行。",
     items: [
       { category: "修复", title: "升级后刷步账号不丢", text: "自动升级到新版本时，刷步任务绑定的执行账号会被正确保留并继续按时运行。" },
-    ],
-  },
-  {
-    version: "0.2.6",
-    date: "2026-12-16",
-    summary: "云端刷步可以每个账号单独建任务，后台签到也改成登录一次就自动续期。",
-    items: [
-      { category: "新增", title: "云端刷步支持多账号", text: "每个 Zepp 账号分别建一条任务，都能交给云端执行。" },
-      { category: "新增", title: "刷步任务可选执行账号", text: "新建时可多选账号，自动按账号拆成一条条任务。" },
-      { category: "新增", title: "任务卡可改绑执行账号", text: "刷步任务在详情里选择账号，未绑定或账号停用时说明原因。" },
-      { category: "新增", title: "旧配置自动按账号拆分", text: "升级后原来的刷步任务会按启用账号自动拆开，不必手动重建。" },
-      { category: "新增", title: "WorkBuddy 点一下就能登录", text: "不用再找访问令牌，点「登录 WorkBuddy」在浏览器里用自己的账号登录一次即可。" },
-      { category: "新增", title: "登录过期会自动续期", text: "令牌快到期时自动换新，不用每隔几天重新授权一次。" },
-      { category: "新增", title: "支持 WorkBuddy 国际版", text: "国内版和国际版分开添加，各自用对的登录入口，不会登串区。" },
-      { category: "新增", title: "AgentRouter 只填账号密码", text: "新建时不用再找「用户 ID」和「访问令牌」，填账号密码即可。" },
-      { category: "新增", title: "简直了也能账号密码直连", text: "和 AgentRouter 一样填账号密码，到点自动签到。" },
-      { category: "新增", title: "授权方式可以自己选", text: "可选「换长期令牌」或「保存密码」，后者适合站点不提供长期令牌的情况。" },
-      { category: "修复", title: "WorkBuddy 签到不再被挡", text: "补上站点要求的身份信息，之前只填令牌会被判成未登录。" },
     ],
   },
 ];
