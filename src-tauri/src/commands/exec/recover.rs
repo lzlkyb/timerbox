@@ -19,6 +19,7 @@ pub fn busy_result(cfg: &AppConfig, connection: &str) -> CheckinResult {
         },
         elapsed_ms: 0,
         balance: checkin::result::BalanceReading::default(),
+        receipt_account_key: None,
         retry_after: None,
     }
 }

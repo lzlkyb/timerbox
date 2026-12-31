@@ -276,6 +276,7 @@ pub(super) fn run_bind(
         outcome: receipt.clone(),
         elapsed_ms: 0,
         balance: crate::checkin::result::BalanceReading::default(),
+        receipt_account_key: None,
         retry_after: None,
     };
     // 从「新建签到任务」进来的，这次登录记在新建的那个任务名下

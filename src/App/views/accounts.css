@@ -92,11 +92,27 @@
   & .workspace-assets { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; overflow: hidden; }
   & .workspace-assets > .btn { margin: 18px var(--account-pad) 0 0; }
   & .workspace-assets summary {
-    grid-template-columns: 26px minmax(0, 1fr) 17% 21% 18px;
+    grid-template-columns: 26px minmax(0, 1fr) auto 18px;
     gap: var(--account-gap);
     padding: 10px var(--account-pad);
     min-height: 66px;
   }
+  & .workspace-assets summary > svg:last-child { grid-column: 4; }
+  & .daily-metrics { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px 20px; min-width: 0; max-width: 365px; font-variant-numeric: tabular-nums; }
+  & .daily-metrics > span { min-width: 78px; }
+  & .agent-metrics { max-width: 510px; }
+  & .agent-metrics > span { display: grid; gap: 4px; }
+  & .agent-metrics small { color: var(--text-3); font-size: 12px; }
+  & .agent-metrics b { color: var(--text-strong); font-size: 14px; }
+  & .agent-metrics .workspace-plus { color: var(--ok); }
+  & .workspace-assets summary .daily-delayed { color: var(--warn); }
+  @media (max-width: 1100px) {
+    & .daily-metrics { max-width: 238px; }
+    & .daily-metrics .daily-week { display: none; }
+    & .agent-metrics { max-width: 340px; gap: 6px 14px; }
+    & .agent-metrics > span { min-width: 0; }
+  }
+  & .workspace-assets summary .daily-signed { color: var(--ok); }
   & .workspace-assets summary small svg { flex: none; }
   & :is(.workspace-detail, .account-trend) { padding-left: calc(var(--account-pad) + var(--account-gap) + 26px); }
   & .workspace-detail > div:last-child { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -108,7 +124,13 @@
     & .account-toolbar { gap: 8px; }
     & .password-mask { display: none; }
     & .account-issues { gap: 6px; }
-    & .workspace-assets summary { grid-template-columns: 26px minmax(0, 1fr) 16% 19% 15px; }
+    & .workspace-assets summary { grid-template-columns: 26px minmax(0, 1fr) auto 15px; }
+    & .daily-metrics { max-width: 220px; gap: 6px 12px; }
+    & .daily-metrics > span { min-width: 0; }
+    & .agent-metrics { max-width: 218px; }
+  }
+  @media (max-width: 640px) {
+    & .daily-metrics { max-width: 144px; }
   }
 }
 

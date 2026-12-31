@@ -83,6 +83,7 @@ pub(super) fn after_login(
                 });
             }
             obs.balance.record_after(balance_of(input.tpl, data));
+            obs.balance.used_quota = data["used_quota"].as_u64();
             true
         }
         SelfProbe::LoggedInLocal(data) => {

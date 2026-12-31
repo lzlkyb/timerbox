@@ -199,7 +199,9 @@
     if (b.steps != null) parts.push('当日 ' + b.steps.toLocaleString() + ' 步');
     if (b.credits?.remaining != null) parts.push('余额 ' + b.credits.remaining + ' 积分');
     if (b.after || b.quota != null) parts.push('额度 ' + (b.after?.quota ?? b.quota));
-    if (b.delayed) parts.push('余额待更新');
+    if (b.remaining_quota != null) parts.push('剩余 ' + b.remaining_quota.toLocaleString('zh-CN', {maximumFractionDigits: 2}) + ' 额度');
+    if (b.available_magicubes != null) parts.push('可用 ' + b.available_magicubes.toLocaleString('zh-CN') + ' 魔粒');
+    if (b.delayed) parts.push('奖励延迟到账');
     return parts.join(' · ');
   }
   function accountRows() {
@@ -243,7 +245,7 @@
   function account(t) {
     const entries = data.runs.filter((r) => same(r, t) && r.account === t.account && reading(r)).slice(0, 12);
     const values = entries.map(
-      (r) => r.balance.credits?.remaining ?? r.balance.steps ?? r.balance.after?.quota ?? r.balance.quota,
+      (r) => r.balance.credits?.remaining ?? r.balance.remaining_quota ?? r.balance.available_magicubes ?? r.balance.steps ?? r.balance.after?.quota ?? r.balance.quota,
     );
     show(
       needsAuth(t) ? '重新授权' : '账号详情',

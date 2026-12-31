@@ -60,6 +60,9 @@ pub(super) fn relogin(
         }
         let balance = trusted.then(|| balance_of(input.tpl, &data)).flatten();
         if agent {
+            if trusted {
+                obs.balance.used_quota = data["used_quota"].as_u64();
+            }
             match audit::read(&mut flow, &main, &input.conn.account_id, &mut obs.balance) {
                 Evidence::Paid { .. } => {
                     obs.balance.record_after(balance);

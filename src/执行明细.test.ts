@@ -30,6 +30,13 @@ describe("AgentRouter 到账显示", () => {
   });
 });
 
+it("星驰余额按原生额度展示，保留小数且不误报未获取", () => {
+  const star = { ...result, template_id: "xingchi-checkin", outcome: { code: "checked-in" as const, receipt: "OK" },
+    balance: { remaining_quota: 3292.0557516, reward: { amount: 300, unit: "额度" as const } } };
+  expect(balanceText(star, true)).toBe("获得 300 额度 · 剩余 3,292.06 额度");
+  expect(balanceText({ ...star, balance: { ...star.balance, remaining_quota: -1 } }, true)).toContain("余额未获取");
+});
+
 describe("魔搭魔粒到账显示", () => {
   const signed: CheckinResult = {
     site: "魔搭 ModelScope", template_id: "modelscope-checkin", template_version: 1,

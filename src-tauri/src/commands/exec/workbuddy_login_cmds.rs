@@ -149,21 +149,41 @@ pub async fn commit_workbuddy_login(
     Ok(id)
 }
 
-/// 当前凭据是否需要续期（前端在账号页显示提示用）。
-///
-/// 返回剩余天数；`None` 表示不知道（旧版手工令牌）。
+#[derive(Serialize)]
+pub struct WorkbuddyLoginState {
+    days_left: Option<i64>,
+    receipt_account_key: Option<String>,
+}
+
+/// 用现有本机凭据计算账号页所需字段，不请求上游，也不返回凭据。
 #[tauri::command]
-pub fn workbuddy_login_state(app: AppHandle, task_id: String) -> Result<Option<i64>, String> {
-    let state = app.state::<AppState>();
-    let Ok(saved) = load_token(&state.data_dir, &task_id) else {
-        return Ok(None);
-    };
-    let Ok(auth) = serde_json::from_str::<WorkbuddyAuth>(&saved) else {
-        return Ok(None);
-    };
-    let now = chrono::Utc::now().timestamp();
-    match auth.expires_in(now) {
-        Some(left) => Ok(Some(left.max(0) / 86_400)),
-        None => Ok(None),
-    }
+pub async fn workbuddy_login_state(
+    app: AppHandle,
+    task_id: String,
+) -> Result<Option<WorkbuddyLoginState>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let site = state
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tasks
+            .iter()
+            .find_map(|task| match task.spec {
+                TaskSpec::DailyCheckin { site } if task.id == task_id && site.is_workbuddy() => {
+                    Some(site)
+                }
+                _ => None,
+            })?;
+        let saved = load_token(&state.data_dir, &task_id).ok()?;
+        let auth = serde_json::from_str::<WorkbuddyAuth>(&saved).ok()?;
+        Some(WorkbuddyLoginState {
+            days_left: auth
+                .expires_in(chrono::Utc::now().timestamp())
+                .map(|left| left.max(0) / 86_400),
+            receipt_account_key: auth.receipt_account_key(site),
+        })
+    })
+    .await
+    .map_err(|_| "读取 WorkBuddy 授权失败".into())
 }

@@ -117,6 +117,7 @@ pub fn resolve_recovery(
             outcome,
             elapsed_ms: started.elapsed().as_millis() as u64,
             balance: BalanceReading::default(),
+            receipt_account_key: None,
             retry_after: None,
         },
     })

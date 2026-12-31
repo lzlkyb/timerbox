@@ -3,14 +3,15 @@ import { usePageScene } from "../../agent/pageCompanion";
 import "./secondary.css";
 import "./accounts.css";
 import { Check, CircleAlert, ShieldCheck, History, Plus, Trash2, UsersRound, Search, Gift, Cloud, Monitor, ChevronDown, Ellipsis, Unlink, SearchX, X } from "lucide-react";
-import { api, maskUser, type Account, type BindProgress, type DailySite, type RunRecord, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig } from "../../api";
+import { api, maskUser, type Account, type BalanceReading, type BindProgress, type DailyCheckinTask, type DailySite, type RunRecord, type SiteCheckinTask, type SiteConnection, type SiteTemplate, type TaskConfig, type WorkbuddyLoginState } from "../../api";
 import AccountAddModal from "./AccountAddModal";
 import SiteLogo from "../../brand/SiteLogo";
 import { siteBrand } from "../../brand/sites";
 import { ActivityBars } from "./Footprints";
 import { activity } from "../../activity";
 import { accountUsage } from "../../accountUsage";
-import { creditText } from "../../执行明细";
+import { accountRewards } from "../../accountResults";
+import { creditText, dollarText } from "../../执行明细";
 import { useLocalDay } from "../../useNow";
 import AccountAssets, { accountBalance } from "./AccountAssets";
 import PasswordField from "../../PasswordField";
@@ -54,6 +55,16 @@ function isWorkbuddy(site: DailySite) {
   return site === "workbuddy" || site === "workbuddy-ai";
 }
 
+const EMPTY_BINDINGS: Record<string, string> = {};
+
+function dailyBinding(task: DailyCheckinTask, bindings: Record<string, string>) {
+  return bindings[task.id] || task.binding_id;
+}
+
+function authScope(task: DailyCheckinTask, bindings: Record<string, string>) {
+  return JSON.stringify([task.id, task.site, dailyBinding(task, bindings), task.cloud]);
+}
+
 function AccountMore({ label, children }: { label: string; children: ReactNode }) {
   return <details className="account-more" name="account-actions"
     onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
@@ -70,23 +81,44 @@ function AccountMore({ label, children }: { label: string; children: ReactNode }
 }
 
 // 与搜索、筛选无关，先查询整页的授权，再决定哪些行需要提示。旧版令牌没有有效期。
-function useExpiry(active: boolean, tasks: TaskConfig[] | undefined, day: string) {
-  const [expiry, setExpiry] = useState(new Map<string, number | null>());
+function useDailyAuthorization(active: boolean, tasks: DailyCheckinTask[], bindings: Record<string, string>, day: string) {
+  const [authorization, setAuthorization] = useState(new Map<string, WorkbuddyLoginState | null>());
   useEffect(() => {
     if (!active) return;
     let alive = true;
-    const ids = (tasks ?? []).filter(t => t.kind === "daily-checkin" && isWorkbuddy(t.site)).map(t => t.id);
-    void Promise.all(ids.map(async id => [id, await api.workbuddyLoginState(id).catch(() => null)] as const))
-      .then(rows => { if (alive) setExpiry(new Map(rows)); });
+    const workbuddy = tasks.filter(task => isWorkbuddy(task.site));
+    void Promise.all(workbuddy.map(async task => [authScope(task, bindings), await api.workbuddyLoginState(task.id).catch(() => null)] as const))
+      .then(rows => { if (alive) setAuthorization(new Map(rows)); });
     return () => { alive = false; };
-  }, [active, tasks, day]);
-  return expiry;
+  }, [active, tasks, bindings, day]);
+  return authorization;
 }
 
-function DailyRow({ children, records, day }: { children: ReactNode; records?: RunRecord[]; day: string }) {
+function AgentMetrics({ records, day }: { records: RunRecord[]; day: string }) {
+  const { amount, readAt, used } = accountBalance(records);
+  const rewards = accountRewards(records, day).get("USD");
+  const month = records.find(({ checkin }) => checkin?.business_day.startsWith(day.slice(0, 7)) &&
+    checkin.balance?.month_usd != null && Number.isFinite(checkin.balance.month_usd) && checkin.balance.month_usd >= 0)?.checkin?.balance?.month_usd;
+  if (!amount && !rewards && month == null) return <small>暂无已核实流水</small>;
+  return <div className="daily-metrics agent-metrics">
+    {rewards?.today != null && <span><small>今日到账</small><b className="workspace-plus">{dollarText(rewards.today)}</b></span>}
+    {rewards && <span><small>近 7 天</small><b>{dollarText(rewards.week)}</b></span>}
+    {month != null && <span><small>本月签到</small><b>{dollarText(month)}</b></span>}
+    {used && <span><small>累计使用</small><b>{used}</b></span>}
+    {amount && <span><small>最近余额 · {shortTime(readAt, day)}</small><b>{amount}</b></span>}
+  </div>;
+}
+
+function shortTime(time: string | undefined, day: string) {
+  return time?.startsWith(day) ? time.slice(11, 16) : time?.slice(5, 16);
+}
+
+interface RefreshState { pending?: boolean; snapshot?: BalanceReading; message?: string }
+
+function DailyRow({ children, records, day }: { children: ReactNode; records: RunRecord[]; day: string }) {
   const [open, setOpen] = useState(false);
   const row = useRef<HTMLDetailsElement>(null);
-  const days = useMemo(() => open && records ? activity(records, day, 7).days : null, [open, records, day]);
+  const days = useMemo(() => open && records.length ? activity(records, day, 7).days : null, [open, records, day]);
   useEffect(() => {
     if (open) row.current?.scrollIntoView?.({ block: "nearest" });
   }, [open]);
@@ -99,7 +131,7 @@ function DailyRow({ children, records, day }: { children: ReactNode; records?: R
 /** 账号：密码单向下行（读回来的永远是空串，输入新值才提交） */
 export default function AccountsView({
   active,
-  accounts, tasks, logs = [], dailyBindings = {}, onViewLog, connections = [], templates = [], binding, onCancelBind,
+  accounts, tasks, logs = [], dailyBindings = EMPTY_BINDINGS, onViewLog, connections = [], templates = [], binding, onCancelBind,
   onBind, onCreateTaskFor, onRemoveConnection, confirmRemoveConnection, focusConnectionId, onViewTask,
   showAdd,
   onOpenAdd,
@@ -173,14 +205,14 @@ export default function AccountsView({
   }
   const term = query.trim().toLowerCase();
   const matches = (...values: string[]) => values.some(value => value.toLowerCase().includes(term));
-  const daily = tasks?.filter(t => t.kind === "daily-checkin") ?? [];
+  const daily = useMemo(() => tasks?.filter(t => t.kind === "daily-checkin") ?? [], [tasks]);
   const dailySite: Record<DailySite, string> = { workbuddy: "WorkBuddy", "workbuddy-ai": "WorkBuddy 国际版", xingchi: "星驰 API", minimax: "MiniMax Code", modelscope: "魔搭 ModelScope", agentrouter: "AgentRouter", "agentrouter-claim": "AgentRouter" };
   const zepp = tasks?.filter(t => t.kind === "zepp-step") ?? [];
   // 脱敏标签可能相同，只按授权 ID 合并同一个站点账号的任务。
   const sites = connections.map(connection => {
     const linked = tasks?.filter((t): t is SiteCheckinTask => t.kind === "site-checkin" && t.connection === connection.id) ?? [];
     const expired = connection.auth_state !== "ok" || linked.some(t => connection.paused_tasks.includes(t.id));
-    const platform = templates.find(t => t.id === connection.template)?.label ?? connection.template;
+    const platform = templates.find(t => t.id === connection.template)?.label ?? (connection.template === "agentrouter.daily-login" ? "AgentRouter" : connection.template);
     return { connection, linked, expired, platform };
   });
   useEffect(() => {
@@ -202,8 +234,9 @@ export default function AccountsView({
   }, [active, focusConnectionId, onBind, sites, query, issuesOnly, historyOpen]);
   const expiredSites = sites.filter(site => site.expired);
   const day = useLocalDay();
-  const expiry = useExpiry(active, tasks, day);
-  const urgentDaily = new Set(daily.filter(t => isWorkbuddy(t.site) && expiry.get(t.id) === 0));
+  const businessDay = useLocalDay("Asia/Shanghai");
+  const authorization = useDailyAuthorization(active, daily, dailyBindings, businessDay);
+  const urgentDaily = new Set(daily.filter(t => authorization.get(authScope(t, dailyBindings))?.days_left === 0));
   const issues = expiredSites.length + urgentDaily.size;
   usePageScene(active, "accounts", binding ? "binding" : issues ? "authorization" : "accounts",
     String(issues), !binding && issues ? issues + " 个授权需检查" : undefined);
@@ -220,33 +253,48 @@ export default function AccountsView({
     }
     previousCount.current = accountCount;
   }, [active, accountCount]);
-  const bindingLabels = useMemo(() => {
-    const latest = new Map<string, RunRecord>();
-    for (const record of logs) {
-      if (record.binding_id && record.checkin && (latest.get(record.binding_id)?.time ?? "") < record.time) latest.set(record.binding_id, record);
-    }
-    return latest;
-  }, [logs]);
-  const dailyIdentity = (task: TaskConfig) => {
-    const binding = dailyBindings[task.id] || (task.kind === "daily-checkin" ? task.binding_id : undefined);
-    // 重新授权后旧回执属于原绑定，不能拿来充当新账号的身份。
-    return binding ? bindingLabels.get(binding)?.checkin?.account : undefined;
-  };
-  const { groups, byBinding } = useMemo(() => {
-    const groups = accountUsage(logs, day, { tasks, connections });
-    const byBinding = new Map<string, (typeof groups)[number]>();
-    for (const group of groups) {
-      for (const record of group.records) {
-        if (record.binding_id && record.checkin && bindingLabels.get(record.binding_id)?.id === record.id) byBinding.set(record.binding_id, group);
+  const [refreshes, setRefreshes] = useState<Record<string, RefreshState>>({});
+  const groups = useMemo(() => accountUsage(logs, businessDay, { tasks, connections }), [logs, businessDay, tasks, connections]);
+  const dailyRecords = useMemo(() => {
+    // 修改任务名可能让同一绑定对应多个历史标签，沿用最近一次本机回执的分组。
+    const byBinding = new Map<string, { time: string; records: RunRecord[] }>();
+    for (const { records } of groups) {
+      for (const { binding_id, time, checkin } of records) {
+        if (binding_id && checkin && (byBinding.get(binding_id)?.time ?? "") < time) {
+          byBinding.set(binding_id, { time, records });
+        }
       }
     }
-    return { groups, byBinding };
-  }, [logs, day, tasks, connections, bindingLabels]);
+    return new Map(daily.map(task => {
+      const binding = dailyBinding(task, dailyBindings);
+      if (!isWorkbuddy(task.site)) {
+        // 其他站点沿用现有账号分组，保留同一任务切到云端后没有本机绑定编号的回执。
+        const group = binding && byBinding.get(binding);
+        const records = group ? group.records.filter(record => record.binding_id === binding ||
+          (!record.binding_id && record.task_id === task.id)) : [];
+        return [task.id, records] as const;
+      }
+      const accountKey = authorization.get(authScope(task, dailyBindings))?.receipt_account_key;
+      const template = task.site + "-checkin";
+      const found = new Map<string, RunRecord>();
+      for (const record of logs) {
+        const result = record.checkin;
+        if (result?.template_id !== template) continue;
+        // 新回执的身份优先。收到换绑前的回执时，不能用绑定 ID 或昵称覆盖它的归属。
+        if (result.receipt_account_key) {
+          if (result.receipt_account_key !== accountKey) continue;
+        } else if (!binding || record.binding_id !== binding) continue;
+        found.set(record.id, record);
+      }
+      return [task.id, [...found.values()].sort((a, b) => b.time.localeCompare(a.time))] as const;
+    }));
+  }, [daily, dailyBindings, authorization, logs, groups]);
+  const dailyIdentity = (id: string) => dailyRecords.get(id)?.find(record => record.checkin?.account?.trim())?.checkin?.account;
   const hasAccounts = accountCount > 0;
   const showHistory = historyOpen && groups.length > 0;
   const authorizations = [
     ...sites.filter(({ platform, connection, linked }) => matches(platform, connection.account_label, ...linked.map(t => t.name))),
-    ...daily.filter(t => matches(dailySite[t.site], t.name, dailyIdentity(t) || ""))
+    ...daily.filter(t => matches(dailySite[t.site], t.name, dailyIdentity(t.id) || ""))
       .map(task => ({ task, expired: urgentDaily.has(task) })),
   ].filter(item => !onlyExpired || item.expired).sort((a, b) => Number(b.expired) - Number(a.expired));
   // 筛选结果和空态共用同一份列表，避免隐藏的刷步账号被计入异常搜索结果。
@@ -271,42 +319,78 @@ export default function AccountsView({
   }
 
   function dailyRow(task: (typeof daily)[number], urgent: boolean) {
-    const binding = dailyBindings[task.id] || task.binding_id;
-    const group = binding ? byBinding.get(binding) : undefined;
-    const identity = dailyIdentity(task);
-    const { credits, amount, readAt } = accountBalance(group?.records ?? []);
-    const updated = readAt?.startsWith(day) ? readAt.slice(11, 16) : readAt?.slice(0, 16);
-    const rewards = Array.from(group?.rewards ?? []);
+    const records = dailyRecords.get(task.id) ?? [];
+    const identity = dailyIdentity(task.id);
+    const scope = authScope(task, dailyBindings);
+    const key = authorization.get(scope)?.receipt_account_key ?? null;
+    const refreshId = JSON.stringify([scope, key]);
+    const refresh = refreshes[refreshId];
+    const bindingId = dailyBinding(task, dailyBindings) ?? null;
+    const canRefresh = isWorkbuddy(task.site) ? !!key : !!bindingId && task.site !== "minimax";
+    async function refreshBalance() {
+      if (refresh?.pending) return;
+      const update = (value: RefreshState) => setRefreshes(all => ({ ...all, [refreshId]: value }));
+      update({ pending: true, snapshot: refresh?.snapshot });
+      try {
+        const snapshot = await api.refreshDailyBalance(task.id, bindingId, key);
+        update({ snapshot, message: "余额已更新" });
+      } catch (e) {
+        update({ snapshot: refresh?.snapshot, message: typeof e === "string" ? e : "暂未读到余额，请稍后重试" });
+      }
+    }
+    const { credits, amount, readAt, magicubes, used } = accountBalance(records, refresh?.snapshot);
+    const updated = shortTime(readAt, businessDay);
+    const rewards = [...accountRewards(records, businessDay)];
+    const today = rewards.flatMap(([unit, value]) => value.today === null ? [] : [{ unit, amount: value.today }]);
+    const signedToday = records.some(({ checkin }) => checkin?.business_day === businessDay &&
+      (checkin.outcome.code === "checked-in" || checkin.outcome.code === "already-checked-in"));
+    const delayed = !today.length && records.some(({ checkin }) => checkin?.business_day === businessDay &&
+      checkin.outcome.code === "checked-in" && checkin.balance?.delayed);
+    const hasRunToday = records.some(({ checkin }) => checkin?.business_day === businessDay);
+    const balance = credits ? creditText(credits.remaining) : amount;
     const workbuddy = isWorkbuddy(task.site);
-    const days = expiry.get(task.id);
+    const days = authorization.get(scope)?.days_left;
     const platform = dailySite[task.site];
+    const showIdentity = identity && identity !== task.name && !identity.startsWith(platform + " · ");
+    const legacy = workbuddy && !records.length && logs.some(row => row.task_id === task.id && !row.binding_id &&
+      row.checkin?.template_id === task.site + "-checkin" && !row.checkin.receipt_account_key);
     return <div className="workspace-assets account-row" key={"daily-" + task.id}>
-      <DailyRow records={group?.records} day={day}>
+      <DailyRow key={refreshId} records={records} day={day}>
         <summary>
           {siteBrand(task.site) ? <SiteLogo brand={siteBrand(task.site)!} size="sm" /> : <Gift size={18} />}
-          <span><b>{platform}{identity && " · " + identity}</b><small>{task.cloud ? <Cloud size={13} /> : <Monitor size={13} />}
+          <span><b>{platform}{showIdentity && " · " + identity}</b><small>{task.cloud ? <Cloud size={13} /> : <Monitor size={13} />}
             {task.name} · {task.cloud ? "云端" : "本机"} · {task.enabled ? task.schedule.times.join(" / ") || "未设时间" : "已暂停"}</small>
             {/* 后端只返回剩余的完整天数，0 不能证明已经过期。 */}
             {workbuddy && days != null && <small className="account-expiry" data-expiring={days <= 3}>
               {days === 0 ? "登录授权不足 1 天或已到期" : "登录授权还剩 " + days + " 天"}
               {urgent && task.cloud && "，请先切回本机"}
             </small>}</span>
-          <span><small>今日获得</small>{rewards.length ? rewards.map(([unit, value]) =>
-            <b key={unit} className="workspace-plus">{value.today > 0 && "+"}{value.today.toLocaleString("zh-CN")} {unit}</b>) : "—"}</span>
-          <span><small>{credits ? "剩余积分" : "最近余额"}{updated && " · " + updated}</small>
-            <b>{credits ? creditText(credits.remaining) : amount ?? "—"}</b></span>
+          <div className="daily-metrics">
+            {today.length > 0 ? <span><small>今日获得</small>{today.map(({ unit, amount }) =>
+              <b key={unit} className="workspace-plus">{amount > 0 && "+"}{unit === "USD" ? dollarText(amount) : amount.toLocaleString("zh-CN") + " " + unit}</b>)}</span>
+              : delayed ? <small className="daily-delayed">延迟到账</small>
+              : signedToday ? <small className="daily-signed"><Check size={13} aria-hidden="true" />今日已签到</small>
+              : <small>{hasRunToday ? "今日未确认" : records.length ? "今日暂无回执" : "暂无可核对回执"}</small>}
+            {rewards.map(([unit, value]) => <span className="daily-week" key={unit}><small>近 7 天</small><b>{unit === "USD" ? dollarText(value.week) : value.week.toLocaleString("zh-CN") + " " + unit}</b></span>)}
+            {balance !== null && <span><small>{credits ? "剩余积分" : magicubes ? "可用魔粒" : "最近余额"}{updated && " · " + updated}</small><b>{balance}</b></span>}
+          </div>
           <ChevronDown size={15} />
         </summary>
         <div className="workspace-detail">
           <div><p className="account-login-label">{dailySite[task.site]} · 账号标识：{identity || "首次执行后显示账号回执"}</p>
+            {legacy && <p>旧回执缺少账号标识，可在「统计与历史」查看。</p>}
             {workbuddy && task.cloud && <p>更新授权前，请先在计划中切回本地。</p>}
-            {credits && <p>积分更新于 {readAt} · 积分有效期未返回</p>}
+            {readAt && <p>{credits ? "积分" : "余额"}更新于 {readAt}（北京时间）</p>}
+            {used && <p>累计使用 {used}</p>}
+            {!readAt && <p>{canRefresh ? "尚未读取余额" : "暂无可用余额读数"}</p>}
+            {refresh?.message && <p role="status">{refresh.message}</p>}
             {rewards.map(([unit, value]) => <p key={unit}>近期 7 天 +{value.week.toLocaleString("zh-CN")} {unit}</p>)}
-            <p>本机保留 {group?.totalRuns ?? 0} 条记录</p>
+            <p>本机保留 {records.length} 条记录</p>
           </div>
           <div>
             {workbuddy && !urgent && !task.cloud && <button className="btn btn-sm btn-ghost" onClick={() => onAddDaily(task.site, task.id)}>更新授权</button>}
-            {group && onViewLog && <button className="btn btn-sm btn-ghost" onClick={() => onViewLog(group.latest.id)}>执行明细</button>}
+            {records[0] && onViewLog && <button className="btn btn-sm btn-ghost" onClick={() => onViewLog(records[0].id)}>执行明细</button>}
+            {canRefresh && <button type="button" className="btn btn-sm btn-ghost" disabled={refresh?.pending} onClick={refreshBalance}>{refresh?.pending ? "刷新中…" : "刷新余额"}</button>}
             {onViewTask && !(urgent && task.cloud) && <button className="btn btn-sm btn-ghost" onClick={() => onViewTask(task.id)}>查看计划</button>}
           </div>
         </div>
@@ -392,6 +476,9 @@ export default function AccountsView({
                       </div>
                     </div>
                     <div className="secondary-line">
+                      {connection.template === "agentrouter.daily-login" && <AgentMetrics day={businessDay}
+                        records={logs.filter(row => row.connection_id === connection.id && row.checkin?.template_id === connection.template)
+                          .sort((a, b) => b.time.localeCompare(a.time))} />}
                       {expired && linked.length > 0 && onBind && <button className="btn btn-primary btn-sm" disabled={!!binding}
                         onClick={() => onBind(linked[0], "reauth")}>重新授权</button>}
                       {!linked.length && onCreateTaskFor && <button className="btn btn-ghost btn-sm" disabled={!!binding}

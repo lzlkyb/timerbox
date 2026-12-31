@@ -2,6 +2,7 @@
 export function installDemo() {
   const empty = location.search === "?empty";
   const trialUser = new URLSearchParams(location.search).get("trial");
+  const dailyAccounts = location.search === "?daily-accounts";
   const admin = !empty && !trialUser;
   const policy = { open: true, days: 7, tasks: 3, accounts: 3, runs: 15, ai: 10, daily_slots: 50 };
   const trial = { ...policy, state: trialUser || "eligible",
@@ -15,6 +16,31 @@ export function installDemo() {
     schedule: { times: ["08:30", "12:30", "20:00"], weekdays: [0, 1, 2, 3, 4, 5, 6], jitter_mins: 0 },
     min_step: 100, max_step: 200, verify: true, auto_bind: true,
   };
+  const daily = dailyAccounts ? [
+    ["workbuddy", "国内账号（演示）", { reward: { amount: 100, unit: "积分" }, credits: { remaining: 1234, at: "2026-12-26 08:30:00" } }],
+    ["workbuddy-ai", "国际账号（演示）", null],
+    ["xingchi", "星驰账号（演示）", { reward: { amount: 15, unit: "额度" }, remaining_quota: 3292.0557516 }],
+    ["modelscope", "魔搭账号（演示）", { reward: { amount: 200, unit: "魔粒" }, available_magicubes: 150 }],
+  ].map(([site, name, balance]) => {
+    const cloud = site.startsWith("workbuddy");
+    const binding_id = "demo-binding-" + site;
+    const receipt_account_key = cloud ? site + ":" + "a".repeat(64) : null;
+    const checkin = { site, template_id: site + "-checkin", template_version: 1, adapter_version: "daily-v1",
+      account: name, business_day: "2026-12-26", outcome: { code: "checked-in", receipt: "已完成" }, elapsed_ms: 1200,
+      balance, receipt_account_key };
+    return { task: { id: site, name, kind: "daily-checkin", site, schedule: task.schedule, cloud, enabled: true, binding_id },
+      record: { id: "daily-" + site, task_id: site, task_name: name, time: "2026-12-26 08:30:00",
+        trigger: cloud ? "云端" : "本机", binding_id: cloud ? null : binding_id, success: 1, failed: 0, results: [], checkin },
+      receipt_account_key };
+  }) : [];
+  const agent = { id: "agent-demo", template: "agentrouter.daily-login", login_method: "github", account_label: "GitHub（演示）", auth_state: "ok", paused_tasks: [] };
+  if (dailyAccounts) daily.push({
+    task: { id: "agent", name: "AgentRouter 签到（演示）", kind: "site-checkin", template: agent.template, connection: agent.id, schedule: task.schedule, cloud: false, enabled: true },
+    record: { id: "agent-log", task_id: "agent", task_name: "AgentRouter 签到（演示）", connection_id: agent.id, time: "2026-12-26 08:40:00",
+      trigger: "本机", success: 1, failed: 0, results: [], checkin: { site: "AgentRouter", template_id: agent.template, template_version: 1, adapter_version: "p0",
+        account: agent.account_label, business_day: "2026-12-26", login_method: "github", outcome: { code: "checked-in", receipt: "已完成" }, elapsed_ms: 1200,
+        balance: { today_usd: 2, month_usd: 12, after: { quota: 4000000, per_unit: 500000 }, used_quota: 2000000 } } },
+  });
   const cloud = {
     origin: "", default_origin: "https://timerbox.example.com", insecure: false, paired: !empty, logged_in: !empty,
     account_email: empty ? "" : email, account_is_admin: admin, email: empty ? "" : email,
@@ -56,7 +82,7 @@ export function installDemo() {
         case "ui_heartbeat": return true;
         case "panel_action": window.panelActions = (window.panelActions ?? 0) + 1; return;
         case "get_config": return {
-          schema: 2, sleep_gap_secs: 15, autostart: false, site_connections: [], tasks: empty ? [] : [task],
+          schema: 2, sleep_gap_secs: 15, autostart: false, site_connections: dailyAccounts ? [agent] : [], tasks: empty ? [] : [task, ...daily.map(row => row.task)],
           accounts: empty ? [] : [{ id: task.account_id, user: "13800001234", password: "", enabled: true }],
         };
         case "get_status": return {
@@ -64,11 +90,17 @@ export function installDemo() {
           config_notes: [], config_readonly: false, tasks: empty ? [] : [{ task_id: task.id,
             next_run: "今天 12:30", next_run_at: new Date().setHours(12, 30, 0, 0) / 1000, has_retry: false }],
         };
-        case "get_logs": return empty ? [] : [true, false].map((ok, i) => ({
+        case "get_logs": return empty ? [] : dailyAccounts ? daily.flatMap(row => row.record ? [row.record] : []) : [true, false].map((ok, i) => ({
           id: "demo" + i, task_id: task.id, task_name: task.name, time: i ? "2026-12-25 20:00:00" : "2026-12-26 08:30:00",
           trigger: "本机", success: Number(ok), failed: Number(!ok),
           results: [{ user: "演示账号", success: ok, message: ok ? "已完成" : "演示设备暂时无法连接，请稍后重试", step: 100 }],
         }));
+        case "refresh_daily_balance":
+          return { credits: { remaining: 998.35, at: "2026-12-26 10:15:00" } };
+        case "workbuddy_login_state": {
+          const key = daily.find(row => row.task.id === args?.taskId)?.receipt_account_key;
+          return key ? { days_left: 7, receipt_account_key: key } : null;
+        }
         case "agent_get_settings": return { mode: "local", source: "none", cloud: null, hasApiKey: false,
           allowSend: false, preset: "", baseUrl: "", model: "", toolMode: "native", timeoutSecs: 30 };
         case "test_cloud": return { service: "timerbox-cloud", register_open: true, membership_enabled: true, trial };
@@ -104,7 +136,10 @@ export function installDemo() {
         case "get_membership_history": return { items: [] };
         case "list_membership_orders":
         case "list_billing_appeals":
-        case "list_checkin_templates": return [];
+        case "list_checkin_templates": return dailyAccounts ? [{
+          id: agent.template, version: 1, label: "AgentRouter", origin: "https://agentrouter.org",
+          action: { Relogin: {} }, methods: [{ id: agent.login_method, label: "GitHub", verified: false }],
+        }] : [];
         default: return null;
       }
     },

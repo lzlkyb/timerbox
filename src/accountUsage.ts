@@ -19,7 +19,7 @@ export interface AccountUsageItem {
   historical: boolean;
   records: RunRecord[];
   latest: RunRecord;
-  rewards: Map<string, { today: number; week: number }>;
+  rewards: ReturnType<typeof accountResults>[number]["rewards"];
   /** 当日执行次数（按回执业务日或记录日期归属今日） */
   todayRuns: number;
   /** 该账号在本机保留日志里的累计执行次数 */
@@ -35,7 +35,7 @@ export interface AccountUsageItem {
 export interface UsageRewardSummary {
   site: string;
   unit: string;
-  today: number;
+  today: number | null;
   week: number;
 }
 
@@ -108,7 +108,7 @@ function zeppUsage(logs: RunRecord[], day: string, options: { tasks?: TaskConfig
       site: "Zepp Life",
       historical: false,
       latest,
-      rewards: new Map<string, { today: number; week: number }>(),
+      rewards: new Map(),
       todayRuns: group.records.filter(record => record.time.slice(0, 10) === day).length,
       totalRuns: group.records.length,
       latestStatus: ok ? "成功" : "失败",
@@ -157,7 +157,7 @@ export function summarizeUsage(accounts: AccountUsageItem[]): UsageSummary {
       const key = JSON.stringify([site, unit]);
       const current = rewards.get(key);
       if (current) {
-        current.today += value.today;
+        if (value.today !== null) current.today = (current.today ?? 0) + value.today;
         current.week += value.week;
       } else {
         rewards.set(key, { site, unit, today: value.today, week: value.week });

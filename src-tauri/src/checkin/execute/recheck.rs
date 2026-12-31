@@ -110,6 +110,7 @@ pub fn recheck_site(
                 outcome,
                 elapsed_ms: 0,
                 balance: BalanceReading::default(),
+                receipt_account_key: None,
                 retry_after: None,
             };
             if let Err(e) = run_log::append(

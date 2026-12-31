@@ -1,16 +1,158 @@
 import { act } from "react";
 import { expect, it, vi } from "vitest";
 import {
-  account, answer, argsOf, backend, calls, checkin, click, config, connection, host, input, mocks, mount,
+  account, answer, argsOf, backend, calls, checkin, click, config, connection, emit, host, input, mocks, mount,
   press, setupAppTest, signed, type, zepp,
 } from "./harness";
-import { api } from "../api";
+import { api, type DailyCheckinTask, type RunRecord } from "../api";
+import { dayAt } from "../useNow";
 
 setupAppTest();
 
 const page = () => host.querySelector<HTMLElement>("#view-accounts")!;
 const search = () => input('#view-accounts input[type="search"]');
 const expired = { ...connection, auth_state: "needs-auth" as const };
+
+function dailyTask(id: string, site: DailyCheckinTask["site"], cloud = false): DailyCheckinTask {
+  return { ...zepp, id, name: id, kind: "daily-checkin", site, cloud, binding_id: id + "-binding" };
+}
+
+const businessDay = () => dayAt(new Date(), "Asia/Shanghai");
+const minutes = (minute: string) => businessDay() + " 10:" + minute + ":00";
+
+function dailyReceipt(task: DailyCheckinTask, id: string, properties: Partial<NonNullable<RunRecord["checkin"]>> = {}, binding_id?: string): RunRecord {
+  return { id, task_id: task.id, task_name: task.name, binding_id, time: minutes(id.slice(-2)), trigger: binding_id ? "手动" : "云端",
+    success: 1, failed: 0, results: [], checkin: { ...signed, site: task.site, template_id: task.site + "-checkin",
+      account: "相同昵称", business_day: businessDay(), ...properties } };
+}
+
+it("同名账号、晚到旧回执和国内国际版各自归属，云转本保持当前余额", async () => {
+  const work = dailyTask("国内工作", "workbuddy", true);
+  const personal = dailyTask("国内个人", "workbuddy", true);
+  const international = dailyTask("国际工作", "workbuddy-ai", true);
+  const key = (task: DailyCheckinTask, code: string) => task.site + ":" + code.repeat(64);
+  const keys = new Map([[work.id, key(work, "a")], [personal.id, key(personal, "b")], [international.id, key(international, "a")]]);
+  const credits = (remaining: number) => ({ credits: { remaining, at: minutes("00") } });
+  const reading = (task: DailyCheckinTask, id: string, remaining: number) => dailyReceipt(task, id, {
+    receipt_account_key: keys.get(task.id), balance: credits(remaining),
+  });
+  const row = (id: string) => [...page().querySelectorAll(".workspace-assets")].find(row => row.querySelector("summary")?.textContent?.includes(id))!;
+  backend.config = config({ accounts: [], tasks: [work, personal, international] });
+  backend.logs = [reading(work, "w-01", 1111), reading(personal, "p-01", 2222), reading(international, "i-01", 3333),
+    dailyReceipt(work, "legacy-09", { balance: credits(9999), account: "旧云账号" })];
+  const auth = vi.spyOn(api, "workbuddyLoginState").mockImplementation(async id => ({ days_left: 7, receipt_account_key: keys.get(id) ?? null }));
+  try {
+    await mount();
+    await click("账号");
+    for (const [task, value] of [[work, "1,111"], [personal, "2,222"], [international, "3,333"]] as const) {
+      expect(row(task.id).querySelector("summary")?.textContent).toContain(value);
+      expect(row(task.id).textContent).toContain("本机保留 1 条记录");
+    }
+    expect(page().querySelector(".account-list")?.textContent).not.toContain("9,999");
+    backend.config = { ...backend.config, tasks: [{ ...work, cloud: false }, personal, international] };
+    await emit("cloud-handoff", null);
+    expect(row(work.id).querySelector("summary")?.textContent).toContain("本机");
+    expect(row(work.id).querySelector("summary")?.textContent).toContain("1,111");
+    keys.set(work.id, key(work, "c"));
+    backend.config = { ...backend.config, daily_bindings: { [work.id]: "new-binding" } };
+    await emit("cloud-handoff", null);
+    expect(row(work.id).querySelector(".daily-metrics")?.textContent).toBe("暂无可核对回执");
+    backend.logs = [...backend.logs, reading(work, "new-02", 4444),
+      dailyReceipt(work, "old-09", { receipt_account_key: key(work, "a"), balance: credits(7777), account: "换绑前" }, "new-binding")];
+    await emit("cloud-runs", null);
+    expect(row(work.id).querySelector("summary")?.textContent).toContain("4,444");
+    expect(row(work.id).textContent).toContain("本机保留 1 条记录");
+    await type(search(), "换绑前");
+    expect(page().querySelector(".account-list")).toBeNull();
+    await type(search(), "");
+    await act(async () => row(work.id).querySelector("summary")!.click());
+    await press(row(work.id).querySelector<HTMLButtonElement>(".workspace-detail .btn:nth-child(2)"), "执行明细");
+    expect(host.querySelector("#run-new-02")).not.toBeNull();
+    await click("账号");
+    await click("统计与历史");
+    expect(page().querySelector("#account-history")?.textContent).toContain("旧云账号");
+  } finally { auth.mockRestore(); }
+});
+
+it("已签无奖励只展示状态，失败后保留真实的零余额，魔搭和星驰收起空余额", async () => {
+  const work = dailyTask("工作", "workbuddy");
+  const star = dailyTask("星驰", "xingchi");
+  const model = dailyTask("魔搭", "modelscope");
+  const props = { outcome: { code: "checked-in", receipt: "已确认" } } as const;
+  const signedWork = dailyReceipt(work, "ok-01", { ...props, balance: { credits: { remaining: 0, at: minutes("01") } } }, work.binding_id);
+  const failedWork = dailyReceipt(work, "failed-02", { outcome: { code: "needs-auth", reason: "授权过期" } }, work.binding_id);
+  const claim = (task: DailyCheckinTask, id: string, amount: number) => dailyReceipt(task, id, { ...props, balance: { reward: { amount, unit: "额度" } } }, task.binding_id);
+  const ledger = dailyReceipt(model, "model-01", { outcome: { code: "already-checked-in", evidence: "当日签到流水" },
+    balance: { reward: { amount: 200, unit: "魔粒" } } }, model.binding_id);
+  backend.config = config({ accounts: [], tasks: [work, star, model] });
+  backend.logs = [signedWork, failedWork, claim(star, "star-01", 15), claim(star, "star-02", 15), ledger];
+  await mount();
+  await click("账号");
+  const [workRow, starRow, modelRow] = [...page().querySelectorAll(".workspace-assets summary")].map(el => el.textContent ?? "");
+  expect(workRow).toMatch(/今日已签到.*剩余积分.*0/);
+  expect(workRow).not.toContain("今日获得");
+  expect(starRow).toContain("+15 额度");
+  expect(starRow).not.toMatch(/余额|剩余积分/);
+  expect(modelRow).toContain("+200 魔粒");
+  expect(modelRow).not.toMatch(/余额|剩余积分/);
+});
+
+it("只读刷新保留签到收益和真实零值，失败保留上次读数，换绑清空", async () => {
+  const model = dailyTask("魔搭", "modelscope");
+  backend.config = config({ accounts: [], tasks: [model] });
+  backend.logs = [dailyReceipt(model, "ms-02", { balance: { reward: { amount: 200, unit: "魔粒" }, available_magicubes: 123 } }, model.binding_id)];
+  const refresh = vi.spyOn(api, "refreshDailyBalance").mockResolvedValueOnce({ available_magicubes: 0, after_at: minutes("25") })
+    .mockRejectedValueOnce("暂未读到余额，请稍后重试");
+  try {
+    await mount();
+    await click("账号");
+    const summary = () => page().querySelector(".workspace-assets summary")!;
+    expect(summary().textContent).toContain("123 魔粒");
+    await act(async () => (summary() as HTMLElement).click());
+    await click("刷新余额");
+    expect(refresh).toHaveBeenCalledWith(model.id, model.binding_id, null);
+    expect(summary().textContent).toMatch(/200 魔粒.*可用魔粒.*10:25.*0 魔粒/);
+    await click("刷新余额");
+    expect(page().textContent).toContain("暂未读到余额");
+    expect(summary().textContent).toContain("0 魔粒");
+    expect(calls("run_task")).toHaveLength(0);
+    backend.config = { ...backend.config, daily_bindings: { [model.id]: "replacement" } };
+    await emit("cloud-handoff", null);
+    expect(summary().textContent).not.toContain("0 魔粒");
+  } finally { refresh.mockRestore(); }
+});
+
+it("AgentRouter 同昵称按授权编号分别显示美元余额、使用量和当月到账", async () => {
+  const other = { ...connection, id: "other" };
+  backend.config = config({ accounts: [], tasks: [checkin], site_connections: [connection, other] });
+  backend.logs = [connection, other].map((conn, i) => ({ id: conn.id, connection_id: conn.id,
+    task_id: checkin.id, task_name: checkin.name, trigger: "手动", time: minutes("01"), results: [], success: 1, failed: 0,
+    checkin: { ...signed, template_id: "agentrouter.daily-login", business_day: businessDay(),
+      balance: { after: { quota: i ? 0 : 2500000, per_unit: 500000 }, used_quota: 1000000, today_usd: 1, month_usd: 3 } } }));
+  await mount();
+  await click("账号");
+  const [a, b] = [...page().querySelectorAll(".site-account")];
+  expect(a.textContent).toContain("今日到账$1.00");
+  expect(a.textContent).toContain("本月签到$3.00");
+  expect(a.textContent).toContain("累计使用$2.00");
+  expect(a.textContent).toContain("$5.00");
+  expect(b.textContent).toContain("$0.00");
+  expect(b.textContent).not.toContain("$5.00");
+});
+
+it("星驰切到云端后沿用当前绑定对应的账号分组，显示补拉的奖励", async () => {
+  const star = dailyTask("星驰", "xingchi", true);
+  backend.config = config({ accounts: [], tasks: [star] });
+  const old = dailyReceipt(star, "old-00", { account: "A 旧标签" }, star.binding_id);
+  const local = dailyReceipt(star, "local-01", {}, star.binding_id);
+  const cloud = dailyReceipt(star, "cloud-02", { balance: { reward: { amount: 300, unit: "额度" } } });
+  backend.logs = [local, cloud, old];
+  await mount();
+  await click("账号");
+  const row = page().querySelector(".account-list .workspace-assets")!;
+  expect(row.querySelector("summary")?.textContent).toContain("+300 额度");
+  expect(row.textContent).toContain("本机保留 2 条记录");
+});
 
 it("只看异常时，搜索正常刷步账号显示空结果，退出异常筛选保留关键词", async () => {
   backend.config = config({ tasks: [checkin, zepp], site_connections: [expired] });
@@ -77,7 +219,7 @@ it("只有网站授权时不出现刷步空态，可直接为未使用的授权�
 it("临期的签到账号排在正常网站授权之前，可在列表直接更新授权", async () => {
   const daily = { ...zepp, id: "wb", name: "工作账号", kind: "daily-checkin" as const, site: "workbuddy" as const };
   backend.config = config({ accounts: [], tasks: [checkin, daily], site_connections: [connection] });
-  const expiry = vi.spyOn(api, "workbuddyLoginState").mockResolvedValue(0);
+  const expiry = vi.spyOn(api, "workbuddyLoginState").mockResolvedValue({ days_left: 0, receipt_account_key: null });
   try {
     await mount();
     await click("账号");

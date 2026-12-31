@@ -303,7 +303,7 @@ fn zepp_label(cfg: &AppConfig, task: &TaskConfig) -> String {
 
 /// 云端执行的一条结果，换成运行日志里的条目，结论用桌面端已有的说法。
 ///
-/// 仅接收本设备仍托付给云端的任务。旧服务器没有读数时照常显示结论。
+/// 接收本设备的云端任务回执，以及切回本机后才到达的新版 WorkBuddy 回执。
 pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<RunRecord> {
     build_cloud_record(cfg, run, true)
 }
@@ -315,14 +315,31 @@ fn build_cloud_record(
     run: &serde_json::Value,
     only_delegated: bool,
 ) -> Option<RunRecord> {
-    let task = cfg.tasks.iter().find(|t| {
-        (!only_delegated || t.cloud) && t.id == run["task_local_id"].as_str().unwrap_or_default()
-    })?;
+    let task_id = run["task_local_id"].as_str()?;
+    let task = cfg.tasks.iter().find(|t| t.id == task_id)?;
+    let values = &run["readings"];
+    let receipt_account_key = match task.spec {
+        TaskSpec::DailyCheckin { site } if site.is_workbuddy() => values["receipt_account_key"]
+            .as_str()
+            .filter(|key| {
+                key.split_once(':').is_some_and(|(prefix, digest)| {
+                    prefix == site.id()
+                        && digest.len() == 64
+                        && digest
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                })
+            })
+            .map(str::to_owned),
+        _ => None,
+    };
+    if only_delegated && !task.cloud && receipt_account_key.is_none() {
+        return None;
+    }
     let outcome = run["outcome"].as_str().unwrap_or_default();
     let reason = cloud_detail(run);
     let at = run["created_at"].as_i64().filter(|at| *at > 0)?;
     let when = chrono::Local.timestamp_opt(at, 0).single()?;
-    let values = &run["readings"];
     // 新云端在顶层带 account（账号标签），旧云端只有 readings.account，两处都认。
     let account = values["account"]
         .as_str()
@@ -360,7 +377,7 @@ fn build_cloud_record(
     };
     match &task.spec {
         TaskSpec::DailyCheckin { site } => {
-            let result = crate::commands::daily_result(
+            let mut result = crate::commands::daily_result(
                 *site,
                 account.unwrap_or(&task.name),
                 day,
@@ -374,6 +391,7 @@ fn build_cloud_record(
                 0,
                 "cloud",
             );
+            result.receipt_account_key = receipt_account_key;
             record.success = result.success();
             record.failed = result.failed();
             record.checkin = Some(result);
@@ -504,6 +522,7 @@ fn build_cloud_record(
                 outcome: cloud_checkin_outcome(outcome, reason),
                 elapsed_ms: 0,
                 balance: Default::default(),
+                receipt_account_key: None,
                 retry_after: None,
             };
             record.success = result.success();
@@ -519,7 +538,15 @@ fn build_cloud_record(
                 ..Default::default()
             }
         });
-        if outcome != "checked-in" {
+        // 魔搭已签到的金额来自当日账单，不能按其他站点的活动配置丢弃。
+        let ledger = outcome == "already-checked-in"
+            && checkin.template_id == "modelscope-checkin"
+            && checkin
+                .balance
+                .reward
+                .as_ref()
+                .is_some_and(|r| r.unit == crate::readings::Unit::Magicube);
+        if outcome != "checked-in" && !ledger {
             checkin.balance.reward = None;
             checkin.balance.delayed = false;
         }

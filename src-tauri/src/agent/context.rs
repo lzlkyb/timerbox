@@ -851,6 +851,7 @@ mod tests {
                 },
                 elapsed_ms: 1,
                 balance: Default::default(),
+                receipt_account_key: None,
                 retry_after: None,
             }),
         };

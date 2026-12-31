@@ -73,6 +73,7 @@ pub(super) fn manual_result(
             outcome,
             elapsed_ms: 0,
             balance: Default::default(),
+            receipt_account_key: None,
             retry_after: None,
         },
         None,

@@ -9,6 +9,7 @@ function receipt(id: string, account: string, remaining: number, date = day): Ru
   const time = date + " 08:00:00";
   return { id, task_id: id, task_name: "WorkBuddy", time, trigger: "云端", success: 1, failed: 0, results: [],
     checkin: { ...signed, account, site: "WorkBuddy", template_id: "workbuddy-checkin", business_day: date,
+      receipt_account_key: "workbuddy:" + (account === "工作号" ? "a" : account === "个人号" ? "b" : "c").repeat(64),
       outcome: { code: "checked-in", receipt: "已确认" }, balance: { reward: { amount: 100, unit: "积分" }, credits: { remaining, at: time } } } };
 }
 
@@ -149,7 +150,9 @@ it("跨时区补拉：执行次数按本地时间，签到奖励按业务日，�
 
 it("不足一天的授权可以单独筛选，未知有效期不报异常", async () => {
   backend.config = config({ tasks: ["临期", "未知", "正常"].map(id => ({ ...zepp, id, name: id, kind: "daily-checkin", site: "workbuddy", cloud: false })) });
-  const expiry = vi.spyOn(api, "workbuddyLoginState").mockImplementation(async id => id === "临期" ? 0 : id === "正常" ? 7 : null);
+  const expiry = vi.spyOn(api, "workbuddyLoginState").mockImplementation(async id => id === "未知" ? null : {
+    days_left: id === "临期" ? 0 : 7, receipt_account_key: null,
+  });
   try {
     await mount();
     await click("账号");

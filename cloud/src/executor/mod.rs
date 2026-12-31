@@ -272,6 +272,20 @@ pub fn balance_text(balance_json: Option<&str>) -> Option<String> {
             };
             parts.push(format!("获得 {} {unit}", reward.amount));
         }
+        if let Some(value) = b.remaining_quota {
+            parts.push(format!(
+                "剩余 {} 额度{}",
+                fmt_credit(value),
+                stamp(b.after_at.as_deref())
+            ));
+        }
+        if let Some(value) = b.available_magicubes {
+            parts.push(format!(
+                "可用 {} 魔粒{}",
+                fmt_credit(value),
+                stamp(b.after_at.as_deref())
+            ));
+        }
         if let Some(before) = b.before {
             parts.push(format!(
                 "执行前余额 {} 额度{}",
@@ -299,7 +313,12 @@ pub fn balance_text(balance_json: Option<&str>) -> Option<String> {
                 ));
             }
         }
-        if claimed && b.after.is_none() {
+        if claimed
+            && b.after.is_none()
+            && b.remaining_quota.is_none()
+            && b.available_magicubes.is_none()
+            && b.credits.is_none()
+        {
             parts.push("执行后余额未获取".into());
         }
         if let Some(credits) = &b.credits {

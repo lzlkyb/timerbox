@@ -91,6 +91,18 @@ pub fn data_of(v: &Value) -> Option<&Value> {
     Some(data)
 }
 
+pub fn is_daily_reward(record: &Value, day: &str) -> bool {
+    record["type"]
+        .as_str()
+        .is_some_and(|t| t.eq_ignore_ascii_case("EARN"))
+        && record["gmt_created"].as_str().and_then(|s| s.get(..10)) == Some(day)
+        && record["rule_key"].as_str().is_some_and(|key| {
+            DAILY_RULES
+                .iter()
+                .any(|rule| key.eq_ignore_ascii_case(rule))
+        })
+}
+
 /// 当日签到到账的魔粒合计。
 ///
 /// 只认 `type=EARN`、`gmt_created` 北京时间当天、`rule_key` 属于 [`DAILY_RULES`]
@@ -101,34 +113,11 @@ pub fn daily_amount(v: &Value, day: &str) -> Option<f64> {
     let mut total = 0.0f64;
     let mut any = false;
     for record in records {
-        if record
-            .get("type")
-            .and_then(Value::as_str)
-            .is_none_or(|t| !t.eq_ignore_ascii_case("EARN"))
-        {
-            continue;
-        }
-        if record
-            .get("gmt_created")
-            .and_then(Value::as_str)
-            .and_then(|s| s.get(..10))
-            != Some(day)
-        {
-            continue;
-        }
-        let rule = record
-            .get("rule_key")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !DAILY_RULES.contains(&rule.as_str()) {
+        if !is_daily_reward(record, day) {
             continue;
         }
         any = true;
-        total += record
-            .get("total_amount")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
+        total += record.get("total_amount")?.as_f64().filter(|n| *n >= 0.0)?;
     }
     any.then_some(total)
 }
@@ -197,6 +186,9 @@ mod tests {
             ]}
         });
         assert_eq!(daily_amount(&body, "2026-12-20"), Some(250.0));
+        let mut malformed = body.clone();
+        malformed["Data"]["records"][0]["total_amount"] = Value::Null;
+        assert_eq!(daily_amount(&malformed, "2026-12-20"), None);
         assert_eq!(daily_amount(&body, "2026-12-19"), Some(200.0));
         assert_eq!(daily_amount(&body, "2026-12-21"), None);
         assert_eq!(

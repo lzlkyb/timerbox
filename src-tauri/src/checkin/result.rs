@@ -159,7 +159,7 @@ impl CheckinOutcome {
 
 pub use crate::readings::{Balance, BalanceReading};
 
-/// 一次签到执行的完整结果。不含任何凭据：账号只有脱敏标签。
+/// 一次签到执行的完整结果。不含任何凭据。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CheckinResult {
     pub site: String,
@@ -169,6 +169,9 @@ pub struct CheckinResult {
     pub login_method: String,
     /// 脱敏账号
     pub account: String,
+    /// WorkBuddy 的回执归属摘要。旧日志与其他站点没有这个字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_account_key: Option<String>,
     /// 业务日（任务计划日，YYYY-MM-DD）
     pub business_day: String,
     pub outcome: CheckinOutcome,

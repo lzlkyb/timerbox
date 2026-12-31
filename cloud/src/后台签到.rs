@@ -192,6 +192,34 @@ impl WorkbuddyAuth {
         }
     }
 
+    /// 仅用于本机和云端对照执行回执。续期不换身份时，令牌轮换不影响归属。
+    pub fn receipt_account_key(&self, site: Site) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+
+        if !site.is_workbuddy() || !valid_uid(&self.uid) {
+            return None;
+        }
+        // 按和请求相同的账号、站点与租户范围区分积分钱包。
+        let mut hash = Sha256::new();
+        hash.update(b"timerbox/workbuddy-receipt/v1");
+        for part in [
+            site.id(),
+            self.effective_domain(site),
+            &self.enterprise_id,
+            &self.uid,
+        ] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part.as_bytes());
+        }
+        let mut key = format!("{}:", site.id());
+        // 云端与桌面使用不同版本的 sha2，摘要类型的 LowerHex 支持不一致。
+        for byte in hash.finalize().iter() {
+            write!(key, "{byte:02x}").expect("writing to a String cannot fail");
+        }
+        Some(key)
+    }
+
     /// 距离过期还剩多少秒。`None` 表示没记过期时间。
     pub fn expires_in(&self, now: i64) -> Option<i64> {
         (self.expires_at > 0).then(|| self.expires_at - now)
@@ -239,7 +267,7 @@ impl State {
 #[derive(Debug)]
 pub enum SubmitOutcome {
     /// 复查确认今日已签到（附领取回执）。
-    Done(BalanceReading),
+    Done(Box<BalanceReading>),
     /// 复查明确仍是可领取：领取请求没有生效，可以安全重试。
     NotClaimed { detail: String },
     /// 领取请求已发出，但复查失败/状态未知：结果不明，不能重复提交。
@@ -318,6 +346,10 @@ pub struct Api {
     origin: String,
 }
 impl Api {
+    pub fn receipt_account_key(&self) -> Option<String> {
+        self.auth.receipt_account_key(self.site)
+    }
+
     /// 魔搭凭据允许用户贴整段 Cookie：构造时统一抽成裸 `m_session_id`，后续
     /// `valid` / 请求头 / 回写都只见到规整后的令牌，其余 Cookie 字段直接丢弃。
     fn normalize(site: Site, token: &str) -> String {
@@ -538,7 +570,7 @@ impl Api {
         }
         if self.site == Site::Modelscope {
             return match self.modelscope_submit(day).await {
-                Some(reading) => SubmitOutcome::Done(reading),
+                Some(reading) => SubmitOutcome::Done(Box::new(reading)),
                 None => SubmitOutcome::Uncertain {
                     detail: "领取结果待核实，今天不重复提交".into(),
                 },
@@ -583,7 +615,7 @@ impl Api {
             };
         }
         match state {
-            State::Signed => SubmitOutcome::Done(reading),
+            State::Signed => SubmitOutcome::Done(Box::new(reading)),
             State::Ready => SubmitOutcome::NotClaimed {
                 detail: format!("{claim_note}；复查仍为未签到，稍后重试"),
             },
@@ -634,12 +666,85 @@ impl Api {
             return None;
         }
         let ledger = check.json::<Value>().await.ok()?;
+        if !crate::modelscope::envelope_ok(&ledger) {
+            return None;
+        }
         let amount = crate::modelscope::daily_amount(&ledger, day)?;
         let reward = Reward::from_value(&serde_json::json!(amount), Unit::Magicube);
-        (today() == day).then_some(BalanceReading {
+        let mut reading = BalanceReading {
             reward,
             ..Default::default()
-        })
+        };
+        // 额外读数失败不改变账单已经确认的签到结论。
+        if let Some(snapshot) = self.balance_snapshot().await {
+            reading.available_magicubes = snapshot.available_magicubes;
+            reading.after_at = snapshot.after_at;
+        }
+        (today() == day).then_some(reading)
+    }
+
+    /// 只查当前授权的余额。这里不能走登录、续期或签到接口。
+    pub async fn balance_snapshot(&self) -> Option<BalanceReading> {
+        let mut reading = BalanceReading::default();
+        match self.site {
+            Site::Workbuddy | Site::WorkbuddyAi => {
+                reading.credits = Some(crate::readings::CreditsReading::at_now(
+                    self.credits_left().await?,
+                ));
+            }
+            Site::Modelscope | Site::Xingchi => {
+                let url = if self.site == Site::Modelscope {
+                    // 官方 OpenAPI 只接收 API Token。测试源始终使用本机 mock。
+                    if !self.token.starts_with("ms-") {
+                        return None;
+                    }
+                    let origin = if self.origin == crate::modelscope::ORIGIN {
+                        "https://modelscope.cn"
+                    } else {
+                        &self.origin
+                    };
+                    format!("{origin}/openapi/v1/magicubes/balance")
+                } else {
+                    format!("{}/api/v1/user/profile", self.origin)
+                };
+                let body: Value = self
+                    .client
+                    .get(url)
+                    .bearer_auth(&self.token)
+                    .timeout(std::time::Duration::from_secs(6))
+                    .send()
+                    .await
+                    .ok()?
+                    .error_for_status()
+                    .ok()?
+                    .json()
+                    .await
+                    .ok()?;
+                if self.site == Site::Modelscope {
+                    if body["success"] != true {
+                        return None;
+                    }
+                    reading.available_magicubes = Some(
+                        body["data"]["available_balance"]
+                            .as_f64()
+                            .filter(|n| *n >= 0.0)?,
+                    );
+                } else {
+                    if body["code"] != 0 {
+                        return None;
+                    }
+                    reading.remaining_quota =
+                        Some(body["data"]["balance"].as_f64().filter(|n| *n >= 0.0)?);
+                }
+                reading.after_at = Some(crate::readings::sample_time());
+            }
+            Site::Agentrouter | Site::AgentrouterClaim => {
+                self.agent_profile(&mut reading).await.ok()?;
+                reading.after?;
+            }
+            Site::Minimax => return None,
+        }
+        Some(reading)
     }
 
     /// 已签到时回读当日奖励，供展示「今日签到到账 X 魔粒」。
@@ -871,7 +976,13 @@ fn receipt(site: Site, body: &Value) -> BalanceReading {
             }
         }
         Site::Agentrouter | Site::AgentrouterClaim => return result,
-        Site::Xingchi => result.reward = Reward::from_value(&data["amount"], Unit::Quota),
+        Site::Xingchi => {
+            result.reward = Reward::from_value(&data["amount"], Unit::Quota);
+            result.remaining_quota = data["new_balance"].as_f64().filter(|n| *n >= 0.0);
+            result.after_at = result
+                .remaining_quota
+                .map(|_| crate::readings::sample_time());
+        }
         Site::Minimax | Site::Modelscope => {}
     }
     result
@@ -886,9 +997,16 @@ fn modelscope_state(body: &Value) -> State {
     if !crate::modelscope::envelope_ok(body) {
         return State::Unknown;
     }
-    match crate::modelscope::daily_amount(body, &today()) {
-        Some(_) => State::Signed,
-        None => State::Ready,
+    let rows = crate::modelscope::data_of(body).and_then(|data| data["records"].as_array());
+    // 即使金额缺失，也不能把已有签到记录当成尚未签到并再次提交。
+    let day = today();
+    if rows.is_some_and(|rows| {
+        rows.iter()
+            .any(|row| crate::modelscope::is_daily_reward(row, &day))
+    }) {
+        State::Signed
+    } else {
+        State::Ready
     }
 }
 
@@ -935,6 +1053,55 @@ fn minimax_state(body: &Value) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbuddy_receipt_key_follows_the_billing_identity() {
+        let auth = WorkbuddyAuth {
+            uid: "account-1".into(),
+            enterprise_id: "team-1".into(),
+            ..Default::default()
+        };
+        let site = Site::Workbuddy;
+        let key = auth.receipt_account_key(site).unwrap();
+        let (prefix, digest) = key.split_once(':').unwrap();
+        assert_eq!(prefix, site.id());
+        assert_eq!(digest.len(), 64);
+        let rotated = WorkbuddyAuth {
+            token: "rotated-token".into(),
+            refresh_token: "rotated-refresh".into(),
+            domain: site.login_domain().into(),
+            ..auth.clone()
+        };
+        assert_eq!(
+            rotated.receipt_account_key(site).as_deref(),
+            Some(key.as_str())
+        );
+        for changed in [
+            WorkbuddyAuth {
+                uid: "account-2".into(),
+                ..auth.clone()
+            },
+            WorkbuddyAuth {
+                enterprise_id: "team-2".into(),
+                ..auth.clone()
+            },
+            WorkbuddyAuth {
+                domain: "another.example.org".into(),
+                ..auth.clone()
+            },
+        ] {
+            assert_ne!(
+                changed.receipt_account_key(site).as_deref(),
+                Some(key.as_str())
+            );
+        }
+        assert_ne!(
+            auth.receipt_account_key(Site::WorkbuddyAi).as_deref(),
+            Some(key.as_str())
+        );
+        assert!(auth.receipt_account_key(Site::Xingchi).is_none());
+        assert!(WorkbuddyAuth::default().receipt_account_key(site).is_none());
+    }
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::{get, post};
     use axum::{Json, Router};
@@ -1002,6 +1169,24 @@ mod tests {
         assert_eq!(parse(Site::Xingchi, &claimed), State::Unknown);
         let r = receipt(Site::Xingchi, &claimed).reward.expect("应记到 300");
         assert_eq!(r.amount.as_u64(), Some(300));
+        let reading = receipt(Site::Xingchi, &claimed);
+        assert_eq!(reading.remaining_quota, Some(3292.0557516));
+        assert!(reading.after_at.is_some());
+        assert!(reading.after.is_none());
+        for (value, expected) in [
+            (json!(0), Some(0.0)),
+            (json!(null), None),
+            (json!(-1), None),
+            (json!("invalid"), None),
+        ] {
+            let body = json!({"code":0,"data":{"amount":300,"new_balance":value}});
+            let reading = receipt(Site::Xingchi, &body);
+            assert_eq!(reading.remaining_quota, expected);
+            assert_eq!(reading.after_at.is_some(), expected.is_some());
+            assert!(reading.reward.is_some());
+        }
+        let failed = json!({"code":409,"data":{"amount":300,"new_balance":123}});
+        assert_eq!(receipt(Site::Xingchi, &failed), BalanceReading::default());
 
         // 重复领取：HTTP 409 + reason，不能算成一次成功领取
         let dup = json!({"code": 409, "message": "already checked in today",
@@ -1201,6 +1386,65 @@ mod tests {
         let _ = today;
     }
 
+    #[tokio::test]
+    async fn manual_balance_reads_only_the_profile_or_wallet() {
+        let app = Router::new()
+            .route(
+                "/api/v1/user/profile",
+                get(|| async { Json(json!({"code":0,"data":{"balance":0.25}})) }),
+            )
+            .route(
+                "/api/user/self",
+                get(|| async {
+                    Json(json!({"success":true,"data":{"id":42,"quota":0,"used_quota":150000}}))
+                }),
+            )
+            .route(
+                CREDITS,
+                post(|| async { Json(json!({"code":0,"data":{"TotalCredits":42.5}})) }),
+            )
+            .route(
+                "/openapi/v1/magicubes/balance",
+                get(|| async { Json(json!({"success":true,"data":{"total_balance":12}})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let star = Api::mock(Site::Xingchi, "test", &origin)
+            .balance_snapshot()
+            .await
+            .unwrap();
+        assert_eq!(star.remaining_quota, Some(0.25));
+        assert!(star.reward.is_none());
+        let agent = Api::mock(Site::AgentrouterClaim, "42:test", &origin)
+            .balance_snapshot()
+            .await
+            .unwrap();
+        assert_eq!(agent.after.unwrap().quota, 0);
+        assert_eq!(agent.used_quota, Some(150000));
+        assert!(
+            Api::mock(Site::Agentrouter, "43:test", &origin)
+                .balance_snapshot()
+                .await
+                .is_none()
+        );
+        assert!(
+            Api::mock(Site::Modelscope, "ms-test", &origin)
+                .balance_snapshot()
+                .await
+                .is_none()
+        );
+        for site in [Site::Workbuddy, Site::WorkbuddyAi] {
+            let wb = Api::mock(site, "test", &origin)
+                .balance_snapshot()
+                .await
+                .unwrap();
+            assert_eq!(wb.credits.unwrap().remaining, 42.5);
+            assert!(wb.reward.is_none());
+        }
+        server.abort();
+    }
+
     /// 真 HTTP 守卫：魔搭用 Cookie 认证、status 只读账单、claim 打 login/info，
     /// 403 判风控（Retry）而不是登录失效，到账金额从账单回读；粘贴整段 Cookie
     /// 时只抽出 `m_session_id` 外发；账单落账延迟时重读而不是立刻判失败。
@@ -1290,6 +1534,14 @@ mod tests {
             }
         });
         let app = Router::new()
+            .route(
+                "/openapi/v1/magicubes/balance",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer ms-abc123");
+                    assert!(!headers.contains_key("cookie"));
+                    Json(json!({"success":true,"data":{"available_balance":0,"total_balance":200}}))
+                }),
+            )
             .route("/openapi/v1/magicubes/transactions", ledger)
             .route("/api/v1/users/login/info", login);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1333,6 +1585,7 @@ mod tests {
 
         // 已签到分支也要能回读到当日魔粒，否则界面只显示「已签到」没有金额
         let signed = api.signed_reward(&day).await.expect("已签到应回读到金额");
+        assert_eq!(signed.available_magicubes, Some(0.0));
         let reward = signed.reward.expect("应记到 200 魔粒");
         assert_eq!(reward.amount.as_f64(), Some(200.0));
         assert_eq!(reward.unit, Unit::Magicube);
@@ -1490,6 +1743,10 @@ mod tests {
         let signed = json!({"Success":true,"Data":{"records":[
             rec("daily_active", 200), rec("aliyun_bindlogin", 50)]}});
         assert_eq!(modelscope_state(&signed), State::Signed);
+        let mut missing = signed.clone();
+        missing["Data"]["records"][0]["total_amount"] = Value::Null;
+        assert_eq!(modelscope_state(&missing), State::Signed);
+        assert_eq!(crate::modelscope::daily_amount(&missing, &day), None);
         let ready = json!({"Success":true,"Data":{"records":[rec("interaction_like", 2)]}});
         assert_eq!(modelscope_state(&ready), State::Ready);
         // 信封失败：Unknown（不提交）。账单信封正常但无 records：今日无签到记录 → Ready。

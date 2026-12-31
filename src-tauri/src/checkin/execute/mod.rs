@@ -114,6 +114,7 @@ pub fn run_at(
         outcome: done.outcome,
         elapsed_ms: started.elapsed().as_millis() as u64,
         balance: done.obs.balance,
+        receipt_account_key: None,
         retry_after: done.obs.retry_after,
     }
 }
@@ -131,6 +132,7 @@ fn blank_result(site: &str, day: &str, started: Instant, outcome: CheckinOutcome
         outcome,
         elapsed_ms: started.elapsed().as_millis() as u64,
         balance: BalanceReading::default(),
+        receipt_account_key: None,
         retry_after: None,
     }
 }

@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { SearchX } from "lucide-react";
-import type { RunRecord } from "../../api";
+import type { BalanceReading, RunRecord } from "../../api";
 import { type AccountUsageItem, summarizeUsage } from "../../accountUsage";
-import { balanceText, creditText, dollarText } from "../../执行明细";
+import { balanceText, creditText, dollarText, nativeBalance } from "../../执行明细";
 import SiteLogo from "../../brand/SiteLogo";
 import { siteBrand } from "../../brand/sites";
 
@@ -14,21 +14,26 @@ export function localDay() {
 const usdTemplates = ["agentrouter.daily-login", "agentrouter-audit-checkin", "agentrouter-claim-checkin"];
 const numeric = (value: number) => value.toLocaleString("zh-CN", { maximumFractionDigits: 4 });
 
-export function accountBalance(records: RunRecord[]) {
-  const reading = records.find(record => {
-    const after = record.checkin?.balance?.after;
-    return after && Number.isSafeInteger(after.quota) && after.quota >= 0 && after.per_unit > 0;
-  });
-  const balance = reading?.checkin?.balance?.after;
-  const usd = reading?.checkin && usdTemplates.includes(reading.checkin.template_id);
-  const creditsReading = records.find(record => {
-    const credits = record.checkin?.balance?.credits;
-    return credits && Number.isFinite(credits.remaining) && credits.remaining >= 0;
-  });
-  const credits = creditsReading?.checkin?.balance?.credits;
-  const amount = !balance ? null : usd ? dollarText(balance.quota / balance.per_unit) : numeric(balance.quota) + " 额度";
-  const readAt = credits ? credits.at || creditsReading?.time : reading?.checkin?.balance?.after_at || reading?.time;
-  return { amount, credits, readAt };
+export function accountBalance(records: RunRecord[], snapshot?: BalanceReading) {
+  // 以读数的采样时间为准。云端补拉顺序与实际执行顺序可能不同。
+  function parse(b: BalanceReading | undefined, usd: boolean, time?: string) {
+    const credits = b?.credits && Number.isFinite(b.credits.remaining) && b.credits.remaining >= 0 ? b.credits : null;
+    const after = b?.after;
+    const unit = after && Number.isSafeInteger(after.per_unit) && after.per_unit > 0 ? after.per_unit : null;
+    const amount = nativeBalance(b) ?? (after && unit && Number.isSafeInteger(after.quota) && after.quota >= 0
+      ? usd ? dollarText(after.quota / unit) : numeric(after.quota) + " 额度" : null);
+    const used = usd && unit && b?.used_quota != null && Number.isSafeInteger(b.used_quota) && b.used_quota >= 0
+      ? dollarText(b.used_quota / unit) : null;
+    const readAt = credits?.at || b?.after_at || time;
+    return { amount, credits, used, readAt, magicubes: b?.available_magicubes != null };
+  }
+  let latest = parse(snapshot, true);
+  for (const record of records) {
+    if (!record.checkin) continue;
+    const row = parse(record.checkin.balance, usdTemplates.includes(record.checkin.template_id), record.time);
+    if ((row.amount || row.credits) && (row.readAt ?? "") > (latest.readAt ?? "")) latest = row;
+  }
+  return latest;
 }
 
 interface Props {
@@ -43,7 +48,7 @@ const PAGE = 5;
 
 /**
  * 账号用量与资产：全部账号汇总和单账号筛选共用 accountResults 的账号归属；
- * 缺失的余额/积分显示「未知」，不当作 0，也不跨平台相加积分。
+ * 缺失的余额和积分收起，也不跨平台相加积分。
  */
 export default function AccountAssets({ accounts, query = "", accountKey = "", onViewLog }: Props) {
   const [expanded, setExpanded] = useState(false);
@@ -68,20 +73,20 @@ export default function AccountAssets({ accounts, query = "", accountKey = "", o
       <span>今日执行合计 <b>{summary.todayRuns}</b> 次</span>
       <span>累计执行合计 <b>{summary.totalRuns}</b> 次</span>
       {summary.rewards.map(reward => <span key={reward.site + "·" + reward.unit}>
-        {reward.site} 今日{reward.unit} <b>+{reward.today.toLocaleString("zh-CN")}</b>
-        <em> · 7 天 +{reward.week.toLocaleString("zh-CN")}</em>
+        {reward.site} {reward.today !== null && <>今日{reward.unit} <b>{numeric(reward.today)}</b> · </>}
+        <em>近 7 天 {numeric(reward.week)} {reward.unit}</em>
       </span>)}
     </div>}
     {matching.length > 0 && <div className="asset-list">
       {visible.map(group => {
-        const { amount, credits, readAt } = accountBalance(group.records);
+        const { amount, credits, readAt, used, magicubes } = accountBalance(group.records);
         const rewardSummary = [...group.rewards].map(([unit, value]) => ({ unit, ...value }));
         // 余额和积分已经在上面的指标里展示，详情行里不再重复一遍。
         // 刷步类记录没有 checkin 回执：相关字段留空，只展示次数、结果与授权状态。
         const latestCheckin = group.latest.checkin;
         const detail = latestCheckin
-          ? balanceText(credits && latestCheckin.balance
-            ? { ...latestCheckin, balance: { ...latestCheckin.balance, credits: null } }
+          ? balanceText((credits || amount) && latestCheckin.balance
+            ? { ...latestCheckin, balance: { ...latestCheckin.balance, credits: null, remaining_quota: null, available_magicubes: null } }
             : latestCheckin)
           : "";
         return <article className="account-asset" key={group.key}>
@@ -101,17 +106,18 @@ export default function AccountAssets({ accounts, query = "", accountKey = "", o
               <span>{group.totalRuns} 次</span>
             </span>
             {amount && <span className="asset-metric">
-              <small>余额</small>
+              <small>{magicubes ? "可用魔粒" : "余额"}</small>
               <b>{amount}</b>
             </span>}
+            {used && <span className="asset-metric"><small>累计使用</small><b>{used}</b></span>}
             {credits && <span className="asset-metric">
               <small>剩余积分</small>
               <b>{creditText(credits.remaining)}<i> 积分</i></b>
             </span>}
             {rewardSummary.map(reward => <span className="asset-metric" key={reward.unit}>
-              <small>今日{reward.unit}</small>
-              <b>+{reward.today.toLocaleString("zh-CN")}</b>
-              <em>7 天 +{reward.week.toLocaleString("zh-CN")}</em>
+              <small>{reward.today !== null ? "今日" : "近 7 天"}{reward.unit}</small>
+              <b>{(reward.today ?? reward.week) > 0 && "+"}{numeric(reward.today ?? reward.week)}</b>
+              {reward.today !== null && <em>近 7 天 {numeric(reward.week)} {reward.unit}</em>}
             </span>)}
             {readAt && <span className="asset-metric asset-metric-muted"><small>读取时间</small><span>{readAt}</span></span>}
           </div>
@@ -121,7 +127,7 @@ export default function AccountAssets({ accounts, query = "", accountKey = "", o
               : "暂无"}
           </p>
           {detail && <p className="asset-note">{detail}</p>}
-          {group.historical && <p className="asset-note">旧记录缺少账号信息和授权标识，已单独保留。</p>}
+          {group.historical && <p className="asset-note">这些回执缺少可核对的账号标识，已单独保留。</p>}
         </article>;
       })}
     </div>}

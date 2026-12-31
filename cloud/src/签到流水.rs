@@ -194,6 +194,20 @@ impl Api {
             .map(|(paid, _)| paid.is_some())
     }
 
+    pub(super) async fn agent_profile(&self, balance: &mut BalanceReading) -> Result<Value, State> {
+        let (uid, _) = parts(&self.token).ok_or(State::Auth)?;
+        let profile = self.read_agent("/api/user/self").await?;
+        if profile["success"] != true || !same(&profile["data"]["id"], uid) {
+            return Err(State::Auth);
+        }
+        balance.record_after(profile["data"]["quota"].as_u64().map(|quota| Balance {
+            quota,
+            per_unit: 500_000,
+        }));
+        balance.used_quota = profile["data"]["used_quota"].as_u64();
+        Ok(profile)
+    }
+
     // 登录名仅从已核验的本人资料取得，避免用甲的令牌查询、用乙的账号登录。
     pub async fn inspect_agent(
         &self,
@@ -204,10 +218,7 @@ impl Api {
             return Err(State::Unknown);
         }
         let (uid, _) = parts(&self.token).ok_or(State::Auth)?;
-        let profile = self.read_agent("/api/user/self").await?;
-        if profile["success"] != true || !same(&profile["data"]["id"], uid) {
-            return Err(State::Auth);
-        }
+        let profile = self.agent_profile(balance).await?;
         let login = ["email", "username"]
             .into_iter()
             .filter_map(|key| profile["data"][key].as_str())
@@ -216,10 +227,6 @@ impl Api {
         if self.site == Site::AgentrouterClaim && login.is_empty() {
             return Err(State::Auth);
         }
-        balance.record_after(profile["data"]["quota"].as_u64().map(|quota| Balance {
-            quota,
-            per_unit: 500_000,
-        }));
         let logs = self.read_agent(PATH).await?;
         if today() != day {
             return Err(State::Unknown);

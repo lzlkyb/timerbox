@@ -456,6 +456,21 @@ async fn run_agent(
     })
 }
 
+fn daily_readings(
+    api: &crate::daily::Api,
+    reading: Option<crate::readings::BalanceReading>,
+) -> Option<Value> {
+    let mut result = serde_json::Map::new();
+    if let Some(reading) = reading {
+        result.insert("balance".into(), serde_json::json!(reading));
+    }
+    // 已签到但读不到积分时，账号页仍需要把结论归到实际使用的授权。
+    if let Some(key) = api.receipt_account_key() {
+        result.insert("receipt_account_key".into(), Value::String(key));
+    }
+    (!result.is_empty()).then_some(Value::Object(result))
+}
+
 pub(super) async fn run_daily(
     pool: &SqlitePool,
     tenant: TenantId,
@@ -527,11 +542,10 @@ pub(super) async fn run_daily(
             // 已签也顺手读一次积分余额：界面「我的账号资产」靠它显示剩余积分，
             // 不能只在刚签完那一次才有数字。
             api.capture_credits(&mut reading).await;
-            let balance = if reading.reward.is_some() || reading.credits.is_some() {
-                Some(serde_json::json!({"balance": reading}))
-            } else {
-                None
-            };
+            let balance = daily_readings(
+                api,
+                (reading.reward.is_some() || reading.credits.is_some()).then_some(reading),
+            );
             return Ok(Verdict::Already { detail, balance });
         }
         State::Ready => {}
@@ -546,7 +560,7 @@ pub(super) async fn run_daily(
                     api.capture_credits(&mut reading).await;
                     Ok(Verdict::Done {
                         detail: State::Signed.detail().into(),
-                        balance: Some(serde_json::json!({"balance":reading})),
+                        balance: daily_readings(api, Some(*reading)),
                     })
                 }
                 // 领取明确没生效：撤销登记，让下次触发（10 分钟后）可以重试。
@@ -570,11 +584,7 @@ pub(super) async fn run_daily(
         Slot::Done => {
             let mut reading = crate::readings::BalanceReading::default();
             api.capture_credits(&mut reading).await;
-            let balance = if reading.credits.is_some() {
-                Some(serde_json::json!({"balance": reading}))
-            } else {
-                None
-            };
+            let balance = daily_readings(api, reading.credits.is_some().then_some(reading));
             Ok(Verdict::Already {
                 balance,
                 detail: "今天已经签过".into(),

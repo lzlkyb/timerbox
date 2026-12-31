@@ -66,10 +66,11 @@ interface TaskBase {
 export type ZeppStepTask = TaskBase & Extract<TaskSpec, { kind: "zepp-step" }>;
 /** 站点签到任务：引用一个站点模板与一条站点授权 */
 export type SiteCheckinTask = TaskBase & Extract<TaskSpec, { kind: "site-checkin" }>;
+export type DailyCheckinTask = TaskBase & Extract<TaskSpec, { kind: "daily-checkin" }> & { binding_id?: string };
 /** 人工提醒签到。confirmed_day 是用户自我确认日期，不是站点回执。 */
 export type ManualCheckinTask = TaskBase & Extract<TaskSpec, { kind: "manual-checkin" }>;
 
-export type TaskConfig = ZeppStepTask | SiteCheckinTask | ManualCheckinTask | (TaskBase & { kind: "daily-checkin"; site: DailySite; binding_id?: string });
+export type TaskConfig = ZeppStepTask | SiteCheckinTask | ManualCheckinTask | DailyCheckinTask;
 
 /**
  * 任务上可以直接改的字段。
@@ -276,6 +277,9 @@ export interface BalanceReading {
   after?: Balance | null;
   before_at?: string | null;
   after_at?: string | null;
+  remaining_quota?: number | null;
+  available_magicubes?: number | null;
+  used_quota?: number | null;
   today_usd?: number | null;
   month_usd?: number | null;
   ledger_usd?: number | null;
@@ -284,7 +288,7 @@ export interface BalanceReading {
   credits?: CreditsReading | null;
 }
 
-/** 一次签到执行的完整结果。不含凭据：账号只有脱敏标签。 */
+/** 一次签到执行的完整结果。不含凭据。 */
 export interface CheckinResult {
   site: string;
   template_id: string;
@@ -293,6 +297,8 @@ export interface CheckinResult {
   login_method: string;
   /** 脱敏账号 */
   account: string;
+  /** WorkBuddy 回执的账号归属摘要。 */
+  receipt_account_key?: string;
   /** 业务日（任务计划日） */
   business_day: string;
   outcome: CheckinOutcome;
@@ -301,6 +307,11 @@ export interface CheckinResult {
   balance?: BalanceReading;
   /** 站点限流时要求的最短重试间隔（秒） */
   retry_after?: number;
+}
+
+export interface WorkbuddyLoginState {
+  days_left: number | null;
+  receipt_account_key: string | null;
 }
 
 /** 站点签到模板。只列界面用得到的字段。 */

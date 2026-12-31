@@ -14,6 +14,7 @@ fn result(outcome: CheckinOutcome) -> CheckinResult {
         outcome,
         elapsed_ms: 1234,
         balance: Default::default(),
+        receipt_account_key: None,
         retry_after: None,
     }
 }
@@ -490,6 +491,85 @@ fn only_tasks_still_delegated_to_the_cloud_are_recorded() {
     let broken =
         serde_json::json!({ "id": "r", "task_local_id": "zepp-step", "outcome": "failed" });
     assert!(make_cloud_record(&cfg, &broken).is_none());
+}
+
+#[test]
+fn cloud_balance_preserves_fractional_quota_and_signed_magicubes() {
+    use crate::daily::Site;
+    use serde_json::json;
+    let mut cfg = cloud_cfg();
+    for site in [Site::Xingchi, Site::Modelscope] {
+        cfg.tasks.push(TaskConfig {
+            id: site.id().into(),
+            name: site.label().into(),
+            enabled: true,
+            cloud: true,
+            schedule: crate::config::Schedule::default_checkin(),
+            spec: TaskSpec::DailyCheckin { site },
+        });
+    }
+    let mut run = cloud_run("star", "xingchi", "checked-in", 1_765_491_605);
+    run["readings"] = json!({"balance":{"remaining_quota":3292.0557516}});
+    let b = make_cloud_record(&cfg, &run)
+        .unwrap()
+        .checkin
+        .unwrap()
+        .balance;
+    assert_eq!(b.remaining_quota, Some(3292.0557516));
+    let mut run = cloud_run("ms", "modelscope", "already-checked-in", 1_765_491_605);
+    run["readings"] =
+        json!({"balance":{"available_magicubes":0,"reward":{"amount":200,"unit":"魔粒"}}});
+    let b = make_cloud_record(&cfg, &run)
+        .unwrap()
+        .checkin
+        .unwrap()
+        .balance;
+    assert_eq!(b.available_magicubes, Some(0.0));
+    assert_eq!(b.reward.unwrap().amount.as_u64(), Some(200));
+}
+
+#[test]
+fn workbuddy_receipts_keep_the_execution_identity_across_handoffs() {
+    use crate::daily::Site;
+    use serde_json::json;
+
+    for site in [Site::Workbuddy, Site::WorkbuddyAi] {
+        let mut cfg = cloud_cfg();
+        let task_id = "work";
+        cfg.tasks.push(TaskConfig {
+            id: task_id.into(),
+            name: "同名账号".into(),
+            enabled: true,
+            cloud: true,
+            schedule: crate::config::Schedule::default_checkin(),
+            spec: TaskSpec::DailyCheckin { site },
+        });
+        cfg.daily_bindings
+            .insert(task_id.into(), "new-binding".into());
+        let mut run = cloud_run("wb", task_id, "already-checked-in", 1_765_491_605);
+        let legacy = make_cloud_record(&cfg, &run).unwrap();
+        assert!(legacy.binding_id.is_none());
+        assert!(legacy.checkin.unwrap().receipt_account_key.is_none());
+
+        cfg.tasks.last_mut().unwrap().cloud = false;
+        assert!(make_cloud_record(&cfg, &run).is_none());
+        for invalid in [
+            format!("xingchi:{}", "a".repeat(64)),
+            format!("{}:{}", site.id(), "A".repeat(64)),
+            format!("{}:abc", site.id()),
+        ] {
+            run["readings"] = json!({"receipt_account_key": invalid});
+            assert!(make_cloud_record(&cfg, &run).is_none());
+        }
+
+        let key = format!("{}:{}", site.id(), "a".repeat(64));
+        run["readings"] = json!({"receipt_account_key": key, "balance": {"credits": {"remaining": 0, "at": "2026-12-17 09:00:00"}}});
+        let received = make_cloud_record(&cfg, &run).unwrap();
+        assert!(received.binding_id.is_none());
+        let result = received.checkin.unwrap();
+        assert_eq!(result.receipt_account_key.as_deref(), Some(key.as_str()));
+        assert_eq!(result.balance.credits.unwrap().remaining, 0.0);
+    }
 }
 
 /// 整批一次落盘：给出的是旧的在前，写进去后新的在最上面。

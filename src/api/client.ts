@@ -131,8 +131,10 @@ export const api = {
     plan?: TaskCreatePlan;
   }) => invoke<string>("commit_workbuddy_login", args),
   /** 这个账号的登录还能用几天；`null` 表示旧版手工令牌，没有有效期信息 */
+  refreshDailyBalance: (taskId: string, bindingId: string | null, receiptAccountKey: string | null) =>
+    invoke<import("./types").BalanceReading>("refresh_daily_balance", { taskId, bindingId, receiptAccountKey }),
   workbuddyLoginState: (taskId: string) =>
-    invoke<number | null>("workbuddy_login_state", { taskId }),
+    invoke<import("./types").WorkbuddyLoginState | null>("workbuddy_login_state", { taskId }),
   addManualCheckin: (site: string, plan?: TaskCreatePlan) => invoke<string>("add_manual_checkin", { site, plan }),
   openWorkbuddy: () => invoke<void>("open_workbuddy"),
   confirmManualCheckin: (taskId: string, day: string) =>

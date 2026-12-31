@@ -487,7 +487,7 @@ export async function answer(name: string, args: Record<string, unknown>): Promi
       return id;
     }
     case "workbuddy_login_state":
-      return 7;
+      return { days_left: 7, receipt_account_key: null };
     case "get_log_path":
       return "/tmp/timerbox.log";
     case "add_manual_checkin":

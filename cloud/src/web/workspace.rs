@@ -105,6 +105,7 @@ fn balance(raw: Option<&str>) -> Option<Value> {
     if let Ok(b) = serde_json::from_value::<crate::readings::BalanceReading>(v["balance"].clone()) {
         return Some(
             json!({"before":b.before,"after":b.after,"reward":b.reward,"delayed":b.delayed,
+            "remaining_quota":b.remaining_quota,"available_magicubes":b.available_magicubes,"used_quota":b.used_quota,
             "credits":b.credits.map(|c| json!({"remaining":c.remaining})),
             "today_usd":b.today_usd,"month_usd":b.month_usd,"ledger_usd":b.ledger_usd}),
         );

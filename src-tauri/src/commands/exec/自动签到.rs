@@ -141,6 +141,83 @@ fn api(site: Site, token: &str) -> Result<Api, String> {
     Ok(api)
 }
 
+// 云端可能持有轮换后的凭据。手动刷新只使用现有授权，绝不抢先续期或重新登录。
+fn snapshot_api(site: Site, saved: &str) -> Result<Api, String> {
+    let value = serde_json::from_str::<Value>(saved)
+        .ok()
+        .filter(Value::is_object);
+    let unavailable = "当前授权无法只读查询，等待下次执行更新";
+    if site.is_workbuddy() {
+        let auth = daily::WorkbuddyAuth::from_payload(value.as_ref().ok_or(unavailable)?);
+        if auth.receipt_account_key(site).is_none() || !daily::valid(&auth.token) {
+            return Err(unavailable.into());
+        }
+        let token = auth.token.clone();
+        return Ok(Api::with_auth(site, client()?, &token, auth));
+    }
+    let raw = saved.lines().next().unwrap_or_default();
+    let token = match (site, value.as_ref()) {
+        (Site::Minimax, _) => return Err(unavailable.into()),
+        (Site::Agentrouter | Site::AgentrouterClaim, Some(v)) => {
+            let auth = crate::newapi_login::LoginAuth::from_payload(v);
+            if auth.user_id > 0 && !auth.bearer().is_empty() {
+                format!("{}:{}", auth.user_id, auth.bearer())
+            } else {
+                auth.token
+            }
+        }
+        (_, Some(v)) => v["token"].as_str().ok_or(unavailable)?.into(),
+        (_, None) => raw.to_string(),
+    };
+    if !daily::valid(&token) || (site.is_agent() && daily::agent::parts(&token).is_none()) {
+        return Err(unavailable.into());
+    }
+    api(site, &token)
+}
+
+#[tauri::command]
+pub async fn refresh_daily_balance(
+    app: AppHandle,
+    task_id: String,
+    binding_id: Option<String>,
+    receipt_account_key: Option<String>,
+) -> Result<crate::readings::BalanceReading, String> {
+    let state = app.state::<AppState>();
+    let current = || {
+        let cfg = state.config.lock().unwrap_or_else(|e| e.into_inner());
+        if cfg.daily_bindings.get(&task_id) != binding_id.as_ref() {
+            return None;
+        }
+        cfg.tasks.iter().find_map(|task| match task.spec {
+            TaskSpec::DailyCheckin { site } if task.id == task_id => Some(site),
+            _ => None,
+        })
+    };
+    let changed = "授权已变更，请重试";
+    let site = current().ok_or(changed)?;
+    let dir = state.data_dir.clone();
+    let id = task_id.clone();
+    let api = tauri::async_runtime::spawn_blocking(move || {
+        let saved = load_token(&dir, &id).map_err(|_| "本机没有可用授权")?;
+        snapshot_api(site, &saved)
+    })
+    .await
+    .map_err(|_| "读取授权失败")??;
+    if (binding_id.is_none() && !site.is_workbuddy())
+        || api.receipt_account_key() != receipt_account_key
+    {
+        return Err(changed.into());
+    }
+    let reading = api
+        .balance_snapshot()
+        .await
+        .ok_or("暂未读到余额，请稍后重试")?;
+    if current() != Some(site) {
+        return Err(changed.into());
+    }
+    Ok(reading)
+}
+
 /// WorkBuddy 的凭据可能有两种形状：登录流程写入的整段 JSON，或手工填的裸令牌。
 /// 前者要连 uid / domain 一起给，否则计费接口会 401。
 ///
@@ -774,6 +851,7 @@ pub(crate) fn daily_result(
         outcome,
         elapsed_ms,
         balance: Default::default(),
+        receipt_account_key: None,
         retry_after: None,
     }
 }
@@ -782,6 +860,7 @@ pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str
     let start = Instant::now();
     let day = daily::today();
     let mut balance = crate::readings::BalanceReading::default();
+    let mut receipt_account_key = None;
     let outcome = match load_token(&state.data_dir, &task.id) {
         Err(reason) => CheckinOutcome::NeedsAuth { reason },
         Ok(saved) => tauri::async_runtime::block_on(async {
@@ -789,6 +868,7 @@ pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str
                 Ok(v) => v,
                 Err(detail) => return CheckinOutcome::Retryable { detail },
             };
+            receipt_account_key = api.receipt_account_key();
             execute_daily(
                 &api,
                 &password,
@@ -801,7 +881,17 @@ pub(super) fn run(site: Site, state: &AppState, task: &TaskConfig, trigger: &str
         }),
     };
     record_daily_outcome(&state.data_dir, site, &task.id, trigger, &day, &outcome);
-    run_result(site, task, trigger, start, day, outcome, balance)
+    let mut result = daily_result(
+        site,
+        &task.name,
+        day,
+        outcome,
+        start.elapsed().as_millis() as u64,
+        "daily-v1",
+    );
+    result.balance = balance;
+    result.receipt_account_key = receipt_account_key;
+    to_outcome(task, trigger, result, None)
 }
 
 /// 按凭据构造本次执行（或回查）用的 [`Api`]，并返回账号密码型站点本次要用的密码。
@@ -923,9 +1013,9 @@ pub(crate) fn recheck_daily(
             Ok(v) => v,
             Err(detail) => return Err(detail),
         };
-        Ok::<_, String>(api.status().await)
+        Ok::<_, String>((api.status().await, api.receipt_account_key()))
     });
-    let status_label = match status_label {
+    let (status_label, receipt_account_key) = match status_label {
         Err(detail) => {
             // 凭据过期/刷新失败这类：让人重新授权
             let auth =
@@ -933,7 +1023,7 @@ pub(crate) fn recheck_daily(
             let code = if auth { "needs-auth" } else { "unavailable" };
             return Ok(CheckinRecheck::new(code, format!("回查失败：{detail}")));
         }
-        Ok(status) => status,
+        Ok(result) => result,
     };
     match status_label {
         State::Signed => {
@@ -960,7 +1050,7 @@ pub(crate) fn recheck_daily(
             }
             let mut result =
                 daily_result(site, &task.name, day.to_string(), outcome, 0, "daily-v1");
-            result.balance = Default::default();
+            result.receipt_account_key = receipt_account_key;
             if let Err(e) = crate::run_log::append(
                 &state.data_dir,
                 crate::run_log::make_checkin_record(&task.id, &task.name, "重新核对", &result),
@@ -985,28 +1075,6 @@ pub(crate) fn recheck_daily(
             format!("回查失败：{}，请稍后再试", status_label.detail()),
         )),
     }
-}
-
-/// 把一次执行的结果收尾成 [`RunOutcome`]。抽出来是因为本机执行有多个提前返回的出口。
-fn run_result(
-    site: Site,
-    task: &TaskConfig,
-    trigger: &str,
-    start: Instant,
-    day: String,
-    outcome: CheckinOutcome,
-    balance: crate::readings::BalanceReading,
-) -> RunOutcome {
-    let mut result = daily_result(
-        site,
-        &task.name,
-        day,
-        outcome,
-        start.elapsed().as_millis() as u64,
-        "daily-v1",
-    );
-    result.balance = balance;
-    to_outcome(task, trigger, result, None)
 }
 
 /// 账号密码型站点在执行前取本次要用的 `(令牌, 密码)`。
@@ -1148,7 +1216,7 @@ async fn execute_daily(
     match api.submit_once(day).await {
         daily::SubmitOutcome::Done(mut reading) => {
             api.capture_credits(&mut reading).await;
-            *balance = reading;
+            *balance = *reading;
             CheckinOutcome::CheckedIn {
                 receipt: State::Signed.detail().into(),
             }
@@ -1447,8 +1515,8 @@ mod tests {
         let seen = paths.clone();
         let server = std::thread::spawn(move || {
             let day = daily::today();
-            // status 读一次账单，已签到分支再回读一次；都不该打 login/info。
-            for _ in 0..2 {
+            // 两次账单和一次余额，都不应触发 login/info。
+            for i in 0..3 {
                 let (mut stream, _) = socket.accept().unwrap();
                 let mut buf = [0; 4096];
                 let n = stream.read(&mut buf).unwrap();
@@ -1456,13 +1524,20 @@ mod tests {
                 seen.lock()
                     .unwrap()
                     .push(req.lines().next().unwrap_or("").to_string());
-                assert!(req.starts_with("GET /openapi/v1/magicubes/transactions?"));
-                assert!(req.to_lowercase().contains("cookie: m_session_id=ms-test"));
-                let body = json!({"Success":true,"Data":{"records":[
-                    {"type":"EARN","gmt_created":format!("{day} 08:00:00"),
-                     "rule_key":"daily_active","total_amount":200}
-                ]}})
-                .to_string();
+                let body = if i == 2 {
+                    assert!(req.starts_with("GET /openapi/v1/magicubes/balance "));
+                    assert!(req.to_lowercase().contains("authorization: bearer ms-test"));
+                    json!({"success":true,"data":{"available_balance":18.5,"total_balance":200}})
+                        .to_string()
+                } else {
+                    assert!(req.starts_with("GET /openapi/v1/magicubes/transactions?"));
+                    assert!(req.to_lowercase().contains("cookie: m_session_id=ms-test"));
+                    json!({"Success":true,"Data":{"records":[
+                        {"type":"EARN","gmt_created":format!("{day} 08:00:00"),
+                         "rule_key":"daily_active","total_amount":200}
+                    ]}})
+                    .to_string()
+                };
                 write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1488,7 +1563,8 @@ mod tests {
         assert_eq!(reward.amount.as_f64(), Some(200.0));
         assert_eq!(serde_json::to_value(&reward.unit).unwrap(), json!("魔粒"));
         server.join().unwrap();
-        assert_eq!(paths.lock().unwrap().len(), 2);
+        assert_eq!(balance.available_magicubes, Some(18.5));
+        assert_eq!(paths.lock().unwrap().len(), 3);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

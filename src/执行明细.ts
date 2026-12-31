@@ -45,6 +45,13 @@ export function stepText(row: AccountResult, full = false) {
   ]);
 }
 
+export function nativeBalance(b?: CheckinResult["balance"]) {
+  const valid = (n?: number | null): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  if (valid(b?.remaining_quota)) return creditText(b.remaining_quota) + " 额度";
+  if (valid(b?.available_magicubes)) return creditText(b.available_magicubes) + " 魔粒";
+  return null;
+}
+
 export function balanceText(result: CheckinResult, full = false) {
   const b = result.balance;
   const before = b?.before?.quota;
@@ -57,6 +64,7 @@ export function balanceText(result: CheckinResult, full = false) {
     return join([
       (result.outcome.code === "checked-in" || result.outcome.code === "already-checked-in") && typeof amount === "number" && Number.isFinite(amount) && amount > 0 && "今日签到到账 " + dollarText(amount),
       total("本月签到 ", b.month_usd),
+      full && count(b.used_quota) && typeof unit === "number" && unit > 0 && "累计使用 " + dollarText(b.used_quota / unit),
       total("可查流水累计 ", b.ledger_usd),
       full && count(before) && b.before && b.before.per_unit > 0 && "执行前余额 " + dollarText(before / b.before.per_unit) + stamp(b.before_at),
       full && count(before) && count(after) && typeof unit === "number" && unit > 0 && unit === b.before?.per_unit && (after >= before ? "余额净增 " : "余额净减 ") + dollarText(Math.abs(after - before) / unit),
@@ -69,6 +77,7 @@ export function balanceText(result: CheckinResult, full = false) {
   const reward = signed && !b?.delayed ? b?.reward : null;
   const hasReward = reward && Number.isFinite(reward.amount) && reward.amount >= 0 && reward.amount <= Number.MAX_SAFE_INTEGER;
   const comparable = count(before) && count(after) && b?.before?.per_unit === b?.after?.per_unit;
+  const remaining = nativeBalance(b);
   const credits = b?.credits;
   const hasCredits = credits && typeof credits.remaining === "number" && Number.isFinite(credits.remaining) && credits.remaining >= 0;
   return join([
@@ -78,7 +87,8 @@ export function balanceText(result: CheckinResult, full = false) {
     comparable && (full || !hasReward) && change("余额", before, after, "额度"),
     count(after) && "剩余 " + fmt(after) + " 额度" + (full ? stamp(b?.after_at) : ""),
     hasCredits && "剩余 " + creditText(credits!.remaining) + " 积分" + (full ? stamp(credits!.at) : ""),
-    full && claimed && !count(after) && !hasCredits && "执行后余额未获取",
+    remaining && (b?.available_magicubes != null ? "可用 " : "剩余 ") + remaining + (full ? stamp(b?.after_at) : ""),
+    full && claimed && !count(after) && !hasCredits && !remaining && "执行后余额未获取",
   ]);
 }
 

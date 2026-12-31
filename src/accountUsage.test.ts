@@ -10,6 +10,7 @@ function run(id: string, account: string, site: string, template: string, day: s
     checkin: {
       site, template_id: template, template_version: 1, adapter_version: "1", login_method: "api",
       account, business_day: day, elapsed_ms: 1,
+      receipt_account_key: template === "workbuddy-checkin" ? "workbuddy:" + (account === "账号甲" ? "a" : "b").repeat(64) : undefined,
       outcome: { code: "checked-in", receipt: "ok" },
     },
     ...extra,

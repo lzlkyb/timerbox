@@ -153,6 +153,7 @@ async fn workbuddy_401_triggers_refresh_then_succeeds() {
             done.store(true, Ordering::SeqCst);
             Json(json!({"code": 0, "data": {
                 "accessToken": "new-access", "refreshToken": "new-refresh",
+                "uid": "uid-2", "enterpriseId": "team-2",
                 "domain": "www.codebuddy.cn", "expiresIn": 3600, "refreshExpiresIn": 86400
             }}))
         }
@@ -164,10 +165,14 @@ async fn workbuddy_401_triggers_refresh_then_succeeds() {
     let e = env("wb@example.org", 9, site, auth.clone(), app).await;
 
     let verdict = run_workbuddy(&ctx(&e, site, &auth)).await.unwrap();
-    assert!(
-        matches!(verdict, Verdict::Already { .. } | Verdict::Done { .. }),
-        "{verdict:?}"
-    );
+    let Verdict::Already {
+        balance: Some(readings),
+        ..
+    } = verdict
+    else {
+        panic!("已签到但读不到余额也应保留账号归属：{verdict:?}");
+    };
+    assert!(readings.get("balance").is_none());
     assert_eq!(
         calls.lock().unwrap().as_slice(),
         ["Bearer old-access", "Bearer new-access"],
@@ -189,6 +194,20 @@ async fn workbuddy_401_triggers_refresh_then_succeeds() {
     .unwrap();
     assert_eq!(opened.payload["token"], "new-access");
     assert_eq!(opened.payload["refresh_token"], "new-refresh");
+    assert_eq!(opened.payload["uid"], "uid-2");
+    assert_eq!(opened.payload["enterprise_id"], "team-2");
+    assert_eq!(
+        readings["receipt_account_key"].as_str(),
+        crate::daily::WorkbuddyAuth::from_payload(&opened.payload)
+            .receipt_account_key(site)
+            .as_deref()
+    );
+    assert_ne!(
+        readings["receipt_account_key"].as_str(),
+        crate::daily::WorkbuddyAuth::from_payload(&auth)
+            .receipt_account_key(site)
+            .as_deref()
+    );
 }
 
 /// 星驰同理：access_token 过期（expires_at 未记）撞 401 → 续期 → 重试成功，

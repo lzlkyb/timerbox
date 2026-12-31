@@ -448,6 +448,7 @@ pub fn run() {
             commands::poll_workbuddy_login,
             commands::commit_workbuddy_login,
             commands::workbuddy_login_state,
+            commands::refresh_daily_balance,
             commands::start_xingchi_login,
             commands::poll_xingchi_login,
             commands::commit_xingchi_login,

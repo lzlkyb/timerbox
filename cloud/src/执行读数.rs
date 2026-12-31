@@ -80,6 +80,14 @@ pub struct BalanceReading {
     pub before_at: Option<String>,
     pub after: Option<Balance>,
     pub after_at: Option<String>,
+    /// 星驰原生小数额度不能套用 New API 的整数美元换算。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_quota: Option<f64>,
+    /// 魔搭可用魔粒，不含预扣额度。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_magicubes: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_quota: Option<u64>,
     pub reward: Option<Reward>,
     pub delayed: bool,
     /// 当日流水金额可重复查询，不能计为本次新增。

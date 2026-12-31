@@ -110,6 +110,7 @@ pub(super) fn legacy_run_log_entry_is_listed_and_can_be_acknowledged() {
         },
         elapsed_ms: 10,
         balance: Default::default(),
+        receipt_account_key: None,
         retry_after: None,
     };
     let record = run_log::make_checkin_record("site-checkin", "AgentRouter 签到", "定时", &result);
@@ -147,6 +148,7 @@ pub(super) fn legacy_run_log_entry_expires() {
         },
         elapsed_ms: 10,
         balance: Default::default(),
+        receipt_account_key: None,
         retry_after: None,
     };
     run_log::append(
@@ -183,6 +185,7 @@ pub(super) fn settled_ledger_hides_older_pending_run_log_record() {
         },
         elapsed_ms: 10,
         balance: Default::default(),
+        receipt_account_key: None,
         retry_after: None,
     };
     run_log::append(
@@ -238,6 +241,7 @@ pub(super) fn newer_success_record_hides_older_pending_run_log_record() {
         },
         elapsed_ms: 10,
         balance: Default::default(),
+        receipt_account_key: None,
         retry_after: None,
     };
     run_log::append(

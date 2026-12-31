@@ -201,6 +201,7 @@ it("同一账号反复授权仍算一个账号，日志筛选和资产卡不拆�
   backend.logs = ["b1", "b2"].map((binding_id, index) => ({
     ...pending, id: "same-" + index, task_id: "work", task_name: "工作账号", binding_id,
     checkin: { ...signed, site: "WorkBuddy", template_id: "workbuddy-checkin", account: "相同昵称",
+      receipt_account_key: "workbuddy:" + "a".repeat(64),
       outcome: { code: "checked-in", receipt: "签到成功" }, balance: { reward: { amount: index ? 200 : 100, unit: "积分" } } },
   }));
   await mount();
