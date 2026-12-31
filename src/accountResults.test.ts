@@ -11,6 +11,30 @@ const record: RunRecord = {
     outcome: { code: "checked-in", receipt: "ok" }, balance: { reward: { amount: 100, unit: "积分" } } },
 };
 
+it("删除重建同名任务、同任务更换授权时，收益和筛选按绑定分开", () => {
+  const rows = ["首次", "重建", "换绑"].map((id, i) => ({ ...record, id, task_id: i ? "new" : "old", binding_id: id,
+    checkin: { ...record.checkin!, site: "魔搭", template_id: "modelscope-checkin", receipt_account_key: undefined,
+      balance: { reward: { unit: "魔粒" as const, amount: 100 + i } } } }));
+  const groups = accountResults(rows, "2026-12-17");
+  expect(groups).toHaveLength(3);
+  expect(groups.map(g => g.rewards.get("魔粒")?.today).sort()).toEqual([100, 101, 102]);
+  expect(new Set(accountKeys(rows).values()).size).toBe(3);
+  expect(accountResults(rows.slice(0, 2).map(r => ({ ...r, binding_id: undefined })), "2026-12-17")).toHaveLength(2);
+});
+
+it("旧云端回执只接续同任务最近的已知绑定，不能跨换绑重复计奖", () => {
+  const make = (id: string, binding_id?: string): RunRecord => ({ ...record, id, binding_id,
+    time: "2026-12-17 10:0" + id + ":00", checkin: { ...record.checkin!, site: "星驰 API",
+      template_id: "xingchi-checkin", receipt_account_key: undefined } });
+  const rows = [make("4"), make("3", "new"), make("2"), make("1", "old"), make("0")];
+  const keys = accountKeys(rows);
+  expect(keys.get("0")).not.toBe(keys.get("1"));
+  expect(keys.get("2")).toBe(keys.get("1"));
+  expect(keys.get("4")).toBe(keys.get("3"));
+  expect(keys.get("2")).not.toBe(keys.get("3"));
+  expect(accountResults(rows, "2026-12-17")).toHaveLength(3);
+});
+
 it("同一账号反复授权、换绑定或云端补拉都归为一行", () => {
   const binding = { ...record, id: "r2", binding_id: "b2" };
   const legacy = { ...record, id: "old", binding_id: undefined, checkin: { ...record.checkin!, receipt_account_key: undefined } };

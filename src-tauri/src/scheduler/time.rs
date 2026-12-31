@@ -142,7 +142,15 @@ pub(super) fn plan_next(
         Some(n) => ((n - slot_ts) / 60 - 1).max(0),
         None => i64::from(jitter_mins),
     };
-    let off = i64::from(roll.min(jitter_mins)).min(room).max(0);
+    // 跨日后站点已开始下一次签到，昨天的时点不能占用今天的奖励。
+    let until_midnight = i64::from(1439 - slot_dt.hour() * 60 - slot_dt.minute());
+    let mut off = i64::from(roll.min(jitter_mins))
+        .min(room)
+        .min(until_midnight);
+    // 部分时区在午夜附近切换夏令时，实际剩余分钟可能更少。
+    while off > 0 && (slot_dt + ChronoDuration::minutes(off)).date_naive() != slot_dt.date_naive() {
+        off -= 1;
+    }
     Some(Plan {
         slot_ts,
         fire_ts: slot_ts + off * 60,
@@ -247,10 +255,12 @@ pub(super) fn slot_ts_of_day(label: &str, now: chrono::DateTime<Local>) -> Optio
     localize(ndt).map(|d| d.timestamp())
 }
 
-/// 某个任务本轮结束后，把它已消费掉的计划清空，强制下一轮重算。
-pub(super) fn clear_plan(sched: &SchedulerState, task_id: &str) {
+/// 重试和补跑结束时，轨道上可能已经排好甚至到达下一时点，只消费对应实例。
+pub(super) fn clear_plan(sched: &SchedulerState, task_id: &str, slot: Option<i64>) {
     let mut c = lock(sched);
-    if let Some(t) = c.tracks.iter_mut().find(|t| t.seed.task_id == task_id) {
+    if let Some(t) = c.tracks.iter_mut().find(|t| t.seed.task_id == task_id)
+        && t.plan.is_some_and(|p| Some(p.slot_ts) == slot)
+    {
         t.plan = None;
     }
 }

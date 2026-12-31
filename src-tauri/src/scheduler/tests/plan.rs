@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn jitter_stays_on_the_scheduled_day() {
+    let now = at("2026-12-10 23:00:00");
+    let p = plan_next(&times(&["23:55"]), &[4], 10, 10, now).unwrap();
+    assert_eq!(p.fire_ts, at("2026-12-10 23:59:00").timestamp());
+    let p = plan_next(&times(&["23:59"]), &ALL_WEEK, 30, 30, now).unwrap();
+    assert_eq!(p.fire_ts, p.slot_ts);
+}
+
+#[test]
+fn retry_finishing_after_next_slot_keeps_that_slot() {
+    let s = SchedulerState::new(vec![seed("a", &["08:00", "08:31"], 0)]);
+    plan_pending_tracks(&mut lock(&s).tracks, at("2026-12-10 08:01:00"));
+    let retry_slot = Some(at("2026-12-10 08:00:00").timestamp());
+    schedule_retry(&s, "a", false, retry_slot, None);
+    clear_plan(&s, "a", retry_slot);
+    plan_pending_tracks(&mut lock(&s).tracks, at("2026-12-10 08:31:05"));
+    let slot = at("2026-12-10 08:31:00").timestamp();
+    assert_eq!(lock(&s).tracks[0].plan.unwrap().slot_ts, slot);
+    clear_plan(&s, "a", Some(slot));
+    assert!(lock(&s).tracks[0].plan.is_none());
+}
+
+#[test]
 pub(super) fn parse_valid_and_invalid() {
     assert_eq!(parse_hhmm("08:30"), Some(510));
     assert_eq!(parse_hhmm("22:49"), Some(1369));

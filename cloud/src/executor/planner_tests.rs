@@ -120,6 +120,26 @@ async fn persisted_delay_survives_snapshot_and_flows_into_job() -> Result<()> {
 }
 
 #[tokio::test]
+async fn quota_reset_restores_later_slots_on_the_same_task_day() -> Result<()> {
+    // 北京午夜是 UTC 16:00。第 30 个任务用完额度，第 31 个已无额度。
+    let pool = setup(json!({"times":["15:00","15:30","16:00","17:00"]}), 31).await?;
+    sqlx::query("UPDATE tasks SET timezone='UTC'")
+        .execute(&pool)
+        .await?;
+    seed_at(&pool, at(15, 0)).await?;
+    let last_two: Vec<i64> = sqlx::query_scalar("SELECT next_run_at FROM tasks WHERE id>=30")
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(last_two, [at(16, 0).timestamp(); 2]);
+    seed_at(&pool, at(16, 0)).await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM cloud_jobs WHERE slot=960")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count, 30);
+    Ok(())
+}
+
+#[tokio::test]
 async fn bounded_batches_respect_quota_and_skip_rest_of_local_day() -> Result<()> {
     let pool = setup(json!({"times":["00:00","10:00"]}), 65).await?;
     let now = at(1, 0);

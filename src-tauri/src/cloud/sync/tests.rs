@@ -113,10 +113,14 @@ fn daily_tasks_sync_only_delegated_accounts() {
     {
         c.tasks[i].spec = TaskSpec::DailyCheckin { site };
         c.tasks[i].cloud = true;
+        let binding = uuid::Uuid::new_v4().to_string();
+        c.daily_bindings
+            .insert(c.tasks[i].id.clone(), binding.clone());
         assert!(!crate::app_state::is_schedulable(&c, &c.tasks[i]));
         let snap = snapshot_json(&c, true);
         let t = task_of(&snap, &c.tasks[i].id);
         assert_eq!(t["kind"], site.kind());
+        assert_eq!(t["connection_local_id"], binding);
         assert_eq!(t["timezone"], "Asia/Shanghai");
         assert_eq!(t["executor"], "cloud");
         assert!(!snap.to_string().contains("token"));

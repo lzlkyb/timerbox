@@ -34,7 +34,11 @@
     paused = (t) => !t.enabled || t.paused;
   const where = (t) => (cloud(t) ? '云端' : t.device_name || '电脑');
   const same = (a, b) => a.device != null && a.device === b.device && a.task === b.task;
-  const latest = (t) => data.runs.find((r) => same(r, t));
+  // 历史回执仍可在日志中查阅。旧版只有账号标签，新版优先核对执行时绑定。
+  const current = (r, t) => same(r, t) && (r.current_binding ?? (
+    r.account === t.account || (!r.account && !r.balance)
+  ));
+  const latest = (t) => data.runs.find((r) => current(r, t));
   const taskOf = (r) => data.tasks.find((t) => same(r, t));
   const byTask = (t) => data.tasks.indexOf(t),
     byRun = (r) => data.runs.indexOf(r);
@@ -47,7 +51,7 @@
     dispose,
     loading = false;
   let issues = [];
-  const affected = (t) => issues.some((item) => same(item, t)) || needsAuth(t);
+  const affected = (t) => issues.some((item) => current(item, t)) || needsAuth(t);
   const categories = [
     ['全部', () => true],
     ['电脑', (t) => !cloud(t)],
@@ -243,7 +247,7 @@
     return latest(t)?.outcome === '需重新授权' || (cloud(t) && !t.bound);
   }
   function account(t) {
-    const entries = data.runs.filter((r) => same(r, t) && r.account === t.account && reading(r)).slice(0, 12);
+    const entries = data.runs.filter((r) => current(r, t) && reading(r)).slice(0, 12);
     const values = entries.map(
       (r) => r.balance.credits?.remaining ?? r.balance.remaining_quota ?? r.balance.available_magicubes ?? r.balance.steps ?? r.balance.after?.quota ?? r.balance.quota,
     );
@@ -474,7 +478,7 @@
         block(
           '最近执行',
           data.runs
-            .filter((r) => same(r, t))
+            .filter((r) => current(r, t))
             .slice(0, 5)
             .map(logLine)
             .join('') || blank('还没有执行记录。'),

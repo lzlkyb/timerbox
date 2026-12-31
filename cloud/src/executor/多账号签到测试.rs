@@ -95,7 +95,7 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
                 enabled: true,
                 schedule: json!({"times":["00:00"]}),
                 template_id: None,
-                connection_local_id: None,
+                connection_local_id: Some("cd68f88a-7575-45de-8a9f-d7978a94f271".into()),
                 cloud_capable: true,
                 updated_at: 0,
                 timezone: "Asia/Shanghai".into(),
@@ -256,6 +256,7 @@ async fn scheduled_accounts_run_independently_and_recheck_only() {
             );
         } else if row.task_local_id.ends_with("good") {
             let values = row.readings.unwrap();
+            assert_eq!(values["binding_id"], "cd68f88a-7575-45de-8a9f-d7978a94f271");
             let expected = if row.task_local_id.starts_with("workbuddy") {
                 json!({"amount":10,"unit":"积分"})
             } else {

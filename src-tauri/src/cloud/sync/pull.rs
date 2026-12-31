@@ -51,7 +51,7 @@ pub(super) fn is_unseen(run: &Value, since: i64, edge: &[String]) -> bool {
 
 /// 没记过的云端记录，按发生的先后（旧的在前）换成运行日志里的条目。
 ///
-/// 切回本机后仍可接收带账号标识的 WorkBuddy 回执（见 [`run_log::make_cloud_record`]）。
+/// 切回本机后仍可接收带账号标识或绑定编号的签到回执。
 /// 别的设备的、已经删掉的任务的记录直接略过。
 pub(super) fn cloud_records(runs: &[Value], st: &CloudState, cfg: &AppConfig) -> Vec<RunRecord> {
     let mut fresh: Vec<&Value> = runs

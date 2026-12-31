@@ -100,8 +100,7 @@ pub(super) fn detail(text: &str) -> &str {
 }
 
 // 只投影读数，不能把 balance_json 里的账号标识、审计字段等原样返回。
-fn balance(raw: Option<&str>) -> Option<Value> {
-    let v: Value = serde_json::from_str(raw?).ok()?;
+fn balance(v: &Value) -> Option<Value> {
     if let Ok(b) = serde_json::from_value::<crate::readings::BalanceReading>(v["balance"].clone()) {
         return Some(
             json!({"before":b.before,"after":b.after,"reward":b.reward,"delayed":b.delayed,
@@ -184,6 +183,7 @@ async fn load(state: &AppState, auth: &Auth) -> anyhow::Result<Value> {
             .entry((r.device_id, r.task_local_id.as_str()))
             .or_insert(r);
     }
+    let mut daily_bindings = HashMap::new();
     let tasks: Vec<_> = rows.iter().map(|row| {
         let t = &row.task;
         let schedule: Value = serde_json::from_str(&t.schedule_json).unwrap_or_default();
@@ -194,6 +194,9 @@ async fn load(state: &AppState, auth: &Auth) -> anyhow::Result<Value> {
         let weekdays: Vec<_> = schedule["weekdays"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter(|d| *d < 7).collect();
         let next = if t.executor=="cloud" {t.next_run_at} else {planned_time(&times,&weekdays,&t.timezone,now)};
         let daily = crate::daily::Site::from_kind(&t.kind);
+        if daily.is_some() {
+            daily_bindings.insert((t.device_id, t.local_id.as_str()), t.connection_local_id.as_deref());
+        }
         let (kind,subject) = crate::credentials::key_for(&t.kind,t.connection_local_id.as_deref(),&t.local_id,row.zepp_account_id.as_deref());
         let index = bindings.get(&(t.device_id,kind.as_str(),subject.as_str())).copied();
         let binding = index.map(|i| &credentials[i]);
@@ -217,12 +220,19 @@ async fn load(state: &AppState, auth: &Auth) -> anyhow::Result<Value> {
         .fetch_all(pool).await?.into_iter().map(|(k,id,at)| ((k,id),at)).collect();
     // runs 只有云端执行器写入。本机回执在 commands 中，不能按任务当前的执行位置推断历史。
     let runs: Vec<_> = history.iter().map(|r| {
+        // 只投影与当前绑定是否一致，账号标识本身不送到网页。
+        let readings = r.balance_json.as_deref().and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+        let current_binding = daily_bindings.get(&(r.device_id, r.task_local_id.as_str())).and_then(|current| {
+            let readings = readings.as_ref()?;
+            let recorded = readings["binding_id"].as_str();
+            (current.is_some() || recorded.is_some()).then_some(*current == recorded)
+        });
         let outcome = crate::labels::outcome_label(&r.outcome);
         let label = if outcome == r.outcome { if r.outcome == "pending" {"待处理"} else {"未知结果"} } else { &outcome };
         json!({"id":r.id,"cloud":true,"device":r.device_id,"task":r.task_local_id,"name":name(r.device_id,&r.task_local_id),
             "site":r.site.as_deref().unwrap_or_default(),"account":r.account.as_deref().unwrap_or_default(),"day":r.business_day,
             "outcome":label,"status":status(&r.outcome),"detail":detail(&r.detail),"trigger":r.trigger,
-            "elapsed_ms":r.elapsed_ms,"created_at":r.created_at,"balance":balance(r.balance_json.as_deref()),
+            "elapsed_ms":r.elapsed_ms,"created_at":r.created_at,"balance":readings.as_ref().and_then(balance),"current_binding":current_binding,
             "acked_at":acks.get(&("run".into(),r.id.clone()))})
     }).collect();
     let jobs: Vec<_> = jobs.iter().map(|j| json!({"id":j.id,"device":j.device_id,"task":j.task_local_id,

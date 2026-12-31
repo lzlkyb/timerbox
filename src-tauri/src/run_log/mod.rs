@@ -303,7 +303,7 @@ fn zepp_label(cfg: &AppConfig, task: &TaskConfig) -> String {
 
 /// 云端执行的一条结果，换成运行日志里的条目，结论用桌面端已有的说法。
 ///
-/// 接收本设备的云端任务回执，以及切回本机后才到达的新版 WorkBuddy 回执。
+/// 切回本机后也接收能确认执行时绑定的签到回执。
 pub fn make_cloud_record(cfg: &AppConfig, run: &serde_json::Value) -> Option<RunRecord> {
     build_cloud_record(cfg, run, true)
 }
@@ -333,7 +333,15 @@ fn build_cloud_record(
             .map(str::to_owned),
         _ => None,
     };
-    if only_delegated && !task.cloud && receipt_account_key.is_none() {
+    // 补拉可能发生在换绑后，只能使用执行时记录的绑定编号。
+    let binding_id = match task.spec {
+        TaskSpec::DailyCheckin { .. } => values["binding_id"]
+            .as_str()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .map(|id| id.to_string()),
+        _ => None,
+    };
+    if only_delegated && !task.cloud && receipt_account_key.is_none() && binding_id.is_none() {
         return None;
     }
     let outcome = run["outcome"].as_str().unwrap_or_default();
@@ -366,9 +374,8 @@ fn build_cloud_record(
         trigger: CLOUD_TRIGGER.into(),
         task_id: task.id.clone(),
         task_name: task.name.clone(),
-        // 补拉可能发生在换绑后，不能用当前绑定代号给历史云端回执补签。
         connection_id: None,
-        binding_id: None,
+        binding_id,
         results: Vec::new(),
         success: 0,
         failed: 0,

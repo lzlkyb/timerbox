@@ -142,7 +142,8 @@ pub(crate) fn snapshot_with_capability(
             let (kind, template_id, connection_local_id, cloud_capable) = match &t.spec {
                 // 人工提醒只在本机运行。云端不接受此类型，混入会导致整份快照被拒收。
                 TaskSpec::DailyCheckin{..} if !t.cloud => return None,
-                TaskSpec::DailyCheckin{site} => (site.kind(), Value::Null, Value::Null, true),
+                // 只同步随机绑定编号，供云端在执行时记下归属。凭据仍按任务 ID 寻址。
+                TaskSpec::DailyCheckin{site} => (site.kind(), Value::Null, json!(cfg.daily_bindings.get(&t.id)), true),
                 TaskSpec::ManualCheckin { .. } => return None,
                 TaskSpec::ZeppStep { .. } => ("zepp-step", Value::Null, Value::Null, true),
                 TaskSpec::SiteCheckin {

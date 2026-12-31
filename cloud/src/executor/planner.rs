@@ -135,6 +135,8 @@ async fn advance(
         .filter_map(Value::as_u64)
         .collect();
     let jitter = schedule["jitter_mins"].as_u64().unwrap_or(0).min(120) as i64;
+    // 配额重置可能在任务当地的日内，不能直接跳到任务的下一天。
+    let mut next_allowed = now + 1;
     // 每周一次的时点若正好落在夏令时缺口，还需再找一周。
     for offset in 0..=14 {
         let day = today + Days::new(offset);
@@ -146,7 +148,10 @@ async fn advance(
         let points = slots(day, tz, &times);
         let passed = points.partition_point(|p| p.at <= now);
         // 恢复权益后只补真正错过的后续时点，暂停期间的时点不进入队列。
-        if let Some(slot) = points[..passed].last().filter(|p| p.at > task.resume_after) {
+        'due: {
+            let Some(slot) = points[..passed].last().filter(|p| p.at > task.resume_after) else {
+                break 'due;
+            };
             // 只补今天最近一点。持久化的触发时间若早于它，说明停机期间又错过了时点。
             let catch_up = task.next_run_at < slot.at;
             let fire = if task.next_run_at >= slot.at {
@@ -172,7 +177,8 @@ async fn advance(
                     day,
                     slot.minute
                 );
-                continue;
+                next_allowed = win.end;
+                break 'due;
             }
             let job_id = new_id();
             // 手动只覆盖当时已到点的计划。旧作业可能没有 created_at，也没有原始 slot。
@@ -257,10 +263,10 @@ async fn advance(
                 }
             }
             if inserted == 1 && used + 1 == limit {
-                continue;
+                next_allowed = win.end;
             }
         }
-        if let Some(next) = points.get(passed) {
+        if let Some(next) = points[passed..].iter().find(|p| p.at >= next_allowed) {
             return Ok(Some(next.fire_at(jitter)));
         }
     }

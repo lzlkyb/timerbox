@@ -156,12 +156,45 @@ test('Web 云端控制台动效与交互', async (t) => {
   await page.waitForSelector('#results .blank');
   await action('clear');
   await page.waitForSelector('#results [data-do="account:0"]');
+  // 同任务换绑，旧账号的金额只保留在执行日志。重名时以执行时的绑定为准。
+  const receipt = { ...workspace.runs[0], cloud: true, balance: { remaining_quota: 888 } };
+  const runs = [
+    { ...receipt, account: '旧账号' },
+    { ...receipt, current_binding: false },
+    { ...receipt, current_binding: true, balance: { remaining_quota: 123 } },
+  ];
+  await page.route('**/web/workspace', route => route.fulfill({ json: { ...workspace, runs } }));
+  await page.reload();
+  await page.waitForSelector('#results [data-do="account:0"]');
+  assert.match(await page.innerText('#results'), /123 额度/);
+  assert.doesNotMatch(await page.innerText('#results'), /888/);
+  await action('account:0');
+  assert.match(await page.innerText('#drawer'), /123 额度/);
+  assert.doesNotMatch(await page.innerText('#drawer'), /888/);
+  await close();
   await page.setViewportSize({ width: 390, height: 740 });
   await click('.dock a[href="/#cloud"]');
   await action('tab:2');
   await page.waitForSelector('[data-do="device:0"]');
   await open('member#notices');
   await page.waitForSelector('#m-content :text("暂无站内消息")');
+  const now = Math.floor(Date.now() / 1000);
+  const order = { order_no: 'demo', tier_name: '会员', months: 1, pay_cents: 1200,
+    status: 'pending', created_at: now, expires_at: now + 30, remaining_seconds: 30 };
+  await page.route('**/web/membership', r => r.fulfill({ json: { alipay_qr: 'data:,' } }));
+  await page.route('**/web/membership/history', r => r.fulfill({ json: { items: [] } }));
+  await page.route('**/web/billing/orders', r => r.fulfill({ json: { orders: [order] } }));
+  await page.route('**/web/billing/orders/demo', r => r.fulfill({ json: order }));
+  await page.clock.install({ time: new Date(now * 1000) });
+  await open('member#orders');
+  await page.getByRole('button', { name: '详情', exact: true }).click();
+  await page.waitForSelector('.m-qr');
+  await page.clock.fastForward(31000);
+  assert.equal(await page.locator('.m-qr').count(), 0);
+  assert.match(await page.innerText('#m-detail'), /请勿付款/);
+  await page.getByRole('button', { name: '刷新订单' }).click();
+  await page.waitForSelector('#m-detail :text("请勿付款")');
+  assert.equal(await page.locator('.m-qr').count(), 0);
   await open('notify');
   await click('[data-theme-toggle]');
   await click('#add-channel');

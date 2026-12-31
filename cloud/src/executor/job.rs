@@ -233,12 +233,16 @@ pub(super) async fn run_task(
             .filter_map(|key| opened.payload[key].as_str())
             .find(|v| !v.is_empty())
             .unwrap_or_default();
+        // 只认执行前随任务快照读取的随机编号，不能在回执落库时重新查询当前绑定。
+        let binding = connection
+            .as_deref()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok());
         #[cfg(test)]
         if let Some(origin) = &cfg.daily_mock {
             let api = crate::daily::Api::mock(site, token, origin);
             return run_daily(pool, tenant, &api, &account, password, job)
                 .await
-                .map(|v| with_account(v, &opened.label));
+                .map(|v| with_account(v, &opened.label, binding));
         }
         if site.is_workbuddy()
             || site == crate::daily::Site::Xingchi
@@ -277,12 +281,12 @@ pub(super) async fn run_task(
             } else {
                 site_auth::run_xingchi(&ctx).await?
             };
-            return Ok(with_account(verdict, &opened.label));
+            return Ok(with_account(verdict, &opened.label, binding));
         }
         let (client, _) = http::client_for(site.origin(), false).await?;
         let api = crate::daily::Api::new(site, client, token);
         let verdict = run_daily(pool, tenant, &api, &account, password, job).await?;
-        return Ok(with_account(verdict, &opened.label));
+        return Ok(with_account(verdict, &opened.label, binding));
     }
     let verdict = if kind == "site-checkin" {
         if let Some(verdict) = site_guard(pool, &opened.origin).await? {
@@ -335,11 +339,17 @@ pub(super) async fn run_task(
         };
         zepp::run(pool, keys, cfg, tenant, &input).await?
     };
-    Ok(with_account(verdict, &opened.label))
+    Ok(with_account(verdict, &opened.label, None))
 }
 
-fn with_account(mut verdict: Verdict, label: &str) -> Verdict {
+fn with_account(mut verdict: Verdict, label: &str, binding: Option<uuid::Uuid>) -> Verdict {
     let claimed = matches!(&verdict, Verdict::Done { .. });
+    if binding.is_some()
+        && let Verdict::Done { balance, .. } | Verdict::Already { balance, .. } = &mut verdict
+    {
+        // 已签但没有余额的站点也要能展示确认状态。
+        balance.get_or_insert_with(|| serde_json::json!({}));
+    }
     match &mut verdict {
         Verdict::Done {
             balance: Some(v), ..
@@ -349,6 +359,9 @@ fn with_account(mut verdict: Verdict, label: &str) -> Verdict {
         }
         | Verdict::AuditPending { balance: v, .. }
         | Verdict::ReadbackFailed { balance: v, .. } => {
+            if let Some(id) = binding {
+                v["binding_id"] = Value::String(id.to_string());
+            }
             if v.get("balance").is_some() {
                 v["claimed"] = Value::Bool(claimed);
             }

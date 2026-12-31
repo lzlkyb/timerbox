@@ -7,19 +7,14 @@ export function checkinAccount(record: RunRecord) {
   const result = record.checkin;
   if (!result) return null;
   const account = result.account?.trim() ?? "";
-  // 拿不到账号名称时只能按授权标识/原任务分开，避免把不同的未知账号并在一起。
-  const workbuddy = workbuddyTemplate(result.template_id);
-  const reference = result.template_id === "agentrouter.daily-login" && record.connection_id
-    ? ["connection", record.connection_id]
-    : workbuddy && result.receipt_account_key
+  // 删除任务后可复用昵称。不能按昵称合并不同授权，否则会把同日的两笔奖励去重。
+  const reference = workbuddyTemplate(result.template_id) && result.receipt_account_key
     ? ["receipt", result.receipt_account_key]
-    : workbuddy && !record.connection_id
-    ? record.binding_id ? ["binding", record.binding_id] : ["legacy", record.task_id || record.id, account]
-    : account
-    ? ["account", account]
+    // 旧版 WorkBuddy 同一连接可能先后使用多个账号，回执没有稳定标识时保留昵称区分。
+    : record.connection_id && workbuddyTemplate(result.template_id) ? ["connection", record.connection_id, account]
     : record.connection_id ? ["connection", record.connection_id]
     : record.binding_id ? ["binding", record.binding_id]
-    : ["legacy", record.task_id || record.id];
+    : ["legacy", record.task_id || record.id, account];
   return {
     key: JSON.stringify([result.template_id, ...reference]),
     label: result.site + " · " + (account || "账号未获取"),
@@ -38,9 +33,20 @@ interface Group {
 function collect(logs: RunRecord[]) {
   const groups = new Map<string, Group>();
   const keys = new Map<string, string>();
-  for (const record of logs) {
+  // 旧服务未回传编号，只接续同任务、同模板、同昵称的前一份绑定。换绑后不回填更早的记录。
+  const previous = new Map<string, RunRecord>();
+  for (const record of [...logs].sort((a, b) => a.time.localeCompare(b.time))) {
     const identity = checkinAccount(record);
     if (!identity) continue;
+    const result = record.checkin!;
+    if (record.task_id && !workbuddyTemplate(result.template_id)) {
+      const prior = previous.get(record.task_id);
+      if (record.binding_id) previous.set(record.task_id, record);
+      else if (identity.historical && record.trigger === "云端" && result.account && prior?.time &&
+        prior.time < record.time && prior.checkin?.template_id === result.template_id && prior.checkin.account === result.account) {
+        identity.key = keys.get(prior.id)!;
+      }
+    }
     const group = groups.get(identity.key);
     if (group) {
       if (!group.records.some(row => row.id === record.id)) group.records.push(record);

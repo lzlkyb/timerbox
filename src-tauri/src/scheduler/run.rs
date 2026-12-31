@@ -81,7 +81,7 @@ pub(super) fn run_loop(
                             summary.retry_after,
                         );
                     }
-                    clear_plan(sched, &task_id);
+                    clear_plan(sched, &task_id, slot_ts);
                     continue;
                 }
                 None => catch_up.close(),
@@ -205,6 +205,6 @@ pub(super) fn run_loop(
             due.slot_ts,
             summary.retry_after,
         );
-        clear_plan(sched, &due.task_id);
+        clear_plan(sched, &due.task_id, due.slot_ts);
     }
 }

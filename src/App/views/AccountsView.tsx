@@ -256,22 +256,17 @@ export default function AccountsView({
   const [refreshes, setRefreshes] = useState<Record<string, RefreshState>>({});
   const groups = useMemo(() => accountUsage(logs, businessDay, { tasks, connections }), [logs, businessDay, tasks, connections]);
   const dailyRecords = useMemo(() => {
-    // 修改任务名可能让同一绑定对应多个历史标签，沿用最近一次本机回执的分组。
-    const byBinding = new Map<string, { time: string; records: RunRecord[] }>();
+    const byBinding = new Map<string, RunRecord[]>();
     for (const { records } of groups) {
-      for (const { binding_id, time, checkin } of records) {
-        if (binding_id && checkin && (byBinding.get(binding_id)?.time ?? "") < time) {
-          byBinding.set(binding_id, { time, records });
-        }
+      for (const row of records) {
+        if (row.binding_id) byBinding.set(row.binding_id, records);
       }
     }
     return new Map(daily.map(task => {
       const binding = dailyBinding(task, dailyBindings);
       if (!isWorkbuddy(task.site)) {
-        // 其他站点沿用现有账号分组，保留同一任务切到云端后没有本机绑定编号的回执。
-        const group = binding && byBinding.get(binding);
-        const records = group ? group.records.filter(record => record.binding_id === binding ||
-          (!record.binding_id && record.task_id === task.id)) : [];
+        // 使用和统计页、日志筛选一致的归属，支持首次执行就在云端的任务。
+        const records = binding ? byBinding.get(binding)?.filter(r => r.task_id === task.id) ?? [] : [];
         return [task.id, records] as const;
       }
       const accountKey = authorization.get(authScope(task, dailyBindings))?.receipt_account_key;
@@ -352,8 +347,8 @@ export default function AccountsView({
     const days = authorization.get(scope)?.days_left;
     const platform = dailySite[task.site];
     const showIdentity = identity && identity !== task.name && !identity.startsWith(platform + " · ");
-    const legacy = workbuddy && !records.length && logs.some(row => row.task_id === task.id && !row.binding_id &&
-      row.checkin?.template_id === task.site + "-checkin" && !row.checkin.receipt_account_key);
+    const legacy = !records.length && logs.some(row => row.task_id === task.id && !row.binding_id &&
+      row.checkin && !row.checkin.receipt_account_key);
     return <div className="workspace-assets account-row" key={"daily-" + task.id}>
       <DailyRow key={refreshId} records={records} day={day}>
         <summary>

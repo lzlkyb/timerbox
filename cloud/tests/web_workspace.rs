@@ -57,6 +57,36 @@ async fn workspace_exposes_trial_only_after_policy_is_enabled() {
 }
 
 #[tokio::test]
+async fn workspace_matches_execution_binding_without_returning_its_id() {
+    let t = setup().await;
+    let (cookie, _) = session(&t).await;
+    let (device, token) = pair(&t, "甲").await;
+    let id = device["device_id"].as_i64().unwrap();
+    let mut row = task("同名", 1);
+    row["kind"] = json!("xingchi-checkin");
+    row["connection_local_id"] = json!("current-binding");
+    assert_eq!(
+        send_device(&t, &token, snapshot(json!([row])))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    for key in ["current-binding", "old-binding"] {
+        sqlx::query("INSERT INTO runs(id,tenant_id,device_id,task_local_id,business_day,outcome,trigger,created_at,balance_json)
+            VALUES(?,?,?,'task-1','2026-12-20','checked-in','web',123,?)")
+            .bind(if key == "current-binding" { "new" } else { "old" }).bind(t.tenant.0).bind(id)
+            .bind(json!({"binding_id":key,"balance":{"remaining_quota":5}}).to_string())
+            .execute(&t.pool).await.unwrap();
+    }
+    let data = request(&t, &cookie, "/web/workspace", Value::Null, StatusCode::OK).await;
+    assert!(!data.to_string().contains("-binding"));
+    assert_eq!(data["runs"].as_array().unwrap().len(), 2);
+    for run in data["runs"].as_array().unwrap() {
+        assert_eq!(run["current_binding"], run["id"] == "new");
+    }
+}
+
+#[tokio::test]
 async fn workspace_receipts_are_scoped_and_ack_is_idempotent() {
     let t = setup().await;
     let (cookie, csrf) = session(&t).await;

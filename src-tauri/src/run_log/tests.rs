@@ -529,6 +529,33 @@ fn cloud_balance_preserves_fractional_quota_and_signed_magicubes() {
 }
 
 #[test]
+fn daily_cloud_receipt_uses_the_binding_at_execution_even_after_rebinding() {
+    let mut cfg = cloud_cfg();
+    cfg.tasks.push(TaskConfig {
+        id: "star".into(),
+        name: "星驰".into(),
+        enabled: true,
+        cloud: true,
+        schedule: crate::config::Schedule::default_checkin(),
+        spec: TaskSpec::DailyCheckin {
+            site: crate::daily::Site::Xingchi,
+        },
+    });
+    let old = uuid::Uuid::new_v4().to_string();
+    cfg.daily_bindings
+        .insert("star".into(), uuid::Uuid::new_v4().to_string());
+    let mut run = cloud_run("r", "star", "checked-in", 1_765_491_605);
+    assert!(make_cloud_record(&cfg, &run).unwrap().binding_id.is_none());
+    run["readings"] = serde_json::json!({"binding_id": old, "balance": {"remaining_quota": 3.5}});
+    cfg.tasks.last_mut().unwrap().cloud = false;
+    let record = make_cloud_record(&cfg, &run).unwrap();
+    assert_eq!(record.binding_id.as_ref(), Some(&old));
+    assert_eq!(record.checkin.unwrap().balance.remaining_quota, Some(3.5));
+    run["readings"]["binding_id"] = serde_json::json!("invalid");
+    assert!(make_cloud_record(&cfg, &run).is_none());
+}
+
+#[test]
 fn workbuddy_receipts_keep_the_execution_identity_across_handoffs() {
     use crate::daily::Site;
     use serde_json::json;

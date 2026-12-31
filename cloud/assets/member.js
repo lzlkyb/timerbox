@@ -72,7 +72,16 @@
     return button;
   }
   const btn = (label, fn, cls = '') => action(el('button', cls, label), fn);
+  let paymentTimer;
+  function clearPaymentTimer() {
+    clearTimeout(paymentTimer);
+    document.removeEventListener('visibilitychange', checkPayment);
+    window.removeEventListener('pageshow', checkPayment);
+  }
+  let checkPayment;
+  dialog.addEventListener('close', () => { if (!dialog.open) clearPaymentTimer(); });
   function show(title, ...children) {
+    clearPaymentTimer();
     $('#m-title').textContent = title;
     $('#m-detail').replaceChildren(...children);
     $('dialog [role=alert]').textContent = '';
@@ -269,13 +278,16 @@
     closed: '已关闭',
   };
   function receipt(o, s) {
+    const deadline = Math.min(o.expires_at * 1000, Date.now() + o.remaining_seconds * 1000);
+    const payable = o.status === 'pending' && deadline > Date.now();
+    const state = o.status === 'pending' && !payable ? '支付时间已过' : (states[o.status] || o.status);
     const info = [
-      el('p', '', o.tier_name + ' · ' + o.months + ' 个月 · ' + (states[o.status] || o.status)),
+      el('p', '', o.tier_name + ' · ' + o.months + ' 个月 · ' + state),
       note('订单号 ' + o.order_no),
       note('创建时间 ' + date(o.created_at)),
       el('h3', '', '订单金额 ' + money(o.pay_cents)),
     ];
-    if (o.status === 'pending' && o.remaining_seconds > 0) {
+    if (payable) {
       if (s.alipay_qr) {
         const image = el('img', 'm-qr');
         image.src = s.alipay_qr;
@@ -304,6 +316,17 @@
       }),
       btn('查看订单与记录', () => done('', '#orders'), 'm-primary'),
     );
+    if (payable) {
+      // 后台标签页可能暂停计时。恢复时先撤掉付款指引，订单最终状态仍以服务端为准。
+      checkPayment = () => {
+        if (dialog.open && info[0].isConnected && Date.now() >= deadline) {
+          receipt({ ...o, remaining_seconds: 0 }, s);
+        }
+      };
+      paymentTimer = setTimeout(checkPayment, deadline - Date.now());
+      document.addEventListener('visibilitychange', checkPayment);
+      window.addEventListener('pageshow', checkPayment);
+    }
   }
   function orders(s, list, history) {
     const rows = list.map((o) => {

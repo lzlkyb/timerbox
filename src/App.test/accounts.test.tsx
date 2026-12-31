@@ -140,7 +140,24 @@ it("AgentRouter 同昵称按授权编号分别显示美元余额、使用量和�
   expect(b.textContent).not.toContain("$5.00");
 });
 
-it("星驰切到云端后沿用当前绑定对应的账号分组，显示补拉的奖励", async () => {
+it("星驰直接上云无需本地签到，回执按执行时绑定匹配，换绑后不复用旧余额", async () => {
+  const star = dailyTask("星驰", "xingchi", true);
+  backend.config = config({ accounts: [], tasks: [star] });
+  backend.logs = [{ ...dailyReceipt(star, "cloud-02", {
+    balance: { reward: { amount: 15, unit: "额度" }, remaining_quota: 123.5 },
+  }), binding_id: star.binding_id }];
+  await mount();
+  await click("账号");
+  const text = () => page().querySelector(".account-list .workspace-assets summary")?.textContent;
+  expect(text()).toContain("+15 额度");
+  expect(text()).toContain("123.5 额度");
+  backend.config = { ...backend.config, daily_bindings: { [star.id]: "replacement" } };
+  await emit("cloud-handoff", null);
+  expect(text()).not.toContain("123.5");
+  expect(text()).toContain("暂无可核对回执");
+});
+
+it("星驰同一绑定改名后保留历史，并接续旧云端同一账号的奖励", async () => {
   const star = dailyTask("星驰", "xingchi", true);
   backend.config = config({ accounts: [], tasks: [star] });
   const old = dailyReceipt(star, "old-00", { account: "A 旧标签" }, star.binding_id);
@@ -151,7 +168,7 @@ it("星驰切到云端后沿用当前绑定对应的账号分组，显示补拉�
   await click("账号");
   const row = page().querySelector(".account-list .workspace-assets")!;
   expect(row.querySelector("summary")?.textContent).toContain("+300 额度");
-  expect(row.textContent).toContain("本机保留 2 条记录");
+  expect(row.textContent).toContain("本机保留 3 条记录");
 });
 
 it("只看异常时，搜索正常刷步账号显示空结果，退出异常筛选保留关键词", async () => {
