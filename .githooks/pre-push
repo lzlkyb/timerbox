@@ -180,8 +180,10 @@ echo "  ✅ 类型通过"
 
 # ── 11. 前端测试 ──
 step 11 "vitest run ..."
-if ! npm test --silent >/dev/null 2>&1; then
-  echo "  ❌ 前端测试失败。运行 'npm test' 查看详情。"
+if ! FRONTEND_OUT=$(npm test --silent 2>&1); then
+  # 发版脚本会捕获 git push 的标准输出，失败详情要走 stderr。
+  printf '%s\n' "$FRONTEND_OUT" >&2
+  echo "  ❌ 前端测试失败。运行 'npm test' 可复现。" >&2
   exit 1
 fi
 echo "  ✅ 前端测试通过"

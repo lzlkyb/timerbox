@@ -57,24 +57,22 @@ async fn code_batch_redemption_is_single_use_and_idempotent_on_retry() {
         .unwrap();
     assert!(!stored.iter().any(|h| h == &codes[0]));
 
-    // 预览不占用代码：重复预览结果一致，码仍可用
+    // 无订阅时每次请求从当下起算，跨秒后也应各自获得完整的一个自然月。
+    let before = chrono::Utc::now().timestamp();
     let preview = ops::preview_code(&c.pool, t, &codes[0]).await.unwrap();
-    assert_eq!(preview.tier, Tier::Plus);
-    assert_eq!(preview.months, 1);
-    assert!(!preview.already_redeemed);
-    assert!(preview.new_end > now);
     let again = ops::preview_code(&c.pool, t, &codes[0]).await.unwrap();
-    assert_eq!(preview, again);
     let redeemed = ops::redeem_code(&c.pool, t, &codes[0]).await.unwrap();
-    assert!(!redeemed.already_redeemed);
-    assert_eq!(redeemed.tier, preview.tier);
-    assert_eq!(redeemed.months, preview.months);
-    assert_eq!(redeemed.new_end, preview.new_end, "实际到账应与预览一致");
-    assert_eq!(redeemed.new_end, preview.new_end);
-    let (tier, months, end) = (redeemed.tier, redeemed.months, redeemed.new_end);
-    assert_eq!(tier, Tier::Plus);
-    assert_eq!(months, 1);
-    assert!(end > now);
+    let after = chrono::Utc::now().timestamp();
+    for result in [&preview, &again, &redeemed] {
+        assert!(!result.already_redeemed);
+        assert_eq!(result.tier, Tier::Plus);
+        assert_eq!(result.months, 1);
+        assert_eq!(result.days, 0);
+        assert_eq!(result.current_end, None);
+        assert!(result.pending_periods.is_empty());
+        assert!((before..=after).contains(&result.start_at));
+        assert_eq!(result.new_end, billing::add_months(result.start_at, 1));
+    }
     assert_eq!(
         membership::effective_tier(&c.pool, t, now + 10)
             .await
@@ -85,7 +83,8 @@ async fn code_batch_redemption_is_single_use_and_idempotent_on_retry() {
     // 同一用户重试同一个码：返回已成功结果（幂等，不二次加时长）
     let retry = ops::redeem_code(&c.pool, t, &codes[0]).await.unwrap();
     assert!(retry.already_redeemed);
-    assert_eq!(retry.new_end, end);
+    assert_eq!(retry.start_at, redeemed.start_at);
+    assert_eq!(retry.new_end, redeemed.new_end);
     let subs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscriptions WHERE tenant_id = ?")
         .bind(t.0)
         .fetch_one(&c.pool)

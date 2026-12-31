@@ -43,6 +43,8 @@ const plan: AgentPlan = {
 
 describe("盒仔玥玥接入正式应用", () => {
   it("切换动作只绘制一张身体底图，避免两个轮廓重叠", async () => {
+    // 并行跑 jsdom 时，等待 React 渲染可能跨过 3 秒后的招手动作。
+    vi.useFakeTimers();
     await mount();
     const stage = host.querySelector<HTMLButtonElement>(".pet-stage")!;
     await act(async () => {
@@ -53,6 +55,12 @@ describe("盒仔玥玥接入正式应用", () => {
     expect(stage.dataset.clip).toBe("look");
     expect(stage.querySelector(".pet-body-frame.is-exiting")).toBeNull();
     expect(stage.querySelectorAll(".pet-body-frame")).toHaveLength(1);
+
+    await act(async () => { vi.advanceTimersByTime(3000); });
+    expect(stage.dataset.clip).toBe("greet");
+    expect(stage.querySelectorAll(".pet-body-frame")).toHaveLength(1);
+    // 还原时钟前让 jsdom 处理样式变更，否则后续用例的动画帧会一直等待。
+    await act(async () => { vi.advanceTimersByTime(17); });
   });
 
   it("点击立即聚焦，输入法和换行不发送，选时和改口只保留最新一张卡", async () => {
